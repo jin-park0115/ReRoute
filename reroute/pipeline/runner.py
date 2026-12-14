@@ -1,20 +1,29 @@
-"""임시 구현(#3): 관문 → 에이전트 → 기록 한 줄. 실제 구현: #21 진."""
+"""실행기 (#21): 시나리오마다 독립 상태로 관문 → 에이전트를 돌리고 runs/에 기록한다."""
 
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from reroute.agent import agent
+from reroute.agent import agent, tools_read
 from reroute.gates.prefilter import gate_in
-from reroute.tools.loader import load_scenario_inputs
-from reroute.types import Decision, Mode, RunLogLine
+from reroute.tools.loader import DATA, load_scenario_inputs
+from reroute.types import Decision, Mode, RunLogLine, TripState
 
 RUNS = Path(__file__).resolve().parents[2] / "runs"
+# 미구현 선택 기능은 건너뛰고 성공 건수에서 뺀다. 구현되면 여기서 지운다
+OPTIONAL = {"S7": "선택 기능 #28 미구현"}
+
+
+def dev_scenarios() -> list[str]:
+    return [s["scenario_id"] for s in json.loads((DATA / "events.json").read_text(encoding="utf-8"))["scenarios"]]
 
 
 def replay(scenario_id: str, mode: Mode = "replay", runs_dir: Path = RUNS) -> dict[str, Any]:
     state, events = load_scenario_inputs(scenario_id)
+    tools_read._RECORDS.clear()  # ponytail: 원문 저장소가 프로세스 전역이라 시나리오마다 비움. 동현 쪽 초기화 함수가 생기면 교체
     lines: list[RunLogLine] = []
+    timeline: list[dict] = []
     for event in events:
         gate = gate_in(event, state)
         if gate["pass"]:
@@ -30,8 +39,40 @@ def replay(scenario_id: str, mode: Mode = "replay", runs_dir: Path = RUNS) -> di
             tool_calls=d.tool_calls, llm_calls=d.llm_calls, citations=d.citations,
             ts=datetime.now(UTC),
         ))
+        timeline.append(snapshot(event.event_id, state))
 
     runs_dir.mkdir(parents=True, exist_ok=True)
     out = runs_dir / f"{scenario_id}-{datetime.now():%Y%m%d-%H%M%S}.jsonl"
     out.write_text("".join(l.model_dump_json() + "\n" for l in lines), encoding="utf-8")
-    return {"log": [l.model_dump(mode="json") for l in lines], "final_state": state}
+    # 채점기는 *.jsonl만 읽으므로 시점별 상태는 .state.json으로 따로 둔다(#32 화면 재현용)
+    out.with_suffix(".state.json").write_text(json.dumps(timeline, ensure_ascii=False, indent=1), encoding="utf-8")
+    return {"log": [l.model_dump(mode="json") for l in lines], "final_state": state, "path": out}
+
+
+def snapshot(event_id: str, state: TripState) -> dict:
+    """이벤트 처리 직후의 제안·항목·원본 리비전."""
+    return {
+        "after_event": event_id,
+        "proposals": [p.model_dump(mode="json") for p in state.proposals],
+        "items": [{"id": i.id, "status": i.status, "revision": i.revision,
+                   "vendor_status": getattr(i, "vendor_status", None)} for i in state.items],
+        "notified": [{"event_id": r["event_id"], "revision": r["revision"]} for r in state.notified],
+    }
+
+
+def run_many(scenario_ids: list[str], mode: Mode = "replay", runs_dir: Path | None = None) -> list[dict]:
+    """시나리오별 성공(ok)·실패(failed)·건너뜀(skipped)과 사유. 한 시나리오가 실패해도 계속 간다."""
+    results = []
+    for sid in scenario_ids:
+        if sid in OPTIONAL:
+            results.append({"scenario_id": sid, "status": "skipped", "reason": OPTIONAL[sid]})
+            continue
+        try:
+            out = replay(sid, mode, runs_dir or RUNS)
+        except Exception as exc:  # noqa: BLE001 — 저장된 응답 없음(CacheMiss)·데이터 오류 등은 사유로 남기고 다음 시나리오로
+            results.append({"scenario_id": sid, "status": "failed", "reason": f"{type(exc).__name__}: {exc}"})
+            continue
+        log = out["log"]
+        results.append({"scenario_id": sid, "status": "ok", "path": str(out["path"]),
+                        "reason": f"이벤트 {len(log)}건 · AI {sum(l['llm_calls'] for l in log)}회"})
+    return results
