@@ -14,6 +14,9 @@ from langchain_openai import ChatOpenAI
 from reroute.agent import config
 from reroute.agent.cache import FileLLMCache
 from reroute.agent.prompts import SYSTEM_PROMPT
+from reroute.tools.alternatives import find_alternatives
+from reroute.tools.calc import propagate_delay
+from reroute.types import Decision, Event, Proposal, TripState
 
 Mode = Literal["replay", "live", "cached"]
 
@@ -72,3 +75,21 @@ def run_event(agent, event_text: str) -> dict:
     if decision is None:
         return {"decision": "hold", "reason": "no_decision", "detail": result["messages"][-1].content}
     return {"decision": decision, "messages": result["messages"]}
+
+
+def run(event: Event, state: TripState) -> Decision:
+    """runner가 부르는 입구(#3 계약). 지금은 #3 임시 구현: LLM 없이 고정 판단.
+
+    #5 실제 연결 때 이 함수 안을 build_agent/run_event로 바꾼다.
+    """
+    impact = propagate_delay(state, event)
+    best = next(a for a in find_alternatives(state, impact, state.traveler) if a.passed)
+    return Decision(
+        decision="intervene",
+        reason=impact.calc_steps[1],
+        at_risk=impact.at_risk,
+        proposal=Proposal(proposal_id=f"PRP-{event.event_id}", alternative_id=best.id),
+        drafts=["변경점 일정표", "렌터카 내일 09:00 픽업 요청", "약속 지각 알림"],
+        tool_calls=["propagate_delay", "find_alternatives"],
+        llm_calls=0,
+    )
