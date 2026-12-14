@@ -1,7 +1,7 @@
 """승인·거절·정정은 AI 없이 코드 규칙으로 처리한다 (#9). 같은 입력이면 같은 결과, llm_calls=0."""
 
 from reroute.pipeline import state as st
-from reroute.tools import calc
+from reroute.tools import calc, followup, policy
 from reroute.types import Citation, Decision, Event, TripState
 
 
@@ -10,15 +10,28 @@ def handle(event: Event, state: TripState) -> Decision | None:
     ref = getattr(event, "proposal_ref", "first_proposal")
     if event.type == "user_approved":
         applied, reason = st.approve(state, ref)  # 승인 직전 recheck 포함, 중복·늦은 승인은 0건
-        return Decision(decision="apply_approved" if applied else "hold", reason=reason)
+        if not applied:
+            return Decision(decision="hold", reason=reason)
+        # shortcut: 업체 요청 대상은 여행의 렌터카 1건으로 둔다, 업체 요청이 여러 항목이면 제안에 대상 항목을 담아 고른다
+        car = next((i.id for i in state.items if i.type == "rental"), None)
+        if car:
+            try:  # #15: 업체 회신 waiting, 마감 22:00. 반환되는 마감 이벤트 예약은 실행기 몫
+                followup.register_followup(state, car, st.find_proposal(state, ref).proposal_id, event.occurred_at)
+            except ValueError as e:
+                reason += f", 업체 요청 등록 안 됨({e})"
+        return Decision(decision="apply_approved", reason=reason)
     if event.type == "user_rejected":
         p = st.find_proposal(state, ref)
         if p is None or p.status != "pending_approval":
             return Decision(decision="hold", reason=f"거절할 대기 제안 없음 ({p.status if p else ref})")
-        st.reject(state, ref)
-        # shortcut: #14 머지 후 record_rejection 호출(선호 기록 preferences_log)
-        return Decision(decision="record_rejection",
-                        reason=f"제안 {p.proposal_id} 거절({getattr(event, 'reason', '사유 없음')}), 기존 일정 유지")
+        why, chosen = getattr(event, "reason", "custom"), getattr(event, "chosen_instead", None)
+        try:  # #14: 거절 + 여행별 선호 기록. 입력이 틀리면 제안을 바꾸지 않고 보류
+            policy.record_rejection(state, p.proposal_id, why, chosen, event.occurred_at)
+        except ValueError as e:
+            return Decision(decision="hold", reason=f"거절 기록 실패: {e}")
+        return Decision(decision="record_rejection", reason=f"제안 {p.proposal_id} 거절({why}), 기존 일정 유지")
+    if event.type in ("vendor_reply", "reply_timeout"):
+        return followup.handle_followup(state, event)  # #15 업체 회신·마감 처리
     return None
 
 
