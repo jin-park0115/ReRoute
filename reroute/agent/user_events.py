@@ -31,7 +31,10 @@ def handle(event: Event, state: TripState) -> Decision | None:
             return Decision(decision="hold", reason=f"거절 기록 실패: {e}")
         return Decision(decision="record_rejection", reason=f"제안 {p.proposal_id} 거절({why}), 기존 일정 유지")
     if event.type in ("vendor_reply", "reply_timeout"):
-        return followup.handle_followup(state, event)  # #15 업체 회신·마감 처리
+        try:  # #15 업체 회신·마감 처리. 다른 여행·렌터카가 아닌 항목이면 예외 대신 보류
+            return followup.handle_followup(state, event)
+        except ValueError as e:
+            return Decision(decision="hold", reason=str(e))
     return None
 
 

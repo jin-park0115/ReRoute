@@ -82,3 +82,8 @@ def test_correction_rule_needs_pending_proposal_and_no_risk(no_ai):
 def test_reject_without_pending_proposal_holds(no_ai):
     ev = load_scenario("S5")[1]
     assert agent.run(ev, load_trip_state()).decision == "hold"
+
+
+def test_reply_for_other_trip_holds_instead_of_raising(no_ai):
+    ev = load_scenario("S1")[2].model_copy(update={"trip_id": "TRIP-OTHER"})
+    assert agent.user_events.handle(ev, load_trip_state()).decision == "hold"
