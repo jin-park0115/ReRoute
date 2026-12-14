@@ -1,9 +1,15 @@
 import pytest
 
+from reroute.pipeline.state import reject
 from reroute.tools.alternatives import find_alternatives
 from reroute.tools.calc import propagate_delay
 from reroute.tools.loader import load_scenario_inputs
-from reroute.tools.policy import clear_memory, get_user_policy, record_rejection
+from reroute.tools.policy import (
+    clear_memory,
+    get_user_policy,
+    log_rejection,
+    record_rejection,
+)
 from reroute.types import Proposal
 
 
@@ -70,3 +76,34 @@ def test_invalid_rejection_is_atomic(trip):
     with pytest.raises(ValueError):
         record_rejection(state, "a", "custom", None, event.occurred_at)
     assert not state.preferences_log
+
+
+def test_log_after_pipeline_reject_once(trip):
+    state, _, event = trip
+    reject(state, "first_proposal")
+    args = (event.reason, event.chosen_instead, event.occurred_at)
+    added = log_rejection(state, "a", *args)["preferences_log_added"]
+    assert added["proposal_id"] == "a" and added["count"] == 1
+    assert log_rejection(state, "first_proposal", *args) is None
+    assert record_rejection(state, "a", *args) is None
+    assert state.preferences_log == [added]
+
+
+def test_log_requires_rejected_proposal_and_event_time(trip):
+    state, _, event = trip
+    for ref in ("a", "unknown"):
+        with pytest.raises(ValueError):
+            log_rejection(state, ref, event.reason, at=event.occurred_at)
+    assert state.proposals[0].status == "pending_approval"
+    reject(state, "a")
+    with pytest.raises(ValueError):
+        log_rejection(state, "a", event.reason)
+    assert not state.preferences_log
+
+
+def test_wrapper_logs_previously_rejected_proposal(trip):
+    state, _, event = trip
+    reject(state, "a")
+    added = record_rejection(state, "a", event.reason, None, event.occurred_at)
+    assert added["preferences_log_added"]["count"] == 1
+    assert state.proposals[0].status == "rejected"

@@ -4,8 +4,9 @@ from copy import deepcopy
 from datetime import datetime
 from typing import Any, Literal, get_args
 
+from reroute.pipeline.state import find_proposal, reject
 from reroute.tools.timeutil import as_utc
-from reroute.types import TripState
+from reroute.types import Proposal, TripState
 
 Reason = Literal["cost_over", "transfer_inconvenient", "time_mismatch", "custom"]
 
@@ -21,17 +22,10 @@ def preferred_choice(log: list[dict]) -> str | None:
                  if entry.get("count", 0) >= 2 and entry.get("chosen")), None)
 
 
-def record_rejection(
-    state: TripState, proposal_id: str, reason: Reason, chosen: str | None, at: datetime,
-) -> dict | None:
-    """대기 중 제안을 거절한다. 같은 제안의 재전송은 추가 기록 없이 종료한다."""
-    proposal = next((p for p in state.proposals if p.proposal_id == proposal_id), None)
-    if proposal is None:
-        raise ValueError("이 여행에 없는 제안")
-    if proposal.status == "rejected":
-        return None
-    if proposal.status != "pending_approval":
-        raise ValueError("승인 대기 중인 제안만 거절할 수 있습니다")
+def _validate_rejection(
+    state: TripState, proposal: Proposal, reason: Reason, chosen: str | None, at: datetime | None,
+) -> str:
+    """거절을 적용하기 전에 입력을 검사하고 이벤트 시각을 UTC로 정규화한다."""
     if reason not in get_args(Reason):
         raise ValueError("알 수 없는 거절 사유")
     if chosen is not None and (
@@ -39,14 +33,42 @@ def record_rejection(
     ):
         raise ValueError("거절한 제안과 다른 유효한 대안이 필요합니다")
 
+    if at is None:
+        raise ValueError("거절 이벤트 시각이 필요합니다")
+    return as_utc(at).isoformat()
+
+
+def log_rejection(
+    state: TripState, proposal_id: str, reason: Reason, chosen: str | None = None, at: datetime | None = None,
+) -> dict | None:
+    """이미 거절 처리된 제안의 선호를 여행별로 한 번만 기록한다."""
+    proposal = find_proposal(state, proposal_id)
+    if proposal is None or proposal.status != "rejected":
+        raise ValueError("이 여행에서 거절된 제안만 기록할 수 있습니다")
+    proposal_id = proposal.proposal_id
+    if proposal_id in getattr(state, "cleared_preference_ids", []):
+        return None
+    if any(row.get("proposal_id") == proposal_id for row in state.preferences_log):
+        return None
+
     entry = {
         "proposal_id": proposal_id, "reason": reason, "chosen": chosen,
         "count": 1 + sum(row["reason"] == reason for row in state.preferences_log),
-        "at": as_utc(at).isoformat(),
+        "at": _validate_rejection(state, proposal, reason, chosen, at),
     }
-    proposal.status = "rejected"
     state.preferences_log.append(entry)
     return {"preferences_log_added": entry.copy()}
+
+
+def record_rejection(
+    state: TripState, proposal_id: str, reason: Reason, chosen: str | None, at: datetime,
+) -> dict | None:
+    """기존 호출자는 대기 중인 제안의 거절과 선호 기록을 함께 요청할 수 있다."""
+    proposal = find_proposal(state, proposal_id)
+    if proposal is not None and proposal.status == "pending_approval":
+        _validate_rejection(state, proposal, reason, chosen, at)
+        reject(state, proposal_id)
+    return log_rejection(state, proposal_id, reason, chosen, at)
 
 
 def clear_memory(trip_id: str, *, state: TripState) -> int:
@@ -54,5 +76,11 @@ def clear_memory(trip_id: str, *, state: TripState) -> int:
     if trip_id != state.trip_id:
         raise ValueError("다른 여행의 기억은 지울 수 없습니다")
     count = len(state.preferences_log)
+    # 재전송으로 지운 선호가 복원되지 않도록 이미 처리한 제안 ID만 남긴다.
+    if count:
+        state.cleared_preference_ids = [
+            *getattr(state, "cleared_preference_ids", []),
+            *(row["proposal_id"] for row in state.preferences_log if "proposal_id" in row),
+        ]
     state.preferences_log.clear()
     return count
