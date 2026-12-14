@@ -1,6 +1,7 @@
 """#21 실행기 완료 기준. 가짜 모델만 씀(conftest)."""
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -8,6 +9,8 @@ import reroute.__main__ as cli
 from reroute.agent import agent, tools_read
 from reroute.pipeline import runner
 from reroute.tools.loader import load_scenario
+
+ROOT = Path(__file__).resolve().parent.parent
 
 
 @pytest.fixture(autouse=True)
@@ -77,3 +80,25 @@ def test_needs_exactly_one_target():
         cli.main(["replay"])
     with pytest.raises(SystemExit):
         cli.main(["replay", "S1", "--all"])
+
+
+@pytest.mark.parametrize("sid", ["S1", "E07", "E14", "E15", "E16"])
+def test_vendor_followup_reaches_expected_final_state(sid):
+    """승인 직후 업체 요청(waiting), 회신·마감은 #15 코드 규칙으로 → 정답의 최종 상태(#15·#21 연결)."""
+    path = "eval/scenarios_eval.json" if sid.startswith("E") else "sample-data/events.json"
+    expected = next(s for s in json.loads((ROOT / path).read_text(encoding="utf-8"))["scenarios"]
+                    if s["scenario_id"] == sid)["expected"]
+    out = runner.replay(sid, "cached")
+    car = next(i for i in out["final_state"].items if i.id == "CAR-1")
+    assert out["final_state"].proposals[0].status == expected["proposal_status_final"] == "approved"
+    assert car.vendor_status == expected["vendor_status_final"]
+    last = out["log"][-1]
+    assert (last["decision"], last["llm_calls"]) == (expected["decision_per_event"][last["event_id"]], 0)
+
+
+def test_s1_timeline_shows_waiting_then_confirmed(runs):
+    runner.run_many(["S1"], "cached")
+    (state_file,) = runs.glob("S1-*.state.json")
+    car = [next(i for i in t["items"] if i["id"] == "CAR-1") for t in json.loads(state_file.read_text(encoding="utf-8"))]
+    assert [(c["status"], c["vendor_status"]) for c in car] == [
+        ("booked", None), ("at_risk", "waiting"), ("rescheduled", "confirmed")]
