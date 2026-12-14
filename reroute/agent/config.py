@@ -25,8 +25,8 @@ MAX_INPUT_TOKENS_PER_EVENT = 60_000
 
 
 # 애매함 기준 숫자. 가정값: 팀 합의 전 임시. 실측 후 조정
-AMBIGUOUS_MARGIN_MIN = 15  # 가정값: 위험 항목 마감과의 차이가 이 분 이내면 애매함. 실측 후 조정
-AMBIGUOUS_MIN_ALTERNATIVES = 2  # 가정값: 통과한 대안이 이 개수 이상이면 애매함. 실측 후 조정
+AMBIGUOUS_MARGIN_MIN = 15  # 가정값: 마감 전 여유가 0~이 분이면(간신히 맞춤) 애매함. 이미 늦은 건 계산이 확정. 실측 후 조정
+AMBIGUOUS_MIN_ALTERNATIVES = 3  # 가정값: 통과 대안이 이 개수 이상이면 애매함. 2개는 보통이고 #14 추천 순위가 정함. 실측 후 조정
 
 
 def _deadline_gaps(state, impact) -> dict[str, int]:
@@ -51,7 +51,7 @@ def ambiguity(state, impact, alternatives) -> list[str]:
     if state.traveler.get("checked_bag") is None:
         reasons.append("missing_value:traveler.checked_bag")
     for item_id, gap in _deadline_gaps(state, impact).items():
-        if abs(gap) <= AMBIGUOUS_MARGIN_MIN:
+        if 0 <= gap <= AMBIGUOUS_MARGIN_MIN:
             reasons.append(f"near_deadline:{item_id}:{gap}min")
     passed = [a.id for a in alternatives if a.passed]
     if len(passed) >= AMBIGUOUS_MIN_ALTERNATIVES:
