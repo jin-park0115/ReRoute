@@ -132,5 +132,5 @@ Python 버전과 `Asia/Seoul`이 출력되면 환경 확인이 끝납니다. 여
 | 희주 | 실패 사례와 검색 도구, 평가 시나리오, 자동 채점, 동현과 모델 비교 실험 |
 
 - [팀 기획안](docs/plan.html)에서 여행 흐름과 대안 비교를 볼 수 있습니다. 저장소를 내려받은 뒤 브라우저에서 열어 보세요.
-- [개발 이슈 정리](docs/issues.md)에는 함수 명세와 작업 순서가 있습니다. 문서 내부 번호와 GitHub 번호가 일부 다르므로 진행 상황은 [GitHub Issues](https://github.com/jin-park0115/ReRoute/issues)에서 확인하세요.
+- 할 일과 작업 순서는 [GitHub Issues](https://github.com/jin-park0115/ReRoute/issues)가 기준입니다. 함수 형식은 `reroute/types.py`와 `tests/test_contract.py`에 있습니다.
 - [2026 LangChain Personal Agent Hackathon](https://aifactory.space/ko/competitions/9326) 참가 프로젝트입니다.
