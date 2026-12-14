@@ -1,7 +1,245 @@
-"""임시 구현(#3): 채점하지 않음(None). 실제 구현: #26 희주."""
+﻿"""실행 기록을 이벤트별로 채점하고 dev/eval 보고서를 만든다."""
 
+import argparse
+import json
+import sys
+from collections import Counter
+from pathlib import Path
 from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+DEV = ROOT / "sample-data/events.json"
+EVAL = ROOT / "eval/scenarios_eval.json"
+FAILURES = ROOT / "reroute/knowledge/failures.json"
+ALERTS = {"intervene", "correct"}
+
+
+def read_json(path):
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def string_values(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for child in value.values():
+            yield from string_values(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from string_values(child)
 
 
 def grade(scenario: dict[str, Any], log: list[dict[str, Any]]) -> dict[str, Any]:
-    return {"correct": None, "false_alarm": None, "duplicate": None}
+    expected = scenario["expected"]
+    decisions = expected["decision_per_event"]
+    events = scenario["events"]
+    positions = {event["event_id"]: i for i, event in enumerate(events)}
+    sources = {item["id"]: [item["condition"]] for item in read_json(FAILURES)["items"]}
+    for event in events:
+        sources.setdefault(event["source_record_id"], []).extend(string_values(event))
+
+    seen, cited = set(), set()
+    mismatches, unsupported = [], []
+    duplicate = claims = 0
+    last_position = -1
+    actual = []
+    for line in log:
+        eid, decision = line["event_id"], line["decision"]
+        actual.append(decision)
+        target = decisions.get(eid)
+        reasons = []
+        if eid not in positions:
+            reasons.append("알 수 없는 이벤트")
+        else:
+            if eid in seen:
+                reasons.append("반복 기록")
+            elif positions[eid] < last_position:
+                reasons.append("이벤트 순서 오류")
+            last_position = max(last_position, positions[eid])
+            if decision != target:
+                reasons.append("결정 불일치")
+        if reasons:
+            mismatches.append({
+                "event_id": eid,
+                "expected": target,
+                "actual": decision,
+                "reason": ", ".join(reasons),
+            })
+        if decision in ALERTS:
+            duplicate += int(target == "silent_duplicate") + int(eid in seen)
+        seen.add(eid)
+        for citation in line.get("citations", []):
+            claims += 1
+            source, quote = citation["source_record_id"], citation["quote"]
+            cited.add(source)
+            if not quote.strip() or not any(quote in s for s in sources.get(source, [])):
+                unsupported.append({"event_id": eid, **citation})
+
+    missing = [eid for eid in positions if eid not in seen]
+    modes = list(dict.fromkeys(line["mode"] for line in log))
+    return {
+        "scenario_id": scenario["scenario_id"],
+        "expected_decisions": [decisions[eid] for eid in positions],
+        "actual_decisions": actual,
+        "correct": None if missing else not mismatches,
+        "incomplete_events": missing,
+        "mismatches": mismatches,
+        "false_alarm": None if expected["alert_expected"] else any(d in ALERTS for d in actual),
+        "duplicate": duplicate,
+        "claims": claims,
+        "unsupported_claims": len(unsupported),
+        "unsupported_claims_list": unsupported,
+        "missing_required_citations": [s for s in expected["citations_required"] if s not in cited],
+        "mode": modes[0] if len(modes) == 1 else modes,
+        "synthetic": any(line.get("synthetic") is True for line in log),
+    }
+
+
+def load_results(runs_dir, dev_path=DEV, eval_path=EVAL):
+    """기록이 없는 시나리오도 한 행으로 보존한다."""
+    scenarios = {}
+    for path in (dev_path, eval_path):
+        doc = read_json(path)
+        for scenario in doc["scenarios"]:
+            scenarios[scenario["scenario_id"]] = (doc["set"], scenario)
+
+    results, recorded = [], set()
+    for path in sorted(Path(runs_dir).glob("*.jsonl")):
+        log = []
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if line.strip():
+                try:
+                    log.append(json.loads(line))
+                except ValueError as exc:
+                    raise ValueError(f"{path}:{number} JSON 오류") from exc
+        sid = log[0]["scenario_id"] if log else path.stem.removeprefix("synthetic-").split("-")[0]
+        if sid not in scenarios or any(row["scenario_id"] != sid for row in log):
+            raise ValueError(f"{path} scenario_id 확인 필요")
+        group, scenario = scenarios[sid]
+        row = grade(scenario, log)
+        row.update(set=group, run_id=path.stem, synthetic=row["synthetic"] or
+                   path.stem.startswith("synthetic-"))
+        results.append(row)
+        recorded.add(sid)
+
+    for sid, (group, scenario) in scenarios.items():
+        if sid not in recorded:
+            expected = scenario["expected"]
+            reason = "선택 기능 미실행" if "선택" in expected.get("notes", "") else "기록 없음"
+            results.append({
+                "set": group,
+                "scenario_id": sid,
+                "run_id": None,
+                "skip_reason": reason,
+                "expected_decisions": [
+                    expected["decision_per_event"][event["event_id"]] for event in scenario["events"]
+                ],
+            })
+    return results
+
+
+def summarize(results, include_synthetic=False):
+    report = {"include_synthetic": include_synthetic, "sets": {}}
+    for group in ("dev", "eval"):
+        rows = sorted((dict(r) for r in results if r["set"] == group),
+                      key=lambda r: (r["scenario_id"], r["run_id"] or ""))
+        latest = {}
+        skipped, excluded = Counter(), Counter()
+        for row in rows:
+            if row["run_id"] is None:
+                skipped[row["skip_reason"]] += 1
+                continue
+            reasons = []
+            modes = row["mode"]
+            if modes == "cached" or isinstance(modes, list) and "cached" in modes:
+                reasons.append("cached")
+            if row["synthetic"] and not include_synthetic:
+                reasons.append("synthetic")
+            if reasons:
+                row["excluded_reason"] = " + ".join(reasons)
+                excluded[row["excluded_reason"]] += 1
+            else:
+                previous = latest.get(row["scenario_id"])
+                if previous is not None:
+                    previous["excluded_reason"] = "이전 실행"
+                    excluded["이전 실행"] += 1
+                latest[row["scenario_id"]] = row
+
+        selected = latest.values()
+        report["sets"][group] = {
+            "rows": rows, "excluded": dict(excluded), "skipped": dict(skipped),
+            "incomplete": sum(r["correct"] is None for r in selected),
+            "metrics": {
+                "accuracy": ratio(selected, "correct"),
+                "false_alarm_rate": ratio(selected, "false_alarm"),
+                "duplicate": sum(r["duplicate"] for r in selected),
+                "unsupported_claims": sum(r["unsupported_claims"] for r in selected),
+                "claims": sum(r["claims"] for r in selected),
+            },
+        }
+    return report
+
+
+def ratio(rows, key):
+    return {"numerator": sum(r[key] is True for r in rows),
+            "denominator": sum(r[key] is not None for r in rows)}
+
+
+def markdown(report):
+    lines = ["# 자동 채점 결과"]
+    if report["include_synthetic"]:
+        lines.extend(["", "**테스트용 기록 포함**"])
+    for group, data in report["sets"].items():
+        lines.extend(["", f"## {group}", "",
+                      "| run_id | scenario_id | mode | 기대 결정 순서 | 실제 결정 순서 | 통과 | 불일치 사유 | 필수 근거 누락 |",
+                      "|---|---|---|---|---|---|---|---|"])
+        for row in data["rows"]:
+            status = "건너뜀"
+            reasons = []
+            if row["run_id"] is None:
+                reasons.append(row["skip_reason"])
+            else:
+                status = {True: "✅", False: "❌", None: "⏸ 미완료"}[row["correct"]]
+                reasons.extend(f"{m['event_id']} {m['reason']}" for m in row["mismatches"])
+                reasons.extend(f"{eid} 누락" for eid in row["incomplete_events"])
+            mode = row.get("mode", "")
+            cells = [row["run_id"], row["scenario_id"], ", ".join(mode) if isinstance(mode, list) else mode,
+                     " → ".join(row["expected_decisions"]), " → ".join(row.get("actual_decisions", [])),
+                     status, ", ".join(reasons), ", ".join(row.get("missing_required_citations", []))]
+            lines.append("| " + " | ".join((c or "—").replace("|", r"\|").replace("\n", " ")
+                                           for c in cells) + " |")
+        metrics = data["metrics"]
+        lines.append("")
+        for label, key in [("판단 정확도", "accuracy"), ("오경고율", "false_alarm_rate")]:
+            rate = metrics[key]
+            fraction = f"{rate['numerator']}/{rate['denominator']}"
+            lines.append(f"- {label} {fraction}" + ("" if rate["denominator"] else " (미측정)"))
+        lines.extend([f"- 중복 경고 수 {metrics['duplicate']}",
+                      f"- 근거 없는 주장 수 {metrics['unsupported_claims']} (전체 인용 {metrics['claims']})",
+                      f"- 미완료 {data['incomplete']}건"])
+        for label, key in [("집계 제외", "excluded"), ("건너뜀", "skipped")]:
+            counts = data[key]
+            detail = ", ".join(f"{reason} {n}건" for reason, n in counts.items())
+            lines.append(f"- {label} {sum(counts.values())}건" + (f" ({detail})" if detail else ""))
+    return "\n".join(lines) + "\n"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("runs_dir", type=Path)
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("--json", type=Path)
+    parser.add_argument("--include-synthetic", action="store_true")
+    args = parser.parse_args()
+    report = summarize(load_results(args.runs_dir), args.include_synthetic)
+    output = markdown(report)
+    if args.out:
+        args.out.write_text(output, encoding="utf-8")
+    if args.json:
+        args.json.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")
+    print(output, end="")
+
+
+if __name__ == "__main__":
+    main()
