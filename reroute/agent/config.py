@@ -22,11 +22,27 @@ MAX_LLM_CALLS_PER_EVENT = 12
 MAX_INPUT_TOKENS_PER_EVENT = 60_000
 
 
+# 애매함 기준 숫자. 가정값: 팀 합의 전 임시. 실측 후 조정
+AMBIGUOUS_MARGIN_MIN = 15  # 가정값: 위험 항목 마감과의 차이가 이 분 이내면 애매함. 실측 후 조정
+AMBIGUOUS_MIN_ALTERNATIVES = 2  # 가정값: 통과한 대안이 이 개수 이상이면 애매함. 실측 후 조정
+
+
+def ambiguity(state, impact, alternatives) -> list[str]:
+    """애매한 이유 목록(비면 쉬움). LLM이 아니라 코드가 판정: 같은 입력이면 같은 결과."""
+    reasons = []
+    if state.traveler.get("checked_bag") is None:
+        reasons.append("missing_value:traveler.checked_bag")
+    # shortcut: Impact에 마감 차이 없음, #12 머지 후 연결 (AMBIGUOUS_MARGIN_MIN 조건)
+    passed = [a.id for a in alternatives if a.passed]
+    if len(passed) >= AMBIGUOUS_MIN_ALTERNATIVES:
+        reasons.append(f"many_alternatives:{len(passed)}")
+    return reasons
+
+
 def pick_model(ambiguous: bool) -> str | None:
     """쉬운 판단은 작은 모델, 애매하면 큰 모델.
 
-    애매함 기준(가정, #3 타입 확정 후 호출하는 쪽에서 판정):
-    계산에 필요한 값이 비어 있거나, 같은 항목에 이전 제안·경고가 있어 정정 여부를 따져야 하는 경우.
+    애매함 판정은 ambiguity()가 한다(호출하는 쪽에서 결과를 넘김).
     """
     return MODEL_LARGE if ambiguous else MODEL_SMALL
 
