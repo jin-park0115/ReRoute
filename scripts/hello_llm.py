@@ -6,6 +6,7 @@
   LANGSMITH_API_KEY=...
   LANGSMITH_TRACING=true
   LANGSMITH_PROJECT=reroute-dev
+  REROUTE_MEMBER=동현          # 내 이름. 트레이스에 member:이름 태그로 붙음
 
 실행: python scripts/hello_llm.py
 """
@@ -26,7 +27,9 @@ from langchain_openai import ChatOpenAI
 
 # temperature는 넣지 않음: 추론형 모델은 기본값(1) 외에는 400 에러
 llm = ChatOpenAI(model=os.environ["OPENAI_MODEL"])
-reply = llm.invoke("ReRoute 환경 확인입니다. '연결 성공'이라고만 답해 주세요.")
+member = os.getenv("REROUTE_MEMBER")
+tags = [f"member:{member}"] if member else []  # 공유 키라 누가 돌렸는지 트레이스에서 구분
+reply = llm.invoke("ReRoute 환경 확인입니다. '연결 성공'이라고만 답해 주세요.", config={"tags": tags})
 print("모델 응답:", reply.content)
 
 tracing = os.getenv("LANGSMITH_TRACING", "").lower() == "true" and os.getenv("LANGSMITH_API_KEY")

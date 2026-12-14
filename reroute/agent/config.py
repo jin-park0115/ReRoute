@@ -48,6 +48,12 @@ class LocalTraceWriter(BaseTracer):
             f.write(json.dumps(run.model_dump(), ensure_ascii=False, default=str) + "\n")
 
 
+def trace_tags() -> list[str]:
+    """누가 돌린 실행인지 트레이스에서 구분(.env의 REROUTE_MEMBER). 키를 팀이 공유하기 때문."""
+    member = os.getenv("REROUTE_MEMBER")
+    return [f"member:{member}"] if member else []
+
+
 def trace_callbacks() -> list:
     """LangSmith가 켜져 있으면 자동 추적되므로 추가 콜백 없음, 아니면 로컬 기록."""
     if langsmith_enabled():

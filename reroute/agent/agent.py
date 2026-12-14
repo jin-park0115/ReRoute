@@ -69,7 +69,7 @@ def run_event(agent, event_text: str) -> dict:
     """이벤트 하나를 처리. 결정이 안 나오면(호출·토큰 상한 등) hold로 끝낸다."""
     result = agent.invoke(
         {"messages": [{"role": "user", "content": event_text}]},
-        config={"callbacks": config.trace_callbacks()},
+        config={"callbacks": config.trace_callbacks(), "tags": config.trace_tags()},
     )
     decision = result.get("structured_response")
     if decision is None:
