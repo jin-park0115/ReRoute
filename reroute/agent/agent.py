@@ -17,6 +17,7 @@ from pydantic import BaseModel
 
 from reroute.agent import config, tools_read
 from reroute.agent.cache import FileLLMCache
+from reroute.agent.drafts import build_drafts
 from reroute.agent.prompts import SYSTEM_PROMPT
 from reroute.knowledge import search
 from reroute.tools import alternatives, calc
@@ -24,7 +25,6 @@ from reroute.types import (
     Citation,
     Decision,
     DecisionKind,
-    Draft,
     Event,
     Proposal,
     TripState,
@@ -108,7 +108,6 @@ class AgentOutput(BaseModel):
     reason: str
     at_risk: list[str] = []
     alternative_id: str | None = None  # find_alternatives 결과 중 pass인 후보의 id
-    drafts: list[Draft] = []
     citations: list[Citation] = []
 
 
@@ -153,14 +152,18 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
     if not isinstance(o, AgentOutput):
         return Decision(decision="hold", reason=f"결정 없음: {out['detail']}", tool_calls=called, llm_calls=out["llm_calls"])
 
-    proposal = None
+    impact = calc.propagate_delay(state, event)
+    passed = {a.id: a for a in alternatives.find_alternatives(state, impact, state.traveler) if a.passed}
+    chosen = None
     if o.alternative_id:
-        passed = {a.id for a in alternatives.find_alternatives(state, calc.propagate_delay(state, event), state.traveler) if a.passed}
-        if o.alternative_id not in passed:  # 모델이 없는 후보나 제외된 후보를 고르면 제안하지 않음
+        chosen = passed.get(o.alternative_id)
+        if chosen is None:  # 모델이 없는 후보나 제외된 후보를 고르면 제안하지 않음
             return Decision(decision="hold", reason=f"검증 실패: 대안 {o.alternative_id}는 통과 후보가 아님",
                             tool_calls=called, llm_calls=out["llm_calls"])
-        proposal = Proposal(proposal_id=f"PRP-{event.event_id}", alternative_id=o.alternative_id)
+    proposal = Proposal(proposal_id=f"PRP-{event.event_id}", alternative_id=chosen.id) if chosen else None
+    # 초안은 코드만 쓴다(#7): 같은 입력이면 같은 글, 인용은 원문 부분 문자열
+    drafts = build_drafts(event, state, impact, chosen, tools_read.sources()) if o.decision == "intervene" else []
     return Decision(
         decision=o.decision, reason=o.reason, at_risk=o.at_risk, proposal=proposal,
-        drafts=o.drafts, citations=o.citations, tool_calls=called, llm_calls=out["llm_calls"],
+        drafts=drafts, citations=o.citations, tool_calls=called, llm_calls=out["llm_calls"],
     )

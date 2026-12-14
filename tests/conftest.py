@@ -24,11 +24,6 @@ S1_SCRIPT = [  # 계산 도구 2개를 부르고 택시 대안으로 개입
         "reason": "20:30 도착으로 렌터카 마감 20:00 이후 인수",
         "at_risk": ["CAR-1", "APT-1"],
         "alternative_id": "ALT-TAXI",
-        "drafts": [
-            {"kind": "schedule_diff", "text": "변경점 일정표"},
-            {"kind": "vendor_request", "text": "렌터카 내일 09:00 픽업 요청", "needs_vendor_confirmation": True},
-            {"kind": "late_notice", "text": "약속 지각 알림"},
-        ],
     }, i="3"),
 ]
 

@@ -18,6 +18,9 @@ def test_s1_records_tools_and_calls():
     assert d.tool_calls == ["propagate_delay", "find_alternatives"]
     assert d.llm_calls == 3
     assert d.drafts[1].needs_vendor_confirmation
+    # 초안은 코드(build_drafts)가 원문 인용과 함께 만든다(#7)
+    assert [x.kind for x in d.drafts][:3] == ["schedule_diff", "vendor_request", "late_notice"]
+    assert all(x.citations for x in d.drafts)
 
 
 def test_excluded_alternative_is_not_proposed():

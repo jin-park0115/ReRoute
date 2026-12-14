@@ -16,6 +16,11 @@ def register_event(event: Event) -> None:
     }
 
 
+def sources() -> dict[str, str]:
+    """초안 인용용 {source_record_id: 본문}. 본문이 있는 원문만."""
+    return {rid: r["body"] for rid, r in _RECORDS.items() if r["body"]}
+
+
 def make_read_tools(state: TripState) -> list:
     def read_email(source_record_id: str) -> dict:
         """원문 메일·문자의 발신자·수신 시각·본문을 읽는다. 결정 근거를 인용하기 전에 source_record_id로 확인."""
