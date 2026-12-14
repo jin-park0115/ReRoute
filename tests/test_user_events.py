@@ -84,3 +84,8 @@ def test_approval_marks_vendor_waiting_before_reply():
     car = next(i for i in state.items if i.id == "CAR-1")
     assert (state.proposals[0].status, car.vendor_status) == ("approved", "waiting")
     assert car.status == "at_risk"  # 회신 전 예약 변경 확정 없음
+
+
+def test_reply_for_other_trip_holds_instead_of_raising(no_ai):
+    ev = load_scenario("S1")[2].model_copy(update={"trip_id": "TRIP-OTHER"})
+    assert agent.user_events.handle(ev, load_trip_state()).decision == "hold"

@@ -16,8 +16,11 @@ def handle(event: Event, state: TripState) -> Decision | None:
             if car is not None:
                 followup.register_followup(state, car.id, ref_id(state, ref), event.occurred_at)
         return Decision(decision="apply_approved" if applied else "hold", reason=reason)
-    if event.type in ("vendor_reply", "reply_timeout"):
-        return followup.handle_followup(state, event)  # 업체 회신 전에는 예약 변경을 확정하지 않는다(#15)
+    if event.type in ("vendor_reply", "reply_timeout"):  # 회신 전에는 예약 변경을 확정하지 않는다(#15)
+        try:
+            return followup.handle_followup(state, event)
+        except ValueError as e:  # 다른 여행·렌터카가 아닌 항목의 회신은 예외 대신 보류
+            return Decision(decision="hold", reason=str(e))
     if event.type == "user_rejected":
         p = st.find_proposal(state, ref)
         if p is None or p.status != "pending_approval":
