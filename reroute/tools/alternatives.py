@@ -1,17 +1,52 @@
-"""임시 구현(#3): S1 고정값. 실제 구현: #13 상재."""
+"""도착 기한과 개인 기준을 먼저 적용하고 통과한 이동편을 순서대로 반환한다."""
 
-from datetime import datetime
 from typing import Any
 
+from reroute.tools.timeutil import add_minutes, as_utc, parse_aware
 from reroute.types import Alternative, Impact, TripState
 
 
 def find_alternatives(state: TripState, impact: Impact, policy: dict[str, Any]) -> list[Alternative]:
-    return [
-        Alternative(id="ALT-TAXI", cost=42000, transfers=0,
-                    arrive=datetime.fromisoformat("2027-05-24T21:40:00+09:00"),
-                    passed=True, reason="추가 비용 5만 원 이내, 환승 없음, 가장 빠른 축"),
-        Alternative(id="ALT-CALLTAXI", cost=58000, transfers=0,
-                    arrive=datetime.fromisoformat("2027-05-24T21:35:00+09:00"),
-                    passed=False, reason="추가 비용 5만 원 초과"),
-    ]
+    """첫 통과 후보가 추천이다. 출발이 미정이면 수하물 등 선행 정보를 먼저 확인한다.
+
+    priority는 fastest 또는 cheapest. 예산·환승 한도의 명시적인 None은 제한 해제다.
+    """
+    depart = impact.new_times.get("airport_exit")
+    if depart is None:
+        return []
+    hotel = next((i for i in state.items if i.type == "hotel" and i.status != "cancelled"), None)
+    deadline = parse_aware(hotel.checkin_until) if hotel else None
+    rules = {**state.traveler, **policy}
+    budget = rules.get("max_extra_cost")
+    transfers = rules.get("max_transfers")
+    priority = rules.get("priority", "fastest" if rules.get("heavy_luggage") else "cheapest")
+    if priority not in ("fastest", "cheapest"):
+        raise ValueError(f"지원하지 않는 이동 기준: {priority}")
+
+    candidates = []
+    for option in state.alternatives:
+        arrival = add_minutes(depart, option["travel_min"])
+        cost = option["cost"]
+        changes = option["transfers"]
+        reasons = []
+        if budget is not None and cost > budget:
+            reasons.append(f"예산 초과({cost:,}원 > {budget:,}원)")
+        if transfers is not None and changes > transfers:
+            reasons.append(f"환승 한도 초과({changes}회 > {transfers}회)")
+        if deadline and as_utc(arrival) > as_utc(deadline):
+            reasons.append(f"체크인 마감 초과({arrival:%m/%d %H:%M} 도착, {deadline:%m/%d %H:%M} 마감)")
+        candidates.append(Alternative(
+            id=option["id"], cost=cost, transfers=changes, arrive=arrival, passed=not reasons,
+            reason=", ".join(reasons) or f"조건 충족 · {cost:,}원 · 환승 {changes}회 · {arrival:%H:%M} 도착",
+        ))
+
+    def rank(candidate: Alternative):
+        arrival = as_utc(candidate.arrive)
+        order = (arrival, candidate.cost) if priority == "fastest" else (candidate.cost, arrival)
+        return not candidate.passed, order, candidate.transfers, candidate.id
+
+    candidates.sort(key=rank)
+    if candidates and candidates[0].passed:
+        label = "가장 빠른 도착" if priority == "fastest" else "최저 비용"
+        candidates[0].reason += f" · 추천({label})"
+    return candidates
