@@ -1,0 +1,25 @@
+{
+  "_note": "임시본: 기획안(docs/plan.html)의 이벤트 1건만 옮김. 희주의 7개 시나리오 전체 파일(정답 포함)로 교체 예정.",
+  "scenarios": [
+    {
+      "scenario_id": "S1",
+      "title": "제주 20:30 도착 · 개입",
+      "state_overrides": {},
+      "events": [
+        {
+          "event_id": "EVT-101",
+          "source": "email",
+          "source_record_id": "msg-ke1207-a1",
+          "sender_verified": true,
+          "trip_id": "TRIP-JEJU-01",
+          "type": "flight_arrival_changed",
+          "flight": "KE1207",
+          "before": "2027-05-24T18:00:00+09:00",
+          "after": "2027-05-24T20:30:00+09:00",
+          "tz": "Asia/Seoul",
+          "occurred_at": "2027-05-24T14:05:00+09:00"
+        }
+      ]
+    }
+  ]
+}
