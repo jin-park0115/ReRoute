@@ -88,12 +88,12 @@ class _CallCounter(BaseCallbackHandler):
         self.n += 1
 
 
-def run_event(agent, event_text: str) -> dict:
+def run_event(agent, event_text: str, metadata: dict | None = None) -> dict:
     """이벤트 하나를 처리. 결정이 안 나오면(호출·토큰 상한 등) hold로 끝낸다."""
     counter = _CallCounter()
     result = agent.invoke(
         {"messages": [{"role": "user", "content": event_text}]},
-        config={"callbacks": [*config.trace_callbacks(), counter], "tags": config.trace_tags()},
+        config={"callbacks": [*config.trace_callbacks(), counter], "tags": config.trace_tags(), "metadata": metadata or {}},
     )
     common = {"messages": result["messages"], "llm_calls": counter.n}
     decision = result.get("structured_response")
@@ -148,15 +148,19 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
     if d := user_events.handle(event, state) or user_events.correction(event, state):
         return d
     tools_read.register_event(event)
-    agent = build_agent(make_tools(event, state), response_format=AgentOutput, model=model, mode=mode)
-    out = run_event(agent, f"새 이벤트가 들어왔습니다:\n{event.model_dump_json()}")
+    impact = calc.propagate_delay(state, event)
+    alts = alternatives.find_alternatives(state, impact, state.traveler)
+    reasons = config.ambiguity(state, impact, alts)
+    agent = build_agent(make_tools(event, state), response_format=AgentOutput, mode=mode,
+                        model=model or make_model(mode, ambiguous=bool(reasons)))
+    meta = {"model": config.pick_model(bool(reasons)) if model is None else "injected", "ambiguity": reasons}
+    out = run_event(agent, f"새 이벤트가 들어왔습니다:\n{event.model_dump_json()}", metadata=meta)
     called = [c["name"] for m in out["messages"] if isinstance(m, AIMessage) for c in m.tool_calls if c["name"] != "AgentOutput"]
     o = out["decision"]
     if not isinstance(o, AgentOutput):
         return Decision(decision="hold", reason=f"결정 없음: {out['detail']}", tool_calls=called, llm_calls=out["llm_calls"])
 
-    impact = calc.propagate_delay(state, event)
-    passed = {a.id: a for a in alternatives.find_alternatives(state, impact, state.traveler) if a.passed}
+    passed = {a.id: a for a in alts if a.passed}
     chosen = None
     if o.alternative_id:
         chosen = passed.get(o.alternative_id)
