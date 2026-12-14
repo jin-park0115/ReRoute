@@ -1,0 +1,106 @@
+"""결과물 초안 3종(+숙소 안내)과 근거 인용 (#7). 순수 함수, LLM 호출 없음.
+
+인용 형식 (#19가 대조): Citation{source_record_id, quote}
+- quote는 sources[source_record_id] 본문의 부분 문자열 그대로(가공 없음).
+- 초안마다 인용 1개 이상. 인용할 원문이 없으면 그 초안은 만들지 않는다.
+시각·금액은 event/state/impact/alternative 값에서만 가져오고 문장은 템플릿으로 만든다.
+"""
+
+import re
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from reroute.types import Alternative, Citation, Draft, Event, Impact, TripState
+
+_RESERVATION = re.compile(r"예약\s*[A-Z]+-\d+")
+
+
+def build_drafts(event: Event, state: TripState, impact: Impact,
+                 alternative: Alternative | None, sources: dict[str, str]) -> list[Draft]:
+    tz = ZoneInfo(event.tz or state.tz)
+    base = event.after.astimezone(tz).date() if event.after else None
+    event_cite = _event_citation(event, sources, tz)
+    if event_cite is None:  # 변경을 알린 원문을 인용할 수 없으면 어떤 초안도 근거가 없다
+        return []
+
+    def hm(dt: datetime) -> str:
+        local = dt.astimezone(tz)
+        day = {0: "오늘 ", 1: "내일 "}.get((local.date() - base).days, f"{local:%m/%d} ") if base else ""
+        return f"{day}{local:%H:%M}"
+
+    by_type = {i.type: i for i in state.items if i.id in impact.at_risk}
+    car, apt = by_type.get("rental"), by_type.get("appointment")
+    hotel = next((i for i in state.items if i.type == "hotel"), None)
+    after = hm(event.after)
+    alt_name = _alt_name(state, alternative)
+    car_new = impact.new_times.get(car.id) if car else None
+    car_new_text = hm(car_new) if car_new else f"내일 영업 시작({car.opens}) 이후" if car else ""
+
+    # 1) 변경 일정표
+    lines = [f"- 항공 {event.flight} 도착: {hm(event.before) + ' → ' if event.before else ''}{after} (항공사 안내)"]
+    if car:
+        lines.append(f"- 렌터카 {car.name} 픽업: {hm(_dt(car.pickup_at))} → {car_new_text} 요청 예정 (업체 확인 전)")
+    if alternative:
+        lines.append(f"- 숙소 이동: {'렌터카 → ' if car else ''}{alt_name}, {hm(alternative.arrive)} 도착 예상"
+                     f" (약 {alternative.cost:,}원)")
+    if apt:
+        lines.append(f"- {apt.name} {hm(_dt(apt.at))}: 늦을 가능성 높음")
+    drafts = [Draft(kind="schedule_diff", text="[변경 일정표]\n" + "\n".join(lines), citations=[event_cite])]
+
+    # 2) 렌터카 픽업 변경 요청 — 업체 회신 전이므로 확정 표현 없이 요청만
+    if car:
+        reservation = _reservation_citation(sources)
+        ref = reservation.quote if reservation else "예약(번호는 원문에서 확인되지 않음, 보내기 전에 확인 필요)"
+        text = (f"[{car.name} 픽업 변경 요청]\n안녕하세요. {ref} 건으로 연락드립니다.\n"
+                f"항공편 {event.flight} 도착이 {after}으로 늦어져 {hm(_dt(car.pickup_at))} 픽업이 어렵습니다"
+                f"(영업 마감 {car.closes}).\n픽업을 {car_new_text}로 바꿀 수 있는지 확인 부탁드립니다.")
+        drafts.append(Draft(kind="vendor_request", text=text, needs_vendor_confirmation=True,
+                            citations=[event_cite] + ([reservation] if reservation else [])))
+
+    # 3) 약속 지각 안내
+    if apt:
+        text = (f"미안해, 비행기 도착이 {after}으로 늦어져서 {hm(_dt(apt.at))} 약속에 늦을 것 같아. "
+                "공항에서 나오면 바로 다시 연락할게.")
+        drafts.append(Draft(kind="late_notice", text=text, citations=[event_cite]))
+
+    # 4) 숙소 안내 — 도착 예상이 체크인 마감을 넘길 때만
+    if hotel and alternative and alternative.arrive > _dt(hotel.checkin_until):
+        text = (f"[{hotel.name} 늦은 체크인 문의]\n항공편 지연으로 {hm(alternative.arrive)}쯤 도착할 것 같습니다. "
+                f"체크인 마감({hm(_dt(hotel.checkin_until))}) 이후에도 체크인이 가능한지 확인 부탁드립니다.")
+        drafts.append(Draft(kind="hotel_notice", text=text, needs_vendor_confirmation=True,
+                            citations=[event_cite]))
+    return drafts
+
+
+def _dt(value: object) -> datetime:
+    return value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
+
+
+def _event_citation(event: Event, sources: dict[str, str], tz: ZoneInfo) -> Citation | None:
+    """이벤트 원문에서 '전 시각 … 후 시각' 구간을 그대로 잘라 인용. 못 찾으면 None."""
+    body = sources.get(event.source_record_id)
+    if not body or not event.after:
+        return None
+    end_text = f"{event.after.astimezone(tz):%H:%M}"
+    end = body.find(end_text)
+    if end < 0:
+        return None
+    start = body.find(f"{event.before.astimezone(tz):%H:%M}") if event.before else -1
+    start = start if 0 <= start < end else end
+    return Citation(source_record_id=event.source_record_id, quote=body[start:end + len(end_text)])
+
+
+def _reservation_citation(sources: dict[str, str]) -> Citation | None:
+    # shortcut: 예약번호를 '예약 XX-1234' 꼴로만 찾고 업체·지점은 대조하지 않음, 업체가 여럿이면 item별 원문 연결로 바꿀 것
+    for record_id, body in sources.items():
+        if m := _RESERVATION.search(body):
+            return Citation(source_record_id=record_id, quote=m.group(0))
+    return None
+
+
+def _alt_name(state: TripState, alternative: Alternative | None) -> str:
+    if alternative is None:
+        return ""
+    return next((a.get("name", alternative.id) for a in state.alternatives if a.get("id") == alternative.id),
+                alternative.id)
+
