@@ -6,7 +6,7 @@ from pathlib import Path
 from reroute.gates.prefilter import gate_in
 from reroute.pipeline.runner import replay
 from reroute.tools.loader import load_trip_state
-from reroute.types import Event
+from reroute.types import Event, Proposal
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -17,12 +17,16 @@ def raw(eid, path="sample-data/events.json"):
 
 
 def gate_all(*events):
-    """같은 여행 상태로 차례로 관문을 통과시키고 (결정, 이유) 목록을 돌려준다."""
+    """같은 여행 상태로 차례로 관문을 통과시키고 결정 목록을 돌려준다.
+    통과한 소식에는 에이전트가 낸 것처럼 대기 제안을 붙인다(#18은 대기 제안이 있으면 정정 판단을 넘김)."""
     state = load_trip_state()
     out = []
     for e in events:
-        g = gate_in(Event.model_validate(e), state)
+        event = Event.model_validate(e)
+        g = gate_in(event, state)
         out.append(None if g["pass"] else g["decision"])
+        if g["pass"] and not any(p.status == "pending_approval" for p in state.proposals):
+            state.proposals.append(Proposal(proposal_id=f"PRP-{event.event_id}", alternative_id="ALT-TAXI"))
     return out, state
 
 
@@ -39,7 +43,7 @@ def test_e12_email_and_sms_with_bodies():
 
 def test_correction_passes_through():
     out, state = gate_all(raw("EVT-401"), raw("EVT-402"))
-    assert out == [None, None]  # 정정 판단은 #18·에이전트 몫
+    assert out == [None, None]  # 대기 제안이 있으니 정정 판단은 에이전트(#9) 몫
     assert [r["revision"] for r in state.notified] == [2, 3]
 
 
