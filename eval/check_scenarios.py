@@ -34,11 +34,15 @@ def calculate_timing(arrival, overrides):
         counter = exit_at + timedelta(minutes=15)
         done = counter + timedelta(minutes=20)
         hotel = exit_at + timedelta(minutes=50)
-        result = dict(checked_bag=bag, airport_exit=exit_at.isoformat(),
-                      rental_counter=counter.isoformat(), pickup_done=done.isoformat(),
-                      dinner_late=exit_at > start.replace(hour=20, minute=45, second=0, microsecond=0),
-                      taxi_hotel_arrival=hotel.isoformat(),
-                      hotel_ok=hotel <= start.replace(hour=23, minute=0, second=0, microsecond=0))
+        result = {
+            "checked_bag": bag,
+            "airport_exit": exit_at.isoformat(),
+            "rental_counter": counter.isoformat(),
+            "pickup_done": done.isoformat(),
+            "dinner_late": exit_at > start.replace(hour=20, minute=45, second=0, microsecond=0),
+            "taxi_hotel_arrival": hotel.isoformat(),
+            "hotel_ok": hotel <= start.replace(hour=23, minute=0, second=0, microsecond=0),
+        }
         if closes is not None:
             deadline = datetime.combine(start.date(), time.fromisoformat(closes), start.tzinfo)
             result["pickup_ok"] = overrides.get("items.CAR-1.open_24h") is True or done <= deadline
@@ -46,7 +50,7 @@ def calculate_timing(arrival, overrides):
 
     bag = overrides.get("traveler.checked_bag", True)
     if bag is None:
-        return dict(arrival=arrival, if_bag=for_bag(True), if_no_bag=for_bag(False))
+        return {"arrival": arrival, "if_bag": for_bag(True), "if_no_bag": for_bag(False)}
     if type(bag) is not bool:
         raise ValueError("traveler.checked_bag은 true, false 또는 null이어야 함")
     return dict(arrival=arrival, **for_bag(bag))
