@@ -5,9 +5,8 @@ import pytest
 from reroute.agent import agent
 from reroute.agent.user_events import correction
 from reroute.pipeline.runner import replay
-from reroute.tools import calc
 from reroute.tools.loader import load_scenario, load_trip_state
-from reroute.types import Event, Impact, Proposal
+from reroute.types import Event, Proposal
 
 APPROVE = Event(event_id="EVT-X", source="user", source_record_id="approve-x", trip_id="TRIP-JEJU-01",
                 type="user_approved", proposal_ref="first_proposal", occurred_at="2027-05-24T15:00:00+09:00")
@@ -22,15 +21,6 @@ def no_ai(monkeypatch):
     def boom(*a, **k):
         raise AssertionError("AI를 부르면 안 됨")
     monkeypatch.setattr(agent, "make_model", boom)
-
-
-@pytest.fixture
-def fake_correction(monkeypatch):
-    """shortcut: propagate_delay가 S1 고정값이라 S4 정정 뒤 '위험 없음'을 가짜 impact로 흉내, #12 머지 후 실측으로."""
-    real = calc.propagate_delay
-    monkeypatch.setattr(calc, "propagate_delay", lambda state, event: Impact(
-        at_risk=[], calc_steps=["18:30 + 수하물 20분 + 셔틀 15분 + 픽업 20분 = 19:25 < 20:00 마감"],
-    ) if event.event_id == "EVT-402" else real(state, event))
 
 
 def test_s1_approval_applies_once_without_ai(tmp_path, monkeypatch):
@@ -53,11 +43,12 @@ def test_s5_rejection_keeps_plan(tmp_path):
     assert {i.status for i in state.items} == {"booked"}  # 기존 일정 유지
 
 
-def test_s4_correction_withdraws_and_late_approval_applies_nothing(tmp_path, fake_correction):
+def test_s4_correction_withdraws_and_late_approval_applies_nothing(tmp_path):
     out = replay("S4", runs_dir=tmp_path)
     log = lines(out)["EVT-402"]
     assert (log["decision"], log["llm_calls"]) == ("correct", 0)
     assert log["reason"].startswith("정정") and log["proposal_status"] is None  # 새 제안·초안 없음
+    assert "19:25 인수 완료 예상 ≤ 20:00 마감" in log["reason"]  # #12 실제 계산, 정답 timing.pickup_done과 같음
     assert [c["source_record_id"] for c in log["citations"]] == ["msg-ke1207-c1"]
     state = out["final_state"]
     assert [p.status for p in state.proposals] == ["withdrawn"]
@@ -66,7 +57,7 @@ def test_s4_correction_withdraws_and_late_approval_applies_nothing(tmp_path, fak
     assert [p.status for p in state.proposals] == ["withdrawn"]
 
 
-def test_correction_rule_needs_pending_proposal_and_no_risk(fake_correction, no_ai):
+def test_correction_rule_needs_pending_proposal_and_no_risk(no_ai):
     assert correction(load_scenario("S4")[1], load_trip_state()) is None  # 대기 제안 없음
     state = load_trip_state()
     state.proposals.append(Proposal(proposal_id="PRP-EVT-101", alternative_id="ALT-TAXI"))
