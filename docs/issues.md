@@ -319,7 +319,7 @@ grade(scenario, log)                     -> {correct, false_alarm, duplicate}
 
 | GitHub | 내용 | 기한 | 먼저 끝나야 하는 이슈 |
 |---|---|---|---|
-| #34 | [팀 결정] 배포 여부·범위·담당·도메인·AWS 비용 주인·종료일 | 12/17 | #29, #32 |
+| #34 | [팀 결정] 배포 여부·범위·담당·도메인·AWS 비용 주인·종료일 | 12/17 | #32 |
 | #35 | FastAPI: `POST /runs`, `GET /runs/{id}`, `GET /trip`, approve, health, (챗봇 시) `/chat` | 12/18 | #3, #21, #22, #34 |
 | #36 | Docker·compose, 이미지에 키 없음 | 12/18 | #35 |
 | #37 | EC2(프리 티어 1대, 시연 때만 켬) + Nginx + Let's Encrypt, 22번 포트 팀 IP만, 요청 제한, 예산 알림 | 12/19 | #36 |
