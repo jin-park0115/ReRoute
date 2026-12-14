@@ -8,6 +8,8 @@ from pathlib import Path
 from dotenv import load_dotenv
 from langchain_core.tracers.base import BaseTracer
 
+from reroute.tools.timeutil import as_utc, local_time, parse_aware
+
 load_dotenv()
 
 LANGSMITH_PROJECT = "reroute-dev"
@@ -32,11 +34,32 @@ def ambiguity(state, impact, alternatives) -> list[str]:
     reasons = []
     if state.traveler.get("checked_bag") is None:
         reasons.append("missing_value:traveler.checked_bag")
-    # shortcut: Impact에 마감 차이 없음, #12 머지 후 연결 (AMBIGUOUS_MARGIN_MIN 조건)
+    for name, gap in _margins(state, impact):
+        if abs(gap) <= AMBIGUOUS_MARGIN_MIN:
+            reasons.append(f"tight_margin:{name}:{gap:+d}m")
     passed = [a.id for a in alternatives if a.passed]
     if len(passed) >= AMBIGUOUS_MIN_ALTERNATIVES:
         reasons.append(f"many_alternatives:{len(passed)}")
     return reasons
+
+
+
+def _margins(state, impact) -> list[tuple[str, int]]:
+    """(항목, 마감 - 예상 시각 분). #12 propagate_delay의 new_times 키를 쓴다. 값이 없으면 건너뜀."""
+    t, out = impact.new_times, []
+
+    def gap(name, deadline, at):
+        out.append((name, round((as_utc(deadline) - as_utc(at)).total_seconds() / 60)))
+
+    for i in state.items:
+        if i.type == "rental" and "pickup_done" in t and getattr(i, "closes", None):
+            day = parse_aware(i.pickup_at).astimezone(t["pickup_done"].tzinfo).date()
+            gap(i.id, local_time(day, i.closes, state.tz), t["pickup_done"])
+        elif i.type == "appointment" and "airport_exit" in t and getattr(i, "at", None):
+            gap(i.id, i.at, t["airport_exit"])
+        elif i.type == "hotel" and "taxi_hotel_arrival" in t and getattr(i, "checkin_until", None):
+            gap(i.id, i.checkin_until, t["taxi_hotel_arrival"])
+    return out
 
 
 def pick_model(ambiguous: bool) -> str | None:
