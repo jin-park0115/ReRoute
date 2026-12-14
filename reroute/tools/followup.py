@@ -4,6 +4,7 @@ import re
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from reroute.pipeline.state import find_proposal, move
 from reroute.tools.timeutil import add_minutes, as_utc, local_time, parse_aware
 from reroute.types import Decision, Event, Item, TripState
 
@@ -15,19 +16,15 @@ def _rental(state: TripState, item_id: str) -> Item:
     raise ValueError("해당 여행에 없는 렌터카 예약")
 
 
-def _approved(state: TripState, proposal_id: str) -> bool:
-    return any(p.proposal_id == proposal_id and p.status == "approved" for p in state.proposals)
-
-
 def register_followup(
     state: TripState, item_id: str, proposal_id: str, approved_at: datetime,
 ) -> Event:
     """#20 승인 확인 후 호출한다. 반환된 마감 이벤트는 실행기가 예약한다."""
     car = _rental(state, item_id)
-    if not _approved(state, proposal_id) or car.status not in ("booked", "at_risk"):
+    proposal = find_proposal(state, proposal_id)
+    if proposal is None or proposal.status != "approved" or car.status not in ("booked", "at_risk"):
         raise ValueError("승인된 변경 요청이 필요합니다")
-    if getattr(car, "vendor_status", "not_requested") != "not_requested":
-        raise ValueError("이미 등록된 업체 요청")
+    proposal_id = proposal.proposal_id
     day = parse_aware(car.pickup_at).astimezone(ZoneInfo(state.tz)).date()
     deadline = local_time(day, "22:00", state.tz)
     if as_utc(approved_at) >= as_utc(deadline):
@@ -39,11 +36,12 @@ def register_followup(
         occurred_at=deadline, tz=state.tz,
     )
     # Item의 확장 필드에 보관해 상태를 직렬화한 뒤에도 회신을 이어 간다.
-    car.vendor_status = "waiting"
+    move(car, "vendor_status", "waiting")
     car.vendor_proposal_id = proposal_id
     car.vendor_requested_at = approved_at.isoformat()
     car.reply_deadline = deadline.isoformat()
-    car.status = "at_risk"
+    if car.status == "booked":
+        move(car, "status", "at_risk")
     car.home_card = "업체 확인 대기"
     return timeout
 
@@ -77,7 +75,8 @@ def handle_followup(state: TripState, event: Event) -> Decision:
     if getattr(car, "vendor_status", None) != "waiting":
         return Decision(decision="silent_duplicate", reason="대기 중인 업체 요청 없음")
     proposal_id = car.vendor_proposal_id
-    if (not _approved(state, proposal_id)
+    proposal = find_proposal(state, proposal_id)
+    if (proposal is None or proposal.status != "approved"
             or getattr(event, "proposal_id", proposal_id) != proposal_id
             or as_utc(event.occurred_at) < as_utc(car.vendor_requested_at)):
         return Decision(decision="hold", reason="회신 대상 또는 승인 시각 확인 필요")
@@ -87,12 +86,12 @@ def handle_followup(state: TripState, event: Event) -> Decision:
     if event.type == "reply_timeout":
         if not due or event.source != "vendor_reply":
             return Decision(decision="hold", reason="회신 마감 조건 미충족")
-        car.vendor_status = "timeout"
+        outcome = "timeout"
         reason = "22:00까지 확인 불가. 리무진·시내버스 등 대중교통 대안 안내"
     elif not event.sender_verified or event.source not in ("email", "vendor_reply") or due:
         return Decision(decision="hold", reason="업체 발신자 또는 회신 시각 확인 필요")
     elif re.fullmatch(r"(?:해당 )?일정 변경 불가합니다[.]?", text):
-        car.vendor_status = "declined"
+        outcome = "declined"
         reason = "업체가 변경을 거절했습니다. 다른 이동 대안 안내"
     else:
         pickup = _pickup_time(car, text, state.tz)
@@ -109,14 +108,15 @@ def handle_followup(state: TripState, event: Event) -> Decision:
             if as_utc(add_minutes(done, travel or 0)) > as_utc(at):
                 risks.append(ticket.id)
             steps.append(f"{at:%H:%M} {ticket.name}" + (" (이동 시간 미확인)" if travel is None else ""))
+        move(car, "status", "rescheduled")
+        move(car, "vendor_status", "confirmed")
         car.pickup_at = pickup.isoformat()
-        car.status = "rescheduled"
         car.revision += 1
-        car.vendor_status = "confirmed"
         car.home_card = "후속 일정 확인 필요" if risks else "해결됨"
         return Decision(decision="intervene" if risks else "resume_resolved",
                         reason=" → ".join(steps), at_risk=risks)
 
-    car.status = "unresolved"
+    move(car, "status", "unresolved")
+    move(car, "vendor_status", outcome)
     car.home_card = "미해결"
     return Decision(decision="intervene", reason=reason, at_risk=[car.id])

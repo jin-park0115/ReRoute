@@ -2,6 +2,7 @@ from datetime import timedelta
 
 import pytest
 
+from reroute.pipeline.state import InvalidTransition, move
 from reroute.tools.followup import handle_followup, register_followup
 from reroute.tools.loader import load_scenario_inputs
 from reroute.types import Proposal, TripState
@@ -72,3 +73,21 @@ def test_unapproved_cannot_register():
     state, events = load_scenario_inputs("S1")
     with pytest.raises(ValueError):
         register_followup(state, "CAR-1", "P1", events[1].occurred_at)
+
+
+def test_register_already_at_risk():
+    state, events = load_scenario_inputs("S1")
+    state.proposals.append(Proposal(proposal_id="P1", alternative_id="ALT-TAXI", status="approved"))
+    car = state.items[1]
+    move(car, "status", "at_risk")
+    register_followup(state, car.id, "P1", events[1].occurred_at)
+    assert (car.status, car.vendor_status) == ("at_risk", "waiting")
+
+
+def test_reply_cannot_reschedule_cancelled_item():
+    state, reply, _ = waiting("S1")
+    move(state.items[1], "status", "cancelled")
+    before = state.model_dump()
+    with pytest.raises(InvalidTransition, match="cancelled → rescheduled"):
+        handle_followup(state, reply)
+    assert state.model_dump() == before
