@@ -17,8 +17,8 @@ RUNS_DIR = Path("runs")
 MODEL_SMALL = os.getenv("OPENAI_MODEL_SMALL") or os.getenv("OPENAI_MODEL")
 MODEL_LARGE = os.getenv("OPENAI_MODEL_LARGE") or os.getenv("OPENAI_MODEL")
 
-# 이벤트 하나당 상한. 가정값: S1~S5를 실제로 돌려 본 뒤 조정
-MAX_LLM_CALLS_PER_EVENT = 8
+# 이벤트 하나당 상한. 가정값: 실제 S1이 8회(할 일 목록 포함)라 여유를 둠. S1~S5 실측 후 조정
+MAX_LLM_CALLS_PER_EVENT = 12
 MAX_INPUT_TOKENS_PER_EVENT = 60_000
 
 

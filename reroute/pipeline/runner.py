@@ -18,7 +18,7 @@ def replay(scenario_id: str, mode: Mode = "replay", runs_dir: Path = RUNS) -> di
     for event in load_scenario(scenario_id):
         gate = gate_in(event, state)
         if gate["pass"]:
-            d = agent.run(event, state)
+            d = agent.run(event, state, mode)
         else:
             d = Decision(decision=gate["decision"], reason=gate["reason"])
         if d.proposal:

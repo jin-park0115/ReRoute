@@ -1,22 +1,31 @@
-"""Deep Agent 루프 골격 (#5) + 호출 상한 (#10) + cached 모드 (#11).
+"""Deep Agent 루프 (#5) + 호출 상한 (#10) + cached 모드 (#11)."""
 
-도구와 결정 형식(Decision)은 #3 확정 전이라 호출하는 쪽에서 넘겨받는다.
-"""
-
+import sys
 from typing import Literal
 
 from deepagents import create_deep_agent
-from langchain.agents.middleware import ModelCallLimitMiddleware, before_model
+from langchain.agents.middleware import ModelCallLimitMiddleware, TodoListMiddleware, before_model
+from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage
+from langchain_core.tools import StructuredTool
 from langchain_openai import ChatOpenAI
+from pydantic import BaseModel
 
 from reroute.agent import config
 from reroute.agent.cache import FileLLMCache
 from reroute.agent.prompts import SYSTEM_PROMPT
-from reroute.tools.alternatives import find_alternatives
-from reroute.tools.calc import propagate_delay
-from reroute.types import Decision, Draft, Event, Proposal, TripState
+from reroute.knowledge import search
+from reroute.tools import alternatives, calc
+from reroute.types import (
+    Citation,
+    Decision,
+    DecisionKind,
+    Draft,
+    Event,
+    Proposal,
+    TripState,
+)
 
 Mode = Literal["replay", "live", "cached"]
 
@@ -59,41 +68,99 @@ def build_agent(
         system_prompt=SYSTEM_PROMPT,
         response_format=response_format,
         middleware=[
+            TodoListMiddleware(),  # 계획(write_todos): deepagents 0.7.49는 기본으로 넣지 않음
             ModelCallLimitMiddleware(run_limit=max_calls, exit_behavior="end"),
             input_token_limit(max_input_tokens),
         ],
     )
 
 
+class _CallCounter(BaseCallbackHandler):
+    """이번 이벤트의 모델 호출 수(실행 기록 llm_calls)."""
+
+    def __init__(self):
+        self.n = 0
+
+    def on_chat_model_start(self, *args, **kwargs):
+        self.n += 1
+
+
 def run_event(agent, event_text: str) -> dict:
     """이벤트 하나를 처리. 결정이 안 나오면(호출·토큰 상한 등) hold로 끝낸다."""
+    counter = _CallCounter()
     result = agent.invoke(
         {"messages": [{"role": "user", "content": event_text}]},
-        config={"callbacks": config.trace_callbacks(), "tags": config.trace_tags()},
+        config={"callbacks": [*config.trace_callbacks(), counter], "tags": config.trace_tags()},
     )
+    common = {"messages": result["messages"], "llm_calls": counter.n}
     decision = result.get("structured_response")
     if decision is None:
-        return {"decision": "hold", "reason": "no_decision", "detail": result["messages"][-1].content}
-    return {"decision": decision, "messages": result["messages"]}
+        return {"decision": "hold", "reason": "no_decision", "detail": result["messages"][-1].content, **common}
+    return {"decision": decision, **common}
 
 
-def run(event: Event, state: TripState) -> Decision:
-    """runner가 부르는 입구(#3 계약). 지금은 #3 임시 구현: LLM 없이 고정 판단.
+class AgentOutput(BaseModel):
+    """모델이 채우는 부분. 호출 기록·제안 ID는 코드가 채운다."""
+    decision: DecisionKind
+    reason: str
+    at_risk: list[str] = []
+    alternative_id: str | None = None  # find_alternatives 결과 중 pass인 후보의 id
+    drafts: list[Draft] = []
+    citations: list[Citation] = []
 
-    #5 실제 연결 때 이 함수 안을 build_agent/run_event로 바꾼다.
-    """
-    impact = propagate_delay(state, event)
-    best = next(a for a in find_alternatives(state, impact, state.traveler) if a.passed)
+
+def _tool(fn, module) -> StructuredTool:
+    t = StructuredTool.from_function(fn)
+    # shortcut: 모듈 설명에 '임시 구현'이 있으면 stub 태그, 실제 구현으로 바뀌면 자동으로 빠짐
+    t.tags = ["stub"] if "임시 구현" in (module.__doc__ or "") else []
+    return t
+
+
+def make_tools(event: Event, state: TripState) -> list[StructuredTool]:
+    """이번 이벤트·상태에 묶인 도구. 계산은 모두 파이썬 함수가 한다."""
+
+    def get_trip_state() -> dict:
+        """현재 여행 상태: 일정 항목·리비전·이동 구간·이전 제안·알림 내역."""
+        return state.model_dump(mode="json")
+
+    def propagate_delay() -> dict:
+        """이번 이벤트로 바뀐 시각을 일정 전체에 전파해 위험 항목과 계산식을 돌려준다."""
+        return calc.propagate_delay(state, event).model_dump(mode="json")
+
+    def find_alternatives() -> list[dict]:
+        """위험 항목의 대안 후보와 각 후보의 통과 여부·제외 이유(사용자 기준 반영)."""
+        impact = calc.propagate_delay(state, event)
+        return [a.model_dump(mode="json", by_alias=True) for a in alternatives.find_alternatives(state, impact, state.traveler)]
+
+    def search_failure_knowledge(query: str, type: str | None = None) -> list[dict]:
+        """업체 영업시간·수하물 처리 같은 실패 사례 지식을 키워드로 찾는다. type: rental|flight|hotel|appointment"""
+        return search.search_failure_knowledge(query, type)
+
+    return [
+        _tool(get_trip_state, sys.modules[__name__]),
+        _tool(propagate_delay, calc),
+        _tool(find_alternatives, alternatives),
+        _tool(search_failure_knowledge, search),
+    ]
+
+
+def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatModel | None = None) -> Decision:
+    """runner가 부르는 입구(#3 계약). Deep Agent가 도구로 읽고 계산한 뒤 결정한다."""
+    agent = build_agent(make_tools(event, state), response_format=AgentOutput, model=model, mode=mode)
+    out = run_event(agent, f"새 이벤트가 들어왔습니다:\n{event.model_dump_json()}")
+    called = [c["name"] for m in out["messages"] if isinstance(m, AIMessage) for c in m.tool_calls if c["name"] != "AgentOutput"]
+    o = out["decision"]
+    if not isinstance(o, AgentOutput):
+        return Decision(decision="hold", reason=f"결정 없음: {out['detail']}", tool_calls=called, llm_calls=out["llm_calls"])
+
+    proposal = None
+    if o.alternative_id:
+        passed = {a.id for a in alternatives.find_alternatives(state, calc.propagate_delay(state, event), state.traveler) if a.passed}
+        if o.alternative_id not in passed:  # 모델이 없는 후보나 제외된 후보를 고르면 제안하지 않음
+            return Decision(decision="hold", reason=f"검증 실패: 대안 {o.alternative_id}는 통과 후보가 아님",
+                            tool_calls=called, llm_calls=out["llm_calls"])
+        proposal = Proposal(proposal_id=f"PRP-{event.event_id}", alternative_id=o.alternative_id)
     return Decision(
-        decision="intervene",
-        reason=impact.calc_steps[1],
-        at_risk=impact.at_risk,
-        proposal=Proposal(proposal_id=f"PRP-{event.event_id}", alternative_id=best.id),
-        drafts=[
-            Draft(kind="schedule_diff", text="변경점 일정표"),
-            Draft(kind="vendor_request", text="렌터카 내일 09:00 픽업 요청", needs_vendor_confirmation=True),
-            Draft(kind="late_notice", text="약속 지각 알림"),
-        ],
-        tool_calls=["propagate_delay", "find_alternatives"],
-        llm_calls=0,
+        decision=o.decision, reason=o.reason, at_risk=o.at_risk, proposal=proposal,
+        drafts=o.drafts, citations=o.citations, tool_calls=called, llm_calls=out["llm_calls"],
     )
