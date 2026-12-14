@@ -7,7 +7,6 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-
 _TYPES = {"rental", "flight", "hotel", "appointment"}
 _RESULT_FIELDS = ("id", "area", "case", "condition", "exception", "check", "applies_to", "source")
 
