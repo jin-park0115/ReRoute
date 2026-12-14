@@ -1,0 +1,33 @@
+"""읽기 도구 3종 (#6): 원문·상태·사용자 정책을 에이전트가 스스로 읽는다."""
+
+from reroute.types import Event, TripState
+
+# shortcut: 프로세스 안 dict, 이벤트가 들어올 때 등록. 재시작하면 사라짐 → 저장소(#16)가 생기면 교체
+_RECORDS: dict[str, dict] = {}
+
+
+def register_event(event: Event) -> None:
+    """agent.run이 이벤트를 받을 때 원문(발신자·본문·시각)을 쌓아 둔다."""
+    _RECORDS[event.source_record_id] = {
+        "source_record_id": event.source_record_id,
+        "sender": getattr(event, "sender", None),
+        "received_at": event.occurred_at.isoformat(),
+        "body": getattr(event, "body", None),
+    }
+
+
+def make_read_tools(state: TripState) -> list:
+    def read_email(source_record_id: str) -> dict:
+        """원문 메일·문자의 발신자·수신 시각·본문을 읽는다. 결정 근거를 인용하기 전에 source_record_id로 확인."""
+        return _RECORDS.get(source_record_id) or {"error": "원문 없음"}
+
+    def get_trip_state() -> dict:
+        """현재 여행 상태: 일정 항목·리비전·이동 구간·이전 제안·알림 내역."""
+        return state.model_dump(mode="json")
+
+    def get_user_policy() -> dict:
+        """사용자 기준: 지출 한도·환승·짐·꼭 지킬 일정과 지난 선호 기록. 대안을 고를 때 확인."""
+        # shortcut: #14 형식 확정 전 임시, #14 머지 후 교체
+        return {"traveler": state.traveler, "preferences_log": state.preferences_log}
+
+    return [read_email, get_trip_state, get_user_policy]

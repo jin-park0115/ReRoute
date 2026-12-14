@@ -1,6 +1,5 @@
 """Deep Agent 루프 (#5) + 호출 상한 (#10) + cached 모드 (#11)."""
 
-import sys
 from typing import Literal
 
 from deepagents import create_deep_agent
@@ -16,7 +15,7 @@ from langchain_core.tools import StructuredTool
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel
 
-from reroute.agent import config
+from reroute.agent import config, tools_read
 from reroute.agent.cache import FileLLMCache
 from reroute.agent.prompts import SYSTEM_PROMPT
 from reroute.knowledge import search
@@ -123,10 +122,6 @@ def _tool(fn, module) -> StructuredTool:
 def make_tools(event: Event, state: TripState) -> list[StructuredTool]:
     """이번 이벤트·상태에 묶인 도구. 계산은 모두 파이썬 함수가 한다."""
 
-    def get_trip_state() -> dict:
-        """현재 여행 상태: 일정 항목·리비전·이동 구간·이전 제안·알림 내역."""
-        return state.model_dump(mode="json")
-
     def propagate_delay() -> dict:
         """이번 이벤트로 바뀐 시각을 일정 전체에 전파해 위험 항목과 계산식을 돌려준다."""
         return calc.propagate_delay(state, event).model_dump(mode="json")
@@ -141,7 +136,7 @@ def make_tools(event: Event, state: TripState) -> list[StructuredTool]:
         return search.search_failure_knowledge(query, type)
 
     return [
-        _tool(get_trip_state, sys.modules[__name__]),
+        *[_tool(f, tools_read) for f in tools_read.make_read_tools(state)],
         _tool(propagate_delay, calc),
         _tool(find_alternatives, alternatives),
         _tool(search_failure_knowledge, search),
@@ -150,6 +145,7 @@ def make_tools(event: Event, state: TripState) -> list[StructuredTool]:
 
 def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatModel | None = None) -> Decision:
     """runner가 부르는 입구(#3 계약). Deep Agent가 도구로 읽고 계산한 뒤 결정한다."""
+    tools_read.register_event(event)
     agent = build_agent(make_tools(event, state), response_format=AgentOutput, model=model, mode=mode)
     out = run_event(agent, f"새 이벤트가 들어왔습니다:\n{event.model_dump_json()}")
     called = [c["name"] for m in out["messages"] if isinstance(m, AIMessage) for c in m.tool_calls if c["name"] != "AgentOutput"]
