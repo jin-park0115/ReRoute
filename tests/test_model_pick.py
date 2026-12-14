@@ -5,6 +5,7 @@ from conftest import S1_SCRIPT, ScriptedModel
 from reroute.agent import agent, config
 from reroute.tools import alternatives, calc
 from reroute.tools.loader import load_scenario, load_trip_state
+from reroute.types import Impact
 
 
 def _s1():
@@ -13,21 +14,36 @@ def _s1():
     return state, impact, alternatives.find_alternatives(state, impact, state.traveler)
 
 
-def test_s1_default_is_easy_and_deterministic():
+def test_s1_reasons_are_deterministic():
     state, impact, alts = _s1()
-    assert config.ambiguity(state, impact, alts) == config.ambiguity(state, impact, alts) == []
+    first = config.ambiguity(state, impact, alts)
+    assert first == config.ambiguity(state, impact, alts)
+    # S1: 약속 마감과 5분 차이(지각), 통과 대안 2개 -> 애매함(이 샘플의 현재 계산값)
+    assert first == ["near_deadline:APT-1:-5min", "many_alternatives:2"]
+
+
+def test_easy_when_no_reason():
+    state, _, alts = _s1()
+    one = [a for a in alts if a.passed][:1]
+    assert config.ambiguity(state, Impact(at_risk=[], calc_steps=[]), one) == []
 
 
 def test_missing_value_is_ambiguous():
     state, impact, alts = _s1()
     state.traveler["checked_bag"] = None
-    assert config.ambiguity(state, impact, alts) == ["missing_value:traveler.checked_bag"]
+    assert "missing_value:traveler.checked_bag" in config.ambiguity(state, impact, alts)
 
 
 def test_two_passed_alternatives_is_ambiguous():
+    state, _, alts = _s1()
+    one = [a for a in alts if a.passed][:2]
+    assert config.ambiguity(state, Impact(at_risk=[], calc_steps=[]), one) == ["many_alternatives:2"]
+
+
+def test_deadline_within_margin_is_ambiguous():
     state, impact, alts = _s1()
-    alts = [a.model_copy(update={"passed": True}) for a in alts]
-    assert config.ambiguity(state, impact, alts) == ["many_alternatives:2"]
+    one = [a for a in alts if a.passed][:1]
+    assert config.ambiguity(state, impact, one) == ["near_deadline:APT-1:-5min"]
 
 
 def test_ambiguous_picks_large(monkeypatch):
@@ -42,6 +58,7 @@ def test_run_passes_ambiguity_to_make_model(monkeypatch):
     state = load_trip_state()
     state.traveler["checked_bag"] = None
     agent.run(load_scenario("S1")[0], state)
+    monkeypatch.setattr(config, "ambiguity", lambda *a: [])
     agent.run(load_scenario("S1")[0], load_trip_state())
     assert seen == [True, False]
 
