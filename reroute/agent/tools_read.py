@@ -1,5 +1,6 @@
 """읽기 도구 3종 (#6): 원문·상태·사용자 정책을 에이전트가 스스로 읽는다."""
 
+from reroute.tools import policy
 from reroute.types import Event, TripState
 
 # shortcut: 프로세스 안 dict, 이벤트가 들어올 때 등록. 재시작하면 사라짐 → 저장소(#16)가 생기면 교체
@@ -32,7 +33,6 @@ def make_read_tools(state: TripState) -> list:
 
     def get_user_policy() -> dict:
         """사용자 기준: 지출 한도·환승·짐·꼭 지킬 일정과 지난 선호 기록. 대안을 고를 때 확인."""
-        # shortcut: #14 형식 확정 전 임시, #14 머지 후 교체
-        return {"traveler": state.traveler, "preferences_log": state.preferences_log}
+        return policy.get_user_policy(state)  # #14 형식: traveler 필드 + preferences_log (복사본)
 
     return [read_email, get_trip_state, get_user_policy]
