@@ -22,14 +22,17 @@ def sources() -> dict[str, str]:
     return {rid: r["body"] for rid, r in _RECORDS.items() if r["body"]}
 
 
-def make_read_tools(state: TripState) -> list:
+def make_read_tools(state: TripState, current_event_id: str | None = None) -> list:
     def read_email(source_record_id: str) -> dict:
         """원문 메일·문자의 발신자·수신 시각·본문을 읽는다. 결정 근거를 인용하기 전에 source_record_id로 확인."""
         return _RECORDS.get(source_record_id) or {"error": "원문 없음"}
 
     def get_trip_state() -> dict:
-        """현재 여행 상태: 일정 항목·리비전·이동 구간·이전 제안·알림 내역."""
-        return state.model_dump(mode="json")
+        """현재 여행 상태: 일정 항목·리비전·이동 구간·이전 제안·이미 받은 소식(notified). 이번 이벤트는 notified에 없다."""
+        data = state.model_dump(mode="json")
+        # 관문(#17)이 이번 이벤트를 먼저 notified에 적어 둔다. 보여 주면 모델이 자기 자신을 중복으로 오해한다
+        data["notified"] = [n for n in data["notified"] if n.get("event_id") != current_event_id]
+        return data
 
     def get_user_policy() -> dict:
         """사용자 기준: 지출 한도·환승·짐·꼭 지킬 일정과 지난 선호 기록. 대안을 고를 때 확인."""
