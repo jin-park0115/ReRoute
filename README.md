@@ -10,6 +10,8 @@ ReRoute는 렌터카로 자유여행을 하는 사람을 위한 개인 여행 �
 >
 > 현재 저장소에는 기획안과 Python 의존성 파일이 있습니다. 아래 시나리오는 설계 예시입니다. 에이전트 실행기, 예제 데이터와 평가 결과는 준비 중입니다.
 
+**기본 명령** (실행기 [#21](https://github.com/jin-park0115/ReRoute/issues/21) 머지 후): `python -m reroute replay S1` — 모델 키가 없으면 저장된 응답 재생(`cached`)으로 자동 전환합니다. [실행 모드](#실행-모드)
+
 ## 제주 여행 예시
 
 제주 도착 예정 시각이 **18:00에서 20:30으로** 바뀌었습니다. 여행자는 위탁 수하물이 있고, 추가로 5만 원까지 쓸 수 있습니다. 환승은 한 번까지 허용하며 가능한 한 빨리 숙소에 도착하고 싶습니다.
@@ -94,7 +96,7 @@ uv pip check
 python -c "import sys, deepagents, langchain, langgraph, langsmith, pydantic; from zoneinfo import ZoneInfo; print(sys.version.split()[0], ZoneInfo('Asia/Seoul'))"
 ```
 
-Python 버전과 `Asia/Seoul`이 출력되면 환경 확인이 끝납니다. 여기까지는 API 키가 필요 없습니다. 모델과 추적 서비스의 키는 각자의 `.env`에 두고 Git에 올리지 않습니다.
+Python 버전과 `Asia/Seoul`이 출력되면 환경 확인이 끝납니다. 여기까지는 API 키가 필요 없습니다. 모델과 추적 서비스의 키는 [.env.example](.env.example)을 `.env`로 복사해 채우고, `.env`는 Git에 올리지 않습니다.
 
 ### 실행기 구현 후 사용할 명령
 
@@ -105,6 +107,16 @@ Python 버전과 `Asia/Seoul`이 출력되면 환경 확인이 끝납니다. 여
 | `python -m reroute replay S1` | 예제 이벤트를 실제 Deep Agents로 처리합니다. 모델 키가 필요하며 호출 비용이 발생할 수 있습니다. |
 | `python -m reroute replay --all --mode cached` | 저장된 모델 응답으로 흐름을 확인합니다. 키가 없는 환경을 위한 보조 경로이며 새 모델 실행과 구분합니다. |
 | `python -m eval.grade runs/` | 실행 기록을 기대 결과와 대조합니다. |
+
+### 실행 모드
+
+`--mode`가 없으면 `.env`의 `REROUTE_MODE`, 그것도 없으면 `replay`를 씁니다. 실제로 쓴 모드는 실행 기록에 남습니다.
+
+| 모드 | 동작 |
+| --- | --- |
+| `replay` (기본) | 예제 이벤트를 실제 모델로 처리합니다. 모델 키가 없으면 `cached`로 자동 전환하고, 기록에도 `cached`로 남깁니다. |
+| `cached` | 저장된 모델 응답만 재생합니다. 일치하는 기록이 없으면 유료 호출 없이 멈춥니다. 키 없는 CI와 공개 데모의 기본값입니다. |
+| `live` | 실제 메일·슬랙을 읽기 전용으로 연결하는 선택 기능입니다. 아직 연결 전이라 실행하면 안내와 함께 멈춥니다. |
 
 ## 검증 계획
 
