@@ -72,11 +72,11 @@ def langsmith_enabled() -> bool:
 
 
 class LocalTraceWriter(BaseTracer):
-    """LangSmith 키가 없을 때 runs/trace-YYYYMMDD.jsonl에 실행 기록을 남긴다."""
+    """LangSmith 키가 없을 때 runs/trace/trace-YYYYMMDD.jsonl에 실행 기록을 남긴다(채점기는 runs/*.jsonl만 읽으므로 하위 폴더)."""
 
     def __init__(self, runs_dir: Path = RUNS_DIR):
         super().__init__()
-        self.path = runs_dir / f"trace-{datetime.now(UTC):%Y%m%d}.jsonl"
+        self.path = runs_dir / "trace" / f"trace-{datetime.now(UTC):%Y%m%d}.jsonl"
 
     def _persist_run(self, run) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)

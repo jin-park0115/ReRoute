@@ -54,7 +54,7 @@ def test_local_trace_written_without_key(tmp_path, monkeypatch):
     monkeypatch.setenv("REROUTE_MEMBER", "동현")
     model = FakeToolModel(messages=iter([tool_call("FakeDecision", {"decision": "intervene"})]))
     run_event(build_agent([], response_format=FakeDecision, model=model), "EVT-101")
-    traces = list((tmp_path / "runs").glob("trace-*.jsonl"))
+    traces = list((tmp_path / "runs" / "trace").glob("trace-*.jsonl"))
     assert traces and "member:동현" in traces[0].read_text(encoding="utf-8")
 
 

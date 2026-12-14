@@ -102,3 +102,8 @@ def test_s1_timeline_shows_waiting_then_confirmed(runs):
     car = [next(i for i in t["items"] if i["id"] == "CAR-1") for t in json.loads(state_file.read_text(encoding="utf-8"))]
     assert [(c["status"], c["vendor_status"]) for c in car] == [
         ("booked", None), ("at_risk", "waiting"), ("rescheduled", "confirmed")]
+
+
+def test_direct_replay_writes_to_patched_runs(runs):
+    # replay()를 직접 불러도 바뀐 RUNS를 따라야 함(전엔 정의 시점 경로라 실제 runs/에 가짜 기록이 쌓였음)
+    assert runner.replay("S2", "cached")["path"].parent == runs

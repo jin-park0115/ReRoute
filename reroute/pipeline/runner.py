@@ -19,7 +19,8 @@ def dev_scenarios() -> list[str]:
     return [s["scenario_id"] for s in json.loads((DATA / "events.json").read_text(encoding="utf-8"))["scenarios"]]
 
 
-def replay(scenario_id: str, mode: Mode = "replay", runs_dir: Path = RUNS) -> dict[str, Any]:
+def replay(scenario_id: str, mode: Mode = "replay", runs_dir: Path | None = None) -> dict[str, Any]:
+    runs_dir = runs_dir or RUNS  # 기본값을 정의 시점에 묶지 않음: 테스트가 RUNS를 바꾸면 그대로 따름
     state, events = load_scenario_inputs(scenario_id)
     tools_read._RECORDS.clear()  # ponytail: 원문 저장소가 프로세스 전역이라 시나리오마다 비움. 동현 쪽 초기화 함수가 생기면 교체
     lines: list[RunLogLine] = []
@@ -68,7 +69,7 @@ def run_many(scenario_ids: list[str], mode: Mode = "replay", runs_dir: Path | No
             results.append({"scenario_id": sid, "status": "skipped", "reason": OPTIONAL[sid]})
             continue
         try:
-            out = replay(sid, mode, runs_dir or RUNS)
+            out = replay(sid, mode, runs_dir)
         except Exception as exc:  # noqa: BLE001 — 저장된 응답 없음(CacheMiss)·데이터 오류 등은 사유로 남기고 다음 시나리오로
             results.append({"scenario_id": sid, "status": "failed", "reason": f"{type(exc).__name__}: {exc}"})
             continue
