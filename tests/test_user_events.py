@@ -53,10 +53,12 @@ def test_s5_rejection_keeps_plan(tmp_path):
     assert {i.status for i in state.items} == {"booked"}  # 기존 일정 유지
 
 
-def test_s4_correction_withdraws_and_late_approval_applies_nothing(tmp_path, fake_correction):
+def test_s4_correction_withdraws_and_late_approval_applies_nothing(tmp_path):
+    # 실제 계산(#12): 18:30 도착 → 19:25 인수 완료 ≤ 20:00 마감이라 위험 없음 → 정정
     out = replay("S4", runs_dir=tmp_path)
     log = lines(out)["EVT-402"]
     assert (log["decision"], log["llm_calls"]) == ("correct", 0)
+    assert "19:25 인수 완료 예상 ≤ 20:00 마감" in log["reason"]
     assert log["reason"].startswith("정정") and log["proposal_status"] is None  # 새 제안·초안 없음
     assert [c["source_record_id"] for c in log["citations"]] == ["msg-ke1207-c1"]
     state = out["final_state"]
