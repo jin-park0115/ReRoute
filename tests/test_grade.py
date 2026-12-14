@@ -1,0 +1,149 @@
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+
+from eval.grade import DEV, EVAL, FAILURES, ROOT, load_results, markdown, summarize
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.fixture
+def write_run(tmp_path):
+    scenarios = {s["scenario_id"]: s for path in (DEV, EVAL) for s in read(path)["scenarios"]}
+
+    def write(sid, run_id=None, edit=None):
+        scenario = scenarios[sid]
+        lines = []
+        for event in scenario["events"]:
+            eid = event["event_id"]
+            lines.append({
+                "scenario_id": sid,
+                "event_id": eid,
+                "mode": "replay",
+                "decision": scenario["expected"]["decision_per_event"][eid],
+                "reason": "",
+                "at_risk": [],
+                "proposal_status": None,
+                "tool_calls": [],
+                "llm_calls": 0,
+                "citations": [],
+                "ts": "2026-12-17T10:15:00Z",
+            })
+        if sid == "S1":
+            lines[0]["citations"] = [{"source_record_id": "msg-ke1207-a1", "quote": "제주 도착 예정 시각"}]
+        if edit:
+            edit(lines)
+        path = tmp_path / f"{run_id or sid}.jsonl"
+        path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+    return write
+
+
+def test_citations(tmp_path, write_run):
+    write_run("S1")
+    row = load_results(tmp_path)[0]
+    assert row["correct"] is True
+    assert (row["claims"], row["unsupported_claims"], row["missing_required_citations"]) == (1, 0, [])
+
+    failure = next(item for item in read(FAILURES)["items"] if item["id"] == "FK-RENTAL-CLOSE")
+    wrong = {"source_record_id": "msg-ke1207-a1", "quote": "원문에 없는 문장"}
+    write_run("S1", edit=lambda lines: lines[0]["citations"].extend([
+        wrong, {"source_record_id": failure["id"], "quote": failure["condition"]}]))
+    row = load_results(tmp_path)[0]
+    assert (row["claims"], row["unsupported_claims"]) == (3, 1)
+    assert row["unsupported_claims_list"] == [dict(event_id="EVT-101", **wrong)]
+
+
+def test_middle_decision_and_duplicates(tmp_path, write_run):
+    write_run("S2", edit=lambda lines: lines[1].update(decision="intervene"))
+    row = load_results(tmp_path)[0]
+    assert row["correct"] is False and row["duplicate"] == 1
+    assert row["mismatches"] == [{
+        "event_id": "EVT-202",
+        "expected": "silent_duplicate",
+        "actual": "intervene",
+        "reason": "결정 불일치",
+    }]
+    assert row["missing_required_citations"] == ["msg-ke1207-a1"]
+
+    def extra(lines):
+        lines.extend([lines[0], dict(lines[0], event_id="unknown")])
+    write_run("S2", edit=extra)
+    row = load_results(tmp_path)[0]
+    assert row["duplicate"] == 1
+    assert [m["reason"] for m in row["mismatches"]] == ["반복 기록", "알 수 없는 이벤트"]
+
+
+def test_event_order(tmp_path, write_run):
+    write_run("S1", edit=lambda lines: lines.reverse())
+    row = load_results(tmp_path)[0]
+    assert row["correct"] is False
+    assert "이벤트 순서 오류" in [m["reason"] for m in row["mismatches"]]
+
+
+def test_latest_eligible_and_incomplete(tmp_path, write_run):
+    write_run("S1", "S1-1")
+    def summary():
+        return summarize(load_results(tmp_path))["sets"]["dev"]
+    baseline = summary()["metrics"]
+    write_run("S1", "S1-3", lambda lines: lines[-1].update(mode="cached"))
+    assert summary()["metrics"] == baseline
+    write_run("S1", "S1-2", lambda lines: lines.pop(1))
+    group = summary()
+    row = next(r for r in group["rows"] if r["run_id"] == "S1-2")
+    assert row["correct"] is None and row["incomplete_events"] == ["EVT-102"]
+    assert group["excluded"] == {"cached": 1, "이전 실행": 1}
+    assert group["incomplete"] == 1
+    assert group["metrics"]["accuracy"] == {"numerator": 0, "denominator": 0}
+    assert group["skipped"]["선택 기능 미실행"] >= 1
+
+
+@pytest.mark.parametrize("prefix", [True, False])
+def test_synthetic_and_silent(tmp_path, write_run, prefix):
+    write_run("E08", "E08-1")
+    def alert(lines):
+        lines[0]["decision"] = "intervene"
+        if not prefix:
+            lines[-1]["synthetic"] = True
+    write_run("E08", "synthetic-E08-2" if prefix else "E08-2", alert)
+    results = load_results(tmp_path)
+    actual = summarize(results)["sets"]["eval"]
+    assert actual["metrics"]["accuracy"] == {"numerator": 1, "denominator": 1}
+    assert actual["excluded"] == {"synthetic": 1}
+    assert actual["metrics"]["false_alarm_rate"] == {"numerator": 0, "denominator": 1}
+    included = summarize(results, include_synthetic=True)["sets"]["eval"]
+    assert included["metrics"]["false_alarm_rate"] == {"numerator": 1, "denominator": 1}
+    assert next(r for r in included["rows"] if r.get("synthetic"))["false_alarm"] is True
+
+
+def test_cli(tmp_path, write_run):
+    write_run("S1", "synthetic-S1")
+    write_run("E08", "synthetic-E08", lambda lines: lines[0].update(decision="intervene"))
+    report, output = tmp_path / "result.json", tmp_path / "report.md"
+    cmd = [sys.executable, "-B", "-m", "eval.grade"]
+    options = {
+        "cwd": tmp_path,
+        "capture_output": True,
+        "encoding": "utf-8",
+        "env": {**os.environ, "PYTHONPATH": str(ROOT)},
+    }
+    result = subprocess.run([*cmd, ".", "--include-synthetic", "--out", str(output),
+                             "--json", str(report)], check=True, **options)
+    assert result.stdout == output.read_text(encoding="utf-8") == markdown(read(report))
+    assert "테스트용 기록 포함" in result.stdout
+    dev, evaluation = result.stdout.split("## eval")
+    for section in (dev, evaluation):
+        assert "| run_id | scenario_id | mode |" in section
+    assert "## dev" in dev and "synthetic-S1" in dev and "synthetic-E08" not in dev
+    assert "synthetic-E08" in evaluation and "synthetic-S1" not in evaluation
+    assert "오경고율 0/0 (미측정)" in dev
+    assert "오경고율 1/1" in evaluation
+
+    empty = tmp_path / "empty"
+    for _ in range(2):
+        assert "기록 없음" in subprocess.run([*cmd, str(empty)], check=True, **options).stdout
+        empty.mkdir(exist_ok=True)
