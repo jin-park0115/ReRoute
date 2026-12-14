@@ -528,7 +528,7 @@ grade(scenario, log)                     -> {correct, false_alarm, duplicate}</p
 <p>공고는 배포를 요구하지 않는다. 심사위원이 재현하는 공식 경로는 로컬 실행(replay)이고, 배포는 링크 하나로 데모를 보여 주는 용도다. 받은 무료 크레딧 안에서 <b>실제 결제 0원</b>을 목표로, 핵심 5개 시나리오(금요일 목표)를 늦추지 않는 선에서만 한다. 할지와 담당은 <b>12/17(목)</b>에 UI 담당과 함께 정한다.</p>
 <div class="grid">
 <div class="card"><h3>0원안 <small>먼저 검토</small></h3><ul><li>화면만 GitHub Pages에 올린다</li><li>저장된 실행 기록(JSONL)을 읽어 타임라인을 보여 준다</li><li>서버도 크레딧도 쓰지 않는다</li></ul><p class="note">심사에 필요한 데모는 이것으로 충분하다.</p></div>
-<div class="card"><h3>크레딧안 <small>실제 실행을 보여 줄 때</small></h3><ul><li>0원안 + EC2 프리 티어 사양 1대에 API만</li><li>화면은 그대로 GitHub Pages</li><li>시연·심사 기간에만 켜고 평소엔 중지</li></ul><p class="note">공개 서버는 replay 모드가 기본이다. LLM 비용이 나가지 않는다.</p></div>
+<div class="card"><h3>크레딧안 <small>실제 실행을 보여 줄 때</small></h3><ul><li>0원안 + EC2 프리 티어 사양 1대에 API만</li><li>화면은 그대로 GitHub Pages</li><li>시연·심사 기간에만 켜고 평소엔 중지</li></ul><p class="note">공개 데모와 CI는 cached(저장 응답 재생)나 정적 기록 재생이 기본이다. replay는 실제 모델을 불러 비용이 나가므로 팀원만 쓴다.</p></div>
 </div>
 <h3 style="margin-top:22px">이슈 (GitHub #34~#40, 라벨 deploy·optional)</h3>
 <div class="scroll"><table class="stack">
