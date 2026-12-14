@@ -6,16 +6,16 @@ from typing import Any
 
 from reroute.agent import agent
 from reroute.gates.prefilter import gate_in
-from reroute.tools.loader import load_scenario, load_trip_state
+from reroute.tools.loader import load_scenario_inputs
 from reroute.types import Decision, Mode, RunLogLine
 
 RUNS = Path(__file__).resolve().parents[2] / "runs"
 
 
 def replay(scenario_id: str, mode: Mode = "replay", runs_dir: Path = RUNS) -> dict[str, Any]:
-    state = load_trip_state()
+    state, events = load_scenario_inputs(scenario_id)
     lines: list[RunLogLine] = []
-    for event in load_scenario(scenario_id):
+    for event in events:
         gate = gate_in(event, state)
         if gate["pass"]:
             d = agent.run(event, state, mode)
