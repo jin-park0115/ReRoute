@@ -1,0 +1,122 @@
+"""승인된 예제 렌터카 요청의 회신 처리. 실제 예약 변경이나 발송은 없다."""
+
+import re
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from reroute.tools.timeutil import add_minutes, as_utc, local_time, parse_aware
+from reroute.types import Decision, Event, Item, TripState
+
+
+def _rental(state: TripState, item_id: str) -> Item:
+    for item in state.items:
+        if item.id == item_id and item.type == "rental":
+            return item
+    raise ValueError("해당 여행에 없는 렌터카 예약")
+
+
+def _approved(state: TripState, proposal_id: str) -> bool:
+    return any(p.proposal_id == proposal_id and p.status == "approved" for p in state.proposals)
+
+
+def register_followup(
+    state: TripState, item_id: str, proposal_id: str, approved_at: datetime,
+) -> Event:
+    """#20 승인 확인 후 호출한다. 반환된 마감 이벤트는 실행기가 예약한다."""
+    car = _rental(state, item_id)
+    if not _approved(state, proposal_id) or car.status not in ("booked", "at_risk"):
+        raise ValueError("승인된 변경 요청이 필요합니다")
+    if getattr(car, "vendor_status", "not_requested") != "not_requested":
+        raise ValueError("이미 등록된 업체 요청")
+    day = parse_aware(car.pickup_at).astimezone(ZoneInfo(state.tz)).date()
+    deadline = local_time(day, "22:00", state.tz)
+    if as_utc(approved_at) >= as_utc(deadline):
+        raise ValueError("회신 마감이 지난 요청")
+    key = f"timeout-{item_id}-{proposal_id}"
+    timeout = Event(
+        event_id=key, source="vendor_reply", source_record_id=key, type="reply_timeout",
+        trip_id=state.trip_id, item=item_id, proposal_id=proposal_id, body=None,
+        occurred_at=deadline, tz=state.tz,
+    )
+    # Item의 확장 필드에 보관해 상태를 직렬화한 뒤에도 회신을 이어 간다.
+    car.vendor_status = "waiting"
+    car.vendor_proposal_id = proposal_id
+    car.vendor_requested_at = approved_at.isoformat()
+    car.reply_deadline = deadline.isoformat()
+    car.status = "at_risk"
+    car.home_card = "업체 확인 대기"
+    return timeout
+
+
+def _pickup_time(car: Item, text: str, tz: str) -> datetime | None:
+    """예제 업체의 긍정 회신 형식만 인정하고 조건부·모호한 문장은 보류한다."""
+    match = re.fullmatch(
+        r"(?:예약 (?P<ref>[A-Z]+-\d+) 픽업을 )?(\d{1,2})월\s*(\d{1,2})일\s*"
+        r"(\d{2}:\d{2})(?:으로 변경| 픽업) 가능합니다[.]?(?: 추가 요금은 없습니다[.]?)?",
+        text,
+    )
+    if not match:
+        return None
+    ref, month, day, clock = match.groups()
+    if ref and ref != getattr(car, "reservation_id", ref):
+        return None
+    tomorrow = parse_aware(car.pickup_at).astimezone(ZoneInfo(tz)).date() + timedelta(days=1)
+    if (int(month), int(day)) != (tomorrow.month, tomorrow.day):
+        return None
+    try:
+        return local_time(tomorrow, clock, tz)
+    except ValueError:
+        return None
+
+
+def handle_followup(state: TripState, event: Event) -> Decision:
+    """처리할 회신은 현재 여행·예약·승인에만 연결한다. 중복 이벤트는 무시한다."""
+    if event.trip_id != state.trip_id or event.type not in ("reply_timeout", "vendor_reply"):
+        raise ValueError("대상 여행의 회신 이벤트가 아닙니다")
+    car = _rental(state, event.item)
+    if getattr(car, "vendor_status", None) != "waiting":
+        return Decision(decision="silent_duplicate", reason="대기 중인 업체 요청 없음")
+    proposal_id = car.vendor_proposal_id
+    if (not _approved(state, proposal_id)
+            or getattr(event, "proposal_id", proposal_id) != proposal_id
+            or as_utc(event.occurred_at) < as_utc(car.vendor_requested_at)):
+        return Decision(decision="hold", reason="회신 대상 또는 승인 시각 확인 필요")
+
+    due = as_utc(event.occurred_at) >= as_utc(car.reply_deadline)
+    text = (getattr(event, "body", None) or "").strip()
+    if event.type == "reply_timeout":
+        if not due or event.source != "vendor_reply":
+            return Decision(decision="hold", reason="회신 마감 조건 미충족")
+        car.vendor_status = "timeout"
+        reason = "22:00까지 확인 불가. 리무진·시내버스 등 대중교통 대안 안내"
+    elif not event.sender_verified or event.source not in ("email", "vendor_reply") or due:
+        return Decision(decision="hold", reason="업체 발신자 또는 회신 시각 확인 필요")
+    elif re.fullmatch(r"(?:해당 )?일정 변경 불가합니다[.]?", text):
+        car.vendor_status = "declined"
+        reason = "업체가 변경을 거절했습니다. 다른 이동 대안 안내"
+    else:
+        pickup = _pickup_time(car, text, state.tz)
+        if pickup is None:
+            return Decision(decision="hold", reason="픽업 가능 여부와 일시 확인 대기")
+        done = add_minutes(pickup, car.duration_min)
+        risks, steps = [], [f"{pickup:%m/%d %H:%M} 픽업, {done:%H:%M} 인수 완료"]
+        for ticket in state.items:
+            if ticket.id not in state.traveler.get("must_keep", []) or ticket.status == "cancelled":
+                continue
+            at = parse_aware(ticket.at).astimezone(ZoneInfo(state.tz))
+            travel = next((leg["travel_min"] for leg in state.legs
+                           if leg["from"] == car.id and leg["to"] == ticket.id), None)
+            if as_utc(add_minutes(done, travel or 0)) > as_utc(at):
+                risks.append(ticket.id)
+            steps.append(f"{at:%H:%M} {ticket.name}" + (" (이동 시간 미확인)" if travel is None else ""))
+        car.pickup_at = pickup.isoformat()
+        car.status = "rescheduled"
+        car.revision += 1
+        car.vendor_status = "confirmed"
+        car.home_card = "후속 일정 확인 필요" if risks else "해결됨"
+        return Decision(decision="intervene" if risks else "resume_resolved",
+                        reason=" → ".join(steps), at_risk=risks)
+
+    car.status = "unresolved"
+    car.home_card = "미해결"
+    return Decision(decision="intervene", reason=reason, at_risk=[car.id])
