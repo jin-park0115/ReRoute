@@ -32,5 +32,6 @@ def test_excluded_alternative_is_not_proposed():
 
 def test_stub_tools_are_tagged():
     tools = {t.name: t.tags for t in agent.make_tools(load_scenario("S1")[0], load_trip_state())}
-    assert tools["propagate_delay"] == ["stub"]  # #3 임시 구현
+    assert tools["propagate_delay"] == []  # #12 실제 구현
+    assert tools["find_alternatives"] == ["stub"]  # #3 임시 구현
     assert tools["search_failure_knowledge"] == []  # #24 실제 구현
