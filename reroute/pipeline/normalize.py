@@ -34,7 +34,7 @@ class Normalized(BaseModel):
     key: ChangeKey | None = None
 
 
-def normalize(raw: dict[str, Any], state: TripState) -> Normalized:
+def normalize(raw: dict[str, Any] | Event, state: TripState) -> Normalized:
     event = Event.model_validate(raw)
     for name in ("occurred_at", "before", "after"):
         t = getattr(event, name)
