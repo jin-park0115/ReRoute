@@ -1,7 +1,80 @@
-"""임시 구현(#3): 항상 통과. 실제 구현: #19 상재."""
+"""검증된 원문만 초안에 연결한다. 계산 근거는 원문 인용과 분리한다."""
 
+import re
+import unicodedata
 from typing import Any
 
+from reroute.types import Citation, Draft, Impact
 
-def verify_citations(draft: dict[str, Any], sources: dict[str, str]) -> dict[str, Any]:
-    return {"ok": True, "missing": []}
+_QUOTES = str.maketrans({"“": '"', "”": '"', "‘": "'", "’": "'"})
+
+
+def _normalize(value: str) -> str:
+    return " ".join(unicodedata.normalize("NFKC", value).translate(_QUOTES).split())
+
+
+def _contains(source: str, quote: str) -> bool:
+    # 1:05를 21:05에서, BR-0524를 BR-05240에서 잘라 오지 못하게 한다.
+    left = r"(?<![0-9])" if quote[0].isdigit() else ""
+    right = r"(?![0-9])" if quote[-1].isdigit() else ""
+    return re.search(left + re.escape(quote) + right, _normalize(source)) is not None
+
+
+def verify_citations(
+    draft: Draft | dict[str, Any], sources: dict[str, str], *,
+    context: dict[str, str] | None = None,
+    source_contexts: dict[str, dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    """sources는 현재 예약에 허용된 원문만 받는다.
+
+    여러 예약을 함께 조회한 경우 호출자가 context와 ID별 source_contexts를 지정한다.
+    예: reservation_id, branch, date. 요구한 값이 누락되거나 다르면 차단한다.
+    """
+    citations = draft.citations if isinstance(draft, Draft) else draft.get("citations")
+    missing = []
+    if not isinstance(citations, list) or not citations:
+        missing.append({"source_record_id": None, "reason": "no_citations"})
+        return {"ok": False, "missing": missing}
+
+    for citation in citations:
+        if isinstance(citation, Citation):
+            citation = citation.model_dump()
+        if not isinstance(citation, dict):
+            citation = {}
+        key, raw = citation.get("source_record_id"), citation.get("quote")
+        quote = _normalize(raw) if isinstance(raw, str) else ""
+        if not isinstance(key, str) or not key.strip() or not isinstance(sources.get(key), str):
+            reason = "missing_source"
+        elif not quote:
+            reason = "empty_quote"
+        elif context and any(
+            not value or (source_contexts or {}).get(key, {}).get(name) != value
+            for name, value in context.items()
+        ):
+            reason = "context_mismatch"
+        elif not _contains(sources[key], quote):
+            reason = "quote_not_found"
+        else:
+            continue
+        missing.append({"source_record_id": key, "reason": reason})
+    return {"ok": not missing, "missing": missing}
+
+
+def filter_drafts(
+    drafts: list[Draft], sources: dict[str, str], *,
+    context: dict[str, str] | None = None,
+    source_contexts: dict[str, dict[str, str]] | None = None,
+    impact: Impact | None = None,
+) -> tuple[list[Draft], list[dict]]:
+    """#7 생성 직후 호출한다. 반환된 초안만 표시하고 별도 검증 기록은 #21로 전달한다."""
+    allowed, records = [], []
+    for draft in drafts:
+        result = verify_citations(draft, sources, context=context, source_contexts=source_contexts)
+        if result["ok"]:
+            allowed.append(draft)
+        records.append({
+            "kind": draft.kind, **result,
+            "source_record_ids": [citation.source_record_id for citation in draft.citations],
+            "calc_steps": list(impact.calc_steps) if impact and result["ok"] else [],
+        })
+    return allowed, records
