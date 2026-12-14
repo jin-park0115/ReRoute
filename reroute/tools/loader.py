@@ -1,18 +1,71 @@
-"""임시 구현(#3). 실제 구현: #4 상재 — state_overrides 적용, expected 제거."""
+"""개발·평가 데이터에서 실행에 필요한 여행 상태와 이벤트만 읽는다."""
 
 import json
 from pathlib import Path
 
+from reroute.tools.timeutil import parse_aware
 from reroute.types import Event, TripState
 
-DATA = Path(__file__).resolve().parents[2] / "sample-data"
+ROOT = Path(__file__).resolve().parents[2]
+DATA = ROOT / "sample-data"
+EVAL = ROOT / "eval" / "scenarios_eval.json"
 
 
-def load_trip_state() -> TripState:
-    return TripState.model_validate_json((DATA / "trip_state.json").read_text(encoding="utf-8"))
+def _inputs(scenario_id: str) -> tuple[dict, list]:
+    path = EVAL if scenario_id.startswith("E") else DATA / "events.json"
+    for row in json.loads(path.read_text(encoding="utf-8"))["scenarios"]:
+        if row["scenario_id"] == scenario_id:
+            return row.get("state_overrides", {}), row["events"]
+    raise ValueError(f"알 수 없는 시나리오: {scenario_id}")
+
+
+def _check_input(value):
+    # Event와 TripState는 추가 필드를 허용하므로 중첩된 정답도 차단한다.
+    if isinstance(value, dict):
+        if "expected" in value:
+            raise ValueError("실행 입력에 expected를 넣을 수 없습니다")
+        for child in value.values():
+            _check_input(child)
+    elif isinstance(value, list):
+        for child in value:
+            _check_input(child)
+
+
+def _state(overrides: dict) -> TripState:
+    raw = json.loads((DATA / "trip_state.json").read_text(encoding="utf-8"))
+    items = {item["id"]: item for item in raw["items"]}
+    for path, value in overrides.items():
+        match path.split("."):
+            case ["traveler", field] if field in raw["traveler"]:
+                raw["traveler"][field] = value
+            case ["items", item_id, field] if item_id in items and field not in ("id", "type"):
+                if field not in items[item_id] and field != "open_24h":
+                    raise ValueError(f"알 수 없는 항목 필드: {path}")
+                items[item_id][field] = value
+            case _:
+                raise ValueError(f"잘못된 상태 경로: {path}")
+    _check_input(raw)
+    return TripState.model_validate(raw)
+
+
+def _events(rows: list) -> list[Event]:
+    _check_input(rows)
+    events = [Event.model_validate(row) for row in rows]
+    for event in events:
+        for stamp in (event.occurred_at, event.before, event.after):
+            if stamp is not None:
+                parse_aware(stamp)
+    return events
+
+
+def load_trip_state(scenario_id: str | None = None) -> TripState:
+    return _state({} if scenario_id is None else _inputs(scenario_id)[0])
 
 
 def load_scenario(scenario_id: str) -> list[Event]:
-    scenarios = json.loads((DATA / "events.json").read_text(encoding="utf-8"))["scenarios"]
-    scenario = next(s for s in scenarios if s["scenario_id"] == scenario_id)
-    return [Event.model_validate(e) for e in scenario["events"]]
+    return _events(_inputs(scenario_id)[1])
+
+
+def load_scenario_inputs(scenario_id: str) -> tuple[TripState, list[Event]]:
+    overrides, rows = _inputs(scenario_id)
+    return _state(overrides), _events(rows)

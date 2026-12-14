@@ -15,7 +15,7 @@ from langchain_core.tools import StructuredTool
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel
 
-from reroute.agent import config, tools_read
+from reroute.agent import config, tools_read, user_events
 from reroute.agent.cache import FileLLMCache
 from reroute.agent.drafts import build_drafts
 from reroute.agent.prompts import SYSTEM_PROMPT
@@ -144,6 +144,9 @@ def make_tools(event: Event, state: TripState) -> list[StructuredTool]:
 
 def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatModel | None = None) -> Decision:
     """runner가 부르는 입구(#3 계약). Deep Agent가 도구로 읽고 계산한 뒤 결정한다."""
+    # 승인·거절·정정은 코드 규칙으로 끝낸다(#9): AI 호출 0회
+    if d := user_events.handle(event, state) or user_events.correction(event, state):
+        return d
     tools_read.register_event(event)
     impact = calc.propagate_delay(state, event)
     alts = alternatives.find_alternatives(state, impact, state.traveler)
