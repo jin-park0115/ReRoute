@@ -31,7 +31,7 @@ def test_get_trip_state_and_policy():
     s = t["get_trip_state"].invoke({})
     assert s["items"] and "revision" in s["items"][0]
     p = t["get_user_policy"].invoke({})
-    assert p["traveler"] == state.traveler and p["preferences_log"] == state.preferences_log
+    assert p == {**state.traveler, "preferences_log": state.preferences_log}  # #14 get_user_policy 형식
 
 
 def test_agent_run_calls_read_tools():
