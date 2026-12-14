@@ -2,6 +2,7 @@
 
 from typing import Any
 
+from reroute.tools.policy import preferred_choice
 from reroute.tools.timeutil import add_minutes, as_utc, parse_aware
 from reroute.types import Alternative, Impact, TripState
 
@@ -40,13 +41,17 @@ def find_alternatives(state: TripState, impact: Impact, policy: dict[str, Any]) 
             reason=", ".join(reasons) or f"조건 충족 · {cost:,}원 · 환승 {changes}회 · {arrival:%H:%M} 도착",
         ))
 
+    preferred = preferred_choice(state.preferences_log)
+
     def rank(candidate: Alternative):
         arrival = as_utc(candidate.arrive)
         order = (arrival, candidate.cost) if priority == "fastest" else (candidate.cost, arrival)
-        return not candidate.passed, order, candidate.transfers, candidate.id
+        return not candidate.passed, candidate.id != preferred, order, candidate.transfers, candidate.id
 
     candidates.sort(key=rank)
     if candidates and candidates[0].passed:
         label = "가장 빠른 도착" if priority == "fastest" else "최저 비용"
+        if candidates[0].id == preferred:
+            label = "같은 거절 사유 2회 이상, 직접 선택한 대안 우선"
         candidates[0].reason += f" · 추천({label})"
     return candidates
