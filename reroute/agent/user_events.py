@@ -1,7 +1,7 @@
 """승인·거절·정정은 AI 없이 코드 규칙으로 처리한다 (#9). 같은 입력이면 같은 결과, llm_calls=0."""
 
 from reroute.pipeline import state as st
-from reroute.tools import calc
+from reroute.tools import calc, followup, policy
 from reroute.types import Citation, Decision, Event, TripState
 
 
@@ -10,16 +10,26 @@ def handle(event: Event, state: TripState) -> Decision | None:
     ref = getattr(event, "proposal_ref", "first_proposal")
     if event.type == "user_approved":
         applied, reason = st.approve(state, ref)  # 승인 직전 recheck 포함, 중복·늦은 승인은 0건
+        if applied:
+            # shortcut: 제안에 대상 항목 필드가 없어 여행의 첫 렌터카 요청으로 본다, 항목이 여럿이면 Proposal에 item 추가
+            car = next((i for i in state.items if i.type == "rental"), None)
+            if car is not None:
+                followup.register_followup(state, car.id, ref_id(state, ref), event.occurred_at)
         return Decision(decision="apply_approved" if applied else "hold", reason=reason)
+    if event.type in ("vendor_reply", "reply_timeout"):
+        return followup.handle_followup(state, event)  # 업체 회신 전에는 예약 변경을 확정하지 않는다(#15)
     if event.type == "user_rejected":
         p = st.find_proposal(state, ref)
         if p is None or p.status != "pending_approval":
             return Decision(decision="hold", reason=f"거절할 대기 제안 없음 ({p.status if p else ref})")
-        st.reject(state, ref)
-        # shortcut: #14 머지 후 record_rejection 호출(선호 기록 preferences_log)
+        policy.record_rejection(state, ref, event.reason, getattr(event, "chosen_instead", None), event.occurred_at)
         return Decision(decision="record_rejection",
-                        reason=f"제안 {p.proposal_id} 거절({getattr(event, 'reason', '사유 없음')}), 기존 일정 유지")
+                        reason=f"제안 {p.proposal_id} 거절({event.reason}), 기존 일정 유지")
     return None
+
+
+def ref_id(state: TripState, ref: str) -> str:
+    return st.find_proposal(state, ref).proposal_id
 
 
 def correction(event: Event, state: TripState) -> Decision | None:

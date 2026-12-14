@@ -4,8 +4,9 @@ import pytest
 
 from reroute.agent import agent
 from reroute.agent.user_events import correction
+from reroute.gates.prefilter import gate_in
 from reroute.pipeline.runner import replay
-from reroute.tools.loader import load_scenario, load_trip_state
+from reroute.tools.loader import load_scenario, load_scenario_inputs, load_trip_state
 from reroute.types import Event, Proposal
 
 APPROVE = Event(event_id="EVT-X", source="user", source_record_id="approve-x", trip_id="TRIP-JEJU-01",
@@ -28,7 +29,10 @@ def test_s1_approval_applies_once_without_ai(tmp_path, monkeypatch):
     log = lines(out)["EVT-102"]
     assert (log["decision"], log["llm_calls"], log["tool_calls"]) == ("apply_approved", 0, [])
     state = out["final_state"]
-    assert state.proposals[0].status == "approved"  # EVT-103은 가짜 모델 각본대로 새 제안을 붙일 수 있어 첫 제안만 본다
+    car = next(i for i in state.items if i.id == "CAR-1")
+    assert state.proposals[0].status == "approved"
+    assert car.vendor_status == "confirmed"  # EVT-103 업체 회신 처리(#15)로 확정
+    # EVT-103은 가짜 모델 각본대로 새 제안을 붙일 수 있어 첫 제안만 본다
     monkeypatch.setattr(agent, "make_model", lambda *a, **k: pytest.fail("AI 호출"))
     again = agent.run(APPROVE, state)  # 같은 제안에 두 번째 승인 → 적용 0건
     assert (again.decision, again.reason, again.llm_calls) == ("hold", "이미 적용된 승인", 0)
@@ -41,6 +45,8 @@ def test_s5_rejection_keeps_plan(tmp_path):
     state = out["final_state"]
     assert [p.status for p in state.proposals] == ["rejected"]
     assert {i.status for i in state.items} == {"booked"}  # 기존 일정 유지
+    assert [(r["proposal_id"], r["reason"], r["chosen"]) for r in state.preferences_log] == [
+        (state.proposals[0].proposal_id, "cost_over", "ALT-LIMO")]
 
 
 def test_s4_correction_withdraws_and_late_approval_applies_nothing(tmp_path):
@@ -68,3 +74,13 @@ def test_correction_rule_needs_pending_proposal_and_no_risk(no_ai):
 def test_reject_without_pending_proposal_holds(no_ai):
     ev = load_scenario("S5")[1]
     assert agent.run(ev, load_trip_state()).decision == "hold"
+
+
+def test_approval_marks_vendor_waiting_before_reply():
+    state, (first, approve, _) = load_scenario_inputs("S1")
+    gate_in(first, state)  # 실행기처럼 알림 기록을 남긴다
+    state.proposals.append(agent.run(first, state).proposal)  # 실행기와 같은 방식
+    assert agent.run(approve, state).decision == "apply_approved"
+    car = next(i for i in state.items if i.id == "CAR-1")
+    assert (state.proposals[0].status, car.vendor_status) == ("approved", "waiting")
+    assert car.status == "at_risk"  # 회신 전 예약 변경 확정 없음
