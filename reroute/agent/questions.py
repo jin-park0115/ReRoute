@@ -27,7 +27,7 @@ def needs_question(event: Event, state: TripState, calc: Calc) -> tuple[str, str
     for field, text in QUESTIONS.items():
         if _get(state, field) is not None:
             continue
-        # shortcut: 질문 이력은 notified의 {"question": field}로 본다. 기록 쓰기는 에이전트 연결(#8 후속)에서.
+        # 질문 이력: agent.run이 질문할 때 notified에 {"question": field, ...}를 남긴다
         if any(n.get("question") == field for n in state.notified):
             continue
         a = set(calc(_with(state, field, True), event).at_risk)

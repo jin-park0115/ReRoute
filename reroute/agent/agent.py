@@ -15,7 +15,7 @@ from langchain_core.tools import StructuredTool
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel
 
-from reroute.agent import config, tools_read, user_events
+from reroute.agent import config, questions, tools_read, user_events
 from reroute.agent.cache import FileLLMCache
 from reroute.agent.drafts import build_drafts
 from reroute.agent.prompts import SYSTEM_PROMPT
@@ -147,6 +147,18 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
     # 승인·거절·정정은 코드 규칙으로 끝낸다(#9): AI 호출 0회
     if d := user_events.handle(event, state) or user_events.correction(event, state):
         return d
+    # 보류 → 질문 → 재개(#8): 모르는 값 때문에 결과가 갈릴 때만 질문 하나, AI 호출 0회
+    if event.type == "user_answer":
+        return _resume(event, state, mode, model)
+    if q := questions.needs_question(event, state, calc.propagate_delay):
+        field, text = q
+        # notified의 다른 독자(dedupe·recheck·runner)가 쓰는 키를 모두 채운 '질문 알림' 기록
+        state.notified.append({
+            "event_id": f"Q-{event.event_id}", "source": "question", "source_record_id": field,
+            "hash": None, "occurred_at": event.occurred_at.isoformat(), "key": None, "revision": None,
+            "question": field, "event": event.model_dump(mode="json"),
+        })
+        return Decision(decision="hold", reason=f"질문: {text}")
     tools_read.register_event(event)
     impact = calc.propagate_delay(state, event)
     alts = alternatives.find_alternatives(state, impact, state.traveler)
@@ -174,3 +186,18 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
         decision=o.decision, reason=o.reason, at_risk=o.at_risk, proposal=proposal,
         drafts=drafts, citations=o.citations, tool_calls=called, llm_calls=out["llm_calls"],
     )
+
+
+def _resume(event: Event, state: TripState, mode: Mode, model: BaseChatModel | None) -> Decision:
+    """질문에 답이 오면 상태를 고치고 질문했던 이벤트를 다시 판단한다."""
+    field = getattr(event, "field", None)
+    asked = next((n for n in reversed(state.notified) if n.get("question") == field), None)
+    if asked is None:
+        return Decision(decision="hold", reason=f"묻지 않은 항목의 답: {field}")
+    group = field.split(".")[0]
+    setattr(state, group, getattr(questions.apply_answer(state, event), group))
+    original = Event.model_validate(asked["event"])
+    impact = calc.propagate_delay(state, original)
+    if not impact.at_risk:  # 답을 넣고 다시 계산하니 문제 없음 → 조용히 재개
+        return Decision(decision="resume_silent", reason="답 반영 후 위험 없음: " + " / ".join(impact.calc_steps))
+    return run(original, state, mode, model)
