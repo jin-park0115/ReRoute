@@ -1,0 +1,55 @@
+{
+  "trip_id": "TRIP-JEJU-01",
+  "tz": "Asia/Seoul",
+  "traveler": {
+    "checked_bag": true,
+    "max_extra_cost": 50000,
+    "max_transfers": 1,
+    "heavy_luggage": true,
+    "food_taste": ["흑돼지", "해산물"],
+    "must_keep": ["TKT-1"]
+  },
+  "items": [
+    {
+      "id": "FLT-1", "type": "flight", "flight": "KE1207",
+      "arrive": "2027-05-24T18:00:00+09:00", "location": "CJU",
+      "baggage_min_checked": 20, "baggage_min_none": 10,
+      "status": "booked", "revision": 1
+    },
+    {
+      "id": "CAR-1", "type": "rental", "name": "바른렌터카 제주공항점",
+      "pickup_at": "2027-05-24T19:00:00+09:00", "opens": "08:00", "closes": "20:00",
+      "duration_min": 20, "status": "booked"
+    },
+    {
+      "id": "APT-1", "type": "appointment", "name": "친구와 저녁 약속",
+      "at": "2027-05-24T20:45:00+09:00", "duration_min": 60, "location": null,
+      "status": "booked"
+    },
+    {
+      "id": "HTL-1", "type": "hotel", "name": "해솔 스테이",
+      "checkin_until": "2027-05-24T23:00:00+09:00", "status": "booked"
+    },
+    {
+      "id": "TKT-1", "type": "ticket", "name": "제주 박물관 입장권",
+      "at": "2027-05-25T14:00:00+09:00", "status": "booked"
+    }
+  ],
+  "plan": ["FLT-1", "CAR-1", "APT-1", "HTL-1"],
+  "legs": [
+    { "from": "FLT-1", "to": "CAR-1", "travel_min": 15, "note": "수하물 뒤 렌터카 셔틀" },
+    { "from": "CAR-1", "to": "APT-1", "travel_min": null, "note": "약속 장소 미정" },
+    { "from": "APT-1", "to": "HTL-1", "travel_min": null }
+  ],
+  "alternatives": [
+    { "id": "ALT-TAXI", "name": "택시", "cost": 42000, "transfers": 0, "travel_min": 50 },
+    { "id": "ALT-LIMO", "name": "리무진 버스", "cost": 5500, "transfers": 0, "travel_min": 80 },
+    { "id": "ALT-BUS", "name": "시내버스", "cost": 3000, "transfers": 2, "travel_min": 100 },
+    { "id": "ALT-CALLTAXI", "name": "짐 칸 콜택시", "cost": 58000, "transfers": 0, "travel_min": 45 }
+  ],
+  "channel": { "provider": "slack", "channel_id": "C-TRIP-JEJU", "scopes": ["channels:history"] },
+  "proposals": [],
+  "notified": [],
+  "preferences_log": [],
+  "ignored_log": []
+}
