@@ -1,5 +1,7 @@
 """#5: agent.run이 모델 출력을 검증해 Decision으로 바꾸는지. 키 없이 가짜 모델로."""
 
+from types import ModuleType
+
 from conftest import S1_SCRIPT, ScriptedModel, _call
 
 from reroute.agent import agent
@@ -31,6 +33,8 @@ def test_excluded_alternative_is_not_proposed():
 
 
 def test_stub_tools_are_tagged():
-    tools = {t.name: t.tags for t in agent.make_tools(load_scenario("S1")[0], load_trip_state())}
-    assert tools["propagate_delay"] == ["stub"]  # #3 임시 구현
-    assert tools["search_failure_knowledge"] == []  # #24 실제 구현
+    # 규칙 자체를 검사: 모듈 docstring에 '임시 구현'이 있을 때만 stub(#12 등이 실제 구현으로 바뀌어도 안 깨짐)
+    def noop() -> None:
+        """테스트용 도구."""
+    assert agent._tool(noop, ModuleType("stub", "임시 구현(#3)")).tags == ["stub"]
+    assert agent._tool(noop, ModuleType("real", "실제 구현")).tags == []
