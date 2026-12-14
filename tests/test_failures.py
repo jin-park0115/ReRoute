@@ -3,7 +3,6 @@ from pathlib import Path
 
 import pytest
 
-
 ROOT = Path(__file__).resolve().parents[1]
 DATABASE = ROOT / "reroute" / "knowledge" / "failures.json"
 AREAS = {"rental", "flight", "hotel"}
