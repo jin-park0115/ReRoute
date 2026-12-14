@@ -47,6 +47,17 @@ class Citation(BaseModel):
     quote: str  # 원문 그대로의 짧은 문구
 
 
+DraftKind = Literal["schedule_diff", "vendor_request", "late_notice", "hotel_notice"]
+
+
+class Draft(BaseModel):
+    """사용자가 바로 쓸 결과물 초안 (#7). 인용은 #19에서 원문과 대조한다."""
+    kind: DraftKind  # 변경 일정표 / 업체 요청 / 지각 안내 / (마감 위험 시) 숙소 안내
+    text: str
+    citations: list[Citation] = []  # 이 초안의 근거. 초안마다 1개 이상
+    needs_vendor_confirmation: bool = False  # True면 업체 회신 전이라 확정 표현 금지
+
+
 class Proposal(BaseModel):
     proposal_id: str
     alternative_id: str
@@ -89,7 +100,7 @@ class Decision(BaseModel):
     reason: str
     at_risk: list[str] = []
     proposal: Proposal | None = None
-    drafts: list[str] = []
+    drafts: list[Draft] = []
     citations: list[Citation] = []
     tool_calls: list[str] = []
     llm_calls: int = 0
