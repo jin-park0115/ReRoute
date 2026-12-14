@@ -16,7 +16,7 @@ from reroute.agent.cache import FileLLMCache
 from reroute.agent.prompts import SYSTEM_PROMPT
 from reroute.tools.alternatives import find_alternatives
 from reroute.tools.calc import propagate_delay
-from reroute.types import Decision, Event, Proposal, TripState
+from reroute.types import Decision, Draft, Event, Proposal, TripState
 
 Mode = Literal["replay", "live", "cached"]
 
@@ -89,7 +89,11 @@ def run(event: Event, state: TripState) -> Decision:
         reason=impact.calc_steps[1],
         at_risk=impact.at_risk,
         proposal=Proposal(proposal_id=f"PRP-{event.event_id}", alternative_id=best.id),
-        drafts=["변경점 일정표", "렌터카 내일 09:00 픽업 요청", "약속 지각 알림"],
+        drafts=[
+            Draft(kind="schedule_diff", text="변경점 일정표"),
+            Draft(kind="vendor_request", text="렌터카 내일 09:00 픽업 요청", needs_vendor_confirmation=True),
+            Draft(kind="late_notice", text="약속 지각 알림"),
+        ],
         tool_calls=["propagate_delay", "find_alternatives"],
         llm_calls=0,
     )
