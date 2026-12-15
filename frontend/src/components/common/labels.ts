@@ -1,6 +1,7 @@
 // 기록의 코드 값(판단 종류, 초안 종류, 업체 회신 상태 …)을 사용자 문구로 바꾸는 표. 판단은 하지 않는다.
 import { BedDouble, CalendarDays, CarFront, PlaneLanding, Ticket, Utensils, type LucideIcon } from 'lucide-react'
 import type { DecisionKind, DraftKind, RunLogLine, TripEvent, VendorStatus } from '../../types/records'
+import { hhmm } from '../../services/tripView'
 import type { Tone } from './ui'
 
 const ITEM_ICON: Record<string, LucideIcon> = {
@@ -11,6 +12,13 @@ export const iconFor = (type: string) => ITEM_ICON[type] ?? CalendarDays
 // ponytail: 공항 코드 표기만. 공항이 늘면 여행 데이터에 이름을 싣는다
 const AIRPORT: Record<string, string> = { CJU: '제주', GMP: '김포', ICN: '인천', PUS: '부산' }
 export const airport = (code?: string | null) => (code && AIRPORT[code]) || code || ''
+
+// 항공편 카드 그림: 일본 공항이면 일본, 그 밖은 제주. 도착 현지 시각 06:00~18:59는 낮, 나머지는 밤
+const JAPAN = new Set(['NRT', 'HND', 'KIX', 'ITM', 'NGO', 'FUK', 'CTS', 'OKA'])
+export function heroScene(code: string | null | undefined, iso: string, tz: string) {
+  const hour = Number(hhmm(iso, tz).slice(0, 2))
+  return { place: code && JAPAN.has(code) ? 'japan' : 'jeju', night: hour < 6 || hour >= 19 } as const
+}
 
 export const DRAFT_ORDER: DraftKind[] = ['vendor_request', 'late_notice', 'hotel_notice', 'schedule_diff']
 export const DRAFT_LABEL: Record<DraftKind, string> = {
