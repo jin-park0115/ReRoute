@@ -9,7 +9,7 @@
 | 모델 호출 | 일반 LLM 48회 · ReRoute 84회 | 일반 LLM 48회 · ReRoute 78회 |
 | eval 판단 정확도 | 일반 LLM 5/17 · ReRoute 16/17 | 일반 LLM 6/17 · **ReRoute 17/17** |
 
-24건 중 일반 LLM은 24건, ReRoute는 23건을 실행했다. ReRoute는 선택 기능 #28 미구현으로 S7을 건너뛰어 dev 분모가 6이다. ReRoute 2차의 S1~S6은 같은 코드·데이터로 녹화한 응답(`runs/cache`)이 있어 그 응답이 재사용됐다. 녹화 자체가 같은 날 실제 모델 호출로 만든 것이다.
+24건 중 일반 LLM은 24건, ReRoute는 23건을 실행했다. ReRoute는 선택 기능 #28 미구현으로 S7을 건너뛰어 dev 분모가 6이다. ReRoute 2차의 S1~S6은 같은 코드·데이터로 녹화한 응답(`runs/cache`)이 있어 그 응답이 재사용됐다. 녹화 자체가 같은 날 실제 모델 호출로 만든 것이다. 2차 실행 뒤 #28(PR #101)이 구현돼, 다음 실행부터는 ReRoute도 S7을 실행해 dev 분모가 7이 된다.
 
 ## 지표 비교 (2차)
 
@@ -84,12 +84,12 @@ PR #96이 두 가지를 고쳤다. 계산식에 “마감 시각 확인 필요�
 
 1차의 4건은 S2·S4·S5·S6의 첫 항공사 메일에서 모델이 본문 대신 이벤트 JSON 조각(예: `"after":"2027-05-24T20:30:00+09:00"`)을 인용한 것이다. 직접 원인은 데이터 누락(#25)으로, 개발용 S1을 뺀 시나리오의 메일 이벤트 10건에 `body`가 없었다. PR #97이 본문을 채웠고, PR #96이 결정 인용에도 #19 인용 검증을 적용해 원문에 없는 문구는 버린다. 2차는 dev·eval 모두 0건이다.
 
-## 남은 약점: 필수 근거 누락 3건
+## 2차 실행의 남은 약점: 필수 근거 누락 3건
 
-판단은 맞았지만 정답이 요구하는 원문을 인용하지 않았다.
+판단은 맞았지만 정답이 요구하는 원문을 인용하지 않았다. 2차 실행 뒤 E15·E16은 고쳐졌고 E05는 남았다(아래 '후속 작업').
 
 - **E05 · `e05-user-2`** — 사용자가 위탁 수하물이 있다고 답하면 `agent._resume`이 원래 메일 이벤트로 `run`을 다시 부른다. PR #96 뒤로 답변이 원문 목록에 등록돼 읽을 수는 있지만, 모델은 원래 메일만 읽고 인용했다(2차 `E05-20261215-110003`). 모델이 답변이 있다는 걸 모르는 구조라서, 코드가 재개 결정에 답변 원문을 직접 인용으로 붙여야 한다(정정 처리 `user_events.correction`과 같은 방식).
-- **E15·E16 · `e15-vendor_reply-3`·`e16-vendor_reply-3`** — 업체 회신은 코드 규칙 `followup.handle_followup`(#15)이 처리하는데, 반환하는 `Decision`에 회신 본문 인용이 없다.
+- **E15·E16 · `e15-vendor_reply-3`·`e16-vendor_reply-3`** — 업체 회신은 코드 규칙 `followup.handle_followup`(#15)이 처리하는데, 반환하는 `Decision`에 회신 본문 인용이 없었다. PR #99가 변경 수락·거절 결정에 회신 원문 인용을 붙였다.
 
 ## 검증 한계와 재현
 
@@ -118,7 +118,7 @@ python -m eval.compare runs/baseline-v2 runs/reroute-v2
 | E04 마감 시각 질문 누락과 계산에 없는 위험 항목 기록 | `reroute/agent/questions.py`, `reroute/agent/agent.py` | #8 | PR #96 해결, 2차 확인 |
 | 결정 인용을 원문과 대조하지 않음 | `reroute/agent/agent.py`, `reroute/gates/citations.py` | #19 | PR #96 해결, 2차 확인 |
 | 개발용 메일 본문 누락 · 마감 미확인 지식 | `sample-data/events.json`, `reroute/knowledge/failures.json` | #25, #23 | PR #97 해결, 2차 확인 |
-| E05 재개 결정에 사용자 답변 인용 누락 | `reroute/agent/agent.py`(`_resume`) | #8 | 남음 |
-| E15·E16 업체 회신 인용 누락 | `reroute/tools/followup.py` | #15 | 남음 |
-| S7 채널 이벤트 처리 미구현으로 비교 누락 | `reroute/gates/channel_filter.py` | #28 | 남음(선택) |
-| 회차별 편차 측정 | — | — | 시간이 되면 2~3회 반복 |
+| E05 재개 결정에 사용자 답변 인용 누락 | `reroute/agent/agent.py`(`_resume`) | #8 | 남음(동현) |
+| E15·E16 업체 회신 인용 누락 | `reroute/tools/followup.py` | #15 | PR #99 해결, 재실행 확인 필요 |
+| S7 채널 이벤트 처리 미구현으로 비교 누락 | `reroute/gates/channel_filter.py` | #28 | PR #101 해결(가짜 모델 테스트로 정답 일치), 실제 모델 재실행·cached 녹화 필요 |
+| 회차별 편차 측정 | — | — | 최종 평가 실행 때 2~3회 반복 |
