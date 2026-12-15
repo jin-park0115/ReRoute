@@ -97,6 +97,24 @@ def test_vendor_reply_keeps_only_reply_text():
     assert e.body == load_scenario_inputs("S1")[1][2].body  # 서명·인용 제외
 
 
+def test_one_demo_sender_two_roles():
+    senders = {"demo@airline.example": {"label": "시연", "subject_items": {"렌터카 회신": "CAR-1"}}}
+    m = EmailMessage()
+    m["From"] = "demo@airline.example"
+    m["Date"] = "Mon, 24 May 2027 15:30:00 +0900"
+    m["Authentication-Results"] = "mx.example; dkim=pass"
+    m["Subject"] = "항공편 연착"
+    m.set_content("KE1207편 제주 도착 예정 시각이 18:00에서 20:30으로 변경되었습니다.")
+    notice = gmail.parse_mail(bytes(m), senders)
+    assert notice.item is None and gmail.to_event(notice, load_trip_state())[0].type == "flight_arrival_changed"
+    m.replace_header("Subject", "렌터카 회신")
+    m.set_content("5월 25일 09:00 픽업 가능합니다.")
+    reply = gmail.parse_mail(bytes(m), senders)
+    assert reply.item == "CAR-1" and gmail.to_event(reply, load_trip_state())[0].type == "vendor_reply"
+    del m["Authentication-Results"]
+    assert gmail.parse_mail(bytes(m), senders).item is None
+
+
 def test_html_only_mail():
     m = EmailMessage()
     m["From"], m["Subject"], m["Date"], m["Message-ID"] = "a@b.example", "x", "Mon, 24 May 2027 14:05:00 +0900", "<h@b.example>"

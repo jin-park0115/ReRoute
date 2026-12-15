@@ -67,12 +67,17 @@ def parse_mail(raw: bytes, senders: dict[str, dict]) -> Mail:
     auth = str(msg.get("Authentication-Results", ""))
     # 표시 이름·From은 누구나 쓸 수 있다: 등록 주소이면서 수신 서버가 DKIM·DMARC 통과를 남긴 메일만 확인됨
     signed = re.search(r"\b(dkim|dmarc)=pass\b", auth) is not None
+    subject = str(msg["Subject"] or "")
+    item = info.get("item") if info else None
+    if info and signed:
+        # 시연 계정 하나가 두 역할을 맡을 때 등록된 제목만 업체 회신으로 분리한다.
+        item = info.get("subject_items", {}).get(subject.strip(), item)
     return Mail(
         record_id="mail-" + hashlib.sha256(str(msg["Message-ID"] or raw[:500]).encode()).hexdigest()[:12],
         sender=info["label"] if info and signed else "미확인 발신자",  # 사칭 메일에 업체 이름을 붙이지 않는다
         verified=bool(info) and signed,
-        item=info.get("item") if info else None,
-        subject=str(msg["Subject"] or ""),
+        item=item,
+        subject=subject,
         text=_text(msg),
         received_at=parsedate_to_datetime(str(msg["Date"])),
     )
