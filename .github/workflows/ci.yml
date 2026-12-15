@@ -1,5 +1,6 @@
 # CI (#39): PR마다 키 없이 ruff + pytest. 모델 키·비밀값은 주지 않는다.
-# ponytail: cached 재생(#11)과 채점기 회귀(#26)는 해당 이슈가 끝나면 단계로 추가
+# cached 재생(#11)과 채점기 회귀(#26)는 pytest 안의 테스트로 돈다(test_runner.py, test_grade.py).
+# CD는 Vercel Git 연결이 맡는다(main 병합 → reroute-demo.vercel.app). 여기엔 배포 단계가 없다.
 name: CI
 
 on:
