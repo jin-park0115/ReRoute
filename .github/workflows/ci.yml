@@ -32,6 +32,25 @@ jobs:
       - run: ruff check .
       - run: pytest
 
+  # 키 유출 검사(#40): 공개 저장소라 한 번 올라간 키는 바로 도용된다. 외부 계정·유료 라이선스 없이 도는 공식 gitleaks 액션
+  # (개인 계정 저장소는 라이선스 불필요). 오탐 허용 목록은 deploy/gitleaks.toml(이유는 그 파일 주석). 액션이 키 값을 가려서 찍는다.
+  secrets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_CONFIG: deploy/gitleaks.toml
+          GITLEAKS_ENABLE_COMMENTS: "false"
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
+
   # 시연 화면(#32): 타입 검사·기록 변환 테스트·빌드
   frontend:
     runs-on: ubuntu-latest
