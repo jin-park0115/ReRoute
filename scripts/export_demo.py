@@ -11,6 +11,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from dotenv import load_dotenv
+
 from reroute.pipeline import runner
 from reroute.tools.loader import DATA, EVAL
 
@@ -27,6 +29,9 @@ def titles() -> dict[str, str]:
 
 
 def main() -> int:
+    # python -m reroute와 같이 .env의 LangSmith 설정을 읽어 기록을 만들 때도 추적이 남게 한다.
+    # 모드는 아래에서 cached로 고정이라 모델 키가 있어도 유료 호출은 없다
+    load_dotenv(ROOT / ".env")
     OUT.mkdir(parents=True, exist_ok=True)
     for old in OUT.glob("*.json*"):
         old.unlink()
