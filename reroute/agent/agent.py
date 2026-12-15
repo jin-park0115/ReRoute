@@ -166,21 +166,20 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
     meta = {"model": config.pick_model(bool(reasons)) if model is None else "injected", "ambiguity": reasons}
     out = run_event(agent, f"새 이벤트가 들어왔습니다:\n{event.model_dump_json()}", metadata=meta)
     called = [c["name"] for m in out["messages"] if isinstance(m, AIMessage) for c in m.tool_calls if c["name"] != "AgentOutput"]
+    shown = {"tool_calls": called, "llm_calls": out["llm_calls"], "impact": impact, "alternatives": alts}
     o = out["decision"]
     if not isinstance(o, AgentOutput):
-        return Decision(decision="hold", reason=f"결정 없음: {out['detail']}", tool_calls=called, llm_calls=out["llm_calls"])
+        return Decision(decision="hold", reason=f"결정 없음: {out['detail']}", **shown)
 
     # 위험 여부는 계산이 정한다: 계산상 위험이 없는데 개입하겠다면 지어낸 것이므로 보류(E04)
     if o.decision == "intervene" and not impact.at_risk:
-        return Decision(decision="hold", reason="검증 실패: 계산상 위험 없음인데 개입 결정",
-                        tool_calls=called, llm_calls=out["llm_calls"])
+        return Decision(decision="hold", reason="검증 실패: 계산상 위험 없음인데 개입 결정", **shown)
     passed = {a.id: a for a in alts if a.passed}
     chosen = None
     if o.alternative_id:
         chosen = passed.get(o.alternative_id)
         if chosen is None:  # 모델이 없는 후보나 제외된 후보를 고르면 제안하지 않음
-            return Decision(decision="hold", reason=f"검증 실패: 대안 {o.alternative_id}는 통과 후보가 아님",
-                            tool_calls=called, llm_calls=out["llm_calls"])
+            return Decision(decision="hold", reason=f"검증 실패: 대안 {o.alternative_id}는 통과 후보가 아님", **shown)
     proposal = Proposal(proposal_id=f"PRP-{event.event_id}", alternative_id=chosen.id) if chosen else None
     # 초안은 코드만 쓴다(#7): 같은 입력이면 같은 글, 인용은 원문 부분 문자열
     sources = tools_read.sources()
@@ -189,7 +188,7 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
     cites = [c for c in o.citations if verify_citations({"citations": [c]}, sources)["ok"]]
     return Decision(
         decision=o.decision, reason=o.reason, at_risk=impact.at_risk, proposal=proposal,
-        drafts=drafts, citations=cites, tool_calls=called, llm_calls=out["llm_calls"],
+        drafts=drafts, citations=cites, **shown,
     )
 
 
@@ -215,5 +214,6 @@ def _resume(event: Event, state: TripState, mode: Mode, model: BaseChatModel | N
     original = Event.model_validate(asked["event"])
     impact = calc.propagate_delay(state, original)
     if not impact.at_risk:  # 답을 넣고 다시 계산하니 문제 없음 → 조용히 재개
-        return Decision(decision="resume_silent", reason="답 반영 후 위험 없음: " + " / ".join(impact.calc_steps))
+        return Decision(decision="resume_silent", reason="답 반영 후 위험 없음: " + " / ".join(impact.calc_steps),
+                        impact=impact)
     return run(original, state, mode, model)

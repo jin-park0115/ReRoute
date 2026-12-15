@@ -19,11 +19,16 @@ def dev_scenarios() -> list[str]:
     return [s["scenario_id"] for s in json.loads((DATA / "events.json").read_text(encoding="utf-8"))["scenarios"]]
 
 
-def replay(scenario_id: str, mode: Mode = "replay", runs_dir: Path | None = None) -> dict[str, Any]:
+def replay(scenario_id: str, mode: Mode = "replay", runs_dir: Path | None = None,
+           budget: int | None = None) -> dict[str, Any]:
+    """budget을 주면 개인 기준의 추가 비용 한도만 바꿔서 돈다(#32 예산 비교 시연용)."""
     runs_dir = runs_dir or RUNS  # 기본값을 정의 시점에 묶지 않음: 테스트가 RUNS를 바꾸면 그대로 따름
     state, events = load_scenario_inputs(scenario_id)
+    if budget is not None:
+        state.traveler["max_extra_cost"] = budget
     tools_read._RECORDS.clear()  # ponytail: 원문 저장소가 프로세스 전역이라 시나리오마다 비움. 동현 쪽 초기화 함수가 생기면 교체
     lines: list[RunLogLine] = []
+    initial = snapshot(state)
     timeline: list[dict] = []
     for event in events:
         gate = gate_in(event, state)
@@ -40,28 +45,35 @@ def replay(scenario_id: str, mode: Mode = "replay", runs_dir: Path | None = None
             tool_calls=d.tool_calls, llm_calls=d.llm_calls, citations=d.citations,
             ts=datetime.now(UTC),
         ))
-        timeline.append(snapshot(event.event_id, state))
+        timeline.append({
+            "after_event": event.event_id,
+            "event": event.model_dump(mode="json"),  # 원문(body)까지
+            "shown": d.model_dump(mode="json", by_alias=True, include={"impact", "alternatives", "drafts"}),
+            **snapshot(state),
+        })
 
     runs_dir.mkdir(parents=True, exist_ok=True)
-    out = runs_dir / f"{scenario_id}-{datetime.now():%Y%m%d-%H%M%S}.jsonl"
+    tag = f"-b{budget}" if budget is not None else ""  # 예산만 바꾼 두 기록이 같은 초에 나와도 서로 덮어쓰지 않게
+    out = runs_dir / f"{scenario_id}{tag}-{datetime.now():%Y%m%d-%H%M%S}.jsonl"
     out.write_text("".join(l.model_dump_json() + "\n" for l in lines), encoding="utf-8")
-    # 채점기는 *.jsonl만 읽으므로 시점별 상태는 .state.json으로 따로 둔다(#32 화면 재현용)
-    out.with_suffix(".state.json").write_text(json.dumps(timeline, ensure_ascii=False, indent=1), encoding="utf-8")
+    # 채점기는 *.jsonl만 읽으므로 화면(#32)용 상태는 .state.json으로 따로 둔다: 시작 상태 + 이벤트마다 처리 직후 상태
+    record = {"scenario_id": scenario_id, "budget": state.traveler.get("max_extra_cost"),
+              "initial": initial, "steps": timeline}
+    out.with_suffix(".state.json").write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
     return {"log": [l.model_dump(mode="json") for l in lines], "final_state": state, "path": out}
 
 
-def snapshot(event_id: str, state: TripState) -> dict:
-    """이벤트 처리 직후의 제안·항목·원본 리비전."""
+def snapshot(state: TripState) -> dict:
+    """그 시점의 제안·항목 전체(시각 포함)·원본 리비전."""
     return {
-        "after_event": event_id,
         "proposals": [p.model_dump(mode="json") for p in state.proposals],
-        "items": [{"id": i.id, "status": i.status, "revision": i.revision,
-                   "vendor_status": getattr(i, "vendor_status", None)} for i in state.items],
+        "items": [i.model_dump(mode="json") for i in state.items],
         "notified": [{"event_id": r["event_id"], "revision": r["revision"]} for r in state.notified],
     }
 
 
-def run_many(scenario_ids: list[str], mode: Mode = "replay", runs_dir: Path | None = None) -> list[dict]:
+def run_many(scenario_ids: list[str], mode: Mode = "replay", runs_dir: Path | None = None,
+             budget: int | None = None) -> list[dict]:
     """시나리오별 성공(ok)·실패(failed)·건너뜀(skipped)과 사유. 한 시나리오가 실패해도 계속 간다."""
     results = []
     for sid in scenario_ids:
@@ -69,7 +81,7 @@ def run_many(scenario_ids: list[str], mode: Mode = "replay", runs_dir: Path | No
             results.append({"scenario_id": sid, "status": "skipped", "reason": OPTIONAL[sid]})
             continue
         try:
-            out = replay(sid, mode, runs_dir)
+            out = replay(sid, mode, runs_dir, budget)
         except Exception as exc:  # noqa: BLE001 — 저장된 응답 없음(CacheMiss)·데이터 오류 등은 사유로 남기고 다음 시나리오로
             results.append({"scenario_id": sid, "status": "failed", "reason": f"{type(exc).__name__}: {exc}"})
             continue
