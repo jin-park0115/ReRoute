@@ -1,0 +1,94 @@
+"""#119 슬랙 대화 → 일정 변화 감지. 코드 규칙만, AI 호출 없음."""
+
+import json
+
+import pytest
+
+from reroute.gates import channel_filter, schedule_change
+from reroute.pipeline.runner import replay
+from reroute.tools.loader import (
+    load_all_scenarios,
+    load_scenario_inputs,
+    load_trip_state,
+)
+from reroute.types import Event
+
+SLACK_IDS = ["S20", "S21", "E36", "E37", "E38"]
+
+
+def _state():
+    state = load_trip_state()
+    next(i for i in state.items if i.id == "APT-1").at = "2027-05-24T19:00:00+09:00"
+    return state
+
+
+def _msg(text, minute=0):
+    return Event(event_id=f"M{minute}", source="slack", source_record_id=f"C/{minute}", trip_id="TRIP-JEJU-01",
+                 type="channel_message", occurred_at=f"2027-05-24T14:{minute:02}:00+09:00", text=text,
+                 author="동행자A")
+
+
+@pytest.mark.parametrize(("text", "change", "status", "after"), [
+    ("저녁 8시로 미루자", "changed", "confirmed", "2027-05-24T20:00:00+09:00"),  # 이슈 예시: 19:00 → 20:00
+    ("8시 어때?", "changed", "proposed", "2027-05-24T20:00:00+09:00"),  # 이슈 예시: 제안은 알림만
+    ("30분 늦게 보자", "changed", "confirmed", "2027-05-24T19:30:00+09:00"),
+    ("1시간 일찍 볼까?", "changed", "proposed", "2027-05-24T18:00:00+09:00"),
+    ("저녁 7시 반으로 당기자", "changed", "confirmed", "2027-05-24T19:30:00+09:00"),
+    ("늦을 것 같아", "changed", "clue", None),
+    ("저녁 시간 좀 미뤄야 할 듯", "changed", "clue", None),
+    ("아 그냥 오늘 저녁은 취소하자", "cancelled", "confirmed", None),
+    ("내일 10시에 공항 카페에서 보자", "new", "confirmed", "2027-05-25T10:00:00+09:00"),
+    ("모레 저녁 7시 어때?", "new", "proposed", "2027-05-26T19:00:00+09:00"),
+])
+def test_detect(text, change, status, after):
+    got = schedule_change.detect(_msg(text), _state())
+    assert (got.change, got.status) == (change, status)
+    assert (got.after.isoformat() if got.after else None) == after
+
+
+@pytest.mark.parametrize("text", ["아니 버스 40분 연착이래 ㅠ 애월 그 식당에서 보자", "제주공항 오늘 결항 엄청 많대",
+                                  "오늘 날씨 진짜 좋다"])
+def test_no_schedule_change(text):
+    assert schedule_change.detect(_msg(text), _state()) is None
+
+
+def test_confirmed_change_does_not_touch_schedule():
+    state = _state()
+    d = channel_filter.handle(_msg("저녁 8시로 미루자"), state)
+    assert d.decision == "change_confirmed" and d.llm_calls == 0
+    assert "확인 카드" in d.reason and "19:00 → 05/24 20:00" in d.reason
+    assert next(i for i in state.items if i.id == "APT-1").at == "2027-05-24T19:00:00+09:00"  # 반영은 #33에서만
+    assert state.channel_changes[0]["status"] == "confirmed" and "quote" not in state.channel_changes[0]
+
+
+def test_same_change_twice_is_one_change_but_confirmation_upgrades_a_proposal():
+    state = _state()
+    assert channel_filter.handle(_msg("8시 어때?", 0), state).decision == "change_proposed"
+    assert channel_filter.handle(_msg("8시 어때?", 1), state).decision == "silent_duplicate"
+    assert channel_filter.handle(_msg("좋아 8시로 하자", 2), state).decision == "change_confirmed"
+    assert channel_filter.handle(_msg("그래 저녁 8시로 하자!", 3), state).decision == "silent_duplicate"
+    assert len(state.channel_changes) == 2
+
+
+def test_sensitive_wins_even_with_schedule():
+    d = channel_filter.handle(_msg("내 번호 010-1234-5678로 연락해 저녁 8시에 보자"), _state())
+    assert d.decision == "ignore_sensitive" and d.schedule_change is None
+
+
+@pytest.mark.parametrize("sid", SLACK_IDS)
+def test_slack_scenarios_match_expected_changes(sid, tmp_path):
+    scenario = next(s for kind in ("dev", "eval") for s in load_all_scenarios(kind) if s["scenario_id"] == sid)
+    state, events = load_scenario_inputs(sid)
+    got = {e.event_id: channel_filter.handle(e, state) for e in events}
+    assert {k: d.decision for k, d in got.items()} == scenario["expected"]["decision_per_event"]
+    for event_id, want in scenario["expected"]["schedule_change"].items():
+        change = got[event_id].schedule_change.model_dump(mode="json")
+        assert {k: change[k] for k in want} == want, event_id
+
+
+def test_slack_runs_call_no_model_and_store_no_private_text(tmp_path):
+    out = replay("S20", runs_dir=tmp_path)
+    assert all(line["llm_calls"] == 0 for line in out["log"])
+    for path in (out["path"], out["path"].with_suffix(".state.json")):
+        assert "3333-00-0000000" not in path.read_text(encoding="utf-8")
+    assert json.loads(out["path"].read_text(encoding="utf-8").splitlines()[0])["decision"] == "change_confirmed"

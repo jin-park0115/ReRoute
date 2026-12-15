@@ -5,11 +5,18 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-DecisionKind = Literal[
+# 에이전트(AI) 응답 형식에 들어가는 결정 종류. 바꾸면 모델 입력이 달라져 녹화(cached)가 모두 깨진다
+AgentDecisionKind = Literal[
     "intervene", "hold", "silent_duplicate", "silent_no_impact",
     "resume_silent", "resume_resolved", "correct", "apply_approved", "record_rejection",
     # 채널용(선택, #28)
     "extract_fact", "ignore_private", "ignore_sensitive", "clue_only_unverified", "not_followed",
+]
+# 기록에 남는 결정 종류 전체. 코드 규칙만 내는 종류는 여기에만 더한다
+DecisionKind = Literal[
+    AgentDecisionKind,
+    # 동행 채널 대화의 일정 변화 감지(#119, AI 없음): 확정은 #33 확인 카드로, 제안은 알림만. 단서는 clue_only_unverified
+    "change_confirmed", "change_proposed",
 ]
 Mode = Literal["replay", "live", "cached"]
 ItemStatus = Literal["booked", "at_risk", "rescheduled", "cancelled", "unresolved"]
@@ -110,6 +117,18 @@ class Alternative(BaseModel):
     unconfirmed: list[str] | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
+class ScheduleChange(BaseModel):
+    """동행 채널 대화에서 코드 규칙으로 읽은 일정 변화(#119). 감지만 하고, 반영은 #33 확인 카드를 거친다."""
+    change: Literal["new", "changed", "cancelled", "none"]
+    status: Literal["confirmed", "proposed", "clue"]
+    item_id: str | None = None  # 기존 일정 항목. 새 일정이면 None
+    item: str  # 사람이 읽는 이름 (예: 친구와 저녁 약속, 공항 카페)
+    before: datetime | None = None
+    after: datetime | None = None  # 규칙으로 못 읽으면 None (그때 status는 clue)
+    who: str | None = None
+    quote: str
+
+
 class Decision(BaseModel):
     decision: DecisionKind
     reason: str
@@ -122,6 +141,8 @@ class Decision(BaseModel):
     # 시연 화면(#32)이 다시 계산하지 않고 보여 주도록 코드가 낸 계산·대안을 그대로 싣는다. jsonl에는 안 들어감
     impact: Impact | None = None
     alternatives: list[Alternative] = []
+    # 동행 채널 일정 변화(#119). 값이 없으면 출력에서 빼서 기존 기록 형식이 그대로다
+    schedule_change: ScheduleChange | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class RunLogLine(BaseModel):

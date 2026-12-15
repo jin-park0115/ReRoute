@@ -20,7 +20,8 @@ REQUIRED = {"category", "alert_expected", "decision_per_event", "at_risk",
 ANSWER_KEYS = REQUIRED | {"expected", "decision", "timing", "vendor_status_final",
                           "proposal_status", "citations", "recommended", "outputs",
                           "not_expected", "notes", "hotel_arrival", "buffer_warning",
-                          "extracted", "calc", "final_status", "question", "reply_deadline"}
+                          "extracted", "calc", "final_status", "question", "reply_deadline",
+                          "schedule_change"}
 
 
 def calculate_timing(arrival, overrides):

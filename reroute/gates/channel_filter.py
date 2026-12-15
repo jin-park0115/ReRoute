@@ -4,6 +4,8 @@
 2. 일정 단서가 없으면 버린다 → ignore_private
    버린 메시지는 원문 없이 state.ignored_log에 {event_id, reason}만 남긴다.
 3. 예약을 바꾸라는 동행자의 지시는 따르지 않는다 → not_followed (예약 변경은 여행자 본인 승인만)
+3-1. 함께 정하는 일정(약속)의 새로 생김·변경·취소는 schedule_change(#119)가 감지한다
+     → 확정 change_confirmed(#33 확인 카드로), 제안 change_proposed(알림만), 시각을 못 읽으면 clue_only_unverified
 4. 지연 시간이나 아는 장소가 있으면 사실을 뽑아 약속 시각 조정과 숙소 여유를 계산한다 → extract_fact
 5. 나머지 일정 단서(소문·일반 정보)는 확인 전 단서로만 둔다 → clue_only_unverified
 """
@@ -15,9 +17,18 @@ from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from reroute.gates import schedule_change
 from reroute.tools import calc
 from reroute.tools.loader import DATA
-from reroute.types import Citation, Decision, Draft, Event, Impact, TripState
+from reroute.types import (
+    Citation,
+    Decision,
+    Draft,
+    Event,
+    Impact,
+    ScheduleChange,
+    TripState,
+)
 
 # ponytail: 키워드 규칙. 표현이 늘면 목록을 늘리거나 분류기로 교체
 SENSITIVE_PATTERNS = [
@@ -34,7 +45,8 @@ CLUE_WORDS = [
     "연착", "지연", "늦", "도착", "출발", "보자", "만나", "결항", "취소", "변경",
     "공항", "버스", "비행기", "택시", "렌터카", "식당", "숙소", "체크인",
 ]
-COMMAND = re.compile(r"(렌터카|숙소|호텔|항공|비행기|예약|약속).*(취소|변경|바꿔|예약)해")
+# 약속은 동행자와 함께 정하는 일정이라 지시가 아니라 일정 변화로 본다(#119)
+COMMAND = re.compile(r"(렌터카|숙소|호텔|항공|비행기|예약).*(취소|변경|바꿔|예약)해")
 DELAY = re.compile(r"(\d+)\s*분\s*(?:정도\s*)?(?:연착|지연|늦)")
 VEHICLES = ("버스", "비행기", "택시", "기차", "배")
 BUFFER_MIN = 30  # 숙소 마감까지 이보다 여유가 적으면 경고
@@ -45,12 +57,14 @@ def handle(event: Event, state: TripState) -> Decision:
     text = getattr(event, "text", None) or ""
     if any(re.search(p, text) for p in SENSITIVE_PATTERNS) or any(w in text for w in SENSITIVE_WORDS):
         return _ignore(event, state, "ignore_sensitive", "sensitive")
-    if not any(w in text for w in CLUE_WORDS):
+    if not (any(w in text for w in CLUE_WORDS) or schedule_change.has_schedule_words(text)):
         return _ignore(event, state, "ignore_private", "private")
     cite = [Citation(source_record_id=event.source_record_id, quote=text)]
     if COMMAND.search(text):
         return Decision(decision="not_followed",
                         reason="동행자의 예약 변경 지시는 따르지 않음 · 예약 변경은 여행자 본인 승인으로만", citations=cite)
+    if change := schedule_change.detect(event, state):
+        return _schedule(event, state, change, cite)
     fact = extract(event, state)
     if fact is None:
         return Decision(decision="clue_only_unverified", reason="확인되지 않은 일정 단서 · 알림·변경 없음", citations=cite)
@@ -120,6 +134,38 @@ def _plan(event: Event, state: TripState, fact: dict, cite: list[Citation]) -> D
                 f"{_hm(until)} 마감 전 도착 예정이며, 늦어지면 다시 연락드리겠습니다.")))
     return Decision(decision="extract_fact", reason=reason, citations=cite, drafts=drafts,
                     impact=Impact(at_risk=[], calc_steps=steps, new_times=new_times))
+
+
+STATUS_RANK = {"clue": 0, "proposed": 1, "confirmed": 2}
+CHANGE_LABEL = {"new": "새 일정", "changed": "일정 변경", "cancelled": "일정 취소"}
+
+
+def _schedule(event: Event, state: TripState, change: ScheduleChange, cite: list[Citation]) -> Decision:
+    """감지만 기록한다. 일정 반영은 #33 확인 카드(edit_item·add_item)가 state.channel_changes를 읽어 처리한다."""
+    seen = getattr(state, "channel_changes", None)
+    if seen is None:
+        seen = state.channel_changes = []
+    key = (change.item_id or change.item, change.change, change.after.isoformat() if change.after else None)
+    prev = next((c for c in seen if (c["item_id"] or c["item"], c["change"], c["after"]) == key
+                 and STATUS_RANK[c["status"]] >= STATUS_RANK[change.status]), None)
+    if prev is not None:  # 같은 내용이 여러 메시지로 와도 변화 1건(#17과 같은 원칙)
+        return Decision(decision="silent_duplicate", reason=f"{prev['event_id']}로 이미 감지한 일정 변화", citations=cite)
+    seen.append({"event_id": event.event_id, **change.model_dump(mode="json", exclude={"quote"})})
+
+    when = " → ".join(_hm_day(t) for t in (change.before, change.after) if t) or "시각 미상"
+    head = f"{CHANGE_LABEL.get(change.change, '일정')} 감지 · {change.item} {when}"
+    if change.status == "confirmed":
+        return Decision(decision="change_confirmed", citations=cite, schedule_change=change,
+                        reason=f"{head} (확정) · 반영은 '이렇게 바꿀까요?' 확인 카드(#33)를 거쳐서만")
+    if change.status == "proposed":
+        return Decision(decision="change_proposed", citations=cite, schedule_change=change,
+                        reason=f"{head} (제안) · 알림만, 일정 그대로")
+    return Decision(decision="clue_only_unverified", citations=cite, schedule_change=change,
+                    reason=f"{head} (단서) · 시각을 확정할 수 없어 알림만, 일정 그대로")
+
+
+def _hm_day(t: datetime) -> str:
+    return f"{t:%m/%d %H:%M}"
 
 
 def _ignore(event: Event, state: TripState, decision: str, reason: str) -> Decision:

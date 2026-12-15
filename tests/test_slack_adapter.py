@@ -1,0 +1,74 @@
+"""#119 슬랙 읽기 어댑터. 예제 파일과 가짜 API만 쓴다(토큰 없음)."""
+
+import io
+import json
+
+import pytest
+
+from reroute.pipeline import slack
+from reroute.tools.loader import load_trip_state
+
+
+class FakeResponse(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+def fake_opener(payload, seen):
+    def opener(request, timeout):
+        seen.append(request)
+        return FakeResponse(json.dumps(payload).encode("utf-8"))
+    return opener
+
+
+def test_example_chat_becomes_events_without_system_messages():
+    chat, = slack.load_examples()
+    events = slack.to_events(chat["messages"], chat["channel"], load_trip_state(), chat["users"])
+    assert len(events) == len(chat["messages"]) - 1  # 채널 참여 알림 제외
+    first = events[0]
+    assert (first.source, first.source_record_id, first.author) == ("slack", "C-TRIP-JEJU/1811134800.000100", "동행자A")
+    assert first.occurred_at.isoformat().startswith("2027-05-24T14:00:00") and first.occurred_at.utcoffset().seconds == 9 * 3600
+    assert first.occurred_at.utcoffset() is not None
+
+
+def test_example_summary_hides_ignored_text():
+    chat, = slack.load_examples()
+    state = load_trip_state()
+    rows = slack.summarize(slack.to_events(chat["messages"], chat["channel"], state, chat["users"]), state)
+    decisions = [r["decision"] for r in rows]
+    assert decisions == ["change_confirmed", "silent_duplicate", "ignore_sensitive", "change_confirmed", "ignore_private"]
+    assert "3333" not in json.dumps(rows, ensure_ascii=False)
+
+
+def test_read_new_uses_cursor_and_sends_token_only_in_header(tmp_path):
+    seen = []
+    payload = {"ok": True, "messages": [
+        {"ts": "1811134860.000200", "user": "U-B", "text": "8시 어때?"},
+        {"ts": "1811134800.000100", "user": "U-A", "text": "저녁 8시로 미루자"},
+        {"ts": "1811134900.000300", "bot_id": "B1", "text": "봇 알림"},
+    ]}
+    cursor = tmp_path / "cursor.json"
+    events = slack.read_new("C1", "xoxb-test", load_trip_state(), cursor, fake_opener(payload, seen))
+    assert [e.text for e in events] == ["저녁 8시로 미루자", "8시 어때?"]  # 오래된 순, 봇 제외
+    assert json.loads(cursor.read_text(encoding="utf-8")) == {"C1": "1811134900.000300"}
+    request = seen[0]
+    assert request.get_header("Authorization") == "Bearer xoxb-test" and "xoxb" not in request.full_url
+    # 다음 읽기는 커서 이후만 요청하고, 같은 메시지가 다시 와도 이벤트로 만들지 않는다
+    events = slack.read_new("C1", "xoxb-test", load_trip_state(), cursor, fake_opener(payload, seen))
+    assert "oldest=1811134900.000300" in seen[1].full_url and events == []
+
+
+def test_api_error_does_not_leak_token():
+    with pytest.raises(RuntimeError) as err:
+        slack.fetch("C1", "xoxb-secret", opener=fake_opener({"ok": False, "error": "not_in_channel"}, []))
+    assert "not_in_channel" in str(err.value) and "xoxb" not in str(err.value)
+
+
+def test_cli_without_token_refuses(monkeypatch, capsys):
+    monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
+    assert slack.main(["--slack"]) == 1
+    assert slack.main([]) == 0
+    assert "change_confirmed" in capsys.readouterr().out
