@@ -7,6 +7,7 @@
 import hmac
 import os
 import threading
+import uuid
 from datetime import UTC, datetime
 from typing import Any
 
@@ -14,13 +15,14 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from reroute.agent import agent, tools_read
+from reroute.agent import agent, chat, tools_read
 from reroute.config import resolve_mode
 from reroute.gates import channel_filter
 from reroute.gates.prefilter import gate_in
 from reroute.pipeline.runner import snapshot
+from reroute.tools import policy
 from reroute.tools.loader import load_scenario_inputs
 from reroute.tools.policy import Reason
 from reroute.types import Decision, Event
@@ -85,7 +87,8 @@ def reset(scenario_id: str = DEFAULT_SCENARIO, demo_key: str | None = None) -> N
     """시나리오의 시작 상태를 읽고, 첫 사용자 이벤트 전까지의 소식을 처리해 승인 대기 제안까지 만든다."""
     load_dotenv()  # 모드 결정이 .env의 키·REROUTE_MODE를 봐야 함 (키는 서버 .env에만)
     state, events = load_scenario_inputs(scenario_id)
-    s = {"scenario_id": scenario_id, "mode": _mode(demo_key), "state": state, "steps": [], "seq": 0}
+    s = {"scenario_id": scenario_id, "mode": _mode(demo_key), "state": state, "steps": [], "seq": 0,
+         "chat": [], "cards": {}}  # 대화 기록·확인 대기 카드도 여행 단위: reset 때 같이 비운다
     old = dict(tools_read._RECORDS)
     tools_read._RECORDS.clear()  # runner.replay와 같은 이유: 원문 저장소가 프로세스 전역이라 이전 여행 원문이 섞이지 않게
     try:
@@ -113,7 +116,7 @@ def _user_event(type_: str, **fields) -> Decision:
 def _trip() -> dict:
     s = _S["state"]
     return {"scenario_id": _S["scenario_id"], "mode": _S["mode"], "trip_id": s.trip_id, "tz": s.tz,
-            **snapshot(s), "steps": _S["steps"]}
+            **snapshot(s), "steps": _S["steps"], "chat": _S["chat"]}
 
 
 def _answer(d: Decision) -> JSONResponse:
@@ -179,6 +182,75 @@ def post_reset(body: ResetIn | None = None, demo_key: str | None = DemoKey) -> d
         return _trip()
 
 
+class ChatIn(BaseModel):
+    text: str = Field(min_length=1, max_length=500)
+
+
+class ConfirmIn(BaseModel):
+    card_id: str
+    ok: bool = True  # False = [취소]
+
+
+def _say(role: str, text: str, **extra) -> None:
+    _S["chat"].append({"role": role, "text": text, "at": datetime.now(UTC).isoformat(), **extra})
+
+
+@app.post("/chat")
+def post_chat(body: ChatIn, demo_key: str | None = DemoKey) -> JSONResponse:
+    """말 한 줄 → 해석(AI 또는 규칙) → 답. 바꾸는 명령은 확인 카드만 돌려준다(실행은 /chat/confirm)."""
+    with _LOCK:
+        _ensure(demo_key)
+        _S["mode"] = _mode(demo_key)
+        paid = _S["mode"] != "cached"
+        # 하루 상한에 닿았으면 AI 대신 규칙으로 해석: 대화는 계속, 유료 호출 0회
+        out = chat.reply(body.text, _S["state"], None if paid and _used_today() >= DAILY_LLM_CALLS else _S["mode"])
+        if paid:
+            _USED["calls"] += out["llm_calls"]
+        _say("user", body.text)
+        if out["card"]:
+            out["card"]["card_id"] = f"CARD-{uuid.uuid4().hex[:12]}"  # reset 뒤에도 겹치지 않게(순번은 reset마다 0부터)
+            _S["cards"][out["card"]["card_id"]] = out["card"]
+        status = 200
+        if out["action"]:  # 질문 답: 바꾸는 명령이 아니라 바로 기존 경로로
+            action = dict(out["action"])
+            d = _user_event(action.pop("type"), **action)
+            out["reply"] += f" ({d.reason})"
+            status = 409 if d.decision == "hold" else 200
+        _say("assistant", out["reply"], card=out["card"])
+        return JSONResponse({**out, "trip": _trip()}, status_code=status)
+
+
+@app.post("/chat/confirm")
+def post_chat_confirm(body: ConfirmIn, demo_key: str | None = DemoKey) -> JSONResponse:
+    """[바꾸기]면 카드의 명령을 기존 경로(승인·거절 이벤트, set_user_option)로 실행, [취소]면 아무것도 바꾸지 않는다."""
+    with _LOCK:
+        _ensure(demo_key)
+        _S["mode"] = _mode(demo_key)
+        card = _S["cards"].get(body.card_id)
+        if card is None:
+            raise HTTPException(404, "없거나 이미 처리한 카드")
+        status = 200
+        if not body.ok:
+            text = "취소했어요. 바뀐 것은 없어요."
+        elif (action := dict(card["action"])).pop("type") == "set_option":
+            new, error = policy.set_user_option(_S["state"], action["name"], action["value"])  # 그새 상태가 바뀌었을 수 있어 다시 검사
+            if error:
+                text, status = error, 409
+            else:
+                _S["state"] = new
+                text = chat.option_done_text(action["name"], action["value"])
+                stale = [r["proposal_id"] for r in policy.recheck_after_options(new) if not r["valid"]]
+                if stale:
+                    text += f" 바뀐 설정으로는 대기 중인 제안 {', '.join(stale)}이(가) 조건에 맞지 않아요."
+        else:
+            d = _user_event(card["action"]["type"], **action)
+            text, status = d.reason, 409 if d.decision == "hold" else 200
+        # 실행이 끝난 뒤에만 지운다: 하루 상한(429) 등으로 막히면 카드가 남아 cached로 다시 확인 가능
+        _S["cards"].pop(body.card_id)  # 한 카드는 한 번만
+        _say("assistant", text)
+        return JSONResponse({"reply": text, "trip": _trip()}, status_code=status)
+
+
 def _todo(issue: str):
     def handler():
         raise HTTPException(501, f"아직 없음: {issue}")
@@ -186,7 +258,6 @@ def _todo(issue: str):
 
 
 # shortcut: 자리만. 구현되면 아래 줄을 실제 처리로 바꾼다
-app.post("/chat")(_todo("#33 챗봇 엔진"))
 app.post("/options")(_todo("#109 set_user_option"))
 app.get("/bookings")(_todo("#113 D 트랙"))
 app.post("/trip")(_todo("#113 D 트랙"))
