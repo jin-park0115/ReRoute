@@ -4,12 +4,14 @@
 응답 형식은 frontend/src/types/records.ts의 Snapshot·Step과 같은 이름을 쓴다.
 """
 
+import hmac
+import os
 import threading
 from datetime import UTC, datetime
 from typing import Any
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -31,6 +33,30 @@ app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http
 _S: dict[str, Any] = {}  # scenario_id, mode, state, steps, seq
 # 일반 함수 핸들러는 스레드풀에서 동시에 돈다: 승인 두 번 눌림 등이 _S를 같이 바꾸지 않게 한 번에 하나씩
 _LOCK = threading.Lock()
+# 공개 서버 보호(#40): REROUTE_PUBLIC=1이면 시연 암호(REROUTE_DEMO_KEY)가 맞을 때만 실제 모델. 하루 상한은 어디서나
+DAILY_LLM_CALLS = 100
+_USED: dict[str, Any] = {"day": None, "calls": 0}  # 실제 모델 호출 수(UTC 날짜별). shortcut: 프로세스 메모리라 서버 재시작 때 0으로, 여러 대로 늘리면 공유 저장소로
+
+
+def _used_today() -> int:
+    today = datetime.now(UTC).date()
+    if _USED["day"] != today:
+        _USED.update(day=today, calls=0)
+    return _USED["calls"]
+
+
+def _mode(demo_key: str | None) -> str:
+    """실제로 쓸 모드. 유료(replay)는 공개 서버면 암호가 맞을 때만, 하루 상한 안에서만."""
+    mode = resolve_mode().mode
+    if mode == "cached":
+        return mode
+    if os.getenv("REROUTE_PUBLIC") == "1":
+        secret = os.getenv("REROUTE_DEMO_KEY") or ""
+        if not (secret and demo_key and hmac.compare_digest(secret.encode(), demo_key.encode())):
+            return "cached"
+    if _used_today() >= DAILY_LLM_CALLS:
+        raise HTTPException(429, f"오늘 실제 모델 호출 상한({DAILY_LLM_CALLS}회)에 닿았습니다. 시연 암호 없이 부르면 녹화 재생으로 동작합니다.")
+    return mode
 
 
 def _process(s: dict, event: Event) -> Decision:
@@ -52,11 +78,11 @@ def _process(s: dict, event: Event) -> Decision:
     return d
 
 
-def reset(scenario_id: str = DEFAULT_SCENARIO) -> None:
+def reset(scenario_id: str = DEFAULT_SCENARIO, demo_key: str | None = None) -> None:
     """시나리오의 시작 상태를 읽고, 첫 사용자 이벤트 전까지의 소식을 처리해 승인 대기 제안까지 만든다."""
     load_dotenv()  # 모드 결정이 .env의 키·REROUTE_MODE를 봐야 함 (키는 서버 .env에만)
     state, events = load_scenario_inputs(scenario_id)
-    s = {"scenario_id": scenario_id, "mode": resolve_mode().mode, "state": state, "steps": [], "seq": 0}
+    s = {"scenario_id": scenario_id, "mode": _mode(demo_key), "state": state, "steps": [], "seq": 0}
     old = dict(tools_read._RECORDS)
     tools_read._RECORDS.clear()  # runner.replay와 같은 이유: 원문 저장소가 프로세스 전역이라 이전 여행 원문이 섞이지 않게
     try:
@@ -68,6 +94,9 @@ def reset(scenario_id: str = DEFAULT_SCENARIO) -> None:
         tools_read._RECORDS.clear()  # 실패(CacheMiss 등)하면 이전 여행을 그대로 둔다
         tools_read._RECORDS.update(old)
         raise
+    finally:
+        if s["mode"] != "cached":  # shortcut: 실패한 이벤트 도중의 호출은 못 셈(이벤트당 상한 12회가 막음)
+            _USED["calls"] += sum(step["llm_calls"] for step in s["steps"])
     _S.clear()  # 다 만든 뒤에만 바꿔 넣는다: 반쯤 만든 상태가 남지 않게
     _S.update(s)
 
@@ -107,39 +136,42 @@ class RejectIn(BaseModel):
     chosen_instead: str | None = None
 
 
-def _ensure() -> None:
+DemoKey = Header(None, alias="X-Demo-Key")
+
+
+def _ensure(demo_key: str | None) -> None:
     if not _S:
-        reset()
+        reset(demo_key=demo_key)
 
 
 @app.get("/trip")
-def get_trip() -> dict:
+def get_trip(demo_key: str | None = DemoKey) -> dict:
     with _LOCK:
-        _ensure()
+        _ensure(demo_key)
         return _trip()
 
 
 @app.post("/approve")
-def post_approve(body: ApproveIn | None = None) -> JSONResponse:
+def post_approve(body: ApproveIn | None = None, demo_key: str | None = DemoKey) -> JSONResponse:
     with _LOCK:
-        _ensure()
+        _ensure(demo_key)
         return _answer(_user_event("user_approved", proposal_ref=(body or ApproveIn()).proposal_id))
 
 
 @app.post("/reject")
-def post_reject(body: RejectIn | None = None) -> JSONResponse:
+def post_reject(body: RejectIn | None = None, demo_key: str | None = DemoKey) -> JSONResponse:
     b = body or RejectIn()
     with _LOCK:
-        _ensure()
+        _ensure(demo_key)
         return _answer(_user_event("user_rejected", proposal_ref=b.proposal_id, reason=b.reason,
                                    chosen_instead=b.chosen_instead))
 
 
 @app.post("/reset")
-def post_reset(body: ResetIn | None = None) -> dict:
+def post_reset(body: ResetIn | None = None, demo_key: str | None = DemoKey) -> dict:
     with _LOCK:
         try:
-            reset((body or ResetIn()).scenario_id)
+            reset((body or ResetIn()).scenario_id, demo_key)
         except ValueError as e:  # 알 수 없는 시나리오
             raise HTTPException(404, str(e)) from e
         return _trip()
