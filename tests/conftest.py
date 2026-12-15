@@ -1,5 +1,10 @@
 """테스트에서는 실제 모델을 절대 부르지 않는다: make_model을 각본대로 답하는 가짜 모델로 바꾼다."""
 
+import os
+
+# .env를 읽기 전에 끈다(load_dotenv는 이미 있는 값을 덮지 않음): 가짜 모델 실행이 LangSmith로 나가지 않게
+os.environ["LANGSMITH_TRACING"] = "false"
+
 import pytest
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
