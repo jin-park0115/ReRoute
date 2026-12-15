@@ -58,6 +58,40 @@ def test_citations(tmp_path, write_run):
     assert row["unsupported_claims_list"] == [dict(event_id="EVT-101", **wrong)]
 
 
+def test_only_event_text_supports_citations(tmp_path, write_run):
+    timestamp = {"source_record_id": "msg-ke1207-a1", "quote": "2027-05-24T20:30:00+09:00"}
+    write_run("S1", edit=lambda lines: lines[0]["citations"].append(timestamp))
+    row = load_results(tmp_path)[0]
+    assert row["claims"] == 2  # 같은 메일의 본문 인용은 인정한다.
+    assert row["unsupported_claims_list"] == [dict(event_id="EVT-101", **timestamp)]
+
+
+def test_risk_union_uses_trip_item_ids(tmp_path, write_run):
+    def edit(lines):
+        lines[0]["at_risk"] = ["CAR-1 렌터카 인수 — FLT-1의 도착 지연"]
+        lines[1]["at_risk"] = ["HTL-1"]
+        lines[2]["at_risk"] = ["APT-1과 CAR-1, 미등록 CAR-10"]
+
+    write_run("E14", edit=edit)
+    results = load_results(tmp_path)
+    row = results[0]
+    assert row["correct"] is True and row["at_risk_match"] is False
+    assert row["at_risk_expected"] == ["APT-1", "CAR-1"]
+    assert row["at_risk_actual"] == ["APT-1", "CAR-1", "FLT-1"]
+    assert "위험 항목 불일치(정답 [APT-1, CAR-1] / 실제 [APT-1, CAR-1, FLT-1])" in markdown(summarize(results))
+
+
+def test_last_alert_correction_clears_risk(tmp_path, write_run):
+    def edit(lines):
+        lines[0]["at_risk"] = ["CAR-1"]
+        lines.append(dict(lines[-1], decision="silent_duplicate"))
+
+    write_run("S4", edit=edit)
+    row = load_results(tmp_path)[0]
+    assert row["at_risk_actual"] == []
+    assert row["at_risk_match"] is True
+
+
 def test_middle_decision_and_duplicates(tmp_path, write_run):
     write_run("S2", edit=lambda lines: lines[1].update(decision="intervene"))
     row = load_results(tmp_path)[0]
@@ -97,6 +131,8 @@ def test_latest_eligible_and_incomplete(tmp_path, write_run):
     row = next(r for r in group["rows"] if r["run_id"] == "S1-2")
     assert row["correct"] is None and row["incomplete_events"] == ["EVT-102"]
     assert group["excluded"] == {"cached": 1, "이전 실행": 1}
+    assert row["at_risk_match"] is None
+    assert group["metrics"]["at_risk_match"] == {"numerator": 0, "denominator": 0}
     assert group["incomplete"] == 1
     assert group["metrics"]["accuracy"] == {"numerator": 0, "denominator": 0}
     assert group["skipped"]["선택 기능 미실행"] >= 1
