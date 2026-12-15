@@ -28,6 +28,7 @@ ITEM_ID_PATTERN = re.compile(r"(?<![A-Za-z0-9_-])[A-Z]+-[0-9]+(?![A-Za-z0-9_-])"
 def grade(scenario: dict[str, Any], log: list[dict[str, Any]]) -> dict[str, Any]:
     expected = scenario["expected"]
     decisions = expected["decision_per_event"]
+    item_ids = ITEM_IDS | {i["id"] for i in scenario.get("state_overrides", {}).get("add_items", [])}
     events = scenario["events"]
     positions = {event["event_id"]: i for i, event in enumerate(events)}
     sources = {item["id"]: [item["condition"]] for item in read_json(FAILURES)["items"]}
@@ -67,7 +68,7 @@ def grade(scenario: dict[str, Any], log: list[dict[str, Any]]) -> dict[str, Any]
             })
         if decision == "intervene":
             for entry in line.get("at_risk", []):
-                at_risk.update(ITEM_IDS.intersection(ITEM_ID_PATTERN.findall(entry)))
+                at_risk.update(item_ids.intersection(ITEM_ID_PATTERN.findall(entry)))
         if decision in ALERTS:
             last_alert = decision
             duplicate += int(target == "silent_duplicate") + int(eid in seen)

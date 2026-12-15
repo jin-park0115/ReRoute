@@ -33,6 +33,10 @@ def replay(scenario_id: str, mode: Mode = "replay", runs_dir: Path | None = None
     initial = snapshot(state)
     timeline: list[dict] = []
     for event in events:
+        if getattr(event, "restart_before", False):
+            # 시나리오에서 재시작을 모의한다. 저장 가능한 여행 상태만 복구하며 원문은 복원하지 않는다.
+            state = TripState.model_validate_json(state.model_dump_json())
+            tools_read._RECORDS.clear()
         if event.source == "slack":  # 동행 채널은 코드 규칙으로만 거른다(#28). AI에 넘기지 않음
             d = channel_filter.handle(event, state)
         else:

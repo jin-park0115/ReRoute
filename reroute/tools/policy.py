@@ -4,6 +4,7 @@ from copy import deepcopy
 from datetime import datetime
 from typing import Any, Literal, get_args
 
+from reroute.gates.recheck import source_record
 from reroute.pipeline.state import find_proposal, reject
 from reroute.tools.timeutil import as_utc
 from reroute.types import TRAVELER_DEFAULTS, Event, Proposal, TripState
@@ -155,17 +156,19 @@ def recheck_after_options(state: TripState) -> list[dict[str, Any]]:
     for p in state.proposals:
         if p.status != "pending_approval":
             continue
-        # ponytail: 근거 이벤트는 제안 ID 규칙(PRP-{event_id})으로 찾는다(recheck.py와 같은 규칙)
-        base = next((r for r in state.notified if r["event_id"] == p.proposal_id.removeprefix("PRP-")), None)
-        flight = next((i for i in state.items if i.type == "flight"), None)
-        if base is None or not base.get("key") or flight is None:
+        base = source_record(p, state)
+        if base is None or not base.get("key"):
             rows.append({"proposal_id": p.proposal_id, "valid": False, "reason": "제안 근거를 찾지 못해 다시 계산 못 함",
                          "recommended": None})
             continue
-        probe = Event(event_id="probe", source="email", source_record_id="probe", trip_id=state.trip_id,
-                      type="flight_arrival_changed", flight=flight.flight, after=base["key"]["after"],
-                      occurred_at=base["occurred_at"])
-        options = alternatives.find_alternatives(state, calc.propagate_delay(state, probe), {})
+        if base.get("flight_offer"):
+            probe = Event.model_validate(base["flight_offer"]["event"])
+        else:
+            key = base["key"]
+            probe = Event(event_id=base["event_id"], source="email", source_record_id=base["source_record_id"],
+                          trip_id=state.trip_id, type="flight_arrival_changed", flight=key["flight"],
+                          before=key["before"], after=key["after"], occurred_at=base["occurred_at"])
+        options = alternatives.find_alternatives(state, calc.propagate_delay(state, probe), {}, event=probe)
         mine = next((a for a in options if a.id == p.alternative_id), None)
         best = next((a.id for a in options if a.passed), None)
         rows.append({"proposal_id": p.proposal_id, "valid": bool(mine and mine.passed),

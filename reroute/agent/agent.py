@@ -159,6 +159,8 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
     if q := questions.needs_question(event, state, calc.propagate_delay):
         return _ask(event, state, *q)
     impact = calc.propagate_delay(state, event)
+    if any("환승 소요 시간 확인 필요" in step for step in impact.calc_steps):
+        return Decision(decision="hold", reason="환승 시간과 다음 편 출발 시각 확인 필요", impact=impact)
     if q := questions.needs_deadline(state, impact):
         return _ask(event, state, *q)
     tools_read.register_event(event)
@@ -174,6 +176,12 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
                    "기존 편의 위험 일정이 있으면 intervene으로 알리고, 도구가 추천한 첫 통과 후보의 id를 그대로 선택하세요. "
                    "항공편과 지상 이동을 함께 비교합니다. 필수 일정 확인 필요는 실패가 아닙니다. "
                    "항공편 비용에는 도착 후 이동비가 빠져 있습니다. 승인 전이며 실제 예약은 변경하지 않습니다.")
+    if any(i.type == "flight" and i.id in impact.at_risk for i in state.items):
+        prompt += ("\n환승 공항의 도착 변경입니다. 도구로 다음 편 탑승 가능 여부를 확인하고, "
+                   "탑승 불가 시 해당 항공편 위험을 알리세요. 최종 도착 시각이 없으면 지상 대안은 고르지 마세요.")
+    elif sum(i.type == "rental" for i in state.items) > 1:
+        prompt += ("\n렌터카 예약이 여러 건입니다. 계산 도구가 위험으로 판정한 항목만 안내하고, "
+                   "이동 대안은 도구의 첫 통과 후보 ID로 제안하세요.")
     if compare_memory:
         prompt += ("\n사용자가 같은 조건에서 이동편을 다시 비교해 달라고 요청했습니다. "
                    "get_trip_state, get_user_policy로 여행 상태와 이번 여행의 거절 이력을 읽고 "
@@ -210,17 +218,25 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
         reason = " · ".join(impact.calc_steps)
         if chosen:
             reason += f" · {chosen.reason}"
-    proposal = Proposal(proposal_id=f"PRP-{event.event_id}", alternative_id=chosen.id) if chosen else None
+    proposal = Proposal(proposal_id=f"PRP-{event.event_id}", alternative_id=chosen.id,
+                        source_event_id=event.event_id, rental_item_ids=[]) if chosen else None
     # 초안은 코드만 쓴다(#7): 같은 입력이면 같은 글, 인용은 원문 부분 문자열
     sources = tools_read.sources()
     drafts = []
     excluded_sources = set()
     if o.decision == "intervene":
         candidates = build_drafts(event, state, impact, chosen, sources)
-        drafts, checks = filter_drafts(
-            candidates, sources, impact=impact, event_source_id=event.source_record_id,
-            context=rental_context(state, impact), source_contexts=tools_read.booking_contexts(),
-        )
+        checks = []
+        contexts = tools_read.booking_contexts()
+        for draft in candidates:
+            accepted, report = filter_drafts(
+                [draft], sources, impact=impact, event_source_id=event.source_record_id,
+                context=rental_context(state, impact, draft.item_id), source_contexts=contexts,
+            )
+            drafts.extend(accepted)
+            checks.extend(report)
+        if proposal:
+            proposal.rental_item_ids = [d.item_id for d in drafts if d.kind == "vendor_request" and d.item_id]
         blocked = [check for check in checks if not check["ok"]]
         if blocked:
             # 다른 예약 원문이 모델 인용을 통해 다시 표시되지 않게 한다.

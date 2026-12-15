@@ -57,6 +57,7 @@ class Draft(BaseModel):
     kind: DraftKind  # 변경 일정표 / 업체 요청 / 지각 안내 / (마감 위험 시) 숙소 안내
     text: str
     citations: list[Citation] = []  # 이 초안의 근거. 초안마다 1개 이상
+    item_id: str | None = Field(default=None, exclude_if=lambda v: v is None)
     needs_vendor_confirmation: bool = False  # True면 업체 회신 전이라 확정 표현 금지
 
 
@@ -64,6 +65,9 @@ class Proposal(BaseModel):
     proposal_id: str
     alternative_id: str
     status: ProposalStatus = "pending_approval"
+    # 이전에 저장한 제안은 두 필드가 없다. 빈 목록은 업체 요청이 없는 새 제안이다.
+    source_event_id: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    rental_item_ids: list[str] | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class TripState(_Open):

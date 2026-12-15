@@ -5,12 +5,18 @@ from typing import Any
 from reroute.types import Proposal, TripState
 
 
+def source_record(proposal: Proposal, state: TripState) -> dict | None:
+    """저장된 근거를 우선한다. 필드가 없던 과거 기록만 기존 ID 규칙으로 복구한다."""
+    event_id = proposal.source_event_id
+    if event_id is None and proposal.proposal_id.startswith("PRP-"):
+        event_id = proposal.proposal_id.removeprefix("PRP-")
+    return next((r for r in state.notified if r["event_id"] == event_id), None)
+
+
 def recheck(proposal: Proposal, state: TripState) -> dict[str, Any]:
     """ok=승인해도 됨, changed=정정 등으로 근거가 바뀜(대기 제안은 철회 대상)."""
-    # ponytail: 근거 이벤트는 에이전트의 제안 ID 규칙(PRP-{event_id})으로 찾는다. Proposal에 근거 필드가 생기면 그걸로.
-    base_id = proposal.proposal_id.removeprefix("PRP-")
-    base = next((r for r in state.notified if r["event_id"] == base_id), None)
-    if base is None:
+    base = source_record(proposal, state)
+    if base is None or (proposal.source_event_id is not None and not base.get("key")):
         return {"ok": False, "changed": False, "reason": "제안 근거 원문 확인 불가"}
     if proposal.status != "pending_approval":
         return {"ok": False, "changed": False, "reason": f"제안 상태가 {proposal.status}"}

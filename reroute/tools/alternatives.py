@@ -4,7 +4,7 @@ import json
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from reroute.tools.calc import propagate_delay
+from reroute.tools.calc import pickup_done, propagate_delay
 from reroute.tools.loader import DATA
 from reroute.tools.policy import preferred_choice
 from reroute.tools.timeutil import add_minutes, as_utc, parse_aware
@@ -22,7 +22,7 @@ def _schedule(state: TripState, impact: Impact) -> tuple[list[str], list[str], l
         if item.type == "flight" or item.status == "cancelled" or item.id in risks:
             continue
         if item.type == "rental":
-            known = "pickup_done" in times and (getattr(item, "open_24h", False) or item.closes)
+            known = pickup_done(impact, item.id) is not None and (getattr(item, "open_24h", False) or item.closes)
         elif item.type == "hotel":
             known = "taxi_hotel_arrival" in times
         else:
@@ -104,6 +104,9 @@ def _flight_candidates(state: TripState, event: Event, rules: dict[str, Any]) ->
         detail.extend(reasons)
         if "pickup_done" in impact.new_times:
             detail.append(f"차량 인수 완료 예상 {impact.new_times['pickup_done']:%H:%M}")
+        for key, done in impact.new_times.items():
+            if key.startswith("pickup_done."):
+                detail.append(f"{key.split('.', 1)[1]} 차량 인수 완료 예상 {done:%H:%M}")
         detail.append(f"택시 직행 시 숙소 {hotel_at:%H:%M} 도착")
         other_risks = [key for key in risks if key not in required]
         other_unknown = [key for key in unknown if key not in required]

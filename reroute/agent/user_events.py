@@ -2,7 +2,7 @@
 
 from reroute.agent.drafts import build_drafts
 from reroute.gates.citations import filter_drafts
-from reroute.gates.recheck import recheck
+from reroute.gates.recheck import recheck, source_record
 from reroute.pipeline import state as st
 from reroute.tools import calc, followup, policy
 from reroute.tools.alternatives import find_alternatives
@@ -27,16 +27,18 @@ def handle(event: Event, state: TripState) -> Decision | None:
         if proposal and proposal.alternative_id.startswith("ALT-FLIGHT-"):
             return _flight_choice(state, event, proposal)
     if event.type == "user_approved":
-        applied, reason = st.approve(state, ref)  # 승인 직전 recheck 포함, 중복·늦은 승인은 0건
+        # 일부 차량만 대기 상태로 바뀌지 않도록 승인 전에 모든 요청 대상을 검사한다.
+        targets = []
+        if proposal and proposal.status == "pending_approval":
+            try:
+                targets = followup.request_targets(state, proposal, event.occurred_at)
+            except ValueError as exc:
+                return Decision(decision="hold", reason=str(exc))
+        applied, reason = st.approve(state, ref)
         if not applied:
             return Decision(decision="hold", reason=reason)
-        # shortcut: 업체 요청 대상은 여행의 렌터카 1건으로 둔다, 업체 요청이 여러 항목이면 제안에 대상 항목을 담아 고른다
-        car = next((i.id for i in state.items if i.type == "rental"), None)
-        if car:
-            try:  # #15: 업체 회신 waiting, 마감 22:00. 반환되는 마감 이벤트 예약은 실행기 몫
-                followup.register_followup(state, car, st.find_proposal(state, ref).proposal_id, event.occurred_at)
-            except ValueError as e:
-                reason += f", 업체 요청 등록 안 됨({e})"
+        for item_id in targets:
+            followup.register_followup(state, item_id, proposal.proposal_id, event.occurred_at)
         return Decision(decision="apply_approved", reason=reason)
     if event.type == "user_rejected":
         p = st.find_proposal(state, ref)
@@ -61,10 +63,11 @@ def handle(event: Event, state: TripState) -> Decision | None:
 
 def _flight_terms(state: TripState, choice: Alternative, revised: Impact) -> dict:
     """문구가 바뀌어도 실제 조건과 인수 예정 시각이 같으면 제안을 유지한다."""
-    pickup = revised.new_times.get("pickup_done")
+    pickups = {k: v.isoformat() for k, v in revised.new_times.items() if k.startswith("pickup_done.")}
     return {
         **choice.model_dump(mode="json", exclude={"reason"}),
-        "pickup_done": pickup.isoformat() if pickup else None,
+        **pickups,
+        "pickup_done": revised.new_times["pickup_done"].isoformat() if "pickup_done" in revised.new_times else None,
         "must_keep": sorted(state.traveler.get("must_keep", [])),
     }
 
@@ -92,8 +95,7 @@ def _flight_choice(state: TripState, event: Event, proposal: Proposal) -> Decisi
         if check["changed"]:
             st.withdraw(state, ref)
         return Decision(decision="hold", reason=check["reason"])
-    saved = next((n.get("flight_offer") for n in state.notified
-                  if n["event_id"] == ref.removeprefix("PRP-")), None)
+    saved = (source_record(proposal, state) or {}).get("flight_offer")
     if not saved:
         return Decision(decision="hold", reason="항공편 제안 근거 없음")
     notice = Event.model_validate(saved["event"])
