@@ -2,6 +2,7 @@
 
 import io
 import json
+from datetime import UTC, datetime
 
 import pytest
 
@@ -51,14 +52,34 @@ def test_read_new_uses_cursor_and_sends_token_only_in_header(tmp_path):
         {"ts": "1811134900.000300", "bot_id": "B1", "text": "봇 알림"},
     ]}
     cursor = tmp_path / "cursor.json"
-    events = slack.read_new("C1", "xoxb-test", load_trip_state(), cursor, fake_opener(payload, seen))
+    now = datetime(2027, 5, 24, 6, 0, tzinfo=UTC)
+    events, next_ts = slack.read_new("C1", "xoxb-test", load_trip_state(), cursor, fake_opener(payload, seen), now=now)
     assert [e.text for e in events] == ["저녁 9시로 미루자", "9시 어때?"]  # 오래된 순, 봇 제외
-    assert json.loads(cursor.read_text(encoding="utf-8")) == {"C1": "1811134900.000300"}
+    assert not cursor.exists()  # 처리하기 전에는 커서를 옮기지 않는다
+    assert f"oldest={(now - slack.FIRST_LOOKBACK).timestamp():.6f}" in seen[0].full_url  # 처음엔 최근 24시간만
     request = seen[0]
     assert request.get_header("Authorization") == "Bearer xoxb-test" and "xoxb" not in request.full_url
+    slack.commit_cursor("C1", next_ts, cursor)
+    assert json.loads(cursor.read_text(encoding="utf-8")) == {"C1": "1811134900.000300"}
     # 다음 읽기는 커서 이후만 요청하고, 같은 메시지가 다시 와도 이벤트로 만들지 않는다
-    events = slack.read_new("C1", "xoxb-test", load_trip_state(), cursor, fake_opener(payload, seen))
+    events, _ = slack.read_new("C1", "xoxb-test", load_trip_state(), cursor, fake_opener(payload, seen))
     assert "oldest=1811134900.000300" in seen[1].full_url and events == []
+
+
+def test_slack_markup_is_decoded_so_phone_numbers_are_caught():
+    assert slack.plain("<@U123> 연락은 <tel:01012345678|010-1234-5678> &lt;급함&gt;") == \
+        "@동행자 연락은 010-1234-5678 <급함>"
+
+
+def test_rate_limit_is_reported_without_token():
+    import urllib.error
+
+    def opener(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, 429, "Too Many Requests", {"Retry-After": "30"}, None)
+
+    with pytest.raises(RuntimeError) as err:
+        slack.fetch("C1", "xoxb-secret", opener=opener)
+    assert "429" in str(err.value) and "30초" in str(err.value) and "xoxb" not in str(err.value)
 
 
 def test_api_error_does_not_leak_token():

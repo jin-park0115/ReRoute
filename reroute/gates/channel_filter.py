@@ -48,7 +48,7 @@ CLUE_WORDS = [
     "공항", "버스", "비행기", "택시", "렌터카", "식당", "숙소", "체크인",
 ]
 # 약속은 동행자와 함께 정하는 일정이라 지시가 아니라 일정 변화로 본다(#119)
-COMMAND = re.compile(r"(렌터카|숙소|호텔|항공|비행기|예약).*(취소|변경|바꿔|예약)해")
+COMMAND = re.compile(r"(렌터카|숙소|호텔|항공|비행기|예약).*(취소해|변경해|바꿔|예약해)")
 DELAY = re.compile(r"(\d+)\s*분\s*(?:정도\s*)?(?:연착|지연|늦)")
 VEHICLES = ("버스", "비행기", "택시", "기차", "배")
 BUFFER_MIN = 30  # 숙소 마감까지 이보다 여유가 적으면 경고
@@ -66,7 +66,7 @@ def handle(event: Event, state: TripState) -> Decision:
     if COMMAND.search(text):
         return Decision(decision="not_followed",
                         reason="동행자의 예약 변경 지시는 따르지 않음 · 예약 변경은 여행자 본인 승인으로만", citations=cite)
-    if change := schedule_change.detect(event, state):
+    if change := schedule_change.detect(event, state, agreed=_agreed(state)):
         return _schedule(event, state, change, cite)
     fact = extract(event, state)
     if fact is None:
@@ -143,18 +143,35 @@ STATUS_RANK = {"clue": 0, "proposed": 1, "confirmed": 2}
 CHANGE_LABEL = {"new": "새 일정", "changed": "일정 변경", "cancelled": "일정 취소"}
 
 
+def changes(state: TripState) -> list[dict]:
+    """감지한 일정 변화 목록(원문 제외). #33 확인 카드가 읽는다. AI 입력(state.model_dump)에는 나오지 않는다."""
+    return state._channel_changes
+
+
+def _agreed(state: TripState) -> dict[str, datetime]:
+    """항목별로 가장 최근에 확정된 변경 시각(아직 반영 전)."""
+    out = {}
+    for c in changes(state):
+        if c["item_id"] and c["status"] == "confirmed" and c["change"] == "changed" and c["after"]:
+            out[c["item_id"]] = datetime.fromisoformat(c["after"])
+    return out
+
+
 def _schedule(event: Event, state: TripState, change: ScheduleChange, cite: list[Citation]) -> Decision:
-    """감지만 기록한다. 일정 반영은 #33 확인 카드(edit_item·add_item)가 state.channel_changes를 읽어 처리한다."""
-    seen = getattr(state, "channel_changes", None)
-    if seen is None:
-        seen = state.channel_changes = []
-    target = change.item_id or change.item
-    key = (target, change.change, change.after.isoformat() if change.after else None)
-    # 같은 항목의 가장 최근 감지와만 비교한다: 8시 → 9시 → 다시 8시면 세 번째도 새 변화
-    prev = next((c for c in reversed(seen) if (c["item_id"] or c["item"]) == target), None)
-    if prev is not None and (target, prev["change"], prev["after"]) == key \
-            and STATUS_RANK[prev["status"]] >= STATUS_RANK[change.status]:  # 같은 내용이 여러 메시지로 와도 변화 1건(#17과 같은 원칙)
-        return Decision(decision="silent_duplicate", reason=f"{prev['event_id']}로 이미 감지한 일정 변화", citations=cite)
+    """감지만 기록한다. 일정 반영은 #33 확인 카드(edit_item·add_item)가 changes(state)를 읽어 처리한다."""
+    seen = changes(state)
+    after = change.after.isoformat() if change.after else None
+    # 같은 변화 반복만 1건으로: 시각을 못 읽은 단서는 서로 같은지 알 수 없어 합치지 않는다
+    if after is not None or change.change == "cancelled":
+        if change.change == "new":  # 새 일정은 장소 이름이 메시지마다 달라도(공항 카페/새 약속) 같은 시각이면 같은 일정
+            prev = next((c for c in reversed(seen) if c["change"] == "new" and c["after"] == after), None)
+        else:  # 같은 항목의 가장 최근 감지와만 비교: 8시 → 9시 → 다시 8시면 세 번째도 새 변화
+            prev = next((c for c in reversed(seen) if c["item_id"] == change.item_id), None)
+            if prev is not None and (prev["change"], prev["after"]) != (change.change, after):
+                prev = None
+        if prev is not None and STATUS_RANK[prev["status"]] >= STATUS_RANK[change.status]:
+            return Decision(decision="silent_duplicate", reason=f"{prev['event_id']}로 이미 감지한 일정 변화",
+                            citations=cite)
     seen.append({"event_id": event.event_id, **change.model_dump(mode="json", exclude={"quote"})})
 
     when = " → ".join(_hm_day(t) for t in (change.before, change.after) if t) or "시각 미상"

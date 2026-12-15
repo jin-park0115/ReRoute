@@ -58,7 +58,7 @@ def test_confirmed_change_does_not_touch_schedule():
     assert d.decision == "change_confirmed" and d.llm_calls == 0
     assert "확인 카드" in d.reason and "19:00 → 05/24 20:00" in d.reason
     assert next(i for i in state.items if i.id == "APT-1").at == "2027-05-24T19:00:00+09:00"  # 반영은 #33에서만
-    assert state.channel_changes[0]["status"] == "confirmed" and "quote" not in state.channel_changes[0]
+    assert channel_filter.changes(state)[0]["status"] == "confirmed" and "quote" not in channel_filter.changes(state)[0]
 
 
 def test_same_change_twice_is_one_change_but_confirmation_upgrades_a_proposal():
@@ -67,7 +67,7 @@ def test_same_change_twice_is_one_change_but_confirmation_upgrades_a_proposal():
     assert channel_filter.handle(_msg("8시 어때?", 1), state).decision == "silent_duplicate"
     assert channel_filter.handle(_msg("좋아 8시로 하자", 2), state).decision == "change_confirmed"
     assert channel_filter.handle(_msg("그래 저녁 8시로 하자!", 3), state).decision == "silent_duplicate"
-    assert len(state.channel_changes) == 2
+    assert len(channel_filter.changes(state)) == 2
 
 
 def test_sensitive_wins_even_with_schedule():
@@ -141,3 +141,60 @@ def test_two_appointments_same_day_are_not_guessed():
         got = schedule_change.detect(_msg(text), state)
         assert (got.status, got.item_id, got.after) == ("clue", None, None), text
     assert schedule_change.detect(_msg("저녁 9시로 미루자"), state).item_id == "APT-1"  # '저녁'이면 저녁 약속
+
+
+# 외부 리뷰에서 나온 경우들
+@pytest.mark.parametrize("text", ["비행기 9시로 바꿨대", "렌터카 픽업 8시로 하자", "숙소 체크인 10시로 하자"])
+def test_other_bookings_are_not_the_dinner_appointment(text):
+    assert schedule_change.detect(_msg(text), _state()) is None
+
+
+def test_rental_change_request_is_not_followed():
+    assert channel_filter.handle(_msg("렌터카 8시로 바꿔줘"), _state()).decision == "not_followed"
+
+
+@pytest.mark.parametrize("text", ["버스 40분 늦어 애월 그 식당에서 보자", "버스 40분 정도 늦을 듯"])
+def test_delay_reports_keep_the_28_delay_calculation(text):
+    assert schedule_change.detect(_msg(text), _state()) is None  # 기존 #28 지연 계산(extract_fact)으로 넘어간다
+
+
+@pytest.mark.parametrize(("text", "status"), [
+    ("8시로 바꾸자", "confirmed"),
+    ("괜찮아 8시로 하자", "confirmed"),
+    ("8시로 미룰지 생각해 보자", "proposed"),
+    ("8시로 미룰까", "proposed"),
+])
+def test_confirmed_vs_proposed_wording(text, status):
+    assert schedule_change.detect(_msg(text), _state()).status == status
+
+
+def test_day_of_month_already_passed_means_next_month():
+    late = _msg("3일 저녁 7시에 보자").model_copy(update={"occurred_at": "2027-05-31T14:00:00+09:00"})
+    assert schedule_change.detect(late, _state()).after.isoformat() == "2027-06-03T19:00:00+09:00"
+
+
+def test_new_meeting_repeated_with_other_wording_is_one_change():
+    state = _state()
+    assert channel_filter.handle(_msg("내일 10시에 공항 카페에서 보자", 0), state).decision == "change_confirmed"
+    assert channel_filter.handle(_msg("그래 내일 10시에 보자", 1), state).decision == "silent_duplicate"
+
+
+def test_unread_clues_are_not_merged():
+    state = _state()
+    state.items.append(Item(id="APT-2", type="appointment", name="카페", at="2027-05-24T16:00:00+09:00"))
+    assert channel_filter.handle(_msg("5시로 미루자", 0), state).decision == "clue_only_unverified"
+    assert channel_filter.handle(_msg("6시로 미루자", 1), state).decision == "clue_only_unverified"
+
+
+def test_relative_shift_builds_on_agreed_change():
+    state = _state()
+    channel_filter.handle(_msg("저녁 8시로 미루자", 0), state)
+    got = channel_filter.handle(_msg("30분 더 늦게 보자", 1), state).schedule_change
+    assert (got.status, got.before.isoformat(), got.after.isoformat()) == \
+        ("confirmed", "2027-05-24T19:00:00+09:00", "2027-05-24T20:30:00+09:00")
+
+
+def test_detected_changes_are_not_shown_to_the_ai():
+    state = _state()
+    channel_filter.handle(_msg("내일 10시에 애월 김철수네 집에서 보자"), state)
+    assert channel_filter.changes(state) and "김철수" not in json.dumps(state.model_dump(mode="json"), ensure_ascii=False)

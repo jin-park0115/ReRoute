@@ -15,12 +15,17 @@ from reroute.tools.timeutil import parse_aware
 from reroute.types import Event, Item, ScheduleChange, TripState
 
 # ponytail: 예제 대화 수준의 규칙. 표현이 늘면 목록을 늘리고, 못 읽는 말은 단서로 남긴다
-PROPOSED = re.compile(r"\?|어때|어떠|어떨까|할까|될까|괜찮|가능해")
-CONFIRMED = re.compile(r"하자|로 해|로 하|바꿨|정했|확정|미루자|당기자|옮기자|보자|만나자|취소됐|취소했|없던 일로")
+# 묻는 말(…할까·볼까·어때)과 "…할지 생각해 보자"는 제안. "괜찮아 8시로 하자"는 확정이라 괜찮은 넣지 않는다
+PROPOSED = re.compile(r"\?|어때|어떠|[가-힣]까(?:요)?(?=[\s?!.~]|$)|생각해\s*보|고민해\s*보|[가-힣]지\s*(?:생각|고민|얘기)")
+CONFIRMED = re.compile(r"하자|로 해|로 하|바꾸자|로 바꿔|바꿨|정했|확정|미루자|당기자|옮기자|보자|만나자|취소됐|취소했|없던 일로")
 CANCEL = re.compile(r"취소|없던 일로|못 가겠|못 갈|안 갈래|안 가기로")
 MOVE = re.compile(r"미루|미뤄|미룰|당기|당겨|당길|옮기|옮겨|바꾸|바꿔|바꿨|변경")
 MEET = re.compile(r"보자|만나자|약속 잡|추가")
 LATE_CLUE = re.compile(r"늦을|늦어|늦겠|못 맞출")
+# "버스 40분 늦어"처럼 지연 시간을 알리는 말은 #28 지연 계산(extract_fact)이 맡는다
+DELAY_REPORT = re.compile(r"\d+\s*분\s*(?:정도\s*)?(?:연착|지연|늦어|늦을|늦는|늦게\s*도착|늦대)")
+# 약속·입장권이 아닌 예약(항공·렌터카·숙소) 이야기는 약속 변경으로 읽지 않는다(#28 단서·지시 규칙으로)
+OTHER_BOOKING = re.compile(r"비행기|항공|렌터카|렌트|픽업|숙소|체크인|체크아웃|호텔|숙박")
 PAST = re.compile(r"어제|그제|그저께|아까|지난번|지난주")  # 지난 일 이야기는 일정 변화가 아니다
 NEGATED = re.compile(r"(미루|당기|옮기|바꾸|취소하)지\s*(말|마|않)|그대로\s*(하자|가자|보자)")
 REFERS = {  # 기존 항목을 가리키는 말 → 항목 종류
@@ -29,7 +34,7 @@ REFERS = {  # 기존 항목을 가리키는 말 → 항목 종류
 }
 DAY_WORDS = {"오늘": 0, "내일": 1, "모레": 2, "글피": 3}
 CLOCK = re.compile(r"(오전|오후|아침|점심|저녁|밤|새벽)?\s*(\d{1,2})\s*시(?!간)\s*(반|(\d{1,2})\s*분)?")  # "3시간"은 시각 아님
-SHIFT = re.compile(r"(?:(\d+)\s*시간\s*(반)?|(\d+)\s*분)\s*(?:정도\s*)?(늦게|뒤로|미루|일찍|먼저|당겨|앞당)")
+SHIFT = re.compile(r"(?:(\d+)\s*시간\s*(반)?|(\d+)\s*분)\s*(?:(?:정도|더|만)\s*)*(늦게|뒤로|미루|일찍|먼저|당겨|앞당)")
 PLACE = re.compile(r"([가-힣A-Za-z]+(?:\s[가-힣A-Za-z]+)?)\s*에서\s*(?:보자|만나)")
 PM = ("오후", "저녁", "밤")
 LATER = re.compile(r"미루|미뤄|미룰|늦게|뒤로")
@@ -55,11 +60,16 @@ def has_schedule_words(text: str) -> bool:
                 or (CANCEL.search(text) and any(r.search(text) for r in REFERS.values())))
 
 
-def detect(event: Event, state: TripState) -> ScheduleChange | None:
-    """일정 변화가 있으면 결과, 없으면 None(기존 #28 처리로 넘어감)."""
+def detect(event: Event, state: TripState, agreed: dict[str, datetime] | None = None) -> ScheduleChange | None:
+    """일정 변화가 있으면 결과, 없으면 None(기존 #28 처리로 넘어감).
+
+    agreed: 대화에서 이미 확정됐지만 아직 반영(#33) 전인 시각 {항목 ID: 시각}. "30분 더 늦게"는 그 시각 기준으로 계산한다.
+    """
     quote = getattr(event, "text", None) or ""
     text = _digits(quote)
-    if PAST.search(text) or NEGATED.search(text):
+    if PAST.search(text) or NEGATED.search(text) or DELAY_REPORT.search(text):
+        return None
+    if OTHER_BOOKING.search(text) and not any(r.search(text) for r in REFERS.values()):
         return None
     zone = ZoneInfo(state.tz)
     sent = parse_aware(event.occurred_at).astimezone(zone)
@@ -76,15 +86,18 @@ def detect(event: Event, state: TripState) -> ScheduleChange | None:
 
     shift = SHIFT.search(text)
     clock = CLOCK.search(text)
+    agreed = agreed or {}
     if target is not None and shift:
-        before = _at(target, zone)
-        after = before + timedelta(minutes=_shift_minutes(shift)) if before else None
-        return _change(target, before, after, status, who, quote, zone)
+        before = _at(target, zone)  # 기록에 남는 '전'은 지금 일정, 계산 기준은 이미 확정된 변경이 있으면 그것
+        start = agreed.get(target.id) or before
+        after = start + timedelta(minutes=_shift_minutes(shift)) if start else None
+        return _change(target, before, after, status, who, quote, zone, start=start)
 
     day = _day(text, sent)
     if clock:
         place = PLACE.search(text)
         before = _at(target, zone) if target is not None else None
+        start = (agreed.get(target.id) or before) if target is not None else None
         # 새 일정: 가리키는 항목이 없거나, 옮기자는 말 없이 다른 날짜·다른 장소를 말할 때
         other_day = day is not None and before is not None and day != before.date()
         other_place = place is not None and not _explicit(text, target)
@@ -95,8 +108,8 @@ def detect(event: Event, state: TripState) -> ScheduleChange | None:
             label = place.group(1) if place else "새 약속"
             return ScheduleChange(change="new", status=status if when else "clue", item=label, after=when,
                                   who=who, quote=quote)
-        when = _clock_time(clock, day or (before.date() if before else sent.date()), zone, reference=before)
-        return _change(target, before, when, status, who, quote, zone, text)
+        when = _clock_time(clock, day or (start.date() if start else sent.date()), zone, reference=start)
+        return _change(target, before, when, status, who, quote, zone, text, start=start)
 
     if target is not None and (MOVE.search(text) or LATE_CLUE.search(text)):
         # 바뀐다는 말은 있는데 시각을 못 읽음 → 단서로만 남기고 일정은 건드리지 않는다
@@ -105,12 +118,14 @@ def detect(event: Event, state: TripState) -> ScheduleChange | None:
     return None
 
 
-def _change(target: Item, before, after, status, who, quote, zone, text: str = "") -> ScheduleChange | None:
+def _change(target: Item, before, after, status, who, quote, zone, text: str = "", start=None) -> ScheduleChange | None:
+    start = start or before  # 방향 검사 기준: 이미 확정된 변경 시각(없으면 지금 일정)
     if after is None:
         status = "clue"
     elif before is not None and after == before:
         return None  # 이미 그 시각 → 변화 없음
-    elif before is not None and ((LATER.search(text) and after < before) or (EARLIER.search(text) and after > before)):
+    elif start is not None and after != start and (
+            (LATER.search(text) and after < start) or (EARLIER.search(text) and after > start)):
         status = "clue"  # "미루자"인데 더 이른 시각처럼 말과 방향이 반대 → 잘못 읽었을 수 있어 단서로만
     return ScheduleChange(change="changed", status=status, item_id=target.id, item=_name(target),
                           before=before, after=after, who=who, quote=quote)
@@ -146,8 +161,12 @@ def _day(text: str, sent: datetime):
         if word in text:
             return (sent + timedelta(days=plus)).date()
     if m := re.search(r"(\d{1,2})\s*일", text):
+        day = int(m.group(1))
+        year, month = sent.year, sent.month
+        if day < sent.day:  # 이미 지난 날짜면 다음 달 ("31일에 3일 보자" → 다음 달 3일)
+            year, month = (year + 1, 1) if month == 12 else (year, month + 1)
         try:
-            return sent.date().replace(day=int(m.group(1)))
+            return sent.date().replace(year=year, month=month, day=day)
         except ValueError:
             return None
     return None

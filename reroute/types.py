@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 # 에이전트(AI) 응답 형식에 들어가는 결정 종류. 바꾸면 모델 입력이 달라져 녹화(cached)가 모두 깨진다
 AgentDecisionKind = Literal[
@@ -85,6 +85,9 @@ class TripState(_Open):
     notified: list[dict[str, Any]] = []
     preferences_log: list[dict[str, Any]] = []
     ignored_log: list[dict[str, Any]] = []
+    # 동행 채널에서 감지한 일정 변화(#119). 비공개 속성이라 model_dump에 안 나온다:
+    # AI가 보는 get_trip_state와 녹화 입력에 대화 내용이 섞이지 않게. #33 확인 카드는 channel_filter.changes(state)로 읽는다
+    _channel_changes: list[dict[str, Any]] = PrivateAttr(default_factory=list)
 
 
 class Impact(BaseModel):
