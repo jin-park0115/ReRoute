@@ -19,7 +19,7 @@ from reroute.agent import config, questions, tools_read, user_events
 from reroute.agent.cache import FileLLMCache
 from reroute.agent.drafts import build_drafts
 from reroute.agent.prompts import SYSTEM_PROMPT
-from reroute.gates.citations import verify_citations
+from reroute.gates.citations import filter_drafts, rental_context, verify_citations
 from reroute.knowledge import search
 from reroute.tools import alternatives, calc
 from reroute.types import (
@@ -183,11 +183,41 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
     proposal = Proposal(proposal_id=f"PRP-{event.event_id}", alternative_id=chosen.id) if chosen else None
     # 초안은 코드만 쓴다(#7): 같은 입력이면 같은 글, 인용은 원문 부분 문자열
     sources = tools_read.sources()
-    drafts = build_drafts(event, state, impact, chosen, sources) if o.decision == "intervene" else []
-    # 결정 인용도 초안과 같은 #19 검증: 원문 본문에 실제로 있는 문구만 남긴다
-    cites = [c for c in o.citations if verify_citations({"citations": [c]}, sources)["ok"]]
+    reason = o.reason
+    drafts = []
+    excluded_sources = set()
+    if o.decision == "intervene":
+        candidates = build_drafts(event, state, impact, chosen, sources)
+        drafts, checks = filter_drafts(
+            candidates, sources, impact=impact, event_source_id=event.source_record_id,
+            context=rental_context(state, impact), source_contexts=tools_read.booking_contexts(),
+        )
+        blocked = [check for check in checks if not check["ok"]]
+        if blocked:
+            # 다른 예약 원문이 모델 인용을 통해 다시 표시되지 않게 한다.
+            excluded_sources = {
+                error["source_record_id"] for check in blocked for error in check["missing"]
+                if error["reason"] == "context_mismatch" and error["source_record_id"] != event.source_record_id
+            }
+            details = [
+                f"{check['kind']}({error['reason']}, {error['source_record_id']})"
+                for check in blocked for error in check["missing"]
+            ]
+            reason += f" · 초안 {len(blocked)}건 차단: " + ", ".join(details)
+            # 업체 요청이 차단된 제안으로 승인·회신 대기를 시작하지 않는다.
+            if not drafts or any(check["kind"] == "vendor_request" for check in blocked):
+                proposal = None
+
+    cites = [c for c in o.citations if c.source_record_id not in excluded_sources
+             and verify_citations({"citations": [c]}, sources)["ok"]]
+    if len(cites) < len(o.citations):
+        reason += f" · 검증 실패 인용 {len(o.citations) - len(cites)}건 제외"
+    for draft in drafts:
+        for cite in draft.citations:
+            if not any(c.source_record_id == cite.source_record_id and cite.quote in c.quote for c in cites):
+                cites.append(cite)
     return Decision(
-        decision=o.decision, reason=o.reason, at_risk=impact.at_risk, proposal=proposal,
+        decision=o.decision, reason=reason, at_risk=impact.at_risk, proposal=proposal,
         drafts=drafts, citations=cites, **shown,
     )
 

@@ -14,6 +14,12 @@ def register_event(event: Event) -> None:
         "sender": getattr(event, "sender", None),
         "received_at": event.occurred_at.isoformat(),
         "body": getattr(event, "body", None),
+        # 검증용 문맥은 read_email의 반환값과 분리한다.
+        "_booking": {
+            "trip_id": event.trip_id, "item": getattr(event, "item", None),
+            "branch": getattr(event, "branch", None), "date": getattr(event, "date", None),
+            "reservation_id": getattr(event, "reservation_id", None),
+        } if event.sender_verified and event.source in ("email", "vendor_reply") else {},
     }
 
 
@@ -22,10 +28,16 @@ def sources() -> dict[str, str]:
     return {rid: r["body"] for rid, r in _RECORDS.items() if r["body"]}
 
 
+def booking_contexts() -> dict[str, dict]:
+    """발신자가 확인된 예약 원문의 소속 정보만 반환한다."""
+    return {key: record["_booking"].copy() for key, record in _RECORDS.items() if record.get("_booking")}
+
+
 def make_read_tools(state: TripState, current_event_id: str | None = None) -> list:
     def read_email(source_record_id: str) -> dict:
         """원문 메일·문자의 발신자·수신 시각·본문을 읽는다. 결정 근거를 인용하기 전에 source_record_id로 확인."""
-        return _RECORDS.get(source_record_id) or {"error": "원문 없음"}
+        record = _RECORDS.get(source_record_id)
+        return {k: v for k, v in record.items() if k != "_booking"} if record else {"error": "원문 없음"}
 
     def get_trip_state() -> dict:
         """현재 여행 상태: 일정 항목·리비전·이동 구간·이전 제안·이미 받은 소식(notified). 이번 이벤트는 notified에 없다."""

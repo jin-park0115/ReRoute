@@ -3,8 +3,10 @@
 import re
 import unicodedata
 from typing import Any
+from zoneinfo import ZoneInfo
 
-from reroute.types import Citation, Draft, Impact
+from reroute.tools.timeutil import parse_aware
+from reroute.types import Citation, Draft, Impact, TripState
 
 _QUOTES = str.maketrans({"“": '"', "”": '"', "‘": "'", "’": "'"})
 
@@ -24,6 +26,7 @@ def verify_citations(
     draft: Draft | dict[str, Any], sources: dict[str, str], *,
     context: dict[str, str] | None = None,
     source_contexts: dict[str, dict[str, str]] | None = None,
+    event_source_id: str | None = None,
 ) -> dict[str, Any]:
     """sources는 현재 예약에 허용된 원문만 받는다.
 
@@ -47,10 +50,7 @@ def verify_citations(
             reason = "missing_source"
         elif not quote:
             reason = "empty_quote"
-        elif context and any(
-            not value or (source_contexts or {}).get(key, {}).get(name) != value
-            for name, value in context.items()
-        ):
+        elif context and not _matches_context(key, quote, event_source_id, context, source_contexts):
             reason = "context_mismatch"
         elif not _contains(sources[key], quote):
             reason = "quote_not_found"
@@ -60,16 +60,48 @@ def verify_citations(
     return {"ok": not missing, "missing": missing}
 
 
+def _matches_context(
+    key: str, quote: str, event_source_id: str | None,
+    context: dict[str, str], source_contexts: dict[str, dict[str, str]] | None,
+) -> bool:
+    """변경 시각은 항공사에서, 예약번호는 해당 예약에 연결된 원문에서만 인용한다."""
+    ref = re.search(r"예약\s*([A-Z]+-\d+)", quote)
+    if key == event_source_id:
+        return ref is None
+    actual = (source_contexts or {}).get(key, {}).copy()
+    if ref and event_source_id is not None:
+        if actual.get("reservation_id") and actual["reservation_id"] != ref[1]:
+            return False
+        actual["reservation_id"] = ref[1]
+    return all(value and actual.get(name) == value for name, value in context.items())
+
+
+def rental_context(state: TripState, impact: Impact) -> dict[str, str]:
+    """예약번호가 없는 여행에서는 다른 메일의 예약번호를 가져오지 않는다."""
+    car = next((i for i in state.items if i.type == "rental" and i.id in impact.at_risk), None)
+    if car is None:
+        return {"trip_id": state.trip_id, "item": ""}
+    context = {
+        "trip_id": state.trip_id, "item": car.id, "reservation_id": getattr(car, "reservation_id", ""),
+        "date": parse_aware(car.pickup_at).astimezone(ZoneInfo(state.tz)).date().isoformat(),
+    }
+    if getattr(car, "branch", None):
+        context["branch"] = car.branch
+    return context
+
+
 def filter_drafts(
     drafts: list[Draft], sources: dict[str, str], *,
     context: dict[str, str] | None = None,
     source_contexts: dict[str, dict[str, str]] | None = None,
     impact: Impact | None = None,
+    event_source_id: str | None = None,
 ) -> tuple[list[Draft], list[dict]]:
     """#7 생성 직후 호출한다. 반환된 초안만 표시하고 별도 검증 기록은 #21로 전달한다."""
     allowed, records = [], []
     for draft in drafts:
-        result = verify_citations(draft, sources, context=context, source_contexts=source_contexts)
+        result = verify_citations(draft, sources, context=context, source_contexts=source_contexts,
+                                  event_source_id=event_source_id)
         if result["ok"]:
             allowed.append(draft)
         records.append({
