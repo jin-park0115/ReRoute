@@ -15,7 +15,7 @@ import html
 import json
 import os
 import re
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from email import message_from_bytes, policy
 from email.utils import parseaddr, parsedate_to_datetime
 from pathlib import Path
@@ -112,7 +112,7 @@ def to_event(mail: Mail, state: TripState) -> tuple[Event | None, str]:
     if _BOOKING.search(mail.subject) or _BOOKING.search(mail.text):
         return None, "예약 메일(#113 예약 카드에서 읽음)"
     if mail.item:
-        return Event.model_validate({**base, "type": "vendor_reply", "item": mail.item, "body": _reply(mail.text)}), "업체 회신"
+        return Event.model_validate({**base, "type": "vendor_reply", "item": mail.item, "body": reply_text(mail.text)}), "업체 회신"
     return None, "여행 소식 아님"
 
 
@@ -130,7 +130,7 @@ def _date(line: str, received: datetime):
     return found.replace(year=received.year + 1) if found < received.date() - timedelta(days=7) else found
 
 
-def _reply(text: str) -> str:
+def reply_text(text: str) -> str:
     """회신 본문만: 서명(--)·인용(>)·원래 메일 머리 앞까지."""
     kept = []
     for line in text.splitlines():
@@ -190,10 +190,14 @@ def read_gmail(query: str = "newer_than:7d", limit: int = 20, *, interactive: bo
     for m in ids:
         if seen is not None and m["id"] in seen:
             continue
-        raw = box.get(userId="me", id=m["id"], format="raw").execute()["raw"]
+        message = box.get(userId="me", id=m["id"], format="raw").execute()
         try:
-            mails.append(parse_mail(base64.urlsafe_b64decode(raw), senders))
-        except (ValueError, TypeError, LookupError, AttributeError):
+            mail = parse_mail(base64.urlsafe_b64decode(message["raw"]), senders)
+            if not interactive:
+                # 회신이 승인보다 늦게 도착했는지는 발신자 Date 대신 수신 시각으로 검사한다.
+                mail.received_at = datetime.fromtimestamp(int(message["internalDate"]) / 1000, UTC)
+            mails.append(mail)
+        except (ValueError, TypeError, LookupError, AttributeError, OverflowError):
             if interactive:
                 raise
     if seen is not None:

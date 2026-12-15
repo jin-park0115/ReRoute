@@ -23,12 +23,10 @@ from reroute.gates.citations import filter_drafts, rental_context, verify_citati
 from reroute.knowledge import search
 from reroute.tools import alternatives, calc, policy
 from reroute.types import (
-    Alternative,
     Citation,
     Decision,
     DecisionKind,
     Event,
-    Impact,
     Proposal,
     TripState,
 )
@@ -150,7 +148,7 @@ def make_tools(event: Event, state: TripState) -> list[StructuredTool]:
 
 
 def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatModel | None = None,
-        *, compare_memory: bool = False, rules_only: bool = False) -> Decision:
+        *, compare_memory: bool = False) -> Decision:
     """runner가 부르는 입구(#3 계약). Deep Agent가 도구로 읽고 계산한 뒤 결정한다."""
     # 승인·거절·정정은 코드 규칙으로 끝낸다(#9): AI 호출 0회
     if d := user_events.handle(event, state) or user_events.correction(event, state):
@@ -163,16 +161,9 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
     impact = calc.propagate_delay(state, event)
     if q := questions.needs_deadline(state, impact):
         return _ask(event, state, *q)
-    if not rules_only:
-        tools_read.register_event(event)
+    tools_read.register_event(event)
     alts = alternatives.find_alternatives(state, impact, state.traveler, event=event)
     has_flights = any(a.kind == "flight" for a in alts)
-    if rules_only:
-        # 실제 수신 메일은 녹화에 없고 외부 모델에 보내지 않는다.
-        best = next((a for a in alts if a.passed), None)
-        choice = AgentOutput(decision="intervene", reason=" · ".join(impact.calc_steps),
-                             alternative_id=best.id if best else None)
-        return _finalize(event, state, choice, impact, alts, [], 0, private=True)
     reasons = config.ambiguity(state, impact, alts)
     agent = build_agent(make_tools(event, state), response_format=AgentOutput, mode=mode,
                         model=model or make_model(mode, ambiguous=bool(reasons)))
@@ -193,13 +184,6 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
     o = out["decision"]
     if not isinstance(o, AgentOutput):
         return Decision(decision="hold", reason=f"결정 없음: {out['detail']}", **shown)
-    return _finalize(event, state, o, impact, alts, called, out["llm_calls"])
-
-
-def _finalize(event: Event, state: TripState, o: AgentOutput, impact: Impact,
-              alts: list[Alternative], called: list[str], calls: int, *, private: bool = False) -> Decision:
-    shown = {"tool_calls": called, "llm_calls": calls, "impact": impact, "alternatives": alts}
-    has_flights = any(a.kind == "flight" for a in alts)
 
     # 위험 여부는 계산이 정한다: 계산상 위험이 없는데 개입하겠다면 지어낸 것이므로 보류(E04)
     if o.decision == "intervene" and not impact.at_risk:
@@ -228,14 +212,14 @@ def _finalize(event: Event, state: TripState, o: AgentOutput, impact: Impact,
             reason += f" · {chosen.reason}"
     proposal = Proposal(proposal_id=f"PRP-{event.event_id}", alternative_id=chosen.id) if chosen else None
     # 초안은 코드만 쓴다(#7): 같은 입력이면 같은 글, 인용은 원문 부분 문자열
-    sources = {event.source_record_id: event.body} if private else tools_read.sources()
+    sources = tools_read.sources()
     drafts = []
     excluded_sources = set()
     if o.decision == "intervene":
         candidates = build_drafts(event, state, impact, chosen, sources)
         drafts, checks = filter_drafts(
             candidates, sources, impact=impact, event_source_id=event.source_record_id,
-            context=rental_context(state, impact), source_contexts={} if private else tools_read.booking_contexts(),
+            context=rental_context(state, impact), source_contexts=tools_read.booking_contexts(),
         )
         blocked = [check for check in checks if not check["ok"]]
         if blocked:

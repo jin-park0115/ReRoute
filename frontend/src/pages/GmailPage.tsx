@@ -2,7 +2,19 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, Mail, RefreshCw } from 'lucide-react'
 import { API_URL } from '../services/api'
 
+const draftLabels = {
+  schedule_diff: '변경 일정표', vendor_request: '렌터카 픽업 변경 요청',
+  late_notice: '친구 지각 안내', hotel_notice: '호텔 체크인 문의',
+}
+type DraftKind = keyof typeof draftLabels
+type Delivery = {
+  proposal_id: string; kind: DraftKind; channel: 'email' | 'sms'; recipient: string; at: string
+}
+type Followup = {
+  label: string; status: string; deadline: string; pickup?: string; reason?: string
+}
 type Update = {
+  drafts: { kind: DraftKind; text: string }[]
   flight: string
   before: string
   after: string
@@ -13,11 +25,34 @@ type Update = {
   card: { id: string; label: string; detail: string; cost: number } | null
 }
 type Action = 'approve' | 'reject'
+type Inbox = { latest: Update | null; deliveries: Delivery[]; followup: Followup | null }
+
+function DeliveryHistory({ deliveries, followup }: Pick<Inbox, 'deliveries' | 'followup'>) {
+  return <>
+    {followup && <div className={`box ${followup.status === 'confirmed' ? 'bg-ok-bg' : ''}`}>
+      <span className="text-sm font-bold text-sub">렌터카 픽업</span>
+      <h2 className="mt-1">{followup.label}</h2>
+      {followup.status === 'waiting' && <p>회신 마감 · {followup.deadline.slice(5, 16).replace('T', ' ')} (한국 시간)</p>}
+      {followup.pickup && <strong>{followup.pickup.slice(5, 16).replace('T', ' ')} 픽업</strong>}
+      {followup.reason && <p className="sub">{followup.reason}</p>}
+    </div>}
+    {deliveries.length > 0 && <>
+      <h2>가상 발송 기록 · {deliveries.length}건</h2>
+      <p className="sub">실제 메일과 문자는 보내지 않았어요.</p>
+      <ul>{deliveries.map(row => <li key={row.proposal_id + row.kind} className="border-b border-line py-3">
+        <span className="badge neutral mr-2">{row.channel === 'email' ? '메일' : '문자'}</span>
+        <b>{draftLabels[row.kind]}</b>
+        <p className="sub">{row.recipient} · {new Date(row.at).toLocaleString('ko-KR')}</p>
+      </li>)}</ul>
+    </>}
+  </>
+}
 
 export function GmailPage() {
   const [key, setKey] = useState('')
   const [connected, setConnected] = useState(false)
-  const [latest, setLatest] = useState<Update | null>(null)
+  const [inbox, setInbox] = useState<Inbox | null>(null)
+  const latest = inbox?.latest
   const [checked, setChecked] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -39,16 +74,16 @@ export function GmailPage() {
       if (!response.ok) {
         if (response.status === 403) {
           setConnected(false)
-          setLatest(null)
+          setInbox(null)
           setKey('')
         }
-        if (response.status === 409) setLatest(null)
+        if (response.status === 409) setInbox(null)
         setError(typeof data.detail === 'string' ? data.detail : '요청을 처리할 수 없어요.')
         return
       }
       setError('')
       setConnected(true)
-      setLatest(data.latest)
+      setInbox(data)
       setChecked(new Date().toLocaleTimeString('ko-KR'))
     } catch {
       setError('서버 응답을 확인하지 못했어요. 새로고침으로 처리 결과를 확인하세요.')
@@ -105,9 +140,20 @@ export function GmailPage() {
             <span className="badge ok">추천 대안</span>
             <h2 className="mt-2">{card.label} · {card.cost.toLocaleString('ko-KR')}원</h2>
             <p className="mb-4">{card.detail}</p>
+          </div>}
+          {inbox && <DeliveryHistory deliveries={inbox.deliveries} followup={inbox.followup} />}
+          {latest.drafts.length > 0 && <section>
+            <h2>일정과 초안 · {latest.drafts.length}건</h2>
+            {latest.drafts.map(draft => <details className="box" key={draft.kind}>
+              <summary>{draftLabels[draft.kind]}</summary>
+              <p className="mt-3 whitespace-pre-line text-sm">{draft.text}</p>
+            </details>)}
+          </section>}
+          {card && <div className="mt-5">
+            <p className="mb-3 text-sm text-sub">승인하면 변경 일정표를 제외한 안내를 가상 발송으로 기록해요.</p>
             <div className="flex gap-4">
               <button disabled={busy || !!error} className="link shrink-0" onClick={() => void sync('reject')}>거절</button>
-              <button disabled={busy || !!error} className="primary" onClick={() => void sync('approve')}>일정 변경 승인</button>
+              <button disabled={busy || !!error} className="primary" onClick={() => void sync('approve')}>승인하고 가상 발송</button>
             </div>
           </div>}
           <p className="mt-4 text-sm leading-6 text-sub">{latest.reason}</p>

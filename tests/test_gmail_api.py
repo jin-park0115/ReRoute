@@ -1,11 +1,12 @@
 """Gmail 시연 API. Gmail과 외부 모델 모두 호출하지 않는다."""
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
 
 from reroute import api, gmail_api
 from reroute.agent import tools_read
+from reroute.agent.cache import CacheMiss
 from reroute.pipeline import gmail
 
 
@@ -13,7 +14,7 @@ from reroute.pipeline import gmail
 def inbox(monkeypatch):
     monkeypatch.setenv("REROUTE_GMAIL_KEY", "test-only")
     monkeypatch.setattr(gmail_api, "_inbox", None)
-    monkeypatch.setattr(gmail_api.agent, "make_model", lambda *a, **kw: pytest.fail("model called"))
+    monkeypatch.setattr(gmail_api, "_now", lambda: datetime(2027, 5, 24, 6, tzinfo=UTC))
     mail = gmail.parse_mail((gmail.EMAILS / "06-ke1207-delay.eml").read_bytes(), gmail.load_senders())
     messages = [mail]
     monkeypatch.setattr(gmail, "read_gmail", lambda *a, **kw: messages)
@@ -43,6 +44,7 @@ def test_real_parser_through_decision(inbox, action, result):
     body = {"action": action, "proposal_id": latest["card"]["id"]}
     assert client.post("/gmail/sync", json=body).json()["latest"]["decision"] == result
     assert client.post("/gmail/sync", json=body).status_code == 409
+    assert len(gmail_api._inbox.deliveries) == (2 if action == "approve" else 0)
     assert len(gmail_api._inbox.state.proposals) == 1
     assert api._S == public and tools_read._RECORDS == records
 
@@ -67,6 +69,7 @@ def test_correction_invalidates_old_button(inbox):
     assert response.status_code == 409
     latest = client.post("/gmail/sync").json()["latest"]
     assert latest["card"] is None and latest["decision"] == "correct"
+    assert not gmail_api._inbox.deliveries
 
 
 def test_mail_failure_is_private_and_retries(inbox, monkeypatch):
@@ -99,3 +102,80 @@ def test_unconfigured_server_never_starts_oauth(monkeypatch, tmp_path):
     monkeypatch.setenv("GMAIL_TOKEN_FILE", str(tmp_path / "missing.json"))
     with pytest.raises(RuntimeError, match="인증 필요"):
         gmail.read_gmail(interactive=False)
+
+
+def _approve(client):
+    latest = client.post("/gmail/sync").json()["latest"]
+    return client.post("/gmail/sync", json={"action": "approve", "proposal_id": latest["card"]["id"]})
+
+
+def _vendor():
+    return gmail.parse_mail((gmail.EMAILS / "12-barun-reply.eml").read_bytes(), gmail.load_senders())
+
+
+def test_s1_dry_run_and_reply(inbox, monkeypatch):
+    client, messages = inbox
+    start = client.post("/gmail/sync").json()
+    assert start["deliveries"] == [] and start["followup"] is None
+    assert [d["kind"] for d in start["latest"]["drafts"]] == ["schedule_diff", "vendor_request", "late_notice"]
+    result = _approve(client).json()
+    assert result["followup"]["status"] == "waiting"
+    assert [(r["item"], r["channel"], r["result"]) for r in result["deliveries"]] == [
+        ("CAR-1", "email", "dry_run"), ("APT-1", "sms", "dry_run")]
+    vendor = _vendor()
+    monkeypatch.setattr(gmail_api, "_now", lambda: vendor.received_at + timedelta(minutes=1))
+    messages.append(vendor.model_copy(update={"text": vendor.text + "\n> " + messages[0].text}))
+    done = client.post("/gmail/sync?refresh=true").json()
+    assert done["followup"]["label"] == "해결됨"
+    assert done["followup"]["pickup"].startswith("2027-05-25T09:00")
+    assert client.post("/gmail/sync?refresh=true").json() == done
+
+
+@pytest.mark.parametrize("failure", ["withdrawn", "expired", "citation", "late"])
+def test_approval_is_atomic(inbox, failure, monkeypatch):
+    client, _ = inbox
+    client.post("/gmail/sync")
+    box = gmail_api._inbox
+    if failure == "citation":
+        box.sources.clear()
+    elif failure == "late":
+        monkeypatch.setattr(gmail_api, "_now", lambda: datetime(2027, 5, 24, 13, tzinfo=UTC))
+    else:
+        box.state.proposals[0].status = failure
+    assert _approve(client).status_code == 409
+    assert box.deliveries == [] and box.followup is None
+    assert box.state.proposals[0].status != "approved"
+
+
+def test_vendor_not_verified_wrong_item_early_or_ambiguous(inbox, monkeypatch):
+    client, messages = inbox
+    _approve(client)
+    m = _vendor()
+    monkeypatch.setattr(gmail_api, "_now", lambda: m.received_at + timedelta(minutes=1))
+    for change in ({"verified": False}, {"item": "HTL-1"}, {"received_at": m.received_at - timedelta(hours=1)},
+                   {"text": "일정을 확인하고 있습니다."}):
+        messages[:] = [m.model_copy(update=change)]
+        assert client.post("/gmail/sync?refresh=true").json()["followup"]["status"] == "waiting"
+    monkeypatch.setattr(gmail_api, "_now", lambda: datetime(2027, 5, 24, 13, tzinfo=UTC))
+    assert client.post("/gmail/sync?refresh=true").json()["followup"]["status"] == "timeout"
+
+
+def test_cache_miss_uses_existing_draft_builder(inbox, monkeypatch):
+    def miss(mode, **kwargs):
+        assert mode == "cached"
+        raise CacheMiss("no recording")
+
+    client, _ = inbox
+    monkeypatch.setattr(gmail_api.agent, "make_model", miss)
+    assert len(_approve(client).json()["deliveries"]) == 2
+
+
+def test_decline_does_not_change_pickup(inbox, monkeypatch):
+    client, messages = inbox
+    _approve(client)
+    reply = _vendor().model_copy(update={"text": "일정 변경 불가합니다."})
+    monkeypatch.setattr(gmail_api, "_now", lambda: reply.received_at + timedelta(minutes=1))
+    messages.append(reply)
+    data = client.post("/gmail/sync?refresh=true").json()
+    assert data["followup"]["status"] == "declined" and data["followup"]["pickup"] is None
+    assert len(data["deliveries"]) == 2

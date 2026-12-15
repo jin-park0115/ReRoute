@@ -6,7 +6,6 @@
 
 import hmac
 import os
-import threading
 import uuid
 from datetime import UTC, datetime, timedelta
 from time import monotonic
@@ -23,6 +22,7 @@ from reroute.config import resolve_mode
 from reroute.gates import channel_filter
 from reroute.gates.prefilter import gate_in
 from reroute.gmail_api import router as gmail_router
+from reroute.pipeline.gmail_flow import agent_lock as _LOCK
 from reroute.pipeline.runner import snapshot
 from reroute.tools import policy
 from reroute.tools.loader import load_scenario_inputs
@@ -36,8 +36,6 @@ app.include_router(gmail_router)
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "https://reroute-demo.vercel.app"],
                    allow_methods=["*"], allow_headers=["*"])
 _S: dict[str, Any] = {}  # scenario_id, mode, state, steps, seq, scenario_time, started
-# 일반 함수 핸들러는 스레드풀에서 동시에 돈다: 승인 두 번 눌림 등이 _S를 같이 바꾸지 않게 한 번에 하나씩
-_LOCK = threading.Lock()
 # 공개 서버 보호(#40): 공개 서버면 시연 암호(REROUTE_DEMO_KEY)가 맞을 때만 실제 모델. 하루 상한은 어디서나
 DAILY_LLM_CALLS = 100
 _USED: dict[str, Any] = {"day": None, "calls": 0}  # 실제 모델 호출 수(UTC 날짜별). shortcut: 프로세스 메모리라 서버 재시작 때 0으로, 여러 대로 늘리면 공유 저장소로

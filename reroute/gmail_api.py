@@ -18,12 +18,17 @@ from pydantic import BaseModel
 from reroute.agent import agent
 from reroute.gates.prefilter import gate_in
 from reroute.pipeline import gmail
-from reroute.pipeline.state import withdraw
+from reroute.pipeline.gmail_flow import analyze, dry_run
+from reroute.pipeline.state import approve, withdraw
 from reroute.tools.loader import load_trip_state
 from reroute.types import Decision, Event, TripState
 
 router = APIRouter(prefix="/gmail")
 _lock = threading.Lock()
+
+
+def _now():
+    return datetime.now(UTC)
 
 
 class Answer(BaseModel):
@@ -48,6 +53,7 @@ def _summary(state: TripState, event: Event, d: Decision) -> dict:
         label = choice.flight or next(a["name"] for a in state.alternatives if a["id"] == choice.id)
         card = {"id": d.proposal.proposal_id, "label": label, "cost": choice.cost, "detail": choice.reason}
     return {"flight": event.flight, "before": event.before.isoformat(), "after": event.after.isoformat(),
+            "drafts": [{"kind": draft.kind, "text": draft.text} for draft in d.drafts] if card else [],
             "risks": [names[i] for i in d.at_risk], "card": card, "decision": d.decision, "reason": d.reason}
 
 
@@ -59,6 +65,10 @@ class Inbox:
         self.latest = None
         self.checked = float("-inf")
         self.seen: set[str] = set()
+        self.sources: dict[str, str] = {}
+        self.offer: Decision | None = None
+        self.deliveries: list[dict] = []
+        self.followup: dict | None = None
 
     def sync(self, *, force=False):
         if not force and monotonic() - self.checked < 25:
@@ -68,13 +78,21 @@ class Inbox:
             mails = gmail.read_gmail("in:inbox newer_than:7d", interactive=False, seen=seen)
         except (GoogleAuthError, GmailError, HttpLib2Error, OSError, RuntimeError, ValueError, KeyError, TypeError):
             raise HTTPException(502, "Gmail 연결과 읽기 권한을 확인해 주세요.") from None
-        for mail in sorted((m for m in mails if m.verified and m.received_at.tzinfo and not m.item),
+        for mail in sorted((m for m in mails if m.verified and m.received_at.tzinfo),
                            key=lambda m: m.received_at):
             try:
+                if mail.item:
+                    mail = mail.model_copy(update={"text": gmail.reply_text(mail.text)})
                 event, _ = gmail.to_event(mail, self.state)
             except (ValueError, OverflowError):
                 continue
-            if not event or event.type != "flight_arrival_changed" or event.after <= event.before:
+            if not event:
+                continue
+            if mail.item:
+                if event.type == "vendor_reply":
+                    self._reply(event)
+                continue
+            if event.type != "flight_arrival_changed" or event.after <= event.before:
                 continue
             if event.after - event.before >= timedelta(days=1) or not any(
                 word in event.body.lower() for word in ("도착", "arrival", "arrive")
@@ -90,16 +108,41 @@ class Inbox:
                     continue
                 d = Decision(decision=gate["decision"], reason=gate["reason"])
             else:
-                d = agent.run(event, state, mode="cached", rules_only=True)
+                d = analyze(event, state)
             for p in state.proposals:
                 if p.status == "pending_approval":
                     withdraw(state, p.proposal_id)
             if d.proposal:
                 state.proposals.append(d.proposal)
             self.latest = _summary(state, event, d)
+            self.offer = d if d.proposal else None
+            self.sources = {event.source_record_id: event.body}
             self.state = state
+        if self.followup and self.followup["status"] == "waiting":
+            now = _now()
+            if now >= datetime.fromisoformat(self.followup["deadline"]):
+                rid = "timeout-" + self.followup["proposal_id"]
+                self._reply(Event(event_id=rid, source_record_id=rid, source="vendor_reply", type="reply_timeout",
+                                  item=self.followup["item"], trip_id=self.state.trip_id, occurred_at=now))
         self.seen = seen
         self.checked = monotonic()
+
+    def _reply(self, event: Event):
+        request = self.followup
+        if (not request or request["status"] != "waiting" or request["item"] != event.item
+                or event.occurred_at > _now()):
+            return
+        state = self.state.model_copy(deep=True)
+        event = event.model_copy(update={"proposal_id": request["proposal_id"]})
+        if not gate_in(event, state)["pass"]:
+            return
+        result = agent.run(event, state, mode="cached")
+        car = next(i for i in state.items if i.id == event.item)
+        if car.vendor_status == "waiting":
+            return
+        request.update(status=car.vendor_status, label=car.home_card, reason=result.reason,
+                       pickup=car.pickup_at if car.vendor_status == "confirmed" else None)
+        self.state = state
 
     def answer(self, body: Answer):
         card = self.latest and self.latest["card"]
@@ -108,12 +151,33 @@ class Inbox:
         event = Event(event_id="ANSWER-" + body.proposal_id, source="user", source_record_id=body.proposal_id,
                       type="user_approved" if body.action == "approve" else "user_rejected",
                       proposal_ref=body.proposal_id, trip_id=self.state.trip_id, tz=self.state.tz,
-                      occurred_at=datetime.now(UTC))
-        d = agent.run(event, self.state, mode="cached", rules_only=True)
+                      occurred_at=_now())
+        # 승인과 가상 발송은 함께 반영한다. 원문 검증 실패 시 승인·회신 대기도 남기지 않는다.
+        state = self.state.model_copy(deep=True)
+        vendor = self.offer and any(d.kind == "vendor_request" for d in self.offer.drafts)
+        if body.action == "approve" and not vendor:
+            ok, reason = approve(state, body.proposal_id)
+            d = Decision(decision="apply_approved" if ok else "hold", reason=reason)
+        else:
+            d = agent.run(event, state, mode="cached")
         if d.decision == "hold":
-            if not any(p.status == "pending_approval" for p in self.state.proposals):
+            if not any(p.status == "pending_approval" for p in state.proposals):
                 self.latest.update(card=None, decision="hold", reason=d.reason)
+                self.state = state
             raise HTTPException(409, d.reason)
+        if d.decision == "apply_approved":
+            if not self.offer or any(row["proposal_id"] == body.proposal_id for row in self.deliveries):
+                raise HTTPException(409, "이미 처리했거나 유효하지 않은 제안입니다.")
+            try:
+                rows = dry_run(state, body.proposal_id, self.offer, self.sources, event.occurred_at)
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from None
+            if vendor:
+                car = next(i for i in state.items if i.type == "rental")
+                self.followup = {"item": car.id, "proposal_id": body.proposal_id, "status": "waiting",
+                                 "label": car.home_card, "deadline": car.reply_deadline}
+            self.deliveries.extend(rows)
+        self.state = state
         self.latest.update(card=None, decision=d.decision, reason=d.reason, selection=card["label"])
 
 
@@ -131,4 +195,5 @@ def sync(body: Answer | None = None, x_gmail_key: str | None = Header(None), ref
         _inbox.sync(force=refresh or body is not None)
         if body:
             _inbox.answer(body)
-        return JSONResponse({"latest": _inbox.latest}, headers={"Cache-Control": "no-store"})
+        return JSONResponse({"latest": _inbox.latest, "deliveries": _inbox.deliveries, "followup": _inbox.followup},
+                            headers={"Cache-Control": "no-store"})
