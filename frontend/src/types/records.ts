@@ -39,6 +39,7 @@ export interface TripEvent {
   trip_id: string
   type: string
   flight?: string | null
+  departure_airport?: string | null
   before?: IsoTime | null
   after?: IsoTime | null
   tz: string
@@ -80,7 +81,21 @@ export interface Impact { at_risk: string[]; calc_steps: string[]; new_times: Re
 export interface TravelerOptions { preferred_transport?: string; notify_by?: string; allow_flight_change?: boolean }
 
 /** kind가 없으면 'ground'(기존 이동 수단). 'flight'는 대체 항공편(#105) */
-export interface Alternative { id: string; cost: number; transfers: number; arrive: IsoTime; pass: boolean; reason: string; kind?: 'ground' | 'flight' }
+export interface Alternative {
+  id: string
+  cost: number
+  transfers: number
+  arrive: IsoTime // 숙소 도착 예상. 항공편은 공항에서 택시 직행 기준.
+  pass: boolean
+  reason: string
+  kind?: 'ground' | 'flight'
+  flight?: string
+  depart?: IsoTime
+  airport_arrive?: IsoTime // 대체 항공편의 공항 도착
+  kept?: string[]
+  at_risk?: string[]
+  unconfirmed?: string[]
+}
 
 export interface Draft { kind: DraftKind; text: string; citations: Citation[]; needs_vendor_confirmation: boolean }
 

@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { airport } from '../components/common/labels'
 import { Badge, BottomBar, Evidence, type PageProps } from '../components/common/ui'
 import { BudgetCompare } from '../components/alternatives/BudgetCompare'
-import { altName, altTravelMin, hhmm, minutesBetween, ro, won } from '../services/tripView'
+import { altArrival, altCost, altName, altTravelMin, hhmm, minutesBetween, ro, won } from '../services/tripView'
 
 export function AlternativesPage({ r, trip, go, demo }: PageProps) {
   const v = r.view!
@@ -15,12 +15,13 @@ export function AlternativesPage({ r, trip, go, demo }: PageProps) {
   const pick = passed.find((a) => a.id === selected)
   const hotel = v.items.find((i) => i.type === 'hotel')
   const exit = v.impact?.new_times.airport_exit
+  const hasFlight = offer?.alternatives.some((a) => a.kind === 'flight')
 
   // 추천안 그대로면 승인, 다른 대안이면 "추천 거절 + 이 대안 선택". 기록에 있는 행동만 누를 수 있다
   const action = !pick || !pending ? undefined : pick.id === offer?.recommended
     ? r.actions.find((a) => a.event.type === 'user_approved')
     : r.actions.find((a) => a.event.type === 'user_rejected' && a.event.chosen_instead === pick.id)
-  const name = pick ? altName(trip, pick.id) : ''
+  const name = pick ? altName(trip, pick) : ''
 
   const cta = !pending
     ? <button type="button" className="primary" onClick={() => go('itinerary')}>변경한 일정 보기　→</button>
@@ -37,6 +38,7 @@ export function AlternativesPage({ r, trip, go, demo }: PageProps) {
         </button>
         <h1>{hotel ? '숙소까지 어떻게 갈까요?' : '이동 방법 비교'}</h1>
         <p className="sub">
+          {exit && hasFlight && '기존 항공편 기준 '}
           {exit && `${hhmm(exit, v.tz)} ${airport(v.flight?.location)}공항 출발 · `}
           추가 예산 {won(v.budget ?? 0)} · 환승 {v.maxTransfers}회까지
         </p>
@@ -56,17 +58,21 @@ export function AlternativesPage({ r, trip, go, demo }: PageProps) {
               <div className="flex items-center justify-between gap-2.5">
                 <span className="flex items-center gap-2">
                   {on ? <CircleCheck size={20} className="text-chosen" aria-hidden /> : <Circle size={20} className="text-mute" aria-hidden />}
-                  {altName(trip, a.id)}
+                  {altName(trip, a)}
                 </span>
                 {a.id === offer?.recommended && <Badge tone="ok">추천</Badge>}
               </div>
-              <div className="mt-3 flex items-center justify-between gap-2.5">
-                <strong className="text-[21px] tabular-nums">{hhmm(a.arrive, v.tz)} 도착</strong>
-                <span className="tabular-nums">{won(a.cost)}</span>
+              <div className={a.kind === 'flight' ? 'mt-3 grid gap-1' : 'mt-3 flex items-center justify-between gap-2.5'}>
+                <strong className={a.kind === 'flight' ? 'tabular-nums' : 'text-[21px] tabular-nums'}>
+                  {altArrival(a, v.tz)}
+                </strong>
+                <span className="tabular-nums">{altCost(a)}</span>
               </div>
-              <small className="text-[13px] font-normal text-sub">
-                {[min && `${min}분`, a.transfers ? `환승 ${a.transfers}회` : '환승 없음'].filter(Boolean).join(' · ')}
-              </small>
+              {a.kind !== 'flight' && (
+                <small className="text-[13px] font-normal text-sub">
+                  {[min && `${min}분`, a.transfers ? `환승 ${a.transfers}회` : '환승 없음'].filter(Boolean).join(' · ')}
+                </small>
+              )}
             </button>
           )
         })}
@@ -84,7 +90,7 @@ export function AlternativesPage({ r, trip, go, demo }: PageProps) {
             <ul className="mt-2 space-y-2">
               {excluded.map((a) => (
                 <li key={a.id} className="text-sm">
-                  <b>{altName(trip, a.id)}</b> · {won(a.cost)}
+                  <b>{altName(trip, a)}</b> · {won(a.cost)}
                   <small className="block text-[13px] text-sub">{a.reason}</small>
                 </li>
               ))}

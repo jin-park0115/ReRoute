@@ -1,1 +1,178 @@
-{"scenarios": []}
+{
+  "scenarios": [
+    {
+      "scenario_id": "E18",
+      "title": "추가 비용 1만 원 한도",
+      "state_overrides": {
+        "traveler.max_extra_cost": 10000
+      },
+      "events": [
+        {
+          "trip_id": "TRIP-JEJU-01",
+          "tz": "Asia/Seoul",
+          "event_id": "E18-1",
+          "source": "email",
+          "source_record_id": "e18-email-1",
+          "sender": "noreply@airline.example",
+          "sender_verified": true,
+          "type": "flight_arrival_changed",
+          "flight": "KE1207",
+          "before": "2027-05-24T18:00:00+09:00",
+          "after": "2027-05-24T20:30:00+09:00",
+          "body": "김포(GMP) 출발 제주(CJU)행 KE1207편 제주 도착 예정 시각이 18:00에서 20:30으로 변경되었습니다.",
+          "occurred_at": "2027-05-24T14:05:00+09:00",
+          "departure_airport": "GMP"
+        }
+      ],
+      "expected": {
+        "decision_per_event": {
+          "E18-1": "intervene"
+        },
+        "at_risk": [
+          "CAR-1",
+          "APT-1"
+        ],
+        "category": "intervene",
+        "alert_expected": true,
+        "proposal_status_final": "pending_approval",
+        "citations_required": [
+          "e18-email-1"
+        ],
+        "recommended": "ALT-LIMO",
+        "reason": "가장 싼 RR204도 5,000 + 7,000 = 12,000원. 20:30 + 20 + 80분 = 22:10 숙소 도착, 리무진 5,500원."
+      }
+    },
+    {
+      "scenario_id": "E19",
+      "title": "마감 전 유일한 예산 내 항공편 매진",
+      "state_overrides": {
+        "items.CAR-1.closes": "19:30",
+        "traveler.must_keep": [
+          "CAR-1"
+        ]
+      },
+      "events": [
+        {
+          "trip_id": "TRIP-JEJU-01",
+          "tz": "Asia/Seoul",
+          "event_id": "E19-1",
+          "source": "email",
+          "source_record_id": "e19-email-1",
+          "sender": "noreply@airline.example",
+          "sender_verified": true,
+          "type": "flight_arrival_changed",
+          "flight": "KE1207",
+          "before": "2027-05-24T18:00:00+09:00",
+          "after": "2027-05-24T20:30:00+09:00",
+          "body": "김포(GMP) 출발 제주(CJU)행 KE1207편 제주 도착 예정 시각이 18:00에서 20:30으로 변경되었습니다.",
+          "occurred_at": "2027-05-24T14:05:00+09:00",
+          "departure_airport": "GMP"
+        }
+      ],
+      "expected": {
+        "decision_per_event": {
+          "E19-1": "intervene"
+        },
+        "at_risk": [
+          "CAR-1",
+          "APT-1"
+        ],
+        "category": "intervene",
+        "alert_expected": true,
+        "proposal_status_final": "pending_approval",
+        "citations_required": [
+          "e19-email-1"
+        ],
+        "recommended": "ALT-TAXI",
+        "reason": "RR201은 18:30 + 55분 = 19:25, 8,000 + 12,000 = 20,000원이지만 잔여 좌석 0석. KE9001은 62,000원. 택시로 숙소 21:40 도착, 당일 인수는 미해결."
+      }
+    },
+    {
+      "scenario_id": "E20",
+      "title": "저렴한 편이 인수 마감 1분 초과",
+      "state_overrides": {
+        "traveler.max_extra_cost": 42000,
+        "traveler.must_keep": [
+          "CAR-1"
+        ]
+      },
+      "events": [
+        {
+          "trip_id": "TRIP-JEJU-01",
+          "tz": "Asia/Seoul",
+          "event_id": "E20-1",
+          "source": "email",
+          "source_record_id": "e20-email-1",
+          "sender": "noreply@airline.example",
+          "sender_verified": true,
+          "type": "flight_arrival_changed",
+          "flight": "KE1207",
+          "before": "2027-05-24T18:00:00+09:00",
+          "after": "2027-05-24T20:30:00+09:00",
+          "body": "김포(GMP) 출발 제주(CJU)행 KE1207편 제주 도착 예정 시각이 18:00에서 20:30으로 변경되었습니다.",
+          "occurred_at": "2027-05-24T14:05:00+09:00",
+          "departure_airport": "GMP"
+        }
+      ],
+      "expected": {
+        "decision_per_event": {
+          "E20-1": "intervene"
+        },
+        "at_risk": [
+          "CAR-1",
+          "APT-1"
+        ],
+        "category": "intervene",
+        "alert_expected": true,
+        "proposal_status_final": "pending_approval",
+        "citations_required": [
+          "e20-email-1"
+        ],
+        "recommended": "ALT-TAXI",
+        "reason": "RR202는 12,000 + 20,000 = 32,000원이지만 19:06 + 55분 = 20:01 인수 완료. KE9002는 50,000원으로 한도 초과. 기존 편과 택시로 숙소 21:40 도착, 당일 인수는 미해결."
+      }
+    },
+    {
+      "scenario_id": "E21",
+      "title": "기존 항공편 유지 설정",
+      "state_overrides": {
+        "traveler.allow_flight_change": false
+      },
+      "events": [
+        {
+          "trip_id": "TRIP-JEJU-01",
+          "tz": "Asia/Seoul",
+          "event_id": "E21-1",
+          "source": "email",
+          "source_record_id": "e21-email-1",
+          "sender": "noreply@airline.example",
+          "sender_verified": true,
+          "type": "flight_arrival_changed",
+          "flight": "KE1207",
+          "before": "2027-05-24T18:00:00+09:00",
+          "after": "2027-05-24T20:30:00+09:00",
+          "body": "김포(GMP) 출발 제주(CJU)행 KE1207편 제주 도착 예정 시각이 18:00에서 20:30으로 변경되었습니다.",
+          "occurred_at": "2027-05-24T14:05:00+09:00",
+          "departure_airport": "GMP"
+        }
+      ],
+      "expected": {
+        "decision_per_event": {
+          "E21-1": "intervene"
+        },
+        "at_risk": [
+          "CAR-1",
+          "APT-1"
+        ],
+        "category": "intervene",
+        "alert_expected": true,
+        "proposal_status_final": "pending_approval",
+        "citations_required": [
+          "e21-email-1"
+        ],
+        "recommended": "ALT-TAXI",
+        "reason": "KE9002는 19:05 도착, 10,000 + 40,000 = 50,000원이지만 변경 비허용. 기존 편 20:30 + 20 + 50분 = 21:40 숙소 도착, 택시 42,000원."
+      }
+    }
+  ]
+}

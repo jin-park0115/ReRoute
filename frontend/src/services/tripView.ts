@@ -220,5 +220,15 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
   }
 }
 
-export const altName = (trip: Trip, id: string) => trip.alternatives.find((a) => a.id === id)?.name ?? id
+export const altName = (trip: Trip, a: Alternative) =>
+  a.flight ?? trip.alternatives.find((option) => option.id === a.id)?.name ?? a.id
+
+export const altCost = (a: Alternative) =>
+  a.kind === 'flight' ? `항공편 변경 ${won(a.cost)} · 도착 후 이동비 별도` : won(a.cost)
+
+export const altArrival = (a: Alternative, tz: string) => {
+  const hotel = `${hhmm(a.arrive, tz)} 숙소 도착`
+  return a.airport_arrive ? `${hhmm(a.airport_arrive, tz)} 공항 도착 · 택시 직행 시 ${hotel}` : hotel
+}
+
 export const altTravelMin = (trip: Trip, id: string) => trip.alternatives.find((a) => a.id === id)?.travel_min

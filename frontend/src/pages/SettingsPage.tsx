@@ -2,7 +2,7 @@ import { ArrowLeft } from 'lucide-react'
 import { useState } from 'react'
 import { BottomBar, type PageProps } from '../components/common/ui'
 import { Choice, Field, Toggle } from '../components/settings/controls'
-import { altName, deriveView, hhmm, optionVariants, ro, sameOptions, won, type Trip } from '../services/tripView'
+import { altArrival, altCost, altName, deriveView, optionVariants, ro, sameOptions, won, type Trip } from '../services/tripView'
 import type { Run, UserOptions } from '../types/records'
 
 const TRANSPORT = [
@@ -43,7 +43,7 @@ export function SettingsPage({ r, trip, go, toast }: PageProps & { toast: (t: st
   const match = changed ? optionVariants(r.runs, r.runId).find((x) => sameOptions(x.entry.options!, draft)) : undefined
   const before = r.run && outcome(r.run, trip)
   const after = match && outcome(match, trip)
-  const recName = (o?: ReturnType<typeof outcome>) => (o?.rec ? altName(trip, o.rec.id) : '추천 없음')
+  const recName = (o?: ReturnType<typeof outcome>) => (o?.rec ? altName(trip, o.rec) : '추천 없음')
 
   const apply = () => {
     if (!match) return
@@ -116,9 +116,9 @@ export function SettingsPage({ r, trip, go, toast }: PageProps & { toast: (t: st
                   ? <>추천은 <b>{recName(after)}</b> 그대로예요.</>
                   : <><b>{recName(before)}</b> 대신 <b>{ro(recName(after))}</b> 추천해요.</>}
               </p>
-              {after.rec && <p className="sub tabular-nums">{won(after.rec.cost)} · {hhmm(after.rec.arrive, after.tz)} 숙소 도착</p>}
+              {after.rec && <p className="sub tabular-nums">{altCost(after.rec)} · {altArrival(after.rec, after.tz)}</p>}
               {after.excluded.map((a) => (
-                <small key={a.id} className="mt-1.5 block text-xs text-sub">{altName(trip, a.id)} 제외: {a.reason}</small>
+                <small key={a.id} className="mt-1.5 block text-xs text-sub">{altName(trip, a)} 제외: {a.reason}</small>
               ))}
             </div>
           ) : (

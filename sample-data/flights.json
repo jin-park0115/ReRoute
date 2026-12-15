@@ -1,0 +1,101 @@
+{
+  "description": "김포 → 제주 비교용 가상 데이터입니다. 편명·항공사·시각·좌석·요금은 모두 예시이며 실제 운항 정보가 아닙니다. KE1207은 변경 공지 전의 예약편입니다.",
+  "flights": [
+    {
+      "flight": "KE1207",
+      "airline": "예제항공",
+      "depart": "2027-05-24T16:45:00+09:00",
+      "arrive": "2027-05-24T18:00:00+09:00",
+      "from": "GMP",
+      "to": "CJU",
+      "seats_left": 3,
+      "change_fee": 0,
+      "fare_diff": 0,
+      "same_airline": true
+    },
+    {
+      "flight": "KE9000",
+      "airline": "예제항공",
+      "depart": "2027-05-24T13:20:00+09:00",
+      "arrive": "2027-05-24T14:35:00+09:00",
+      "from": "GMP",
+      "to": "CJU",
+      "seats_left": 2,
+      "change_fee": 5000,
+      "fare_diff": 5000,
+      "same_airline": true
+    },
+    {
+      "flight": "KE9001",
+      "airline": "예제항공",
+      "depart": "2027-05-24T16:45:00+09:00",
+      "arrive": "2027-05-24T18:00:00+09:00",
+      "from": "GMP",
+      "to": "CJU",
+      "seats_left": 4,
+      "change_fee": 12000,
+      "fare_diff": 50000,
+      "same_airline": true
+    },
+    {
+      "flight": "RR201",
+      "airline": "가상항공",
+      "depart": "2027-05-24T17:15:00+09:00",
+      "arrive": "2027-05-24T18:30:00+09:00",
+      "from": "GMP",
+      "to": "CJU",
+      "seats_left": 0,
+      "change_fee": 8000,
+      "fare_diff": 12000,
+      "same_airline": false
+    },
+    {
+      "flight": "KE9002",
+      "airline": "예제항공",
+      "depart": "2027-05-24T17:50:00+09:00",
+      "arrive": "2027-05-24T19:05:00+09:00",
+      "from": "GMP",
+      "to": "CJU",
+      "seats_left": 2,
+      "change_fee": 10000,
+      "fare_diff": 40000,
+      "same_airline": true
+    },
+    {
+      "flight": "RR202",
+      "airline": "가상항공",
+      "depart": "2027-05-24T17:51:00+09:00",
+      "arrive": "2027-05-24T19:06:00+09:00",
+      "from": "GMP",
+      "to": "CJU",
+      "seats_left": 3,
+      "change_fee": 12000,
+      "fare_diff": 20000,
+      "same_airline": false
+    },
+    {
+      "flight": "RR203",
+      "airline": "가상항공",
+      "depart": "2027-05-24T19:10:00+09:00",
+      "arrive": "2027-05-24T20:25:00+09:00",
+      "from": "GMP",
+      "to": "CJU",
+      "seats_left": 1,
+      "change_fee": 5000,
+      "fare_diff": 10000,
+      "same_airline": false
+    },
+    {
+      "flight": "RR204",
+      "airline": "가상항공",
+      "depart": "2027-05-24T19:30:00+09:00",
+      "arrive": "2027-05-24T20:45:00+09:00",
+      "from": "GMP",
+      "to": "CJU",
+      "seats_left": 4,
+      "change_fee": 5000,
+      "fare_diff": 7000,
+      "same_airline": false
+    }
+  ]
+}

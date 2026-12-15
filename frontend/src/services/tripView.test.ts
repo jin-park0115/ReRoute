@@ -3,10 +3,10 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import type { RecordIndex, Run, StateRecord } from '../types/records'
+import type { Alternative, RecordIndex, Run, StateRecord } from '../types/records'
 import { heroScene } from '../components/common/labels'
 import { parseLog } from './records'
-import { budgetVariants, deriveView, minutesBetween, optionVariants, sameOptions, userActions } from './tripView'
+import { altArrival, altCost, altName, budgetVariants, deriveView, minutesBetween, optionVariants, sameOptions, userActions } from './tripView'
 
 const DIR = fileURLToPath(new URL('../../public/records', import.meta.url))
 const read = (f: string) => readFileSync(join(DIR, f), 'utf-8')
@@ -15,6 +15,23 @@ const runs: Record<string, Run> = Object.fromEntries(index.scenarios.map((e) => 
   entry: e, record: JSON.parse(read(e.state)) as StateRecord, log: parseLog(read(e.log)),
 }]))
 const view = (id: string, pos: number) => deriveView(runs[id], pos, index.trip)
+
+it('항공편은 공항과 숙소 도착 시각을 구분하고 변경 비용의 범위를 표시한다', () => {
+  const flight: Alternative = {
+    id: 'ALT-FLIGHT-KE9002', kind: 'flight', flight: 'KE9002', pass: true, reason: '', transfers: 0,
+    airport_arrive: '2027-05-24T19:05:00+09:00', arrive: '2027-05-24T20:15:00+09:00', cost: 50000,
+  }
+  expect(altName(index.trip, flight)).toBe('KE9002')
+  expect(altArrival(flight, 'Asia/Seoul')).toBe('19:05 공항 도착 · 택시 직행 시 20:15 숙소 도착')
+  expect(altCost(flight)).toBe('항공편 변경 50,000원 · 도착 후 이동비 별도')
+})
+
+it('기존 지상 대안에는 항공편 안내가 붙지 않는다', () => {
+  const taxi = view('S1', 1).chosen!
+  expect(altName(index.trip, taxi)).toBe('택시')
+  expect(altArrival(taxi, 'Asia/Seoul')).toBe('21:40 숙소 도착')
+  expect(altCost(taxi)).toBe('42,000원')
+})
 
 describe('S1 개입 → 승인 → 업체 회신', () => {
   it('시작 전에는 정상 일정', () => {

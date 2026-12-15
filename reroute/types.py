@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_serializer
+from pydantic import BaseModel, ConfigDict, Field
 
 DecisionKind = Literal[
     "intervene", "hold", "silent_duplicate", "silent_no_impact",
@@ -33,6 +33,8 @@ class Event(_Open):
     after: datetime | None = None
     tz: str = "Asia/Seoul"
     occurred_at: datetime
+    # 기존 알림에 빈 출발 공항을 추가하면 녹화된 모델 입력이 달라진다.
+    departure_airport: str | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class Item(_Open):
@@ -95,18 +97,17 @@ class Alternative(BaseModel):
     id: str
     cost: int
     transfers: int
-    arrive: datetime
+    arrive: datetime  # 숙소 도착 예상. 항공편은 공항에서 택시 직행 기준.
     passed: bool = Field(alias="pass")
     reason: str
-    kind: Literal["ground", "flight"] = "ground"  # flight: A 트랙 대체 항공편(#105)
-
-    @model_serializer(mode="wrap")
-    def _hide_default_kind(self, handler):
-        # 기본값(ground)은 출력에서 뺀다: 도구 결과가 바뀌면 녹화 응답(cached)이 모두 CacheMiss가 된다
-        data = handler(self)
-        if data.get("kind") == "ground":
-            del data["kind"]
-        return data
+    # 기존 지상 기록을 유지한다. 아래 항공편 필드만 None이면 생략하고 계산된 빈 목록은 보존한다.
+    kind: Literal["ground", "flight"] = Field(default="ground", exclude_if=lambda v: v == "ground")
+    flight: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    depart: datetime | None = Field(default=None, exclude_if=lambda v: v is None)
+    airport_arrive: datetime | None = Field(default=None, exclude_if=lambda v: v is None)
+    kept: list[str] | None = Field(default=None, exclude_if=lambda v: v is None)
+    at_risk: list[str] | None = Field(default=None, exclude_if=lambda v: v is None)
+    unconfirmed: list[str] | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class Decision(BaseModel):
