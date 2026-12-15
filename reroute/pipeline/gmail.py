@@ -15,7 +15,7 @@ import html
 import json
 import os
 import re
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from email import message_from_bytes, policy
 from email.utils import parseaddr, parsedate_to_datetime
 from pathlib import Path
@@ -117,12 +117,17 @@ def to_event(mail: Mail, state: TripState) -> tuple[Event | None, str]:
 
 
 def _date(line: str, received: datetime):
-    if m := re.search(r"(\d{1,2})월\s*(\d{1,2})일", line):
-        return received.date().replace(month=int(m[1]), day=int(m[2]))
-    m = re.search(r"\b([A-Z][a-z]{2})[a-z]*\.?\s+(\d{1,2})\b", line)
-    if m and (month := _MONTHS.get(m[1].lower())):
-        return received.date().replace(month=month, day=int(m[2]))
-    return None
+    """메일 속 날짜. 연도가 있으면 그대로, 없으면 받은 날 기준 다가올 날짜(일주일 넘게 지난 날이면 다음 해)."""
+    if m := re.search(r"(?:(\d{4})년\s*)?(\d{1,2})월\s*(\d{1,2})일", line):
+        year, month, day = m[1], int(m[2]), int(m[3])
+    elif (m := re.search(r"\b([A-Z][a-z]{2})[a-z]*\.?\s+(\d{1,2})(?:,?\s+(\d{4}))?\b", line)) and m[1].lower() in _MONTHS:
+        year, month, day = m[3], _MONTHS[m[1].lower()], int(m[2])
+    else:
+        return None
+    if year:
+        return date(int(year), month, day)
+    found = date(received.year, month, day)
+    return found.replace(year=received.year + 1) if found < received.date() - timedelta(days=7) else found
 
 
 def _reply(text: str) -> str:

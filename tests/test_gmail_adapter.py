@@ -2,6 +2,7 @@
 
 import json
 import re
+from datetime import datetime
 from email.message import EmailMessage
 
 import pytest
@@ -46,6 +47,19 @@ def test_english_mail_with_ads_and_table():
     e, _ = event("07-ke1207-delay-en.eml")
     assert (e.flight, e.after.isoformat()) == ("KE1207", "2027-05-24T20:30:00+09:00")
     assert e.body == "Flight KE1207 arrival time has changed from 18:00 to 20:30 on May 24."
+
+
+@pytest.mark.parametrize(("line", "received", "want"), [
+    ("5월 24일 KE1207편", "2027-05-24T14:05:00+09:00", "2027-05-24"),
+    ("5월 24일 KE1207편", "2026-12-15T10:00:00+09:00", "2027-05-24"),  # 시연 계정으로 지금 받아도 다가올 날짜
+    ("2027년 5월 24일", "2026-12-15T10:00:00+09:00", "2027-05-24"),
+    ("May 24, 2027", "2026-12-15T10:00:00+09:00", "2027-05-24"),
+    ("5월 20일", "2027-05-24T14:05:00+09:00", "2027-05-20"),  # 며칠 전 일은 올해
+    ("no date", "2027-05-24T14:05:00+09:00", None),
+])
+def test_date_without_year_is_upcoming(line, received, want):
+    found = gmail._date(line, datetime.fromisoformat(received))
+    assert (found.isoformat() if found else None) == want
 
 
 def test_same_mail_twice_is_one_event():
