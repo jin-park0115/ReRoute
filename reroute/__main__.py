@@ -21,13 +21,20 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--mode", choices=["replay", "cached", "live"])
     r.add_argument("--budget", type=int, help="추가 비용 한도(원)만 바꿔서 실행 (#32 예산 비교 시연용)")
     r.add_argument("--out", type=Path, help="기록 폴더 (기본 runs/)")
-    demo = sub.add_parser("memory-demo", help="S5 거절 이력만 바꾸며 추천 순위 비교 (모델 호출 없음)")
+    demo = sub.add_parser("memory-demo", help="S5 거절 이력만 바꾸며 추천 순위 비교")
     demo.add_argument("--out", type=Path, default=runner.RUNS / "demo", help="시연 기록 폴더")
+    demo.add_argument("--mode", choices=["scripted", "replay"],
+                      help="Deep Agents 실행 방식. scripted는 테스트 모델, replay는 과금 가능. 기본은 규칙만 실행")
+    demo.add_argument("--langsmith", action="store_true", help="네 시점을 한 트레이스로 전송 (기본 scripted)")
     a = p.parse_args(argv)
     if a.cmd == "memory-demo":
         from reroute.pipeline.memory_demo import run_demo
 
-        run_demo(a.out)
+        try:
+            run_demo(a.out, mode=a.mode, publish=a.langsmith)
+        except (ModeError, ValueError, RuntimeError) as exc:
+            print(exc, file=sys.stderr)
+            return 2
         return 0
     if bool(a.scenario) == a.all:
         r.error("시나리오 ID 하나나 --all 중 하나만 주세요")

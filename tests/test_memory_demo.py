@@ -73,3 +73,85 @@ def test_repeated_preference_reaches_proposal_and_draft():
     hotel.checkin_until = "2027-05-24T23:00:00+09:00"
     assert policy.clear_memory(state.trip_id, state=state) == 2
     assert agent.run(flight, state, mode="cached").proposal.alternative_id == "ALT-TAXI"
+
+
+def test_memory_agent_reads_tools_without_openai_or_upload(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LANGSMITH_TRACING", "true")
+    monkeypatch.setenv("LANGSMITH_API_KEY", "test-disabled")
+    monkeypatch.setattr(agent, "make_model", lambda *a, **kw: pytest.fail("유료 모델 사용"))
+    from langsmith import Client
+
+    monkeypatch.setattr(Client, "create_run", lambda *a, **kw: pytest.fail("무단 업로드"))
+    assert cli.main(["memory-demo", "--mode", "scripted", "--out", str(tmp_path)]) == 0
+    data = json.loads((tmp_path / "S5-memory-scripted.json").read_text(encoding="utf-8"))
+    assert data["mode"] == "scripted" and data["trace_id"] is None
+    steps = data["steps"]
+    assert [s["recommendation_id"] for s in steps] == ["ALT-TAXI", "ALT-TAXI", "ALT-LIMO", "ALT-TAXI"]
+    assert [len(s["preferences_log"]) for s in steps] == [0, 1, 2, 0]
+    for step in steps:
+        assert {"get_trip_state", "get_user_policy", "find_alternatives"} <= set(step["tool_calls"])
+        assert step["recommendation_id"] == step["shown"]["alternatives"][0]["id"]
+        assert step["shown"]["drafts"][0]["kind"] == "schedule_diff"
+    assert "리무진" in steps[2]["shown"]["drafts"][0]["text"]
+    assert len({p["proposal_id"] for p in steps[-1]["proposals"]}) == 2
+    assert not list(tmp_path.glob("*.jsonl"))
+
+
+def test_demo_missing_credentials_stops_before_running(tmp_path, monkeypatch):
+    monkeypatch.setattr(agent, "run", lambda *a, **kw: pytest.fail("설정 오류 시 실행 금지"))
+    monkeypatch.delenv("LANGSMITH_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    for args in (["--mode", "scripted", "--langsmith"], ["--mode", "replay"]):
+        assert cli.main(["memory-demo", "--out", str(tmp_path), *args]) == 2
+    assert not list(tmp_path.glob("*.json"))
+
+
+def test_replay_routes_to_configured_model_and_does_not_publish(tmp_path, monkeypatch):
+    from reroute.agent.memory_model import MemoryDemoModel
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-only")
+    modes = []
+
+    def fake_model(mode, ambiguous):
+        modes.append(mode)
+        return MemoryDemoModel()
+
+    monkeypatch.setattr(agent, "make_model", fake_model)
+    assert cli.main(["memory-demo", "--mode", "replay", "--out", str(tmp_path)]) == 0
+    assert modes == ["replay"] * 4
+    data = json.loads((tmp_path / "S5-memory-replay.json").read_text(encoding="utf-8"))
+    assert data["trace_id"] is None and data["mode"] == "replay"
+
+
+def test_one_trace_for_four_comparisons(tmp_path, monkeypatch):
+    from langsmith import Client
+
+    from reroute.pipeline import memory_demo
+
+    monkeypatch.setenv("LANGSMITH_TRACING", "true")
+    monkeypatch.setenv("LANGSMITH_API_KEY", "test-only")
+    monkeypatch.setenv("LANGSMITH_PROJECT", "memory-test")
+    monkeypatch.setattr(agent, "make_model", lambda *a, **kw: pytest.fail("유료 호출"))
+    runs = {}
+
+    def create(self, **kwargs):
+        runs[str(kwargs["id"])] = kwargs
+
+    def update(self, run_id, **kwargs):
+        runs[str(run_id)].update(kwargs)
+
+    monkeypatch.setattr(Client, "create_run", create)
+    monkeypatch.setattr(Client, "update_run", update)
+    monkeypatch.setattr(memory_demo, "Client", lambda: Client(auto_batch_tracing=False))
+    assert cli.main(["memory-demo", "--langsmith", "--out", str(tmp_path)]) == 0
+    record = json.loads((tmp_path / "S5-memory-scripted.json").read_text(encoding="utf-8"))
+    root_id = record["trace_id"]
+    root = runs[root_id]
+    assert "TEST" in root["name"] and "scripted" in root["tags"]
+    assert [s["history_size"] for s in root["outputs"]["steps"]] == [0, 1, 2, 0]
+    assert all(str(r["trace_id"]) == root_id for r in runs.values())
+    assert sum(str(r.get("parent_run_id")) == root_id for r in runs.values()) == 4
+    for tool in ("get_trip_state", "get_user_policy", "find_alternatives"):
+        assert sum(r["run_type"] == "tool" and r["name"] == tool for r in runs.values()) == 4

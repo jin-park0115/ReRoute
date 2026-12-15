@@ -145,7 +145,8 @@ def make_tools(event: Event, state: TripState) -> list[StructuredTool]:
     ]
 
 
-def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatModel | None = None) -> Decision:
+def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatModel | None = None,
+        *, compare_memory: bool = False) -> Decision:
     """runner가 부르는 입구(#3 계약). Deep Agent가 도구로 읽고 계산한 뒤 결정한다."""
     # 승인·거절·정정은 코드 규칙으로 끝낸다(#9): AI 호출 0회
     if d := user_events.handle(event, state) or user_events.correction(event, state):
@@ -164,7 +165,12 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
     agent = build_agent(make_tools(event, state), response_format=AgentOutput, mode=mode,
                         model=model or make_model(mode, ambiguous=bool(reasons)))
     meta = {"model": config.pick_model(bool(reasons)) if model is None else "injected", "ambiguity": reasons}
-    out = run_event(agent, f"새 이벤트가 들어왔습니다:\n{event.model_dump_json()}", metadata=meta)
+    prompt = f"새 이벤트가 들어왔습니다:\n{event.model_dump_json()}"
+    if compare_memory:
+        prompt += ("\n사용자가 같은 조건에서 이동편을 다시 비교해 달라고 요청했습니다. "
+                   "get_trip_state, get_user_policy로 여행 상태와 이번 여행의 거절 이력을 읽고 "
+                   "propagate_delay, find_alternatives로 계산하세요. 통과 후보의 추천 순위를 반영하세요.")
+    out = run_event(agent, prompt, metadata=meta)
     called = [c["name"] for m in out["messages"] if isinstance(m, AIMessage) for c in m.tool_calls if c["name"] != "AgentOutput"]
     shown = {"tool_calls": called, "llm_calls": out["llm_calls"], "impact": impact, "alternatives": alts}
     o = out["decision"]
