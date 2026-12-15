@@ -72,3 +72,19 @@ def test_cli_without_token_refuses(monkeypatch, capsys):
     assert slack.main(["--slack"]) == 1
     assert slack.main([]) == 0
     assert "change_confirmed" in capsys.readouterr().out
+
+
+def test_fetch_follows_pages_so_no_message_is_skipped():
+    pages = [
+        {"ok": True, "has_more": True, "response_metadata": {"next_cursor": "p2"},
+         "messages": [{"ts": "3.0", "text": "c"}, {"ts": "2.0", "text": "b"}]},
+        {"ok": True, "has_more": False, "messages": [{"ts": "1.0", "text": "a"}]},
+    ]
+    seen = []
+
+    def opener(request, timeout):
+        seen.append(request.full_url)
+        return FakeResponse(json.dumps(pages[len(seen) - 1]).encode("utf-8"))
+
+    assert [m["text"] for m in slack.fetch("C1", "xoxb-test", opener=opener)] == ["a", "b", "c"]
+    assert "cursor=p2" in seen[1]

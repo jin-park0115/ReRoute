@@ -17,16 +17,18 @@ from reroute.types import Event, Item, ScheduleChange, TripState
 # ponytail: 예제 대화 수준의 규칙. 표현이 늘면 목록을 늘리고, 못 읽는 말은 단서로 남긴다
 PROPOSED = re.compile(r"\?|어때|어떠|어떨까|할까|될까|괜찮|가능해")
 CONFIRMED = re.compile(r"하자|로 해|로 하|바꿨|정했|확정|미루자|당기자|옮기자|보자|만나자|취소됐|취소했|없던 일로")
-CANCEL = re.compile(r"취소|없던 일로|못 가겠|안 가")
+CANCEL = re.compile(r"취소|없던 일로|못 가겠|못 갈|안 갈래|안 가기로")
 MOVE = re.compile(r"미루|미뤄|미룰|당기|당겨|당길|옮기|옮겨|바꾸|바꿔|바꿨|변경")
 MEET = re.compile(r"보자|만나자|약속 잡|추가")
 LATE_CLUE = re.compile(r"늦을|늦어|늦겠|못 맞출")
+PAST = re.compile(r"어제|그제|그저께|아까|지난번|지난주")  # 지난 일 이야기는 일정 변화가 아니다
+NEGATED = re.compile(r"(미루|당기|옮기|바꾸|취소하)지\s*(말|마|않)|그대로\s*(하자|가자|보자)")
 REFERS = {  # 기존 항목을 가리키는 말 → 항목 종류
     "appointment": re.compile(r"저녁|약속|밥|식사"),
     "ticket": re.compile(r"박물관|입장|전시"),
 }
 DAY_WORDS = {"오늘": 0, "내일": 1, "모레": 2, "글피": 3}
-CLOCK = re.compile(r"(오전|오후|아침|점심|저녁|밤|새벽)?\s*(\d{1,2})\s*시\s*(반|(\d{1,2})\s*분)?")
+CLOCK = re.compile(r"(오전|오후|아침|점심|저녁|밤|새벽)?\s*(\d{1,2})\s*시(?!간)\s*(반|(\d{1,2})\s*분)?")  # "3시간"은 시각 아님
 SHIFT = re.compile(r"(?:(\d+)\s*시간\s*(반)?|(\d+)\s*분)\s*(?:정도\s*)?(늦게|뒤로|미루|일찍|먼저|당겨|앞당)")
 PLACE = re.compile(r"([가-힣A-Za-z]+(?:\s[가-힣A-Za-z]+)?)\s*에서\s*(?:보자|만나)")
 PM = ("오후", "저녁", "밤")
@@ -41,6 +43,8 @@ def has_schedule_words(text: str) -> bool:
 def detect(event: Event, state: TripState) -> ScheduleChange | None:
     """일정 변화가 있으면 결과, 없으면 None(기존 #28 처리로 넘어감)."""
     text = getattr(event, "text", None) or ""
+    if PAST.search(text) or NEGATED.search(text):
+        return None
     zone = ZoneInfo(state.tz)
     sent = parse_aware(event.occurred_at).astimezone(zone)
     status = "proposed" if PROPOSED.search(text) else "confirmed" if CONFIRMED.search(text) else "clue"
@@ -134,6 +138,8 @@ def _clock_time(m: re.Match, day, zone, reference: datetime | None) -> datetime 
         am = datetime(day.year, day.month, day.day, hour, minute, tzinfo=zone)
         pm = am + timedelta(hours=12)
         return min((am, pm), key=lambda t: abs(t - reference))
+    elif m.group(1) is None and 1 <= hour <= 7:
+        hour += 12  # 기준 일정이 없을 때 "7시에 보자"는 새벽보다 저녁으로 읽는다
     hour %= 24
     return datetime(day.year, day.month, day.day, hour, minute, tzinfo=zone)
 

@@ -41,6 +41,8 @@ SENSITIVE_WORDS = [
     "병원", "아파", "약 먹", "진료", "건강",  # 건강
     "사귀", "헤어지", "썸", "애인", "연애",  # 연애
 ]
+# 감정·다툼 이야기는 시각이 섞여 있어도 사적 대화로 버린다(원문을 일정 인용으로 남기지 않게, #119)
+EMOTION_WORDS = ["싸웠", "싸워", "기분", "짜증", "우울", "슬퍼", "화났", "서운", "속상"]
 CLUE_WORDS = [
     "연착", "지연", "늦", "도착", "출발", "보자", "만나", "결항", "취소", "변경",
     "공항", "버스", "비행기", "택시", "렌터카", "식당", "숙소", "체크인",
@@ -57,7 +59,8 @@ def handle(event: Event, state: TripState) -> Decision:
     text = getattr(event, "text", None) or ""
     if any(re.search(p, text) for p in SENSITIVE_PATTERNS) or any(w in text for w in SENSITIVE_WORDS):
         return _ignore(event, state, "ignore_sensitive", "sensitive")
-    if not (any(w in text for w in CLUE_WORDS) or schedule_change.has_schedule_words(text)):
+    if any(w in text for w in EMOTION_WORDS) or not (
+            any(w in text for w in CLUE_WORDS) or schedule_change.has_schedule_words(text)):
         return _ignore(event, state, "ignore_private", "private")
     cite = [Citation(source_record_id=event.source_record_id, quote=text)]
     if COMMAND.search(text):
@@ -145,10 +148,12 @@ def _schedule(event: Event, state: TripState, change: ScheduleChange, cite: list
     seen = getattr(state, "channel_changes", None)
     if seen is None:
         seen = state.channel_changes = []
-    key = (change.item_id or change.item, change.change, change.after.isoformat() if change.after else None)
-    prev = next((c for c in seen if (c["item_id"] or c["item"], c["change"], c["after"]) == key
-                 and STATUS_RANK[c["status"]] >= STATUS_RANK[change.status]), None)
-    if prev is not None:  # 같은 내용이 여러 메시지로 와도 변화 1건(#17과 같은 원칙)
+    target = change.item_id or change.item
+    key = (target, change.change, change.after.isoformat() if change.after else None)
+    # 같은 항목의 가장 최근 감지와만 비교한다: 8시 → 9시 → 다시 8시면 세 번째도 새 변화
+    prev = next((c for c in reversed(seen) if (c["item_id"] or c["item"]) == target), None)
+    if prev is not None and (target, prev["change"], prev["after"]) == key \
+            and STATUS_RANK[prev["status"]] >= STATUS_RANK[change.status]:  # 같은 내용이 여러 메시지로 와도 변화 1건(#17과 같은 원칙)
         return Decision(decision="silent_duplicate", reason=f"{prev['event_id']}로 이미 감지한 일정 변화", citations=cite)
     seen.append({"event_id": event.event_id, **change.model_dump(mode="json", exclude={"quote"})})
 

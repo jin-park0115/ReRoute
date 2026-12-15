@@ -26,6 +26,7 @@ from reroute.types import Event, TripState
 CHATS = DATA / "chats" / "slack"
 CURSOR = ROOT / "runs" / "slack" / "cursor.json"  # runs/는 git에 안 올라간다
 API = "https://slack.com/api/conversations.history"
+MAX_PAGES = 20
 SKIP_SUBTYPES = {"channel_join", "channel_leave", "bot_message", "message_deleted", "message_changed"}
 
 
@@ -36,14 +37,23 @@ def load_examples(folder: Path = CHATS) -> list[dict]:
 
 def fetch(channel: str, token: str, oldest: str | None = None, opener=urllib.request.urlopen) -> list[dict]:
     """슬랙 공식 API로 oldest 이후 메시지(오래된 순). 실패하면 사유와 함께 에러."""
-    params = {"channel": channel, "limit": "200", **({"oldest": oldest} if oldest else {})}
-    request = urllib.request.Request(f"{API}?{urllib.parse.urlencode(params)}",
-                                     headers={"Authorization": f"Bearer {token}"})
-    with opener(request, timeout=10) as response:
-        data = json.loads(response.read().decode("utf-8"))
-    if not data.get("ok"):
-        raise RuntimeError(f"슬랙 읽기 실패: {data.get('error', 'unknown')}")  # 토큰은 메시지에 넣지 않는다
-    return sorted(data.get("messages", []), key=lambda m: float(m["ts"]))
+    messages, page = [], None
+    for _ in range(MAX_PAGES):  # 새 메시지가 한 번에 200개를 넘어도 건너뛰지 않게 끝까지 넘긴다
+        params = {"channel": channel, "limit": "200", **({"oldest": oldest} if oldest else {}),
+                  **({"cursor": page} if page else {})}
+        request = urllib.request.Request(f"{API}?{urllib.parse.urlencode(params)}",
+                                         headers={"Authorization": f"Bearer {token}"})
+        with opener(request, timeout=10) as response:
+            data = json.loads(response.read().decode("utf-8"))
+        if not data.get("ok"):
+            raise RuntimeError(f"슬랙 읽기 실패: {data.get('error', 'unknown')}")  # 토큰은 메시지에 넣지 않는다
+        messages += data.get("messages", [])
+        page = (data.get("response_metadata") or {}).get("next_cursor")
+        if not data.get("has_more") or not page:
+            break
+    else:
+        raise RuntimeError(f"슬랙 읽기 중단: {MAX_PAGES}쪽 넘음")  # 커서를 옮기지 않아 다음에 이어 읽는다
+    return sorted(messages, key=lambda m: float(m["ts"]))
 
 
 def to_events(messages: list[dict], channel: str, state: TripState, users: dict[str, str] | None = None,

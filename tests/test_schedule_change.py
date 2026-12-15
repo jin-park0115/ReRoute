@@ -92,3 +92,25 @@ def test_slack_runs_call_no_model_and_store_no_private_text(tmp_path):
     for path in (out["path"], out["path"].with_suffix(".state.json")):
         assert "3333-00-0000000" not in path.read_text(encoding="utf-8")
     assert json.loads(out["path"].read_text(encoding="utf-8").splitlines()[0])["decision"] == "change_confirmed"
+
+
+@pytest.mark.parametrize(("text", "decision"), [
+    ("어제 걔랑 3시간 싸웠어", "ignore_private"),  # '3시간'은 시각이 아님 + 감정 이야기 → 원문을 남기지 않음
+    ("어제 7시에 싸웠어 기분 최악", "ignore_private"),
+    ("저녁에 우산 안 가져와도 돼", "ignore_private"),  # '안 가'를 취소로 읽지 않음
+])
+def test_private_talk_with_numbers_is_not_a_schedule(text, decision):
+    d = channel_filter.handle(_msg(text), _state())
+    assert d.decision == decision and d.citations == [] and d.schedule_change is None
+
+
+@pytest.mark.parametrize("text", ["2시간 뒤에 보자", "8시로 미루지 말자", "어제 8시에 본 식당 좋더라"])
+def test_hours_past_and_negation_are_not_changes(text):
+    assert schedule_change.detect(_msg(text), _state()) is None
+
+
+def test_back_and_forth_keeps_latest_change():
+    state = _state()
+    texts = ["저녁 8시로 하자", "아니 9시로 하자", "역시 8시로 하자", "그래 8시로 하자"]
+    got = [channel_filter.handle(_msg(t, i), state).decision for i, t in enumerate(texts)]
+    assert got == ["change_confirmed", "change_confirmed", "change_confirmed", "silent_duplicate"]
