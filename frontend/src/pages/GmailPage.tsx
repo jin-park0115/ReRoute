@@ -25,7 +25,8 @@ type Update = {
   card: { id: string; label: string; detail: string; cost: number } | null
 }
 type Action = 'approve' | 'reject'
-type Inbox = { latest: Update | null; deliveries: Delivery[]; followup: Followup | null }
+type Booking = { flight: string; departure_airport: string; location: string; depart: string; arrive: string }
+type Inbox = { latest: Update | null; deliveries: Delivery[]; followup: Followup | null; booking?: Booking | null }
 
 function DeliveryHistory({ deliveries, followup }: Pick<Inbox, 'deliveries' | 'followup'>) {
   return <>
@@ -48,7 +49,7 @@ function DeliveryHistory({ deliveries, followup }: Pick<Inbox, 'deliveries' | 'f
   </>
 }
 
-export function GmailPage() {
+export function GmailPage({ bookings = false, onBack }: { bookings?: boolean; onBack?: () => void }) {
   const [key, setKey] = useState('')
   const [connected, setConnected] = useState(false)
   const [inbox, setInbox] = useState<Inbox | null>(null)
@@ -65,7 +66,8 @@ export function GmailPage() {
     setBusy(true)
     const timeout = window.setTimeout(() => controller.abort(), 60000)
     try {
-      const response = await fetch(API_URL + '/gmail/sync' + (refresh ? '?refresh=true' : ''), {
+      const query = new URLSearchParams({ bookings: String(bookings), refresh: String(refresh) })
+      const response = await fetch(API_URL + '/gmail/sync?' + query, {
         method: 'POST', signal: controller.signal, redirect: 'error',
         headers: { 'Content-Type': 'application/json', 'X-Gmail-Key': key },
         body: action ? JSON.stringify({ action, proposal_id: latest?.card?.id }) : undefined,
@@ -106,13 +108,15 @@ export function GmailPage() {
   return (
     <main className="mx-auto min-h-dvh max-w-[440px] bg-white px-6 pb-12">
       <header className="flex items-center justify-between border-b border-line py-3">
-        <a href="/" className="font-bold text-primary">← ReRoute</a>
+        {onBack ? <button className="link" onClick={onBack}>← ReRoute</button>
+          : <a href="/" className="font-bold text-primary">← ReRoute</a>}
         {connected && <button className="link" onClick={() => window.location.reload()}>확인 종료</button>}
       </header>
       <p className="mt-7 mb-2 flex items-center gap-2 text-sm font-bold text-primary"><Mail size={18} /> Gmail · 시연 전용</p>
-      <h1>제주행 도착 알림</h1>
+      <h1>{bookings ? 'Gmail에서 가져온 여행' : '제주행 도착 알림'}</h1>
       {!connected ? <form className="box" onSubmit={e => { e.preventDefault(); void sync() }}>
-        <p className="mb-5">시연 계정의 최근 메일에서 예약한 항공편의 도착 시각 변경을 찾아요.</p>
+        <p className="mb-5">{bookings ? '항공권 예약 메일을 가져오고 후속 연착 알림을 확인해요.'
+          : '시연 계정의 최근 메일에서 예약한 항공편의 도착 시각 변경을 찾아요.'}</p>
         <label className="font-bold">Gmail 시연 키
           <input type="password" autoComplete="off" required disabled={busy} value={key}
             onChange={e => setKey(e.target.value)} className="my-3 block w-full rounded-xl border border-field bg-white p-3" />
@@ -124,16 +128,24 @@ export function GmailPage() {
       </div>}
       {error && <p role="alert" className="mt-4 text-warn">{error}</p>}
       <section aria-live="polite">
-        {connected && !latest && !error && <p className="box">아직 이 여행에 해당하는 도착 변경 메일이 없어요.</p>}
+        {inbox?.booking && <div className="mt-4 rounded-3xl bg-hero p-5">
+          <strong>{inbox.booking.flight} · {inbox.booking.departure_airport} → {inbox.booking.location}</strong>
+          <p>출발 {inbox.booking.depart.slice(0, 16).replace('T', ' ')}</p>
+          <p>도착 {latest && <s className="mr-2">{inbox.booking.arrive.slice(11, 16)}</s>}
+            {(latest?.after ?? inbox.booking.arrive).slice(0, 16).replace('T', ' ')}</p>
+          {latest && <span className="badge">도착 시각 변경</span>}
+        </div>}
+        {connected && !latest && !error && <p className="box">{bookings && !inbox?.booking
+          ? '아직 가져올 항공권 예약 메일이 없어요.' : '아직 이 여행에 해당하는 도착 변경 메일이 없어요.'}</p>}
         {latest && <>
-          <div className="mt-4 rounded-3xl bg-hero p-5">
+          {!inbox?.booking && <div className="mt-4 rounded-3xl bg-hero p-5">
             <strong>{latest.flight} · {latest.before.slice(0, 10)} 도착 변경</strong>
             <div className="mt-2 flex items-center gap-4 text-3xl font-bold tabular-nums">
               <s className="text-hero-old">{latest.before.slice(11, 16)}</s><ArrowRight />
               {latest.after.slice(0, 10) !== latest.before.slice(0, 10) && <small>다음 날</small>}
               {latest.after.slice(11, 16)}
             </div>
-          </div>
+          </div>}
           {latest.selection ? <h2>{latest.selection} 제안을 {latest.decision === 'apply_approved' ? '승인했어요' : '거절했어요'}</h2>
             : latest.risks.length > 0 && <><h2>영향받는 일정</h2><p>{latest.risks.join(' · ')}</p></>}
           {card && <div className="box">
