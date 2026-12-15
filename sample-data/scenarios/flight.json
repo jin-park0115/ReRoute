@@ -1,1 +1,115 @@
-{"scenarios": []}
+{
+  "scenarios": [
+    {
+      "scenario_id": "S8",
+      "title": "마감에 맞는 대체편 승인",
+      "state_overrides": {
+        "traveler.must_keep": [
+          "CAR-1",
+          "TKT-1"
+        ]
+      },
+      "events": [
+        {
+          "trip_id": "TRIP-JEJU-01",
+          "tz": "Asia/Seoul",
+          "event_id": "EVT-801",
+          "source": "email",
+          "source_record_id": "s8-email-1",
+          "sender": "noreply@airline.example",
+          "sender_verified": true,
+          "type": "flight_arrival_changed",
+          "flight": "KE1207",
+          "before": "2027-05-24T18:00:00+09:00",
+          "after": "2027-05-24T20:30:00+09:00",
+          "body": "김포(GMP) 출발 제주(CJU)행 KE1207편 제주 도착 예정 시각이 18:00에서 20:30으로 변경되었습니다.",
+          "occurred_at": "2027-05-24T14:05:00+09:00",
+          "departure_airport": "GMP"
+        },
+        {
+          "trip_id": "TRIP-JEJU-01",
+          "tz": "Asia/Seoul",
+          "event_id": "EVT-802",
+          "source": "user",
+          "source_record_id": "s8-user-2",
+          "type": "user_approved",
+          "proposal_ref": "first_proposal",
+          "occurred_at": "2027-05-24T14:12:00+09:00",
+          "body": "대체편으로 앱 일정을 바꿔 주세요. 항공권은 제가 변경할게요."
+        }
+      ],
+      "expected": {
+        "decision_per_event": {
+          "EVT-801": "intervene",
+          "EVT-802": "apply_approved"
+        },
+        "at_risk": [
+          "CAR-1",
+          "APT-1"
+        ],
+        "category": "intervene",
+        "alert_expected": true,
+        "proposal_status_final": "approved",
+        "citations_required": [
+          "s8-email-1"
+        ],
+        "recommended": "ALT-FLIGHT-KE9002",
+        "reason": "KE9002는 19:05 + 수하물 20분 + 셔틀 15분 + 인수 20분 = 20:00 인수 완료. 수수료 10,000원 + 차액 40,000원 = 50,000원. 승인 후 앱 일정에만 반영."
+      }
+    },
+    {
+      "scenario_id": "S9",
+      "title": "대체편을 거절하고 택시 선택",
+      "state_overrides": {},
+      "events": [
+        {
+          "trip_id": "TRIP-JEJU-01",
+          "tz": "Asia/Seoul",
+          "event_id": "EVT-901",
+          "source": "email",
+          "source_record_id": "s9-email-1",
+          "sender": "noreply@airline.example",
+          "sender_verified": true,
+          "type": "flight_arrival_changed",
+          "flight": "KE1207",
+          "before": "2027-05-24T18:00:00+09:00",
+          "after": "2027-05-24T20:30:00+09:00",
+          "body": "김포(GMP) 출발 제주(CJU)행 KE1207편 제주 도착 예정 시각이 18:00에서 20:30으로 변경되었습니다.",
+          "occurred_at": "2027-05-24T14:05:00+09:00",
+          "departure_airport": "GMP"
+        },
+        {
+          "trip_id": "TRIP-JEJU-01",
+          "tz": "Asia/Seoul",
+          "event_id": "EVT-902",
+          "source": "user",
+          "source_record_id": "s9-user-2",
+          "type": "user_rejected",
+          "proposal_ref": "first_proposal",
+          "occurred_at": "2027-05-24T14:12:00+09:00",
+          "body": "변경 비용이 부담돼요. 기존 항공편을 유지하고 택시를 탈게요.",
+          "reason": "cost_over",
+          "chosen_instead": "ALT-TAXI"
+        }
+      ],
+      "expected": {
+        "decision_per_event": {
+          "EVT-901": "intervene",
+          "EVT-902": "record_rejection"
+        },
+        "at_risk": [
+          "CAR-1",
+          "APT-1"
+        ],
+        "category": "intervene",
+        "alert_expected": true,
+        "proposal_status_final": "rejected",
+        "citations_required": [
+          "s9-email-1"
+        ],
+        "recommended": "ALT-FLIGHT-KE9002",
+        "reason": "KE9002는 19:05 도착, 10,000원 + 40,000원 = 50,000원. 거절 후 기존 편 20:30 + 수하물 20분 + 택시 50분 = 21:40 숙소 도착, 택시 42,000원."
+      }
+    }
+  ]
+}

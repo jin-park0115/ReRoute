@@ -1,29 +1,16 @@
 """도착 기한과 개인 기준을 먼저 적용하고 통과한 이동편을 순서대로 반환한다."""
 
 import json
-from datetime import datetime
-from typing import Any, Literal
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from reroute.tools.calc import propagate_delay
 from reroute.tools.loader import DATA
 from reroute.tools.policy import preferred_choice
 from reroute.tools.timeutil import add_minutes, as_utc, parse_aware
-from reroute.types import Alternative, Event, Impact, TripState
+from reroute.types import TRAVELER_DEFAULTS, Alternative, Event, Impact, TripState
 
 MODE_LABEL = {"taxi": "택시", "limousine": "리무진", "public": "대중교통"}
-
-
-class FlightAlternative(Alternative):
-    """arrive는 제주공항 도착이다. 지상 이동과 비교할 때는 같은 목적지의 예상 시각을 쓴다."""
-
-    kind: Literal["flight"] = "flight"
-    flight: str
-    depart: datetime
-    hotel_arrival: datetime | None
-    kept: list[str]
-    at_risk: list[str]
-    unconfirmed: list[str]
 
 
 def _schedule(state: TripState, impact: Impact) -> tuple[list[str], list[str], list[str]]:
@@ -47,8 +34,12 @@ def _schedule(state: TripState, impact: Impact) -> tuple[list[str], list[str], l
     return kept, risks, unknown
 
 
-def _flight_candidates(state: TripState, event: Event, rules: dict[str, Any]) -> list[FlightAlternative]:
+def _flight_candidates(state: TripState, event: Event, rules: dict[str, Any]) -> list[Alternative]:
     """예약편과 같은 날·노선에서 공지 시각 이후 출발하는 예제 항공편만 비교한다."""
+    # 출발 공항이 없는 기존 알림에서는 노선을 추정하지 않는다.
+    origin = getattr(event, "departure_airport", None)
+    if not origin or event.type != "flight_arrival_changed" or not event.sender_verified:
+        return []
     booked = next((i for i in state.items if i.type == "flight" and i.status != "cancelled"
                    and i.flight == event.flight), None)
     if booked is None or state.trip_id != event.trip_id or event.after is None:
@@ -58,7 +49,8 @@ def _flight_candidates(state: TripState, event: Event, rules: dict[str, Any]) ->
     if event.before is not None and parse_aware(event.before).astimezone(zone).date() != day:
         return []
     flights = json.loads((DATA / "flights.json").read_text(encoding="utf-8"))["flights"]
-    original = next((f for f in flights if f["flight"] == booked.flight and f["to"] == booked.location
+    original = next((f for f in flights if f["flight"] == booked.flight
+                     and (f["from"], f["to"]) == (origin, booked.location)
                      and parse_aware(f["arrive"]).astimezone(zone).date() == day), None)
     if original is None:
         return []
@@ -81,7 +73,7 @@ def _flight_candidates(state: TripState, event: Event, rules: dict[str, Any]) ->
         kept, risks, unknown = _schedule(state, impact)
         cost = row["change_fee"] + row["fare_diff"]
         reasons = []
-        if not rules.get("allow_flight_change", True):
+        if not rules.get("allow_flight_change", TRAVELER_DEFAULTS["allow_flight_change"]):
             reasons.append("항공편 변경 비허용")
         if row["seats_left"] <= 0:
             reasons.append("좌석 없음")
@@ -105,8 +97,8 @@ def _flight_candidates(state: TripState, event: Event, rules: dict[str, Any]) ->
         for title, ids in (("유지 가능", kept), ("위험", other_risks), ("확인 필요", unknown)):
             if ids:
                 detail.append(f"{title} " + ", ".join(names[key] for key in ids))
-        results.append(FlightAlternative(
-            id=f"ALT-FLIGHT-{number}", flight=number, depart=depart, arrive=arrive, cost=cost,
+        results.append(Alternative(
+            kind="flight", id=f"ALT-FLIGHT-{number}", flight=number, depart=depart, arrive=arrive, cost=cost,
             transfers=0, passed=not reasons, reason=" · ".join(detail),
             hotel_arrival=hotel_at, kept=kept, at_risk=risks, unconfirmed=unknown,
         ))
@@ -118,7 +110,7 @@ def find_alternatives(
 ) -> list[Alternative]:
     """첫 통과 후보가 추천이다. 출발이 미정이면 수하물 등 선행 정보를 먼저 확인한다.
 
-    항공편 비교 시에만 원본 event를 전달한다. 기준 시각을 시스템 시계로 추측하지 않는다.
+    항공편은 출발 공항이 있는 변경 공지의 발생 시각을 기준으로 비교한다.
     priority는 fastest 또는 cheapest. 예산·환승 한도의 명시적인 None은 제한 해제다.
     대안에 mode(taxi·limousine·public)가 있을 때만 짐 무거움(대중교통 제외)과 선호 이동 수단(#109)을 적용한다.
     """
@@ -161,8 +153,7 @@ def find_alternatives(
     preferred = preferred_choice(state.preferences_log)
 
     def rank(candidate: Alternative):
-        hotel_at = candidate.hotel_arrival if isinstance(candidate, FlightAlternative) else None
-        arrival = as_utc(hotel_at or candidate.arrive)
+        arrival = as_utc(candidate.hotel_arrival or candidate.arrive)
         order = (arrival, candidate.cost) if priority == "fastest" else (candidate.cost, arrival)
         wanted = want == "any" or modes.get(candidate.id) == want
         return not candidate.passed, not wanted, candidate.id != preferred, order, candidate.transfers, candidate.id

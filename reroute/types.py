@@ -100,13 +100,22 @@ class Alternative(BaseModel):
     reason: str
     kind: Literal["ground", "flight"] = "ground"  # flight: A 트랙 대체 항공편(#105)
 
+    # 항공편의 arrive는 공항 도착, hotel_arrival은 택시로 바로 이동했을 때의 숙소 도착이다.
+    flight: str | None = None
+    depart: datetime | None = None
+    hotel_arrival: datetime | None = None
+    kept: list[str] | None = None
+    at_risk: list[str] | None = None
+    unconfirmed: list[str] | None = None
+
     @model_serializer(mode="wrap")
     def _hide_default_kind(self, handler):
         # 기본값(ground)은 출력에서 뺀다: 도구 결과가 바뀌면 녹화 응답(cached)이 모두 CacheMiss가 된다
         data = handler(self)
         if data.get("kind") == "ground":
             del data["kind"]
-        return data
+        # 미지정 필드는 생략하되, 계산 결과가 빈 목록인 경우는 보존한다.
+        return {key: value for key, value in data.items() if value is not None}
 
 
 class Decision(BaseModel):

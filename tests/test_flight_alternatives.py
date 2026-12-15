@@ -4,16 +4,17 @@ import json
 
 import pytest
 
-from reroute.tools.alternatives import FlightAlternative, find_alternatives
+from reroute.tools.alternatives import find_alternatives
 from reroute.tools.calc import propagate_delay
-from reroute.tools.loader import DATA, load_scenario_inputs
+from reroute.tools.loader import DATA, load_all_scenarios, load_scenario_inputs
 from reroute.tools.policy import get_user_policy
 from reroute.tools.timeutil import as_utc, parse_aware
+from reroute.types import Decision
 
 
 @pytest.fixture
 def trip():
-    state, events = load_scenario_inputs("S1")
+    state, events = load_scenario_inputs("S9")
     return state, events[0]
 
 
@@ -24,7 +25,7 @@ def compare(trip, **overrides):
 
 
 def flights(options):
-    return {a.flight: a for a in options if isinstance(a, FlightAlternative)}
+    return {a.flight: a for a in options if a.kind == "flight"}
 
 
 def test_sample_schedule():
@@ -122,6 +123,7 @@ def test_other_trip_or_route_does_not_get_sample_flights(trip):
     event.trip_id = "OTHER"
     assert compare(trip) == []
 
+
 def test_required_appointment_and_hotel(trip):
     state, _ = trip
     state.traveler["must_keep"] = ["APT-1", "HTL-1"]
@@ -133,3 +135,60 @@ def test_required_appointment_and_hotel(trip):
     hotel.checkin_until = "2027-05-24T20:14:00+09:00"
     choice = flights(compare(trip))["KE9002"]
     assert not choice.passed and "HTL-1" in choice.at_risk
+
+
+@pytest.mark.parametrize("sid", ["S8", "S9", "E18", "E19", "E20", "E21"])
+def test_flight_track_from_loader(sid):
+    state, events = load_scenario_inputs(sid)
+    event = events[0]
+    assert "expected" not in event.model_dump() and "expected" not in state.model_dump()
+    options = compare((state, event))
+    expected = next(s["expected"] for s in load_all_scenarios("dev" if sid.startswith("S") else "eval")
+                    if s["scenario_id"] == sid)
+    assert propagate_delay(state, event).at_risk == expected["at_risk"]
+    assert options[0].passed and options[0].id == expected["recommended"]
+    assert len(flights(options)) == 6
+    if sid.startswith("E"):
+        assert not any(a.passed for a in flights(options).values())
+
+
+def test_flight_fields_survive_decision_snapshot(trip):
+    options = compare(trip)
+    decision = Decision(decision="intervene", reason="비교", alternatives=options)
+    shown = decision.model_dump(mode="json", by_alias=True, include={"impact", "alternatives", "drafts"})
+    assert shown["alternatives"] == [a.model_dump(mode="json", by_alias=True) for a in options]
+    first = shown["alternatives"][0]
+    assert first["kind"] == "flight" and first["flight"] == "KE9002"
+    assert first["depart"] == "2027-05-24T17:50:00+09:00"
+    assert first["arrive"] == "2027-05-24T19:05:00+09:00"
+    assert first["hotel_arrival"] == "2027-05-24T20:15:00+09:00"
+    assert first["kept"] == ["CAR-1", "HTL-1"] and first["at_risk"] == []
+    assert first["unconfirmed"] == ["APT-1", "TKT-1"]
+    assert Decision.model_validate_json(decision.model_dump_json(by_alias=True)) == decision
+
+
+@pytest.mark.parametrize("sid", ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S10", "S11"])
+def test_unchanged_ground_format_and_order(sid):
+    state, events = load_scenario_inputs(sid)
+    event = events[0]
+    options = compare((state, event))
+    assert options == find_alternatives(state, propagate_delay(state, event), state.traveler)
+    for option in options:
+        assert set(option.model_dump(by_alias=True)) == {"id", "cost", "transfers", "arrive", "pass", "reason"}
+
+
+def test_route_and_sender_are_required(trip):
+    state, event = trip
+    assert not flights(compare((state, event.model_copy(update={"departure_airport": "ICN"}))))
+    assert not flights(compare((state, event.model_copy(update={"sender_verified": False}))))
+
+
+def test_transport_options_apply_with_flight_candidates(trip):
+    state, _ = trip
+    for alt in state.alternatives:
+        alt["mode"] = {"ALT-TAXI": "taxi", "ALT-LIMO": "limousine", "ALT-BUS": "public",
+                       "ALT-CALLTAXI": "taxi"}[alt["id"]]
+    options = compare(trip, preferred_transport="limousine", max_transfers=3)
+    assert options[0].id == "ALT-LIMO"
+    assert "짐이 무거워" in next(a.reason for a in options if a.id == "ALT-BUS")
+    assert flights(options)["KE9002"].passed

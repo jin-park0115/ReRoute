@@ -80,7 +80,21 @@ export interface Impact { at_risk: string[]; calc_steps: string[]; new_times: Re
 export interface TravelerOptions { preferred_transport?: string; notify_by?: string; allow_flight_change?: boolean }
 
 /** kind가 없으면 'ground'(기존 이동 수단). 'flight'는 대체 항공편(#105) */
-export interface Alternative { id: string; cost: number; transfers: number; arrive: IsoTime; pass: boolean; reason: string; kind?: 'ground' | 'flight' }
+export interface Alternative {
+  id: string
+  cost: number
+  transfers: number
+  arrive: IsoTime // 지상 이동은 숙소, 항공편은 공항 도착
+  pass: boolean
+  reason: string
+  kind?: 'ground' | 'flight'
+  flight?: string
+  depart?: IsoTime
+  hotel_arrival?: IsoTime // 공항에서 택시로 바로 이동할 때
+  kept?: string[]
+  at_risk?: string[]
+  unconfirmed?: string[]
+}
 
 export interface Draft { kind: DraftKind; text: string; citations: Citation[]; needs_vendor_confirmation: boolean }
 
