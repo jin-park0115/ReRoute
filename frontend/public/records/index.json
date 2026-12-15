@@ -148,6 +148,47 @@
    "state": "S6.state.json"
   },
   {
+   "id": "S8",
+   "scenario_id": "S8",
+   "title": "마감에 맞는 대체편 승인",
+   "budget": null,
+   "options": {
+    "max_extra_cost": 50000,
+    "max_transfers": 1,
+    "checked_bag": true,
+    "heavy_luggage": true,
+    "must_keep": [
+     "CAR-1",
+     "TKT-1"
+    ],
+    "preferred_transport": "any",
+    "notify_by": "app",
+    "allow_flight_change": true
+   },
+   "log": "S8.jsonl",
+   "state": "S8.state.json"
+  },
+  {
+   "id": "S9",
+   "scenario_id": "S9",
+   "title": "대체편을 거절하고 택시 선택",
+   "budget": null,
+   "options": {
+    "max_extra_cost": 50000,
+    "max_transfers": 1,
+    "checked_bag": true,
+    "heavy_luggage": true,
+    "must_keep": [
+     "TKT-1"
+    ],
+    "preferred_transport": "any",
+    "notify_by": "app",
+    "allow_flight_change": true
+   },
+   "log": "S9.jsonl",
+   "state": "S9.state.json"
+  },
+  {
    "id": "S10",
    "scenario_id": "S10",
    "title": "(옵션) 짐 무거움 · 예산 1만 원 · 환승 2회까지 → 시내버스는 짐 때문에 제외, 리무진 추천",

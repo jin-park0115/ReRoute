@@ -28,6 +28,29 @@ def build_drafts(event: Event, state: TripState, impact: Impact,
         day = {0: "오늘 ", 1: "내일 "}.get((local.date() - base).days, f"{local:%m/%d} ") if base else ""
         return f"{day}{local:%H:%M}"
 
+    if alternative and alternative.kind == "flight":
+        a = alternative
+        if not (a.flight and a.depart and a.airport_arrive):
+            return []
+        route = f"{a.flight} {hm(a.depart)} 출발 → {hm(a.airport_arrive)} 공항 도착"
+        price = f"예상 항공편 변경 비용 {a.cost:,}원 · 도착 후 이동비 별도"
+        names = {i.id: getattr(i, "name", i.id) for i in state.items}
+        required = set(state.traveler.get("must_keep", []))
+        lines = [f"[변경 일정안] {event.flight} 대신 {route}", price,
+                 f"공항에서 택시로 직행 시 {hm(a.arrive)} 숙소 도착 예상"]
+        for label, ids in (("유지 가능", a.kept), ("위험", a.at_risk),
+                           ("필수 일정 확인 필요", [k for k in a.unconfirmed or [] if k in required]),
+                           ("확인 필요", [k for k in a.unconfirmed or [] if k not in required])):
+            if ids:
+                lines.append(label + " · " + ", ".join(names[k] for k in ids))
+        lines.append("항공권은 직접 변경해야 하며 항공사 확인 전입니다.")
+        request = (f"안녕하세요. {event.flight} 도착이 {hm(event.after)}으로 지연되어 문의드립니다.\n"
+                   f"{route} 편으로 변경할 수 있을까요?\n{price}\n좌석과 실제 변경 요금을 확인 부탁드립니다.")
+        return [
+            Draft(kind="flight_change_request", text=request, needs_vendor_confirmation=True, citations=[event_cite]),
+            Draft(kind="schedule_diff", text="\n".join(lines), citations=[event_cite]),
+        ]
+
     by_type = {i.type: i for i in state.items if i.id in impact.at_risk}
     car, apt = by_type.get("rental"), by_type.get("appointment")
     hotel = next((i for i in state.items if i.type == "hotel"), None)

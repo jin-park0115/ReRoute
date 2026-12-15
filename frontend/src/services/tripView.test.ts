@@ -33,6 +33,43 @@ it('기존 지상 대안에는 항공편 안내가 붙지 않는다', () => {
   expect(altCost(taxi)).toBe('42,000원')
 })
 
+describe('대체 항공편 재생', () => {
+  it('S8 승인 후 직전 지연 안내 대신 새 편과 새 시각을 보여 준다', () => {
+    const before = view('S8', 1)
+    expect(before.flight?.flight).toBe('KE1207')
+    expect(before.arrival).toContain('20:30')
+    expect(before.chosen?.unconfirmed).toContain('TKT-1')
+    expect(before.offer?.drafts.map((d) => d.kind)).toContain('flight_change_request')
+    const after = view('S8', 2)
+    expect(after.stage).toBe('approved')
+    expect(after.flight?.flight).toBe('KE9002')
+    expect(after.chosen?.depart).toContain('17:50')
+    expect(after.arrival).toContain('19:05')
+    expect(after.chosen?.arrive).toContain('20:15')
+    expect(after.impact?.new_times.pickup_done).toContain('20:00')
+    expect(after.openRisks).toEqual([])
+    expect(after.vendor).toBeNull()
+    expect(after.flight?.vendor_status).toBe('waiting')
+  })
+
+  it('S9 거절 후 기존 편과 택시만 반영하고 항공사 문의를 숨긴다', () => {
+    const v = view('S9', 2)
+    expect(v.stage).toBe('rejected')
+    expect(v.flight?.flight).toBe('KE1207')
+    expect(v.arrival).toContain('20:30')
+    expect(v.chosen?.id).toBe('ALT-TAXI')
+    expect(v.offer?.alternatives.some((a) => a.kind === 'flight')).toBe(false)
+    expect(v.offer?.drafts.some((d) => d.text.includes('KE9002'))).toBe(false)
+    expect(v.offer?.drafts.some((d) => d.text.includes('택시'))).toBe(true)
+  })
+
+  it('서로 다른 필수 일정과 출발 공항 조건의 선택지를 섞지 않는다', () => {
+    expect(userActions(runs, 'S8', 1).map((a) => a.event.type)).toEqual(['user_approved'])
+    expect(userActions(runs, 'S9', 1).map((a) => a.event.type)).toEqual(['user_rejected'])
+    expect(optionVariants(runs, 'S9').map((r) => r.entry.id)).not.toContain('S1')
+  })
+})
+
 describe('S1 개입 → 승인 → 업체 회신', () => {
   it('시작 전에는 정상 일정', () => {
     expect(view('S1', 0).stage).toBe('normal')

@@ -13,7 +13,8 @@ const HEAD: Record<TripView['stage'], (v: TripView, trip: Trip) => [string, stri
       ? '숙소 체크인 마감도 지키기 어려워요.' : '숙소 체크인은 시간 안에 가능해요.',
   ],
   approved: (v) => ['이동 계획을\n일정에 반영했어요',
-    v.vendor?.status === 'confirmed' ? '렌터카 업체가 변경을 확인했어요.'
+    v.chosen?.kind === 'flight' ? (v.flight?.vendor_status === 'confirmed' ? '항공사에서 변경을 확인했어요.' : '항공권 변경은 항공사에 직접 확인해 주세요.')
+      : v.vendor?.status === 'confirmed' ? '렌터카 업체가 변경을 확인했어요.'
       : v.vendor?.status === 'waiting' ? '렌터카 업체의 확인을 기다리고 있어요.' : '남은 일정을 확인해 주세요.'],
   rejected: (v, trip) => ['추천 대신\n고른 방법으로 바꿨어요',
     `${v.chosen ? `${ro(altName(trip, v.chosen))} 숙소까지 이동해요. ` : ''}다른 일정은 아직 조정이 필요해요.`],
@@ -42,7 +43,7 @@ function itemLine(i: Item, v: TripView, trip: Trip, base: string): LineProps | n
     const c = v.chosen
     return {
       icon, time: hhmm(i.checkin_until, v.tz), title: '체크인 마감',
-      detail: c ? `${altName(trip, c)} 이용 시 ${hhmm(c.arrive, v.tz)} 도착` : late ? '마감 전에 도착할 이동 방법이 없어요' : i.name,
+      detail: c ? `${altName(trip, c)}${c.kind === 'flight' ? ' + 택시 직행' : ''} 이용 시 ${hhmm(c.arrive, v.tz)} 도착` : late ? '마감 전에 도착할 이동 방법이 없어요' : i.name,
       badge: late ? { text: '마감 초과 위험', tone: 'warn' } : c ? { text: `${minutesBetween(c.arrive, i.checkin_until)}분 여유`, tone: 'ok' } : undefined,
     }
   }
@@ -61,7 +62,7 @@ export function HomePage({ r, trip, go }: PageProps) {
   const offer = v.offer
   const canCompare = offer?.proposal?.status === 'pending_approval' && offer.alternatives.some((a) => a.pass)
   const cta = v.stage === 'question' ? null
-    : canCompare ? { label: '숙소까지 이동 방법 비교하기', to: 'alternatives' as const }
+    : canCompare ? { label: offer.alternatives.some((a) => a.kind === 'flight') ? '항공편과 이동 방법 비교하기' : '숙소까지 이동 방법 비교하기', to: 'alternatives' as const }
       : v.stage === 'intervene' && offer?.drafts.length ? { label: '연락 초안 확인하기', to: 'messages' as const }
         : { label: v.stage === 'approved' || v.stage === 'rejected' ? '변경한 일정 보기' : '내 일정 보기', to: 'itinerary' as const }
 
@@ -104,7 +105,7 @@ export function HomePage({ r, trip, go }: PageProps) {
         )}
 
         {offer && offer.drafts.length > 0 && (
-          <button type="button" className="link" onClick={() => go('messages')}>업체와 약속 상대에게 보낼 문구 보기 →</button>
+          <button type="button" className="link" onClick={() => go('messages')}>{v.chosen?.kind === 'flight' ? '항공사 문의와 일정 공유 초안 보기' : '업체와 약속 상대에게 보낼 문구 보기'} →</button>
         )}
         <Evidence summary="도착 시간은 어떻게 계산했나요?" steps={v.impact?.calc_steps}
           quotes={v.arrivalSource ? [v.arrivalSource] : []} sources={v.sources} />

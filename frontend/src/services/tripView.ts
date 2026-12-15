@@ -120,7 +120,7 @@ export function budgetVariants(runs: Record<string, Run>, runId: string): Run[] 
 export function optionVariants(runs: Record<string, Run>, runId: string): Run[] {
   const start = (run?: Run) => {
     const e = run?.record.steps[0]?.event
-    return e?.type === 'flight_arrival_changed' ? JSON.stringify([e.trip_id, e.flight, e.before, e.after]) : null
+    return e?.type === 'flight_arrival_changed' ? JSON.stringify([e.trip_id, e.flight, e.before, e.after, e.departure_airport]) : null
   }
   const key = start(runs[runId])
   return key ? Object.values(runs).filter((r) => r.entry.options && start(r) === key) : []
@@ -176,11 +176,18 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
   }
 
   const rejectStep = findLast(steps, (s) => s.event.type === 'user_rejected' && logOf(s)?.decision === 'record_rejection')
+  // 대체편을 거절하면 그 시점에 계산한 지상 대안과 초안만 표시한다.
+  if (offer?.proposal?.status === 'rejected' && rejectStep?.shown.alternatives.length) {
+    offer.alternatives = rejectStep.shown.alternatives
+    offer.drafts = rejectStep.shown.drafts
+    offer.citations = logOf(rejectStep)?.citations ?? []
+  }
   const rejection = rejectStep ? { reason: rejectStep.event.reason, chosen: rejectStep.event.chosen_instead } : null
   const status = offer?.proposal?.status
   const chosenId = status === 'rejected' ? rejection?.chosen : offer?.recommended
   const chosen = offer?.alternatives.find((a) => a.id === chosenId && a.pass) ?? null
 
+  const appliedFlight = status === 'approved' && chosen?.kind === 'flight' && chosen.flight === flight?.flight
   const last = steps.length ? logOf(steps[steps.length - 1]) ?? null : null
   // ponytail: 질문 문구는 판단 사유의 "질문: " 뒤에서 읽는다. 기록에 질문 필드가 생기면 그 값으로 바꾼다
   const question = last?.decision === 'hold' && last.reason.startsWith('질문:')
@@ -213,8 +220,8 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
 
   return {
     tz, budget: run.record.budget, maxTransfers: trip.max_transfers, stage, items: snap.items, flight,
-    arrival: flightStep?.event.after ?? flight?.arrive ?? undefined,
-    arrivalSource: flightStep?.event.body ? { source_record_id: flightStep.event.source_record_id, quote: flightStep.event.body } : undefined,
+    arrival: appliedFlight ? flight?.arrive : flightStep?.event.after ?? flight?.arrive ?? undefined,
+    arrivalSource: !appliedFlight && flightStep?.event.body ? { source_record_id: flightStep.event.source_record_id, quote: flightStep.event.body } : undefined,
     impact, impactCitations: analysis ? logOf(analysis)?.citations ?? [] : [],
     openRisks, offer, chosen, rejection, question, vendor, last, sources,
   }
