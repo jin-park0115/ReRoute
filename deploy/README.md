@@ -14,7 +14,9 @@
 
 - 지금 공개된 것은 Vercel 정적 화면뿐이다. 서버를 거치지 않고 저장소에 들어 있는 기록 파일만 읽으므로 모델 호출이 없다.
 - 서버(#110)는 localhost 전용이다. 서버 공개 배포와 그 환경변수·GitHub Secrets 설정은 **하지 않았다**.
-- 서버를 공개 배포하기로 하면, 먼저 아래가 코드에 있어야 한다(지금은 없음): 공개 서버 기본 모드 `cached`, 실제 호출은 시연 암호(서버 환경변수)가 맞을 때만, 하루 호출 상한. 저장소가 공개라 서버 주소를 숨기는 것은 보호가 아니다.
+- 서버를 공개 배포할 때는 서버 환경변수에 `REROUTE_PUBLIC=1`을 넣는다(Render는 자동으로 들어가는 `RENDER_EXTERNAL_URL`로도 공개 서버로 본다). 그러면 기본은 `cached`(실제 모델 0회)이고, 요청 헤더 `X-Demo-Key`가 서버의 `REROUTE_DEMO_KEY`와 같을 때만 실제 모델을 부른다. `REROUTE_DEMO_KEY`를 비우면 실제 호출은 아예 안 된다. 모드는 요청마다 다시 정한다: 암호로 초기화해도 암호 없는 다음 요청은 `cached`다.
+- 실제 모델 호출은 서버 하나당 하루(UTC) 100회까지다. 이벤트마다 호출 전에 확인해 넘으면 429로 멈추고(넘쳐도 이벤트 하나, 최대 12회까지), 암호 없는 녹화 재생은 계속 된다. 서버를 재시작하면 횟수가 0으로 돌아간다.
+- 저장소가 공개라 서버 주소를 숨기는 것은 보호가 아니다. 시연 암호는 화면 코드에 넣지 않는다(공개 저장소에 그대로 보임).
 
 ## 코드가 막는 것 (확인한 테스트)
 
@@ -26,6 +28,8 @@
 | 이벤트당 모델 호출 상한(`MAX_LLM_CALLS_PER_EVENT`) 넘으면 hold로 끝 | `reroute/agent/agent.py` `build_agent` | `tests/test_limits.py::test_call_limit_1_ends_in_hold` |
 | 이벤트당 입력 토큰 상한(`MAX_INPUT_TOKENS_PER_EVENT`) 넘으면 hold로 끝 | `reroute/agent/agent.py` `input_token_limit` | `tests/test_cost_guard.py::test_input_token_limit_ends_in_hold` |
 | 녹화를 저장소로 옮길 때 키 모양·`.env` 값이 있으면 거부 | `reroute/agent/cache.py` `export_cache` | `tests/test_cache.py::test_export_refuses_key_pattern`, `test_export_refuses_env_value` |
+| 공개 서버(`REROUTE_PUBLIC=1` 또는 Render)는 요청마다 시연 암호가 맞을 때만 실제 모델, 아니면 `cached` | `reroute/api.py` `_mode` | `tests/test_api.py::test_public_defaults_to_cached`, `test_public_paid_only_with_demo_key`, `test_public_without_demo_key_env_never_paid`, `test_render_is_public_even_without_flag`, `test_mode_is_checked_per_request` |
+| 서버의 하루 실제 모델 호출 상한(`DAILY_LLM_CALLS` 100회) 넘으면 429 | `reroute/api.py` `_process` | `tests/test_api.py::test_daily_limit_stops_paid_calls`, `test_daily_limit_checked_per_event` |
 | PR마다 키 유출 검사 | `.github/workflows/ci.yml` `secrets` 작업(gitleaks) | CI |
 
 gitleaks 허용 목록은 `deploy/gitleaks.toml`에 있다. 녹화 캐시(`sample-data/cache`)의 base64 블롭과 키 차단 테스트의 가짜 키만 뺀다. 녹화 캐시는 `export_cache`가 따로 검사한다.

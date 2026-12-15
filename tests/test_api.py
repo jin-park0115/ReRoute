@@ -103,6 +103,77 @@ def test_failed_reset_keeps_previous_trip(client, monkeypatch):
     assert client.get("/trip").json() == before and tools_read._RECORDS == records
 
 
-def test_cors_allows_frontend_dev_server(client):
-    r = client.options("/trip", headers={"Origin": "http://localhost:5173", "Access-Control-Request-Method": "GET"})
-    assert r.headers["access-control-allow-origin"] == "http://localhost:5173"
+@pytest.mark.parametrize("origin", ["http://localhost:5173", "https://reroute-demo.vercel.app"])
+def test_cors_allows_frontend(client, origin):
+    r = client.options("/trip", headers={"Origin": origin, "Access-Control-Request-Method": "GET"})
+    assert r.headers["access-control-allow-origin"] == origin
+
+
+def test_cors_blocks_other_sites(client):
+    r = client.options("/trip", headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "GET"})
+    assert "access-control-allow-origin" not in r.headers
+
+
+# --- 공개 서버 보호 (#40) ---
+
+@pytest.fixture
+def public(monkeypatch):
+    """공개 서버 + 키 있는 상태(가만두면 replay = 유료). 하루 사용량은 0에서 시작."""
+    from reroute import api
+
+    for k, v in {"REROUTE_PUBLIC": "1", "REROUTE_DEMO_KEY": "demo-pass", "REROUTE_MODE": "replay",
+                 "OPENAI_API_KEY": "test-only"}.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(api, "_USED", {"day": None, "calls": 0})
+    return TestClient(app)
+
+
+def test_public_defaults_to_cached(public):
+    assert public.post("/reset").json()["mode"] == "cached"
+    assert public.post("/reset", headers={"X-Demo-Key": "wrong-pass"}).json()["mode"] == "cached"
+
+
+def test_public_paid_only_with_demo_key(public):
+    from reroute import api
+
+    trip = public.post("/reset", headers={"X-Demo-Key": "demo-pass"}).json()
+    assert trip["mode"] == "replay"
+    assert api._USED["calls"] == sum(s["llm_calls"] for s in trip["steps"]) > 0
+
+
+def test_public_without_demo_key_env_never_paid(public, monkeypatch):
+    monkeypatch.delenv("REROUTE_DEMO_KEY")
+    assert public.post("/reset", headers={"X-Demo-Key": ""}).json()["mode"] == "cached"
+
+
+def test_daily_limit_stops_paid_calls(public, monkeypatch):
+    from datetime import UTC, datetime
+
+    from reroute import api
+
+    monkeypatch.setattr(api, "_USED", {"day": datetime.now(UTC).date(), "calls": api.DAILY_LLM_CALLS})
+    r = public.post("/reset", headers={"X-Demo-Key": "demo-pass"})
+    assert r.status_code == 429 and api._USED["calls"] == api.DAILY_LLM_CALLS
+    assert public.post("/reset").json()["mode"] == "cached"  # 녹화 재생은 상한과 무관하게 계속 된다
+
+
+def test_render_is_public_even_without_flag(public, monkeypatch):
+    monkeypatch.delenv("REROUTE_PUBLIC")
+    monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://example.onrender.com")  # Render가 자동으로 넣는 값
+    assert public.post("/reset").json()["mode"] == "cached"
+
+
+def test_mode_is_checked_per_request(public):
+    """암호로 초기화한 뒤에도 암호 없는 요청은 유료 모드를 이어 쓰지 않는다."""
+    assert public.post("/reset", headers={"X-Demo-Key": "demo-pass"}).json()["mode"] == "replay"
+    assert public.post("/reject", json={"reason": "cost_over"}).json()["trip"]["mode"] == "cached"
+
+
+def test_daily_limit_checked_per_event(public, monkeypatch):
+    from reroute import api
+
+    public.post("/reset", headers={"X-Demo-Key": "demo-pass"})
+    monkeypatch.setitem(api._USED, "calls", api.DAILY_LLM_CALLS)
+    r = public.post("/approve", headers={"X-Demo-Key": "demo-pass"})
+    assert r.status_code == 429 and api._USED["calls"] == api.DAILY_LLM_CALLS
+    assert public.post("/approve").status_code == 200  # 암호 없는 요청은 녹화 재생으로 계속
