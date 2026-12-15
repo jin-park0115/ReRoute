@@ -162,3 +162,37 @@ def test_budget_down_invalidates_taxi_proposal(s1):
     assert row["valid"] is False and row["recommended"] == "ALT-LIMO"
     assert "예산 초과(42,000원 > 10,000원)" in row["reason"]
     assert s1.proposals[0].status == "pending_approval"  # 제안은 바꾸지 않는다
+
+
+def _modes(state, **modes):
+    for alt in state.alternatives:
+        alt["mode"] = modes.get(alt["id"])
+
+
+def _alts(state):
+    return find_alternatives(state, propagate_delay(state, load_scenario_inputs("S1")[1][0]), {})
+
+
+def test_no_mode_keeps_existing_results(s1):
+    s1.traveler["preferred_transport"] = "limousine"  # mode가 없으면 새 규칙 없음 → 기존 결과 그대로
+    taxi, limo = _alts(s1)[:2]
+    assert (taxi.id, taxi.reason) == ("ALT-TAXI", "조건 충족 · 42,000원 · 환승 0회 · 21:40 도착 · 추천(가장 빠른 도착)")
+    assert (limo.id, limo.arrive.strftime("%H:%M")) == ("ALT-LIMO", "22:10")
+
+
+def test_heavy_luggage_excludes_public(s1):
+    _modes(s1, **{"ALT-BUS": "public", "ALT-LIMO": "limousine"})
+    s1.traveler["max_transfers"] = 2
+    bus = next(a for a in _alts(s1) if a.id == "ALT-BUS")
+    assert not bus.passed and bus.reason == "짐이 무거워 대중교통 제외"
+    s1.traveler["heavy_luggage"] = False
+    assert next(a for a in _alts(s1) if a.id == "ALT-BUS").passed
+
+
+def test_preferred_transport_first_among_passed(s1):
+    _modes(s1, **{"ALT-TAXI": "taxi", "ALT-LIMO": "limousine", "ALT-BUS": "public"})
+    s1.traveler["preferred_transport"] = "limousine"
+    top = _alts(s1)[0]
+    assert top.id == "ALT-LIMO" and top.reason.endswith("추천(선호 이동 수단(리무진))")
+    s1.traveler["preferred_transport"] = "public"  # 선호 수단이 조건을 못 넘으면 원래 순서(택시)
+    assert _alts(s1)[0].id == "ALT-TAXI"

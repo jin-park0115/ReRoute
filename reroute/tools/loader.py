@@ -54,6 +54,7 @@ def _check_input(value):
 def _state(overrides: dict) -> TripState:
     raw = json.loads((DATA / "trip_state.json").read_text(encoding="utf-8"))
     items = {item["id"]: item for item in raw["items"]}
+    alts = {alt["id"]: alt for alt in raw.get("alternatives", [])}
     for path, value in overrides.items():
         match path.split("."):
             # 새 옵션(TRAVELER_DEFAULTS)은 시나리오가 적은 경우에만 상태에 넣는다(안 적으면 기존 입력 그대로 → 녹화 호환)
@@ -63,6 +64,9 @@ def _state(overrides: dict) -> TripState:
                 if field not in items[item_id] and field != "open_24h":
                     raise ValueError(f"알 수 없는 항목 필드: {path}")
                 items[item_id][field] = value
+            # 대안의 이동 수단(mode, #109)은 시나리오가 적을 때만: trip_state에 넣으면 녹화 응답이 모두 바뀐다
+            case ["alternatives", alt_id, "mode"] if alt_id in alts:
+                alts[alt_id]["mode"] = value
             case _:
                 raise ValueError(f"잘못된 상태 경로: {path}")
     _check_input(raw)
