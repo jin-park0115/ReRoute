@@ -142,3 +142,12 @@ def test_local_senders_file_adds_demo_address(tmp_path, monkeypatch):
     local.write_text(json.dumps({"senders": {"Demo@Mail.Example": {"label": "시연 항공사"}}}), encoding="utf-8")
     monkeypatch.setenv("GMAIL_SENDERS_FILE", str(local))
     assert gmail.load_senders()["demo@mail.example"] == {"label": "시연 항공사"}
+
+
+def test_relative_senders_path_is_from_repo_root(tmp_path, monkeypatch):
+    local = tmp_path / "senders.json"
+    local.write_text(json.dumps({"senders": {"a@b.example": {"label": "x"}}}), encoding="utf-8")
+    monkeypatch.setattr(gmail, "ROOT", tmp_path)
+    monkeypatch.chdir(tmp_path.parent)  # 저장소 밖에서 실행해도
+    monkeypatch.setenv("GMAIL_SENDERS_FILE", "senders.json")
+    assert "a@b.example" in gmail.load_senders()
