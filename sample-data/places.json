@@ -1,0 +1,12 @@
+{
+  "_note": "동행 채널 메시지(#28)의 장소 단서를 일정 계산에 쓰는 예제 장소표. trip_state에 넣지 않은 이유: 에이전트 입력이 바뀌면 저장 응답(cached) 재생이 깨진다.",
+  "places": [
+    {
+      "id": "AEWOL-REST",
+      "name": "애월 식당",
+      "aliases": ["애월"],
+      "taxi_from_airport_min": 30,
+      "to_hotel_min": 20
+    }
+  ]
+}

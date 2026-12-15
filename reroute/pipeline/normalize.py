@@ -75,7 +75,7 @@ def normalize(raw: dict[str, Any] | Event, state: TripState) -> Normalized:
         if event.type == "vendor_reply" and not event.sender_verified:
             return result("hold", "미확인 업체 발신자")
 
-    return result("accept")  # user·channel: 출처 구분만. 채널 프라이버시 필터는 #28
+    return result("accept")  # user·channel: 출처 구분만. 채널 메시지는 실행기가 관문 전에 #28 필터로 보낸다
 
 
 def _kind(event: Event) -> Kind | None:
