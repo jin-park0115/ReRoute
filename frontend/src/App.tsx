@@ -4,6 +4,7 @@ import { airport, decisionToast } from './components/common/labels'
 import { BottomBar, Busy, EmptyState, ErrorState, Header, useToast, type Page } from './components/common/ui'
 import { useReplay } from './hooks/useReplay'
 import { AlternativesPage } from './pages/AlternativesPage'
+import { BookingsPage } from './pages/BookingsPage'
 import { HomePage } from './pages/HomePage'
 import { ItineraryPage } from './pages/ItineraryPage'
 import { MessagesPage } from './pages/MessagesPage'
@@ -41,7 +42,8 @@ export default function App() {
   const v = r.view
   const trip = r.load.status === 'ready' ? r.load.index.trip : null
   let body
-  if (r.load.status === 'loading') body = <Busy text="여행 정보를 불러오고 있어요" />
+  if (page === 'bookings') body = <BookingsPage go={go} toast={toast} /> // 여행 기록과 따로 읽는다
+  else if (r.load.status === 'loading') body = <Busy text="여행 정보를 불러오고 있어요" />
   else if (r.load.status === 'error') body = <ErrorState onRetry={r.retry} />
   else if (!v || !trip) body = <EmptyState />
   else if (r.busy) body = <Busy text={r.busy === 'rechecking' ? '승인 전에 최신 항공 정보를 다시 확인하고 있어요' : '새 소식이 일정에 주는 영향을 확인하고 있어요'} />
@@ -53,12 +55,13 @@ export default function App() {
           : page === 'settings' ? <SettingsPage key={r.session} {...props} toast={toast} />
           : <HomePage {...props} />
   }
-  const bare = !v || !trip || r.busy // 페이지가 그리지 않을 때도 탭은 남긴다
+  const bare = page !== 'bookings' && (!v || !trip || r.busy) // 페이지가 그리지 않을 때도 탭은 남긴다
 
   return (
     <main className="mx-auto min-h-dvh max-w-[440px] bg-white px-[21px] pb-[calc(164px+env(safe-area-inset-bottom))] min-[600px]:shadow-[0_0_55px_#173c431a] max-[370px]:px-3.5">
       {demo && <DemoPanel r={r} />}
-      <Header trip={`${airport(v?.flight?.location) || '내'} 여행`} onTrip={() => go('itinerary')} onSettings={trip ? () => go('settings') : undefined} />
+      <Header trip={`${airport(v?.flight?.location) || '내'} 여행`} onTrip={() => go('itinerary')} onSettings={trip ? () => go('settings') : undefined}
+        onBookings={() => go('bookings')} />
       {body}
       {bare && <BottomBar page={page} go={go} />}
       {toastNode}
