@@ -21,7 +21,7 @@ from reroute.agent.drafts import build_drafts
 from reroute.agent.prompts import SYSTEM_PROMPT
 from reroute.gates.citations import filter_drafts, rental_context, verify_citations
 from reroute.knowledge import search
-from reroute.tools import alternatives, calc
+from reroute.tools import alternatives, calc, policy
 from reroute.types import (
     Citation,
     Decision,
@@ -176,14 +176,20 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
         return Decision(decision="hold", reason="검증 실패: 계산상 위험 없음인데 개입 결정", **shown)
     passed = {a.id: a for a in alts if a.passed}
     chosen = None
+    reason = o.reason
     if o.alternative_id:
         chosen = passed.get(o.alternative_id)
         if chosen is None:  # 모델이 없는 후보나 제외된 후보를 고르면 제안하지 않음
             return Decision(decision="hold", reason=f"검증 실패: 대안 {o.alternative_id}는 통과 후보가 아님", **shown)
+        # 반복 선택이 유효할 때만 제안과 초안도 도구의 개인화 순위에 맞춘다.
+        preferred = policy.preferred_choice(state.preferences_log)
+        if o.decision == "intervene" and preferred in passed and preferred != chosen.id:
+            chosen = passed[preferred]
+            name = next(a.get("name", chosen.id) for a in state.alternatives if a["id"] == chosen.id)
+            reason = f"항공편 변경에 따른 이동 대안 · {name} · {chosen.reason}"
     proposal = Proposal(proposal_id=f"PRP-{event.event_id}", alternative_id=chosen.id) if chosen else None
     # 초안은 코드만 쓴다(#7): 같은 입력이면 같은 글, 인용은 원문 부분 문자열
     sources = tools_read.sources()
-    reason = o.reason
     drafts = []
     excluded_sources = set()
     if o.decision == "intervene":

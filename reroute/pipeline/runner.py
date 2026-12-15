@@ -1,6 +1,7 @@
 """실행기 (#21): 시나리오마다 독립 상태로 관문 → 에이전트를 돌리고 runs/에 기록한다."""
 
 import json
+from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -69,8 +70,9 @@ def replay(scenario_id: str, mode: Mode = "replay", runs_dir: Path | None = None
 
 
 def snapshot(state: TripState) -> dict:
-    """그 시점의 제안·항목 전체(시각 포함)·원본 리비전."""
+    """이후 거절이나 기억 삭제가 과거 시점의 기록을 바꾸지 않도록 복사한다."""
     return {
+        "preferences_log": deepcopy(state.preferences_log),
         "proposals": [p.model_dump(mode="json") for p in state.proposals],
         "items": [i.model_dump(mode="json") for i in state.items],
         "notified": [{"event_id": r["event_id"], "revision": r["revision"]} for r in state.notified],

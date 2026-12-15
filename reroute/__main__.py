@@ -1,4 +1,4 @@
-"""python -m reroute replay S1 | --all [--mode replay|cached|live] [--budget 원 --out 폴더] (#21·#22·#32)."""
+"""시나리오 실행(replay)과 오프라인 개인화 시연(memory-demo)."""
 
 import argparse
 import sys
@@ -21,7 +21,14 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--mode", choices=["replay", "cached", "live"])
     r.add_argument("--budget", type=int, help="추가 비용 한도(원)만 바꿔서 실행 (#32 예산 비교 시연용)")
     r.add_argument("--out", type=Path, help="기록 폴더 (기본 runs/)")
+    demo = sub.add_parser("memory-demo", help="S5 거절 이력만 바꾸며 추천 순위 비교 (모델 호출 없음)")
+    demo.add_argument("--out", type=Path, default=runner.RUNS / "demo", help="시연 기록 폴더")
     a = p.parse_args(argv)
+    if a.cmd == "memory-demo":
+        from reroute.pipeline.memory_demo import run_demo
+
+        run_demo(a.out)
+        return 0
     if bool(a.scenario) == a.all:
         r.error("시나리오 ID 하나나 --all 중 하나만 주세요")
     # 예산을 바꾼 기록이 runs/에 섞이면 채점기가 정답과 다르다고 채점함. --out runs 같은 우회도 막음
