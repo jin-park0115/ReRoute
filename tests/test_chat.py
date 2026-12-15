@@ -173,3 +173,29 @@ def test_chat_log_and_reset(client):
     log = client.get("/trip").json()["chat"]
     assert [m["role"] for m in log] == ["user", "assistant"] and log[0]["text"] == "렌터카 어떻게 됐어?"
     assert client.post("/reset").json()["chat"] == []
+
+
+def test_old_card_id_rejected_after_reset(client):
+    """P1: reset 전 카드 ID로 reset 뒤 새 카드가 실행되면 안 된다."""
+    old = client.post("/chat", json={"text": "택시로 해줘"}).json()["card"]["card_id"]
+    client.post("/reset")
+    new = client.post("/chat", json={"text": "예산 3만 원으로"}).json()["card"]["card_id"]
+    assert new != old
+    assert client.post("/chat/confirm", json={"card_id": old}).status_code == 404
+    assert api._S["state"].traveler["max_extra_cost"] == 50000  # 새 예산이 엉뚱하게 적용되지 않음
+    assert client.post("/chat/confirm", json={"card_id": new}).status_code == 200
+
+
+def test_card_kept_when_daily_limit_blocks(client, monkeypatch):
+    """P2: 하루 상한에서 429로 막히면 카드를 지우지 않는다 → 녹화 재생(cached)으로 다시 확인 가능."""
+    monkeypatch.delenv("REROUTE_PUBLIC", raising=False)
+    monkeypatch.delenv("RENDER_EXTERNAL_URL", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-only")
+    monkeypatch.setenv("REROUTE_MODE", "replay")
+    client.post("/reset")
+    monkeypatch.setitem(api._USED, "calls", api.DAILY_LLM_CALLS)
+    card = client.post("/chat", json={"text": "택시로 해줘"}).json()["card"]  # 상한이라 규칙으로 해석
+    assert client.post("/chat/confirm", json={"card_id": card["card_id"]}).status_code == 429
+    monkeypatch.setenv("REROUTE_MODE", "cached")
+    r = client.post("/chat/confirm", json={"card_id": card["card_id"]})
+    assert r.status_code == 200 and r.json()["trip"]["proposals"][0]["status"] == "approved"

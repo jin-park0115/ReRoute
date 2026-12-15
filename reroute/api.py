@@ -7,6 +7,7 @@
 import hmac
 import os
 import threading
+import uuid
 from datetime import UTC, datetime
 from typing import Any
 
@@ -207,8 +208,7 @@ def post_chat(body: ChatIn, demo_key: str | None = DemoKey) -> JSONResponse:
             _USED["calls"] += out["llm_calls"]
         _say("user", body.text)
         if out["card"]:
-            _S["seq"] += 1
-            out["card"]["card_id"] = f"CARD-{_S['seq']}"
+            out["card"]["card_id"] = f"CARD-{uuid.uuid4().hex[:12]}"  # reset 뒤에도 겹치지 않게(순번은 reset마다 0부터)
             _S["cards"][out["card"]["card_id"]] = out["card"]
         status = 200
         if out["action"]:  # 질문 답: 바꾸는 명령이 아니라 바로 기존 경로로
@@ -226,7 +226,7 @@ def post_chat_confirm(body: ConfirmIn, demo_key: str | None = DemoKey) -> JSONRe
     with _LOCK:
         _ensure(demo_key)
         _S["mode"] = _mode(demo_key)
-        card = _S["cards"].pop(body.card_id, None)  # 한 카드는 한 번만
+        card = _S["cards"].get(body.card_id)
         if card is None:
             raise HTTPException(404, "없거나 이미 처리한 카드")
         status = 200
@@ -245,6 +245,8 @@ def post_chat_confirm(body: ConfirmIn, demo_key: str | None = DemoKey) -> JSONRe
         else:
             d = _user_event(card["action"]["type"], **action)
             text, status = d.reason, 409 if d.decision == "hold" else 200
+        # 실행이 끝난 뒤에만 지운다: 하루 상한(429) 등으로 막히면 카드가 남아 cached로 다시 확인 가능
+        _S["cards"].pop(body.card_id)  # 한 카드는 한 번만
         _say("assistant", text)
         return JSONResponse({"reply": text, "trip": _trip()}, status_code=status)
 
