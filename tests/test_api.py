@@ -71,7 +71,7 @@ def test_reset_other_scenario(client):
     assert client.post("/reset", json={"scenario_id": "S99"}).status_code == 404
 
 
-@pytest.mark.parametrize("method,path", [("post", "/chat"), ("post", "/options"), ("get", "/bookings"), ("post", "/trip")])
+@pytest.mark.parametrize("method,path", [("post", "/options"), ("get", "/bookings"), ("post", "/trip")])
 def test_placeholders(client, method, path):
     assert getattr(client, method)(path).status_code == 501
 
