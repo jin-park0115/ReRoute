@@ -5,6 +5,7 @@ import { BottomBar, Busy, EmptyState, ErrorState, Header, useToast, type Page } 
 import { useReplay } from './hooks/useReplay'
 import { AlternativesPage } from './pages/AlternativesPage'
 import { BookingsPage } from './pages/BookingsPage'
+import { GmailPage } from './pages/GmailPage'
 import { HomePage } from './pages/HomePage'
 import { ItineraryPage } from './pages/ItineraryPage'
 import { MessagesPage } from './pages/MessagesPage'
@@ -14,6 +15,12 @@ import { SettingsPage } from './pages/SettingsPage'
 const demo = new URLSearchParams(window.location.search).has('demo')
 
 export default function App() {
+  const [gmail, setGmail] = useState(false)
+  return gmail ? <GmailPage bookings onBack={() => setGmail(false)} />
+    : <ReplayHome onGmail={() => setGmail(true)} />
+}
+
+function ReplayHome({ onGmail }: { onGmail: () => void }) {
   const r = useReplay(demo)
   const [page, setPage] = useState<Page>('home')
   const [edits, setEdits] = useState<Record<string, string>>({})
@@ -60,6 +67,7 @@ export default function App() {
   return (
     <main className="mx-auto min-h-dvh max-w-[440px] bg-white px-[21px] pb-[calc(164px+env(safe-area-inset-bottom))] min-[600px]:shadow-[0_0_55px_#173c431a] max-[370px]:px-3.5">
       {demo && <DemoPanel r={r} />}
+      <button className="link" onClick={onGmail}>Gmail에서 여행 가져오기 →</button>
       {demo && <a className="link inline-block" href="?gmail">Gmail 연착 알림 열기 →</a>}
       <Header trip={`${airport(v?.flight?.location) || '내'} 여행`} onTrip={() => go('itinerary')} onSettings={trip ? () => go('settings') : undefined}
         onBookings={() => go('bookings')} />

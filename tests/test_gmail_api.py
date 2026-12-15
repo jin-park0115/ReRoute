@@ -179,3 +179,25 @@ def test_decline_does_not_change_pickup(inbox, monkeypatch):
     data = client.post("/gmail/sync?refresh=true").json()
     assert data["followup"]["status"] == "declined" and data["followup"]["pickup"] is None
     assert len(data["deliveries"]) == 2
+
+
+def test_home_booking_then_matching_delay(inbox, monkeypatch):
+    client, messages = inbox
+    monkeypatch.setattr(gmail_api, "_booking_inbox", None)
+    url = "/gmail/sync?bookings=true&refresh=true"
+    delay = messages.pop()
+    assert client.post(url).json()["booking"] is None
+    ticket = gmail.parse_mail((gmail.EMAILS / "01-ke1207-ticket.eml").read_bytes(), gmail.load_senders())
+    messages.append(ticket)
+    booked = client.post(url).json()
+    assert booked["booking"]["flight"] == "KE1207"
+    assert booked["booking"]["arrive"].startswith("2027-05-24T18:00")
+    assert booked["latest"] is None
+    messages.append(delay.model_copy(update={"text": delay.text.replace("KE1207", "KE9999")}))
+    assert client.post(url).json()["latest"] is None
+    messages[-1] = delay
+    changed = client.post(url).json()
+    assert changed["booking"] == booked["booking"]
+    assert changed["latest"]["after"].startswith("2027-05-24T20:30")
+    assert not changed["latest"]["risks"]
+    assert gmail_api._inbox is None

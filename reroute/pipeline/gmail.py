@@ -121,6 +121,26 @@ def to_event(mail: Mail, state: TripState) -> tuple[Event | None, str]:
     return None, "여행 소식 아님"
 
 
+def flight_booking(mail: Mail, tz: str) -> dict | None:
+    """시연 예약 양식에서 홈에 필요한 항공편 정보만 읽는다."""
+    if not mail.verified or mail.item or not _BOOKING.search(mail.subject + "\n" + mail.text):
+        return None
+    text = reply_text(mail.text)
+    route = re.search(r"편명:\s*([A-Z0-9]{2}\d{3,4})\s+[^()]+\(([A-Z]{3})\)\s*→\s*[^()]+\(([A-Z]{3})\)", text)
+    if not route:
+        return None
+    times = {}
+    for label in ("출발", "도착"):
+        match = re.search(rf"{label}:\s*(\d{{4}}년\s*\d{{1,2}}월\s*\d{{1,2}}일)\s+(\d{{2}}:\d{{2}})", text)
+        if not match:
+            return None
+        times[label] = local_time(_date(match[1], mail.received_at), match[2], tz)
+    if times["출발"] >= times["도착"]:
+        return None
+    return {"flight": route[1], "departure_airport": route[2], "location": route[3],
+            "depart": times["출발"].isoformat(), "arrive": times["도착"].isoformat()}
+
+
 def _date(line: str, received: datetime):
     """메일 속 날짜. 연도가 있으면 그대로, 없으면 받은 날 기준 다가올 날짜(일주일 넘게 지난 날이면 다음 해)."""
     if m := re.search(r"(?:(\d{4})년\s*)?(\d{1,2})월\s*(\d{1,2})일", line):

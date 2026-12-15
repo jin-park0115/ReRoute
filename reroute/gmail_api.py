@@ -60,8 +60,14 @@ def _summary(state: TripState, event: Event, d: Decision) -> dict:
 class Inbox:
     """한 시연 계정, 한 여행. 최신 소식만 표시하고 이전 버튼은 무효화한다."""
 
-    def __init__(self):
+    def __init__(self, *, bookings: bool = False):
         self.state = load_trip_state()
+        self.bookings = bookings
+        self.booking: dict | None = None
+        if bookings:
+            self.state.items = []
+            self.state.plan = []
+            self.state.legs = []
         self.latest = None
         self.checked = float("-inf")
         self.seen: set[str] = set()
@@ -81,6 +87,17 @@ class Inbox:
         for mail in sorted((m for m in mails if m.verified and m.received_at.tzinfo),
                            key=lambda m: m.received_at):
             try:
+                if self.bookings:
+                    booking = gmail.flight_booking(mail, self.state.tz)
+                    if booking:
+                        if self.booking is None:
+                            template = next(i for i in load_trip_state().items if i.type == "flight")
+                            self.state.items = [template.model_copy(update=booking)]
+                            self.state.plan = [template.id]
+                            self.booking = booking
+                        continue
+                    if self.booking is None:
+                        continue
                 if mail.item:
                     mail = mail.model_copy(update={"text": gmail.reply_text(mail.text)})
                 event, _ = gmail.to_event(mail, self.state)
@@ -182,18 +199,24 @@ class Inbox:
 
 
 _inbox: Inbox | None = None
+_booking_inbox: Inbox | None = None
 
 
 @router.post("/sync")
-def sync(body: Answer | None = None, x_gmail_key: str | None = Header(None), refresh: bool = False) -> JSONResponse:
-    global _inbox
+def sync(body: Answer | None = None, x_gmail_key: str | None = Header(None), refresh: bool = False,
+         bookings: bool = False) -> JSONResponse:
+    global _inbox, _booking_inbox
     _authorize(x_gmail_key)
     # Gmail 네트워크 대기는 공개 API의 잠금을 점유하지 않는다.
     with _lock:
-        if _inbox is None:
+        if bookings and _booking_inbox is None:
+            _booking_inbox = Inbox(bookings=True)
+        if not bookings and _inbox is None:
             _inbox = Inbox()
-        _inbox.sync(force=refresh or body is not None)
+        inbox = _booking_inbox if bookings else _inbox
+        inbox.sync(force=refresh or body is not None)
         if body:
-            _inbox.answer(body)
-        return JSONResponse({"latest": _inbox.latest, "deliveries": _inbox.deliveries, "followup": _inbox.followup},
+            inbox.answer(body)
+        return JSONResponse({"latest": inbox.latest, "deliveries": inbox.deliveries, "followup": inbox.followup,
+                             **({"booking": inbox.booking} if bookings else {})},
                             headers={"Cache-Control": "no-store"})
