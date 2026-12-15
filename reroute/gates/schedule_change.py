@@ -169,21 +169,32 @@ _REASON_PLACE = re.compile("(" + "|".join(sorted(_CLINICS + _ERRANDS, key=len, r
                            + "|\\s*(때문에|땜에|땜))")
 
 
-# 연애 이야기는 무슨 일인지 남기지 않고 "개인 사정으로"만
+# 큰 주제(날씨·늦어짐)는 그 말로 남긴다
+_WEATHER = re.compile(r"(?<![가-힣])비\s*(?:가\s*)?(?:오|와|온|올|많이)|(?<![가-힣])눈\s*(?:이\s*)?(?:오|와|온|올)|태풍|폭우|폭설|날씨|미세\s*먼지|우천")
+_DELAYED = re.compile(r"차\s*(?:가\s*)?막|길\s*(?:이\s*)?막|막혀|연착|지연|늦어(?:서|져|(?![가-힣?]))|늦으니까|늦을\s*것\s*같|늦게\s*끝나")
+# 연애 이야기, 그리고 큰 주제가 아닌 이유는 무슨 일인지 남기지 않고 "개인 사정으로"만
 _PRIVATE = re.compile(r"사귀|헤어|썸(?![가-힣])|애인|연애|남친|여친|남자\s*친구|여자\s*친구|데이트|키스|소개팅|고백")
+_CAUSE = re.compile(r"때문에|땜에|땜(?![가-힣])|(?<!로\s)(?<!로)해서|돼서|라서|느라|(?<!괜찮으)(?<!좋으)니까|바람에|가지고|생겨서|생겼|있어서|없어서|바빠|바쁘|급한\s*일|볼일|사정|많아서|힘들어서|못\s*가|못\s*갈")
 PRIVATE_REASON = "개인 사정으로"
 
 
 def why(text: str) -> str | None:
-    """일정이 바뀐 사유를 정해 둔 말로. 아픈 이야기는 "아파서", 병원 종류는 "병원", 연애는 "개인 사정으로",
-    모르는 말은 남기지 않는다."""
+    """일정이 바뀐 사유를 정해 둔 말로. 큰 주제(아파서·병원·회사 같은 장소·날씨·늦어짐)는 그 말로,
+    그 밖의 이유("…때문에", "…해서")는 무슨 일인지 남기지 않고 "개인 사정으로". 이유를 말하지 않았으면 None."""
     if _SICK.search(text):
         return "아파서"
     if _PRIVATE.search(text):
         return PRIVATE_REASON
     hit = _REASON_PLACE.search(text)
     if hit is None:
-        return None
+        if _WEATHER.search(text):
+            return "날씨 때문에"
+        if _DELAYED.search(text):
+            return "늦어져서"
+        if not _CAUSE.search(text):
+            return None
+        place = next((w for w in _ERRANDS if re.search(w + r"\s*(?:일|업무)", text)), None)  # "회사 일이 많아서"
+        return f"{place} 일 때문에" if place else PRIVATE_REASON
     place = "병원" if hit.group(1) in _CLINICS else hit.group(1)
     return f"{place} 때문에" if hit.group(2) else f"{place}에 가야 해서"
 

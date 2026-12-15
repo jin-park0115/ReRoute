@@ -427,19 +427,25 @@ def test_excerpt_is_built_from_known_words_only(text):
     ("약속 소개팅땜 9시로 미뤄", "개인 사정으로"),  # 연애는 무슨 일인지 남기지 않는다
     ("저녁 약속 8시로 미루자 남자 친구도 와", "개인 사정으로"),
     ("약속 취소하자 걔랑 헤어졌대", "개인 사정으로"),
-    ("카페 가서 8시에 보자", None),  # 정해 둔 사유가 아니면 남기지 않는다
+    ("카페 가서 8시에 보자", None),  # 이유를 말하지 않았으면 남기지 않는다
+    ("비 오니까 저녁 약속 취소하자", "날씨 때문에"),
+    ("차 막혀서 8시로 미루자", "늦어져서"),
+    ("동생 생일이라서 약속 9시로 미루자", "개인 사정으로"),  # 큰 주제가 아닌 이유는 무슨 일인지 남기지 않는다
+    ("일이 생겨서 약속 취소하자", "개인 사정으로"),
+    ("괜찮으니까 8시로 하자", None),
+    ("회사 일이 너무 많아서 저녁 7시 반으로 미뤄줘", "회사 일 때문에"),
 ])
 def test_reason_is_kept_only_as_fixed_words(text, why):
-    # 사정이 섞여도 변화는 잡고(#119), 사유는 정해 둔 말로만 남긴다. 원문은 지우고 다른 사정 말은 어디에도 남지 않는다
+    # 사정이 섞여도 변화는 잡고(#119), 사유는 정해 둔 말(큰 주제 또는 개인 사정)로만 남긴다. 원문은 지우고 다른 사정 말은 어디에도 남지 않는다
     state = _state()
     d = channel_filter.handle(_msg(text), state)
     assert d.schedule_change is not None and d.schedule_change.why == why and channel_filter.ignored(d)
     kept = d.model_dump_json() + json.dumps(channel_filter.changes(state), ensure_ascii=False)
     for w in (why or "", "아파서", "개인 사정으로"):
         kept = kept.replace(w, "")
-    assert not any(w in kept for w in channel_filter.REASON_WORDS + ["헤어", "산부인과", "치과", "회사"])
+    assert not any(w in kept for w in channel_filter.REASON_WORDS + ["헤어", "산부인과", "치과", "회사", "생일"])
     if why == "개인 사정으로":
-        assert "동행자A님의 개인 사정으로" in d.reason
+        assert d.schedule_change.who == "동행자A" and "동행자A" not in d.reason  # 누구 사정인지는 기록만, 문구엔 안 씀
 
 
 @pytest.mark.parametrize(("texts", "last"), [

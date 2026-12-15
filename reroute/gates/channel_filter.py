@@ -274,12 +274,8 @@ def _schedule(event: Event, state: TripState, change: ScheduleChange, cite: list
 
 
 def _why(change: ScheduleChange) -> str:
-    """사유 표시. 개인 사정은 누구의 사정인지만 붙인다(동행자A님의 개인 사정으로)."""
-    if not change.why:
-        return ""
-    if change.why == schedule_change.PRIVATE_REASON and change.who:
-        return f" · {change.who}님의 {change.why}"
-    return f" · {change.why}"
+    """사유 표시. 누구 때문인지는 기록(who)에만 두고 알림 문구에는 드러내지 않는다."""
+    return f" · {change.why}" if change.why else ""
 
 
 def _hm_day(t: datetime) -> str:
