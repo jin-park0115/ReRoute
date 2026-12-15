@@ -1,0 +1,22 @@
+# Render 서버 배포 (#125). Render 대시보드 → New → Blueprint로 이 저장소를 고르면 아래대로 만든다.
+# 서버 코드(reroute/api.py, #110)는 그대로 띄운다. 파이썬 버전은 .python-version을 따른다.
+services:
+  - type: web
+    name: reroute-api
+    runtime: python
+    region: singapore        # 한국에서 가장 가까운 지역
+    plan: free               # 15분 동안 요청이 없으면 잠든다: 촬영 전에 화면의 시연 패널에서 깨운다
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn reroute.api:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /openapi.json   # /trip은 여행을 새로 만들어 무겁다
+    autoDeploy: true         # main에 머지되면 다시 배포
+    envVars:
+      - key: REROUTE_PUBLIC  # 공개 서버 잠금(#40·#126): 기본 cached, 시연 암호가 맞을 때만 실제 모델. 반드시 1
+        value: "1"
+      # 아래는 값을 저장소에 두지 않는다(sync: false). Render 화면에서 직접 넣고, 비워 두면 녹화 재생만 된다
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: OPENAI_MODEL
+        sync: false
+      - key: REROUTE_DEMO_KEY
+        sync: false
