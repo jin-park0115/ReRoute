@@ -13,6 +13,7 @@ python -m reroute.pipeline.slack --slack    # 시연 전용 워크스페이스 (
 - 요청 한도(429)는 실패로 알리고, 커서를 옮기지 않아 다음 실행에 다시 읽는다.
 - 바꾼 Event는 실행기의 슬랙 분기 그대로 channel_filter(#28 → #119 감지)로만 간다. AI는 부르지 않는다.
 - 출력·기록에 토큰과 버린 메시지 원문을 남기지 않는다.
+- 감지 목록(runs/slack/changes.json)은 여행 마지막 일정 다음 날이 지나면 지운다. --forget으로 바로 지울 수 있다.
 """
 
 import argparse
@@ -29,6 +30,7 @@ from zoneinfo import ZoneInfo
 
 from reroute.gates import channel_filter
 from reroute.tools.loader import DATA, ROOT, load_trip_state
+from reroute.tools.timeutil import parse_aware
 from reroute.types import Event, TripState
 
 CHATS = DATA / "chats" / "slack"
@@ -193,16 +195,40 @@ def commit_cursor(channel: str, nxt: dict | str | None, cursor_path: Path | None
     save_cursor(cursor, cursor_path)
 
 
-def load_changes() -> dict[str, list[dict]]:
+_ISO = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d")
+KEEP_AFTER_TRIP = timedelta(days=1)  # 여행 마지막 일정 다음 날까지만 감지 목록을 둔다
+
+
+def trip_end(state: TripState) -> datetime | None:
+    """여행의 마지막 시각: 일정 항목과 감지한 바뀐 시각 중 가장 늦은 것."""
+    times = [parse_aware(v) for item in state.items for v in item.model_dump().values()
+             if isinstance(v, str) and _ISO.match(v)]
+    times += [parse_aware(c["after"]) for c in channel_filter.changes(state) if c.get("after")]
+    return max(times) if times else None
+
+
+def forget_changes(trip_id: str, path: Path | None = None) -> int:
+    """이 여행의 감지 목록(모든 채널)을 지운다. 지운 건수."""
+    path = path or CHANGES
+    saved = load_changes(path)
+    mine = [k for k in saved if k.split("/", 1)[0] == trip_id]
+    count = sum(len(saved.pop(k)) for k in mine)
+    if mine:
+        path.write_text(json.dumps(saved, ensure_ascii=False, indent=1), encoding="utf-8")
+    return count
+
+
+def load_changes(path: Path | None = None) -> dict[str, list[dict]]:
     """{여행/채널: 감지 목록}. 깨졌으면 알려 준다(지우면 감지 목록 없이 다시 시작)."""
-    if not CHANGES.exists():
+    path = path or CHANGES
+    if not path.exists():
         return {}
     try:
-        saved = json.loads(CHANGES.read_text(encoding="utf-8"))
+        saved = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError:
         saved = None
     if not isinstance(saved, dict) or not all(isinstance(v, list) for v in saved.values()):
-        raise RuntimeError(f"감지 목록 파일이 깨졌습니다({CHANGES.name}). 지우면 감지 목록 없이 다시 시작합니다")
+        raise RuntimeError(f"감지 목록 파일이 깨졌습니다({path.name}). 지우면 감지 목록 없이 다시 시작합니다")
     return saved
 
 
@@ -221,8 +247,12 @@ def summarize(events: list[Event], state: TripState) -> list[dict]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="슬랙 대화 → 일정 변화 감지(#119). 기본은 예제 대화 파일")
     parser.add_argument("--slack", action="store_true", help="시연 워크스페이스에서 새 메시지 읽기(SLACK_BOT_TOKEN)")
+    parser.add_argument("--forget", action="store_true", help="이 여행의 감지 목록(runs/slack/changes.json)을 지운다")
     args = parser.parse_args(argv)
     state = load_trip_state()
+    if args.forget:
+        print(f"감지 목록 {forget_changes(state.trip_id)}건을 지웠습니다")
+        return 0
     next_ts = channel = None
     if args.slack:
         from dotenv import load_dotenv  # .env.example대로 .env에 둔 토큰·채널을 읽는다
@@ -237,6 +267,12 @@ def main(argv: list[str] | None = None) -> int:
         key = f"{state.trip_id}/{channel}"  # 여행·채널마다 따로: 다른 채널의 같은 말을 중복으로 보지 않게
         saved = load_changes()
         channel_filter.changes(state).extend(saved.get(key, []))
+        end = trip_end(state)
+        if end is not None and datetime.now(UTC) >= end + KEEP_AFTER_TRIP:
+            # 여행이 끝났으면 감지 목록(사유 포함)을 더 두지 않는다
+            print(f"여행이 끝나 감지 목록 {forget_changes(state.trip_id)}건을 지웠습니다")
+            saved = load_changes()
+            channel_filter.changes(state).clear()
     else:
         events = [e for chat in load_examples() for e in to_events(chat["messages"], chat["channel"], state,
                                                                     chat.get("users"))]

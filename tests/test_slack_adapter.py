@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from reroute.gates import channel_filter
 from reroute.pipeline import slack
 from reroute.tools.loader import load_trip_state
 
@@ -294,3 +295,52 @@ def test_changes_are_kept_per_channel(monkeypatch, tmp_path, capsys):
         assert slack.main(["--slack"]) == 0
     rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert [r["decision"] for r in rows] == ["change_confirmed", "change_confirmed"]
+
+
+def test_trip_end_is_the_latest_schedule_time():
+    state = load_trip_state()
+    assert slack.trip_end(state).isoformat() == "2027-05-25T14:00:00+09:00"  # 박물관 입장
+    channel_filter.changes(state).append({"after": "2027-05-26T10:00:00+09:00"})  # 감지한 바뀐 시각이 더 늦으면 그 시각
+    assert slack.trip_end(state).isoformat() == "2027-05-26T10:00:00+09:00"
+
+
+def test_forget_changes_removes_only_this_trip(tmp_path):
+    path = tmp_path / "changes.json"
+    path.write_text(json.dumps({"TRIP-A/C1": [{"why": "아파서"}], "TRIP-A/C2": [{}], "TRIP-B/C1": [{}]}), encoding="utf-8")
+    assert slack.forget_changes("TRIP-A", path) == 2
+    assert json.loads(path.read_text(encoding="utf-8")) == {"TRIP-B/C1": [{}]}
+    assert slack.forget_changes("TRIP-A", path) == 0
+
+
+def test_clear_memory_also_clears_channel_changes():
+    from reroute.tools import policy
+
+    state = load_trip_state()
+    channel_filter.changes(state).append({"item_id": "APT-1", "why": "아파서"})
+    policy.clear_memory(state.trip_id, state=state)
+    assert channel_filter.changes(state) == []
+
+
+def test_changes_are_dropped_after_the_trip_ends(monkeypatch, tmp_path, capsys):
+    path = tmp_path / "changes.json"
+    trip = load_trip_state().trip_id
+    path.write_text(json.dumps({f"{trip}/C1": [{"event_id": "old", "item_id": "APT-1", "why": "아파서"}]}),
+                    encoding="utf-8")
+    monkeypatch.setattr(slack, "CHANGES", path)
+    monkeypatch.setattr(slack, "ENV_FILE", tmp_path / "none.env")
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "x")
+    monkeypatch.setenv("SLACK_CHANNEL", "C1")
+    monkeypatch.setattr(slack, "commit_cursor", lambda *a, **k: None)
+    monkeypatch.setattr(slack, "read_new", lambda channel, token, state: ([], None))
+    monkeypatch.setattr(slack, "trip_end", lambda state: datetime(2020, 1, 1, tzinfo=UTC))  # 이미 끝난 여행
+    assert slack.main(["--slack"]) == 0
+    assert "감지 목록 1건을 지웠습니다" in capsys.readouterr().out
+    assert json.loads(path.read_text(encoding="utf-8")) == {f"{trip}/C1": []}
+
+
+def test_forget_flag_clears_saved_changes(monkeypatch, tmp_path, capsys):
+    path = tmp_path / "changes.json"
+    path.write_text(json.dumps({f"{load_trip_state().trip_id}/C1": [{}, {}]}), encoding="utf-8")
+    monkeypatch.setattr(slack, "CHANGES", path)
+    assert slack.main(["--forget"]) == 0
+    assert "2건" in capsys.readouterr().out and json.loads(path.read_text(encoding="utf-8")) == {}
