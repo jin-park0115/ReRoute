@@ -109,3 +109,33 @@ def test_fetch_follows_pages_so_no_message_is_skipped():
 
     assert [m["text"] for m in slack.fetch("C1", "xoxb-test", opener=opener)] == ["a", "b", "c"]
     assert "cursor=p2" in seen[1]
+
+
+def test_thread_replies_are_read_once_and_followed_across_runs(tmp_path):
+    seen = []
+    parent = {"ts": "1811134800.000100", "user": "U-A", "text": "저녁 몇 시로 할까?", "reply_count": 2,
+              "thread_ts": "1811134800.000100"}
+    replies = [parent,
+               {"ts": "1811134810.000100", "user": "U-B", "text": "9시로 미루자", "thread_ts": parent["ts"]},
+               {"ts": "1811134820.000100", "user": "U-A", "text": "좋아", "thread_ts": parent["ts"],
+                "subtype": "thread_broadcast"}]
+    history = [parent, replies[2]]  # 채널에도 보내기 한 답글은 기록에도 나온다
+
+    def opener(request, timeout):
+        seen.append(request.full_url)
+        body = {"ok": True, "messages": replies if "conversations.replies" in request.full_url else history}
+        return FakeResponse(json.dumps(body).encode("utf-8"))
+
+    cursor = tmp_path / "cursor.json"
+    now = datetime(2027, 5, 24, 6, 0, tzinfo=UTC)
+    events, nxt = slack.read_new("C1", "xoxb-test", load_trip_state(), cursor, opener, now=now)
+    assert [e.text for e in events] == ["저녁 몇 시로 할까?", "9시로 미루자", "좋아"]  # 중복 없이 시간순
+    assert any("ts=1811134800.000100" in u for u in seen if "replies" in u)
+    slack.commit_cursor("C1", nxt, cursor)
+    saved = json.loads(cursor.read_text(encoding="utf-8"))
+    assert saved == {"C1": "1811134820.000100", "C1#threads": {"1811134800.000100": "1811134820.000100"}}
+
+    replies.append({"ts": "1811134900.000100", "user": "U-B", "text": "9시 반은?", "thread_ts": parent["ts"]})
+    history.clear()  # 커서 뒤로 새 글은 없고, 기억한 스레드에 새 답글만 있다
+    events, _ = slack.read_new("C1", "xoxb-test", load_trip_state(), cursor, opener, now=now)
+    assert [e.text for e in events] == ["9시 반은?"]

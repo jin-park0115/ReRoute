@@ -7,7 +7,9 @@ python -m reroute.pipeline.slack --slack    # 시연 전용 워크스페이스 (
   봇을 초대한 채널만 읽힌다. 마켓플레이스 밖 배포 앱은 2025-05-29부터 대화 읽기 횟수가 제한된다(내부용 앱 제외).
 - 마지막으로 읽은 메시지 시각을 runs/slack/cursor.json에 두고 그 뒤 메시지만 가져온다(서버 없이 주기적 읽기).
   처음 읽을 때는 최근 24시간만 본다. 커서는 메시지를 다 처리한 뒤에 옮긴다(도중에 실패하면 다음에 다시 읽음).
-- 아직 못 하는 것: 스레드 답글(conversations.replies), 요청 한도(429)는 실패로 알리고 다음 실행에 다시 읽는다.
+- 스레드 답글은 conversations.replies로 따로 읽는다. 최근 24시간 안에 시작된 스레드를 커서 파일에 기억해 두고
+  다음 실행 때 그 뒤 답글만 가져온다(더 오래된 스레드에 달린 답글은 읽지 않는다).
+- 요청 한도(429)는 실패로 알리고, 커서를 옮기지 않아 다음 실행에 다시 읽는다.
 - 바꾼 Event는 실행기의 슬랙 분기 그대로 channel_filter(#28 → #119 감지)로만 간다. AI는 부르지 않는다.
 - 출력·기록에 토큰과 버린 메시지 원문을 남기지 않는다.
 """
@@ -31,6 +33,7 @@ from reroute.types import Event, TripState
 CHATS = DATA / "chats" / "slack"
 CURSOR = ROOT / "runs" / "slack" / "cursor.json"  # runs/는 git에 안 올라간다
 API = "https://slack.com/api/conversations.history"
+REPLIES_API = "https://slack.com/api/conversations.replies"
 MAX_PAGES = 20
 FIRST_LOOKBACK = timedelta(hours=24)  # 커서가 없을 때 처음 읽는 범위: 채널 전체 기록을 읽지 않게
 SKIP_SUBTYPES = {"channel_join", "channel_leave", "bot_message", "message_deleted", "message_changed"}
@@ -43,11 +46,20 @@ def load_examples(folder: Path = CHATS) -> list[dict]:
 
 def fetch(channel: str, token: str, oldest: str | None = None, opener=urllib.request.urlopen) -> list[dict]:
     """슬랙 공식 API로 oldest 이후 메시지(오래된 순). 실패하면 사유와 함께 에러."""
+    return _pages(API, {"channel": channel, **({"oldest": oldest} if oldest else {})}, token, opener)
+
+
+def fetch_replies(channel: str, token: str, thread_ts: str, oldest: str, opener=urllib.request.urlopen) -> list[dict]:
+    """스레드 답글 중 oldest 이후 것(첫 글 제외, 오래된 순)."""
+    replies = _pages(REPLIES_API, {"channel": channel, "ts": thread_ts, "oldest": oldest}, token, opener)
+    return [m for m in replies if m["ts"] != thread_ts and float(m["ts"]) > float(oldest)]
+
+
+def _pages(url: str, base: dict, token: str, opener) -> list[dict]:
     messages, page = [], None
     for _ in range(MAX_PAGES):  # 새 메시지가 한 번에 200개를 넘어도 건너뛰지 않게 끝까지 넘긴다
-        params = {"channel": channel, "limit": "200", **({"oldest": oldest} if oldest else {}),
-                  **({"cursor": page} if page else {})}
-        request = urllib.request.Request(f"{API}?{urllib.parse.urlencode(params)}",
+        params = {**base, "limit": "200", **({"cursor": page} if page else {})}
+        request = urllib.request.Request(f"{url}?{urllib.parse.urlencode(params)}",
                                          headers={"Authorization": f"Bearer {token}"})
         try:
             with opener(request, timeout=10) as response:
@@ -93,31 +105,54 @@ def plain(text: str) -> str:
     return html.unescape(text)
 
 
-def read_cursor(path: Path = CURSOR) -> dict[str, str]:
+def read_cursor(path: Path = CURSOR) -> dict:
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
-def save_cursor(cursor: dict[str, str], path: Path = CURSOR) -> None:
+def save_cursor(cursor: dict, path: Path = CURSOR) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(cursor, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
 def read_new(channel: str, token: str, state: TripState, cursor_path: Path = CURSOR, opener=urllib.request.urlopen,
-             users: dict[str, str] | None = None, now: datetime | None = None) -> tuple[list[Event], str | None]:
-    """(마지막으로 읽은 뒤의 새 메시지 Event, 다 처리하면 저장할 다음 커서). 커서는 여기서 옮기지 않는다."""
-    last = read_cursor(cursor_path).get(channel)
-    oldest = last or f"{((now or datetime.now(UTC)) - FIRST_LOOKBACK).timestamp():.6f}"
+             users: dict[str, str] | None = None, now: datetime | None = None) -> tuple[list[Event], dict]:
+    """(마지막으로 읽은 뒤의 새 메시지·스레드 답글 Event, 다 처리하면 저장할 다음 커서). 커서는 여기서 옮기지 않는다."""
+    saved = read_cursor(cursor_path)
+    since = ((now or datetime.now(UTC)) - FIRST_LOOKBACK).timestamp()
+    oldest = saved.get(channel) or f"{since:.6f}"
     messages = fetch(channel, token, oldest, opener=opener)
-    events = to_events(messages, channel, state, users, after=oldest)
-    return events, (messages[-1]["ts"] if messages else None)
+    # 스레드: {첫 글 ts: 마지막으로 읽은 답글 ts}. 최근 24시간 안에 시작된 것만 계속 지켜본다
+    threads = {t: seen for t, seen in saved.get(f"{channel}#threads", {}).items() if float(t) >= since}
+    for m in messages:
+        if m.get("reply_count") or m.get("thread_ts") == m["ts"]:
+            threads.setdefault(m["ts"], m["ts"])
+    replies = []
+    for parent, seen in sorted(threads.items()):
+        got = fetch_replies(channel, token, parent, seen, opener=opener)
+        replies += got
+        if got:
+            threads[parent] = got[-1]["ts"]
+    fresh = [m for m in messages if float(m["ts"]) > float(oldest)]
+    seen_ts = {m["ts"] for m in messages}  # '채널에도 보내기'한 답글은 두 곳에 다 나온다
+    merged = sorted(fresh + [r for r in replies if r["ts"] not in seen_ts], key=lambda m: float(m["ts"]))
+    events = to_events(merged, channel, state, users)
+    return events, {"ts": messages[-1]["ts"] if messages else saved.get(channel), "threads": threads}
 
 
-def commit_cursor(channel: str, ts: str | None, cursor_path: Path = CURSOR) -> None:
-    """메시지를 다 처리한 뒤 호출: 그 시각 이후부터 다음에 읽는다."""
-    if ts:
-        cursor = read_cursor(cursor_path)
-        cursor[channel] = ts
-        save_cursor(cursor, cursor_path)
+def commit_cursor(channel: str, nxt: dict | str | None, cursor_path: Path = CURSOR) -> None:
+    """메시지를 다 처리한 뒤 호출: 그 뒤부터 다음에 읽는다."""
+    if isinstance(nxt, str):
+        nxt = {"ts": nxt, "threads": {}}
+    if not nxt:
+        return
+    cursor = read_cursor(cursor_path)
+    if nxt.get("ts"):
+        cursor[channel] = nxt["ts"]
+    if nxt.get("threads"):
+        cursor[f"{channel}#threads"] = nxt["threads"]
+    else:
+        cursor.pop(f"{channel}#threads", None)
+    save_cursor(cursor, cursor_path)
 
 
 def summarize(events: list[Event], state: TripState) -> list[dict]:
