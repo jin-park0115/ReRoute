@@ -10,6 +10,12 @@ from reroute.tools import schedule
 NOW = datetime.fromisoformat("2027-05-24T15:00:00+09:00")  # S1 승인 대기 무렵(시나리오 시각)
 
 
+@pytest.fixture(autouse=True)
+def fresh_daily_count(monkeypatch):
+    """키 있는 PC에선 reset이 replay(가짜 모델)로 돌아 호출 수가 쌓인다: 테스트마다 0에서(test_chat과 같음)."""
+    monkeypatch.setattr(api, "_USED", {"day": None, "calls": 0})
+
+
 @pytest.fixture
 def s1():
     """S1 첫 소식 처리 뒤: 도착 20:30, 수하물 20분 → 20:50 공항 출발. 20:45 약속은 지각 위험."""
@@ -82,3 +88,37 @@ def test_outside_opening_hours_refused(s1):
 def test_new_risk_is_warned(s1):
     r = schedule.add_item(s1, {"name": "공항 근처 저녁", "at": "2027-05-24T19:30:00+09:00", "duration_min": 30}, NOW)
     assert r.ok and "USR-1" in r.at_risk and "지각 위험" in r.message
+
+
+def test_stale_revision_changes_nothing(s1):
+    """확인 카드를 만든 뒤 일정이 바뀌었으면 그 카드로는 바꾸지 않는다(상재 리뷰 ①)."""
+    first = schedule.edit_item(s1, "APT-1", {"shift_min": 30}, NOW, revision=1)
+    late = schedule.edit_item(first.state, "APT-1", {"at": "2027-05-24T21:00:00+09:00"}, NOW, revision=1)
+    assert not late.ok and late.state is None and "그새 바뀌어서" in late.message
+
+
+def test_log_rows_not_shared_between_copies(s1):
+    first = schedule.edit_item(s1, "APT-1", {"shift_min": 30}, NOW)
+    second = schedule.edit_item(first.state, "APT-1", {"shift_min": 15}, NOW)
+    second.state.schedule_log[0]["after"] = "changed"
+    assert first.state.schedule_log[0]["after"] == "2027-05-24T21:15:00+09:00"
+
+
+def _busan_flight():
+    return {"id": "FLT-2", "type": "flight", "status": "booked", "revision": 1, "flight": "RR710",
+            "arrive": "2027-05-24T15:00:00+09:00", "location": "PUS",
+            "baggage_min_checked": 20, "baggage_min_none": 10}
+
+
+def test_unlinked_flight_order_keeps_risk(s1):
+    """연결 안 된 부산행이 목록 앞에 있어도 제주 일정의 위험은 그대로(상재 리뷰 ②)."""
+    before = set(schedule._impact(s1).at_risk)
+    s1.items.insert(0, type(s1.items[0]).model_validate(_busan_flight()))
+    assert set(schedule._impact(s1).at_risk) == before == {"CAR-1", "APT-1"}
+
+
+def test_ambiguous_flights_keep_risk(s1):
+    """어느 편에 연결됐는지 하나로 정해지지 않으면 위험을 해소됐다고 단정하지 않는다."""
+    s1.items.insert(0, type(s1.items[0]).model_validate(_busan_flight()))
+    s1.plan = ["FLT-2", *s1.plan]
+    assert {"CAR-1", "APT-1"} <= set(schedule._impact(s1).at_risk)

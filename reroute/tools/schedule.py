@@ -54,17 +54,40 @@ def _check(state: TripState, item: Item, now: datetime) -> str | None:
     return None
 
 
+def _plan_flights(state: TripState) -> list[Item]:
+    """일정(plan·legs)에 연결된 편. 하나로 정해지지 않으면 모든 편을 본다(위험이 해소됐다고 단정하지 않게)."""
+    flights = [i for i in state.items if i.type == "flight" and i.status != "cancelled"]
+    linked = [f for f in flights if f.id in state.plan or any(leg.get("from") == f.id for leg in state.legs)]
+    return linked if len(linked) == 1 else flights
+
+
+def _latest_after(state: TripState, flight: Item) -> str:
+    """같은 여행·편명·운항일의 가장 최근 도착 변경 알림 시각, 없으면 원래 도착 시각."""
+    day = _local(flight.arrive, state).date().isoformat()
+    for n in reversed(state.notified):
+        key = n.get("key") or {}
+        if (key.get("trip_id"), key.get("flight"), key.get("flight_date")) == (state.trip_id, flight.flight, day) \
+                and key.get("after"):
+            return key["after"]
+    return flight.arrive
+
+
 def _impact(state: TripState):
-    """지금 알고 있는 도착 시각으로 다시 계산(propagate_delay 규칙 그대로)."""
-    flight = next((i for i in state.items if i.type == "flight"), None)
-    if flight is None:
-        return None
-    # 가장 최근 도착 변경 알림이 있으면 그 시각, 없으면 원래 도착 시각
-    after = next((n["key"]["after"] for n in reversed(state.notified)
-                  if (n.get("key") or {}).get("flight") == flight.flight and n["key"].get("after")), flight.arrive)
-    probe = Event(event_id="schedule-probe", source="user", source_record_id="schedule-probe", trip_id=state.trip_id,
-                  type="flight_arrival_changed", flight=flight.flight, after=after, occurred_at=after)
-    return calc.propagate_delay(state, probe)
+    """지금 알고 있는 도착 시각으로 다시 계산(propagate_delay 규칙 그대로). 편이 여럿이면 위험을 합친다."""
+    impacts = []
+    for flight in _plan_flights(state):
+        after = _latest_after(state, flight)
+        probe = Event(event_id="schedule-probe", source="user", source_record_id="schedule-probe", trip_id=state.trip_id,
+                      type="flight_arrival_changed", flight=flight.flight, after=after, occurred_at=after)
+        impacts.append(calc.propagate_delay(state, probe))
+    if len(impacts) <= 1:
+        return impacts[0] if impacts else None
+    merged = impacts[0].model_copy(deep=True)
+    merged.at_risk = list(dict.fromkeys(r for i in impacts for r in i.at_risk))
+    exits = [i.new_times["airport_exit"] for i in impacts if "airport_exit" in i.new_times]
+    if exits:
+        merged.new_times["airport_exit"] = max(exits, key=as_utc)
+    return merged
 
 
 def _risk_note(before: TripState, after: TripState, item_id: str) -> tuple[str, list[str]]:
@@ -80,11 +103,17 @@ def _risk_note(before: TripState, after: TripState, item_id: str) -> tuple[str, 
     return "", new.at_risk
 
 
-def edit_item(state: TripState, item_id: str, changes: dict[str, Any], now: datetime) -> Result:
-    """changes: {"at": ISO 시각} 또는 {"shift_min": 분}. 성공하면 Result.state에 바뀐 사본."""
+def edit_item(state: TripState, item_id: str, changes: dict[str, Any], now: datetime,
+              revision: int | None = None) -> Result:
+    """changes: {"at": ISO 시각} 또는 {"shift_min": 분}. 성공하면 Result.state에 바뀐 사본.
+
+    revision: 확인 카드를 만들 때 본 일정 버전. 그새 바뀌었으면 바꾸지 않는다(카드에 보인 시각과 다르게 저장되지 않게).
+    """
     item = next((i for i in state.items if i.id == item_id), None)
     if item is None:
         return Result(False, "여행에 없는 일정이에요.")
+    if revision is not None and item.revision != revision:
+        return Result(False, f"{getattr(item, 'name', item.id)}이(가) 그새 바뀌어서 이 카드로는 바꾸지 않았어요. 다시 말씀해 주시면 새로 보여 드릴게요.")
     name = getattr(item, "name", item.id)
     if item.type not in EDITABLE:
         return Result(False, f"{name}은(는) 업체 예약이라 직접 바꾸지 않아요. 업체에 변경 요청을 보낼 수 있어요.", vendor=True)
@@ -102,7 +131,7 @@ def edit_item(state: TripState, item_id: str, changes: dict[str, Any], now: date
     target.at, target.revision = new_at.isoformat(), target.revision + 1
     if error := _check(copy, target, now):
         return Result(False, error)
-    copy.schedule_log = [*getattr(state, "schedule_log", []), {"item_id": item_id, "before": item.at, "after": target.at}]
+    copy.schedule_log = [*getattr(copy, "schedule_log", []), {"item_id": item_id, "before": item.at, "after": target.at}]
     note, risks = _risk_note(state, copy, item_id)
     day = "%m/%d " if old.date() != new_at.date() else ""
     return Result(True, f"{name}: {old:{day}%H:%M} → {new_at:{day}%H:%M}.{note}", copy, at_risk=risks)
@@ -120,6 +149,6 @@ def add_item(state: TripState, fields: dict[str, Any], now: datetime) -> Result:
     copy.items.append(item)
     if error := _check(copy, item, now):
         return Result(False, error)
-    copy.schedule_log = [*getattr(state, "schedule_log", []), {"item_id": item.id, "before": None, "after": item.at}]
+    copy.schedule_log = [*getattr(copy, "schedule_log", []), {"item_id": item.id, "before": None, "after": item.at}]
     note, risks = _risk_note(state, copy, item.id)
     return Result(True, f"{item.name}: {_local(item.at, state):%m/%d %H:%M} 추가.{note}", copy, at_risk=risks)

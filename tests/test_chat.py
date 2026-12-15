@@ -214,6 +214,8 @@ NOW = datetime.fromisoformat("2027-05-24T15:00:00+09:00")
     ("저녁 약속 10분 당겨줘", "edit", "APT-1", -10, None),
     ("약속 21시 30분으로 바꿔줘", "edit", "APT-1", None, "2027-05-24T21:30:00+09:00"),
     ("렌터카 픽업 내일 10시로 바꿔줘", "edit", "CAR-1", None, "2027-05-25T10:00:00+09:00"),
+    ("약속 1시간 30분 늦춰줘", "edit", "APT-1", 90, None),  # 시간+분 합산(상재 리뷰 ③)
+    ("약속 1시간 당겨줘", "edit", "APT-1", -60, None),
 ])
 def test_rules_read_edits(s1, text, kind, item, minutes, at):
     i = chat.by_rules(text, s1["state"], NOW)
@@ -225,10 +227,22 @@ def test_rules_read_add(s1):
     assert (i.kind, i.title, i.at) == ("add", "카페", "2027-05-25T15:00:00+09:00")
 
 
+@pytest.mark.parametrize("text,at", [
+    ("내일 오전 12시 카페 추가해줘", "2027-05-25T00:00:00+09:00"),  # 12시간제(상재 리뷰 ③)
+    ("내일 오후 12시 카페 추가해줘", "2027-05-25T12:00:00+09:00"),
+    ("내일 오전 9시 카페 추가해줘", "2027-05-25T09:00:00+09:00"),
+    ("내일 오후 13시 카페 추가해줘", None),
+])
+def test_rules_read_twelve_hour_clock(s1, text, at):
+    assert chat.by_rules(text, s1["state"], NOW).at == at
+
+
 def test_edit_and_add_make_cards(s1):
     state = s1["state"]
     edit = chat.reply("약속 30분 늦춰줘", state, None, NOW)
-    assert edit["card"]["action"] == {"type": "edit_item", "item_id": "APT-1", "changes": {"shift_min": 30}}
+    # 미리 본 절대 시각과 그때의 버전을 카드에 담는다
+    assert edit["card"]["action"] == {"type": "edit_item", "item_id": "APT-1",
+                                      "changes": {"at": "2027-05-24T21:15:00+09:00"}, "revision": 1}
     assert "20:45 → 21:15" in edit["reply"]
     add = chat.reply("내일 오후 3시 카페 약속 추가해줘", state, None, NOW)
     assert add["card"]["action"] == {"type": "add_item", "item": {"name": "카페", "at": "2027-05-25T15:00:00+09:00"}}
@@ -249,6 +263,19 @@ def test_chat_edit_confirm_applies(client):
     assert r.status_code == 200
     apt = next(i for i in r.json()["trip"]["items"] if i["id"] == "APT-1")
     assert apt["at"] == "2027-05-24T21:15:00+09:00"
+
+
+def test_second_open_card_does_not_apply_on_new_time(client):
+    """두 카드를 열어 두고 첫 카드를 확인하면, 두 번째 카드는 보인 시각과 다르게 저장하지 않는다(상재 리뷰 ①)."""
+    first = client.post("/chat", json={"text": "약속 30분 늦춰줘"}).json()["card"]
+    second = client.post("/chat", json={"text": "약속 15분 늦춰줘"}).json()["card"]
+    assert "20:45 → 21:00" in second["text"]
+    assert client.post("/chat/confirm", json={"card_id": first["card_id"]}).status_code == 200
+    r = client.post("/chat/confirm", json={"card_id": second["card_id"]})
+    assert r.status_code == 409 and "그새 바뀌어서" in r.json()["reply"]
+    trip = r.json()["trip"]
+    assert next(i for i in trip["items"] if i["id"] == "APT-1")["at"] == "2027-05-24T21:15:00+09:00"
+    assert len(trip["schedule_log"]) == 1
 
 
 def test_chat_vendor_request_is_simulated(client):

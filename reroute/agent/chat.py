@@ -48,7 +48,7 @@ STATUS_KO = {"booked": "예약대로", "at_risk": "영향 있음", "rescheduled"
 # --- 해석 ---
 
 DAYS = {"오늘": 0, "내일": 1, "모레": 2}
-CLOCK = r"(오전|오후)?\s*(\d{1,2})\s*시\s*(반|(\d{1,2})\s*분)?"
+CLOCK = r"(오전|오후)?\s*(\d{1,2})\s*시(?!간)\s*(반|(\d{1,2})\s*분)?"  # '1시간'은 시각이 아니다
 
 
 def _clock_at(text: str, base: datetime) -> str | None:
@@ -56,7 +56,11 @@ def _clock_at(text: str, base: datetime) -> str | None:
     m = re.search(CLOCK, text)
     if not m:
         return None
-    hour = int(m[2]) + (12 if m[1] == "오후" and int(m[2]) < 12 else 0)
+    hour = int(m[2])
+    if m[1] and hour > 12:  # '오후 13시'처럼 맞지 않는 말은 읽지 않는다
+        return None
+    if m[1]:  # 12시간제: 오전 12시 = 00시, 오후 12시 = 12시
+        hour = hour % 12 + (12 if m[1] == "오후" else 0)
     minute = 30 if m[3] == "반" else int(m[4] or 0)
     if hour > 23 or minute > 59:
         return None
@@ -89,10 +93,12 @@ def by_rules(text: str, state: TripState, now: datetime | None = None) -> Intent
     if "추가" in t:
         title = re.sub(rf"{CLOCK}|오늘|내일|모레|추가.*$|약속|일정", " ", t).split()
         return Intent(kind="add", title=" ".join(title) or None, at=_clock_at(t, _today(state, now)))
-    if re.search(r"늦춰|당겨|미뤄|바꿔|옮겨", t) and (re.search(r"\d+\s*분", t) or re.search(CLOCK, t)):
+    if re.search(r"늦춰|당겨|미뤄|바꿔|옮겨", t) and (re.search(r"\d+\s*(분|시간)", t) or re.search(CLOCK, t)):
         item = _item_by_words(t, state)
-        if m := re.search(r"(\d+)\s*(분|시간)\s*(늦춰|미뤄|당겨)", t):
-            minutes = int(m[1]) * (60 if m[2] == "시간" else 1) * (-1 if m[3] == "당겨" else 1)
+        # '1시간 30분 늦춰'는 시간과 분을 합친다
+        m = re.search(r"(?:(\d+)\s*시간)?\s*(?:(\d+)\s*분)?\s*(늦춰|미뤄|당겨)", t)
+        if m and (m[1] or m[2]):
+            minutes = (int(m[1] or 0) * 60 + int(m[2] or 0)) * (-1 if m[3] == "당겨" else 1)
             return Intent(kind="edit", item_id=item, minutes=minutes)
         base = _today(state, now) if any(w in t for w in DAYS) else _when_base(item, state, now)
         return Intent(kind="edit", item_id=item, at=_clock_at(t, base))
@@ -235,8 +241,12 @@ def respond(intent: Intent, state: TripState, now: datetime | None = None) -> di
             elif not r.ok:
                 out["reply"] = r.message
             else:
+                # 카드에는 미리 본 절대 시각과 그때의 버전을 담는다: 확인 시 '지금 + 분'으로 다시 계산하지 않게
+                seen = next(i for i in state.items if i.id == intent.item_id)
+                shown = next(i for i in r.state.items if i.id == intent.item_id)
                 out["card"] = {"text": f"{r.message} 이렇게 바꿀까요?",
-                               "action": {"type": "edit_item", "item_id": intent.item_id, "changes": changes}}
+                               "action": {"type": "edit_item", "item_id": intent.item_id, "changes": {"at": shown.at},
+                                          "revision": seen.revision}}
         case "add":
             item = {"name": intent.title, "at": intent.at}
             r = schedule.add_item(state, item, now or datetime.now(UTC))

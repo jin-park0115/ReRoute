@@ -258,7 +258,8 @@ def post_chat_confirm(body: ConfirmIn, demo_key: str | None = DemoKey) -> JSONRe
                     text += f" 바뀐 설정으로는 대기 중인 제안 {', '.join(stale)}이(가) 조건에 맞지 않아요."
         elif card["action"]["type"] in ("edit_item", "add_item"):
             # 그새 상태·시각이 바뀌었을 수 있어 확인 때 다시 검사한다
-            r = (schedule.edit_item(_S["state"], action["item_id"], action["changes"], _now()) if card["action"]["type"] == "edit_item"
+            r = (schedule.edit_item(_S["state"], action["item_id"], action["changes"], _now(), action.get("revision"))
+                 if card["action"]["type"] == "edit_item"
                  else schedule.add_item(_S["state"], action["item"], _now()))
             if r.ok:
                 _S["state"] = r.state
