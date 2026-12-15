@@ -159,7 +159,7 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
     if q := questions.needs_question(event, state, calc.propagate_delay):
         return _ask(event, state, *q)
     impact = calc.propagate_delay(state, event)
-    if any("환승 소요 시간 확인 필요" in step for step in impact.calc_steps):
+    if impact.transfer_time_unknown:
         return Decision(decision="hold", reason="환승 시간과 다음 편 출발 시각 확인 필요", impact=impact)
     if q := questions.needs_deadline(state, impact):
         return _ask(event, state, *q)

@@ -16,18 +16,16 @@ def _rental(state: TripState, item_id: str) -> Item:
     raise ValueError("해당 여행에 없는 렌터카 예약")
 
 
-def _deadline(state: TripState, car: Item, approved_at: datetime) -> datetime:
+def _deadline(state: TripState, car: Item) -> datetime:
+    # 거절·시간 초과는 종료 상태다. 이전 회신과 새 요청을 구분할 이력이 생기기 전에는 재요청하지 않는다.
     if car.status not in ("booked", "at_risk") or getattr(car, "vendor_status", "not_requested") != "not_requested":
         raise ValueError("요청할 수 없는 렌터카 예약")
     day = parse_aware(car.pickup_at).astimezone(ZoneInfo(state.tz)).date()
-    deadline = local_time(day, "22:00", state.tz)
-    if as_utc(approved_at) >= as_utc(deadline):
-        raise ValueError("회신 마감이 지난 요청")
-    return deadline
+    return local_time(day, "22:00", state.tz)
 
 
-def request_targets(state: TripState, proposal: Proposal, approved_at: datetime) -> list[str]:
-    """초안의 예약만 요청한다. 이전 제안의 대상이 모호하면 임의로 고르지 않는다."""
+def request_targets(state: TripState, proposal: Proposal, approved_at: datetime) -> list[str] | None:
+    """대상이 모호하면 승인 보류. 마감이 지났으면 None을 돌려 이동만 승인한다."""
     targets = proposal.rental_item_ids
     if targets is None:
         targets = [i.id for i in state.items if i.type == "rental"]
@@ -35,8 +33,10 @@ def request_targets(state: TripState, proposal: Proposal, approved_at: datetime)
             raise ValueError("업체 요청 대상 확인 필요")
     if len(set(targets)) != len(targets):
         raise ValueError("중복된 업체 요청 대상")
-    for item_id in targets:
-        _deadline(state, _rental(state, item_id), approved_at)
+    # 마감이 지난 차량 뒤에 잘못된 대상이 있어도 놓치지 않도록 먼저 전부 검증한다.
+    deadlines = [_deadline(state, _rental(state, item_id)) for item_id in targets]
+    if any(as_utc(approved_at) >= as_utc(deadline) for deadline in deadlines):
+        return None
     return targets
 
 
@@ -53,7 +53,9 @@ def register_followup(
     if proposal.rental_item_ids is not None and item_id not in proposal.rental_item_ids:
         raise ValueError("승인한 요청 대상이 아닙니다")
     proposal_id = proposal.proposal_id
-    deadline = _deadline(state, car, approved_at)
+    deadline = _deadline(state, car)
+    if as_utc(approved_at) >= as_utc(deadline):
+        raise ValueError("회신 마감이 지난 요청")
     key = f"timeout-{item_id}-{proposal_id}"
     timeout = Event(
         event_id=key, source="vendor_reply", source_record_id=key, type="reply_timeout",

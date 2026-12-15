@@ -2,7 +2,7 @@
 
 from reroute.agent.drafts import build_drafts
 from reroute.gates.citations import filter_drafts
-from reroute.gates.recheck import recheck, source_record
+from reroute.gates.recheck import pending_for_flight, recheck, source_record
 from reroute.pipeline import state as st
 from reroute.tools import calc, followup, policy
 from reroute.tools.alternatives import find_alternatives
@@ -37,6 +37,8 @@ def handle(event: Event, state: TripState) -> Decision | None:
         applied, reason = st.approve(state, ref)
         if not applied:
             return Decision(decision="hold", reason=reason)
+        if targets is None:
+            return Decision(decision="apply_approved", reason=f"{reason}, 업체 요청 등록 안 됨(회신 마감이 지난 요청)")
         for item_id in targets:
             followup.register_followup(state, item_id, proposal.proposal_id, event.occurred_at)
         return Decision(decision="apply_approved", reason=reason)
@@ -190,12 +192,11 @@ def correction(event: Event, state: TripState) -> Decision | None:
     """같은 편의 새 변경으로 다시 계산해 위험 항목이 사라졌고 대기 제안이 있으면 정정·철회."""
     if event.type != "flight_arrival_changed":
         return None
-    # shortcut: 대기 제안이 같은 편 기준인지는 보지 않음(여행당 항공편 1개), 항공편이 여럿이면 제안 근거 편명과 비교
-    pending = [p for p in state.proposals if p.status == "pending_approval"]
+    pending = pending_for_flight(event, state)
     if not pending:
         return None
     impact = calc.propagate_delay(state, event)
-    if impact.at_risk:
+    if impact.at_risk or impact.transfer_time_unknown:
         return None
     for p in pending:
         st.withdraw(state, p.proposal_id)

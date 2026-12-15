@@ -1,6 +1,7 @@
 """#108 경유·복수 예약·복원. 실행 입력과 채점 정답을 분리한다."""
 
 import json
+from datetime import timedelta
 
 import pytest
 from conftest import ScriptedModel, _call
@@ -96,16 +97,94 @@ def test_connection_without_transfer_time_needs_confirmation():
 
 
 def test_other_flight_does_not_make_a_proposal_stale():
-    state, events = load_scenario_inputs("E32")
-    notice, approval = events[1:]
+    state, (other, notice, approval) = load_scenario_inputs("E32")
+    assert gate_in(notice, state)["pass"]
+    proposal = agent.run(notice, state, model=model()).proposal
+    proposal.proposal_id = "opaque"
+    state.proposals.append(proposal)
+    other.occurred_at = notice.occurred_at + timedelta(seconds=1)
+    gate = gate_in(other, state)
+    if gate["pass"]:
+        agent.run(other, state, model=model())
+    assert proposal.status == "pending_approval"
+    assert gate["decision"] == "silent_no_impact"
+    assert recheck(proposal, state)["ok"]
+    assert agent.run(approval, state).decision == "apply_approved"
+
+
+def test_correction_only_withdraws_matching_proposals():
+    state, (other, notice, _) = load_scenario_inputs("E32")
     assert gate_in(notice, state)["pass"]
     proposal = agent.run(notice, state, model=model()).proposal
     state.proposals.append(proposal)
-    gate_in(events[0], state)
-    assert state.notified[-1]["key"]["flight"] == "RR710"
-    state.notified[-1]["revision"] += 1
-    assert recheck(proposal, state)["ok"]
+    other.occurred_at = notice.occurred_at + timedelta(seconds=1)
+    gate_in(other, state)
+    second = proposal.model_copy(update={"proposal_id": "other", "source_event_id": other.event_id})
+    state.proposals.append(second)
+    change = other.model_copy(update={
+        "event_id": "rr-update", "source_record_id": "rr2",
+        "occurred_at": other.occurred_at + timedelta(minutes=1),
+        "before": other.after, "after": other.before, "body": "RR710 부산 도착 시각 정정",
+    })
+    assert gate_in(change, state)["pass"]
+    result = agent.run(change, state, model=model())
+    assert (result.decision, result.llm_calls) == ("correct", 0)
+    assert second.status == "withdrawn" and proposal.status == "pending_approval"
+
+
+@pytest.mark.parametrize("field", ["trip_id", "flight_date"])
+def test_correction_does_not_cross_trip_or_date(field):
+    state, (notice, corrected) = load_scenario_inputs("S4")
+    assert gate_in(notice, state)["pass"]
+    proposal = agent.run(notice, state, model=model()).proposal
+    state.proposals.append(proposal)
+    state.notified[0]["key"][field] = "other" if field == "trip_id" else "2027-05-23"
+    assert gate_in(corrected, state)["decision"] == "silent_no_impact"
+    assert agent.user_events.correction(corrected, state) is None
+    assert proposal.status == "pending_approval"
+
+
+@pytest.mark.parametrize("minute,waiting", [(59, True), (60, False), (65, False)])
+def test_rental_cutoff_does_not_block_transport(minute, waiting):
+    state, approval = proposed("S1")
+    approval.occurred_at = approval.occurred_at.replace(hour=21, minute=0) + timedelta(minutes=minute)
+    decision = agent.run(approval, state)
+    assert decision.decision == "apply_approved" and state.proposals[0].status == "approved"
+    car = next(i for i in state.items if i.type == "rental")
+    if waiting:
+        assert car.vendor_status == "waiting"
+    else:
+        assert "회신 마감" in decision.reason and not hasattr(car, "vendor_status")
+        assert not hasattr(car, "vendor_proposal_id") and car.status == "booked"
+    assert agent.run(approval, state).decision == "hold"
+
+
+def test_expired_vehicle_does_not_hide_ambiguity_or_start_partial_requests():
+    state, approval = proposed("S18")
+    approval.occurred_at = approval.occurred_at.replace(hour=22, minute=5)
+    state.proposals[0].rental_item_ids = ["CAR-1", "missing"]
+    assert agent.run(approval, state).decision == "hold"
+    assert state.proposals[0].status == "pending_approval"
+    state.proposals[0].rental_item_ids = ["CAR-1", "CAR-2"]
+    state.items[-1].pickup_at = "2027-05-25T19:15:00+09:00"
     assert agent.run(approval, state).decision == "apply_approved"
+    assert not any(hasattr(i, "vendor_status") for i in state.items)
+
+
+def test_transfer_hold_does_not_depend_on_text(monkeypatch):
+    state, (notice,) = load_scenario_inputs("S16")
+    state.legs[-1]["travel_min"] = None
+    calculate = calc.propagate_delay
+
+    def reworded(*args):
+        impact = calculate(*args)
+        impact.calc_steps = ["다음 비행기까지 걸리는 시간을 알려 주세요"]
+        return impact
+
+    monkeypatch.setattr(calc, "propagate_delay", reworded)
+    assert gate_in(notice, state)["pass"]
+    result = agent.run(notice, state, model=model())
+    assert (result.decision, result.llm_calls) == ("hold", 0)
 
 
 def test_only_appointment_is_at_risk():

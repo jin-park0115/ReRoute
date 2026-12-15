@@ -2,7 +2,8 @@
 
 from typing import Any
 
-from reroute.types import Proposal, TripState
+from reroute.pipeline.normalize import normalize
+from reroute.types import Event, Proposal, TripState
 
 
 def source_record(proposal: Proposal, state: TripState) -> dict | None:
@@ -11,6 +12,19 @@ def source_record(proposal: Proposal, state: TripState) -> dict | None:
     if event_id is None and proposal.proposal_id.startswith("PRP-"):
         event_id = proposal.proposal_id.removeprefix("PRP-")
     return next((r for r in state.notified if r["event_id"] == event_id), None)
+
+
+def pending_for_flight(event: Event, state: TripState) -> list[Proposal]:
+    """정정과 무영향 판단 모두 원문과 동일한 여행·편명·현지 운항일만 비교한다."""
+    pending = [p for p in state.proposals if p.status == "pending_approval"]
+    if not pending:
+        return []
+    key = normalize(event, state).key
+    if key is None:
+        return []
+    flight = (key.trip_id, key.flight, key.flight_date.isoformat())
+    return [p for p in pending if (base := source_record(p, state)) and base.get("key")
+            and _flight(base) == flight]
 
 
 def recheck(proposal: Proposal, state: TripState) -> dict[str, Any]:

@@ -88,6 +88,7 @@ class Impact(BaseModel):
     at_risk: list[str]
     calc_steps: list[str]  # 사람이 읽는 계산식
     new_times: dict[str, datetime] = {}
+    transfer_time_unknown: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 # B 트랙 새 옵션(#105). trip_state에 넣지 않고 읽을 때 기본값을 쓴다: state가 바뀌면 녹화 응답이 CacheMiss가 된다

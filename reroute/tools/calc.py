@@ -106,6 +106,7 @@ def propagate_delay(state: TripState, event: Event) -> Impact:
             onward = flights[leg["to"]]
             minutes = leg.get("travel_min")
             if minutes is None or not getattr(onward, "depart", None):
+                result.transfer_time_unknown = True
                 result.calc_steps.append(f"{onward.flight} 환승 소요 시간 확인 필요")
                 continue
             ready = add_minutes(arrival, minutes)

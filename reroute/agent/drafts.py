@@ -124,7 +124,7 @@ def _event_citation(event: Event, sources: dict[str, str], tz: ZoneInfo) -> Cita
 
 
 def _reservation_citation(sources: dict[str, str], ref_id: str | None = None) -> Citation | None:
-    # 예약번호 추출은 예제 형식만 지원한다. 업체·지점·날짜 검증은 filter_drafts에서 한다.
+    # shortcut: 메일 한 통에 예약번호가 여러 개면 첫 번호만 읽는다. 업체·지점·날짜는 filter_drafts에서 검증한다.
     for record_id, body in sources.items():
         m = _RESERVATION.search(body)
         if m and (ref_id is None or m.group(0).removeprefix("예약").strip() == ref_id):

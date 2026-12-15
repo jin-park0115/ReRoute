@@ -2,6 +2,7 @@
 
 from typing import Any
 
+from reroute.gates.recheck import pending_for_flight
 from reroute.pipeline.dedupe import dedupe
 from reroute.pipeline.normalize import normalize
 from reroute.tools import calc
@@ -31,14 +32,14 @@ def no_impact(kind: str, event: Event, state: TripState) -> str | None:
         return f"게이트 변경, {NO_IMPACT}"
     if kind != "flight_change":
         return None
-    if any(p.status == "pending_approval" for p in state.proposals):
+    if pending_for_flight(event, state):
         return None  # 위험이 사라졌다면 앞선 제안을 정정·철회해야 함(#9 correction)
     bag = state.traveler.get("checked_bag")
     cases = [bag] if bag is not None else [True, False]  # 수하물 미상이면 두 경우 모두 안전해야 함
     steps = []
     for b in cases:
         impact = calc.propagate_delay(state.model_copy(update={"traveler": {**state.traveler, "checked_bag": b}}), event)
-        if impact.at_risk or any(u in s for s in impact.calc_steps for u in UNKNOWN):
+        if impact.at_risk or impact.transfer_time_unknown or any(u in s for s in impact.calc_steps for u in UNKNOWN):
             return None
         steps += [s for s in impact.calc_steps if "인수 완료" in s]
     return f"{NO_IMPACT} ({' / '.join(steps)})"
