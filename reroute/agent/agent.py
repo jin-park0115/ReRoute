@@ -201,5 +201,6 @@ def _resume(event: Event, state: TripState, mode: Mode, model: BaseChatModel | N
     original = Event.model_validate(asked["event"])
     impact = calc.propagate_delay(state, original)
     if not impact.at_risk:  # 답을 넣고 다시 계산하니 문제 없음 → 조용히 재개
-        return Decision(decision="resume_silent", reason="답 반영 후 위험 없음: " + " / ".join(impact.calc_steps))
+        return Decision(decision="resume_silent", reason="답 반영 후 위험 없음: " + " / ".join(impact.calc_steps),
+                        impact=impact)
     return run(original, state, mode, model)

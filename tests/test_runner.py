@@ -130,6 +130,8 @@ def test_state_file_carries_what_demo_screen_shows(runs):
 def test_budget_override_needs_out_and_reaches_agent(runs, tmp_path, monkeypatch):
     with pytest.raises(SystemExit):  # 예산 바꾼 기록이 runs/에 섞이면 채점이 틀어짐
         cli.main(["replay", "S1", "--budget", "10000"])
+    with pytest.raises(SystemExit):  # runs/를 직접 지정하는 우회도 막음
+        cli.main(["replay", "S1", "--budget", "10000", "--out", str(runs)])
     seen = []
     real = agent.run
     monkeypatch.setattr(agent, "run", lambda e, s, m="replay", model=None: (
@@ -137,3 +139,14 @@ def test_budget_override_needs_out_and_reaches_agent(runs, tmp_path, monkeypatch
     out = runner.replay("S2", "cached", tmp_path / "demo", budget=10000)
     assert out["path"].parent == tmp_path / "demo" and set(seen) <= {10000}
     assert json.loads(out["path"].with_suffix(".state.json").read_text(encoding="utf-8"))["budget"] == 10000
+    # 같은 초에 예산만 바꿔 다시 돌려도 앞 기록이 남는다
+    runner.replay("S2", "cached", tmp_path / "demo", budget=50000)
+    assert {p.name.split("-")[1] for p in (tmp_path / "demo").glob("*.jsonl")} == {"b10000", "b50000"}
+
+
+def test_correction_step_keeps_impact(runs):
+    runner.run_many(["S4"], "cached")
+    (state_file,) = runs.glob("S4-*.state.json")
+    step = next(s for s in json.loads(state_file.read_text(encoding="utf-8"))["steps"] if s["after_event"] == "EVT-402")
+    assert step["shown"]["impact"]["calc_steps"]
+    assert step["proposals"][0]["status"] == "withdrawn"

@@ -53,7 +53,8 @@ def replay(scenario_id: str, mode: Mode = "replay", runs_dir: Path | None = None
         })
 
     runs_dir.mkdir(parents=True, exist_ok=True)
-    out = runs_dir / f"{scenario_id}-{datetime.now():%Y%m%d-%H%M%S}.jsonl"
+    tag = f"-b{budget}" if budget is not None else ""  # 예산만 바꾼 두 기록이 같은 초에 나와도 서로 덮어쓰지 않게
+    out = runs_dir / f"{scenario_id}{tag}-{datetime.now():%Y%m%d-%H%M%S}.jsonl"
     out.write_text("".join(l.model_dump_json() + "\n" for l in lines), encoding="utf-8")
     # 채점기는 *.jsonl만 읽으므로 화면(#32)용 상태는 .state.json으로 따로 둔다: 시작 상태 + 이벤트마다 처리 직후 상태
     record = {"scenario_id": scenario_id, "budget": state.traveler.get("max_extra_cost"),

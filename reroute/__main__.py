@@ -24,8 +24,9 @@ def main(argv: list[str] | None = None) -> int:
     a = p.parse_args(argv)
     if bool(a.scenario) == a.all:
         r.error("시나리오 ID 하나나 --all 중 하나만 주세요")
-    if a.budget is not None and a.out is None:  # 예산을 바꾼 기록이 runs/에 섞이면 채점기가 정답과 다르다고 채점함
-        r.error("--budget은 --out과 함께 주세요 (예: --out demo/records)")
+    # 예산을 바꾼 기록이 runs/에 섞이면 채점기가 정답과 다르다고 채점함. --out runs 같은 우회도 막음
+    if a.budget is not None and (a.out is None or a.out.resolve() == runner.RUNS.resolve()):
+        r.error("--budget은 runs/가 아닌 --out 폴더와 함께 주세요 (예: --out demo/records)")
 
     load_dotenv()  # 모드 결정이 .env의 키·REROUTE_MODE를 봐야 함
     try:

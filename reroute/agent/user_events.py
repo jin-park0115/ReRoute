@@ -57,4 +57,5 @@ def correction(event: Event, state: TripState) -> Decision | None:
         reason=f"정정: 다시 계산하니 위험 항목 없음, 앞선 안내를 정정하고 제안 {', '.join(p.proposal_id for p in pending)} 철회. "
                + " / ".join(impact.calc_steps),
         citations=[Citation(source_record_id=event.source_record_id, quote=body)] if body else [],
+        impact=impact,  # 화면(#32)이 정정 전후 시각을 비교
     )
