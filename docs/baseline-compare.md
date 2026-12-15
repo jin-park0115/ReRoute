@@ -73,7 +73,9 @@ E04 상태로 `calc.propagate_delay`를 다시 실행하니 `at_risk = []`였다
 
 dev의 4건은 S2·S4·S5·S6의 첫 항공사 메일에서 나왔다. `agent.run`은 이벤트를 JSON으로 직렬화해 프롬프트에 넣는다. S2·S4는 `"after":"2027-05-24T20:30:00+09:00"`을, S5는 `before`와 `after` 두 필드를, S6는 22:30 도착을 나타내는 `after` 필드를 인용했다. 모두 메일 본문에 없는 JSON 조각이다. S1은 S2·S4·S5와 같은 메일(`msg-ke1207-a1`)에서 “KE1207편 제주 도착 예정 시각이 18:00에서 20:30으로 변경되었습니다.”를 인용했다.
 
-`agent.run`은 모델의 `o.citations`를 검증 없이 결정에 기록한다. 인용 검증 #19(PR #68)는 이미 `main`에 병합됐지만, `reroute/gates/citations.py`의 검증 대상은 초안이다. 결정에 기록하는 인용에는 적용되지 않는다.
+직접 원인은 데이터 누락(#25)이다. 개발용 S1을 뺀 시나리오의 첫 항공사 메일 이벤트에는 `body`가 없어 모델이 인용할 본문이 없었다. 평가용 이벤트는 모두 본문이 있다. 본문 보완은 저장 응답(cached) 재녹화와 함께 별도 PR로 반영한다.
+
+그와 별개로 `agent.run`은 모델의 `o.citations`를 검증 없이 결정에 기록한다. 인용 검증 #19(PR #68)는 이미 `main`에 병합됐지만, `reroute/gates/citations.py`의 검증 대상은 초안이다. 결정에 기록하는 인용에는 적용되지 않는다.
 
 ## ReRoute의 필수 근거 누락
 
@@ -88,7 +90,7 @@ dev의 4건은 S2·S4·S5·S6의 첫 항공사 메일에서 나왔다. `agent.ru
 
 dev 필수 출처 8건 중 5건은 해당 시나리오의 이벤트에 본문이 없다. S2·S4·S5·S7의 `msg-ke1207-a1`과 S6의 `msg-ke1207-d1`이 해당한다. eval 필수 출처 14건에는 모두 본문이 있다.
 
-E04 분석 후 실패 지식에 지점 마감 시각이 비면 업체에 질문하고 판단을 보류하는 팀 규칙을 추가했다. 모델 입력이 달라졌으므로 E04 결정에 미치는 효과는 모델 재실행 전까지 미확인이다.
+개발용 본문 보완(#25)과 실패 지식 `FK-RENTAL-CLOSE`의 마감 미확인 규칙(#23)은 모델 입력을 바꿔 저장 응답(cached) 재생을 깨뜨린다. 그래서 이 PR에 넣지 않고, 후속 수정(#8 등)이 머지된 뒤 저장 응답 재녹화와 함께 한 번에 반영한다.
 
 저장된 기록만 다시 채점하려면 저장소 루트에서 다음 명령을 실행한다.
 
@@ -109,8 +111,9 @@ python -m eval.compare runs/baseline runs/reroute
 | 약점 | 고칠 곳(파일) | 관련 이슈 |
 |---|---|---|
 | E04 마감 시각 질문 누락과 계산에 없는 위험 항목 기록 | `reroute/agent/questions.py`, `reroute/agent/agent.py` | #8 |
-| E04 마감 시각 누락 시 질문·보류 | `reroute/knowledge/failures.json` 실패 지식 보완 완료, 모델 재실행으로 효과 확인 필요 | #23 |
-| 이벤트 JSON 조각을 결정 근거로 인용 | `reroute/agent/agent.py`, `reroute/gates/citations.py` | #19 |
+| E04 마감 시각 누락 시 질문·보류 지식 | `reroute/knowledge/failures.json` (재녹화와 함께 반영) | #23 |
+| 개발용 메일 본문 누락 | `sample-data/events.json` (재녹화와 함께 반영) | #25 |
+| 결정 인용을 원문과 대조하지 않음 | `reroute/agent/agent.py`, `reroute/gates/citations.py` | #19 |
 | E05 재개 시 사용자 답변 원문 누락 | `reroute/agent/agent.py`, `reroute/agent/tools_read.py` | #8 |
 | E15·E16 업체 회신 인용 누락 | `reroute/tools/followup.py` | #15 |
 | S7 채널 이벤트 처리 미구현으로 비교 누락 | `reroute/gates/channel_filter.py` | #28 |
