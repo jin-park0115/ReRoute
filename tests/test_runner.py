@@ -8,6 +8,7 @@ import pytest
 import reroute.__main__ as cli
 from reroute.agent import agent, tools_read
 from reroute.pipeline import runner
+from reroute.tools import loader
 from reroute.tools.loader import load_scenario
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -30,7 +31,8 @@ def test_cli_single_scenario_without_key_runs_cached(runs, capsys):
     assert {json.loads(line)["mode"] for line in log.read_text(encoding="utf-8").splitlines()} == {"cached"}
 
 
-def test_all_runs_dev_set(runs):
+def test_all_runs_dev_set(runs, tmp_path, monkeypatch):
+    monkeypatch.setitem(loader.TRACKS, "dev", tmp_path / "no-tracks")  # 기존 S1~S7 녹화만 확인(트랙은 녹화 전일 수 있음)
     results = {r["scenario_id"]: r for r in runner.run_many(runner.dev_scenarios(), "cached")}
     assert list(results) == ["S1", "S2", "S3", "S4", "S5", "S6", "S7"]
     assert all(r["status"] == "ok" for r in results.values())  # S7은 #28 동행 채널 필터로 실행

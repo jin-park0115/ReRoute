@@ -10,7 +10,7 @@ from langchain_core.messages import AIMessage
 
 from eval import baseline, grade
 from reroute.agent.cache import CacheMiss, FileLLMCache
-from reroute.tools.loader import load_trip_state
+from reroute.tools.loader import load_all_scenarios, load_trip_state
 from reroute.types import RunLogLine
 
 
@@ -33,9 +33,9 @@ def test_apply_overrides():
 
 
 def test_model_inputs_all_scenarios(monkeypatch):
-    scenarios = baseline.load_scenarios()
-    assert [g for g, _ in scenarios].count("dev") == 7
-    assert [g for g, _ in scenarios].count("eval") == 17
+    scenarios = baseline.load_scenarios()  # 트랙 파일까지 공통 로더로(#105)
+    assert [g for g, _ in scenarios].count("dev") == len(load_all_scenarios("dev")) >= 7
+    assert [g for g, _ in scenarios].count("eval") == len(load_all_scenarios("eval")) >= 17
     original = baseline.build_messages
     captured = []
 

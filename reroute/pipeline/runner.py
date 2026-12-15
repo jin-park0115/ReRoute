@@ -18,7 +18,7 @@ OPTIONAL: dict[str, str] = {}
 
 
 def dev_scenarios() -> list[str]:
-    return [s["scenario_id"] for s in load_all_scenarios("dev")]
+    return sorted((s["scenario_id"] for s in load_all_scenarios("dev")), key=lambda sid: int(sid[1:]))  # S9 다음 S10
 
 
 def replay(scenario_id: str, mode: Mode = "replay", runs_dir: Path | None = None,

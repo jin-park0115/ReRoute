@@ -11,8 +11,6 @@ from typing import Any
 from reroute.tools.loader import load_all_scenarios
 
 ROOT = Path(__file__).resolve().parents[1]
-DEV = ROOT / "sample-data/events.json"
-EVAL = ROOT / "eval/scenarios_eval.json"
 FAILURES = ROOT / "reroute/knowledge/failures.json"
 ALERTS = {"intervene", "correct"}
 
