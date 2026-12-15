@@ -1,0 +1,14 @@
+From: =?utf-8?b?7Jes7ZaJ7IaM7Iud?= <news@travel-deals.example>
+To: traveler@reroute-demo.example
+Subject: =?utf-8?b?7J2067KIIOyjvCDsoJzso7wg7Yq56rCAIOuqqOydjA==?=
+Date: Mon, 24 May 2027 08:00:00 +0900
+Message-ID: <news-2021@travel-deals.example>
+Authentication-Results: mx.reroute-demo.example; dkim=pass
+ header.d=travel-deals.example; spf=pass; dmarc=pass
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 8bit
+MIME-Version: 1.0
+
+제주 렌터카 최대 50% 할인!
+지금 예약하고 쿠폰 받으세요.
+수신 거부: https://travel-deals.example/unsub
