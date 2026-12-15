@@ -11,7 +11,7 @@ from reroute.tools.loader import (
     load_scenario_inputs,
     load_trip_state,
 )
-from reroute.types import Event
+from reroute.types import Event, Item
 
 SLACK_IDS = ["S20", "S21", "E36", "E37", "E38"]
 
@@ -33,7 +33,7 @@ def _msg(text, minute=0):
     ("8시 어때?", "changed", "proposed", "2027-05-24T20:00:00+09:00"),  # 이슈 예시: 제안은 알림만
     ("30분 늦게 보자", "changed", "confirmed", "2027-05-24T19:30:00+09:00"),
     ("1시간 일찍 볼까?", "changed", "proposed", "2027-05-24T18:00:00+09:00"),
-    ("저녁 7시 반으로 당기자", "changed", "confirmed", "2027-05-24T19:30:00+09:00"),
+    ("저녁 6시 반으로 당기자", "changed", "confirmed", "2027-05-24T18:30:00+09:00"),
     ("늦을 것 같아", "changed", "clue", None),
     ("저녁 시간 좀 미뤄야 할 듯", "changed", "clue", None),
     ("아 그냥 오늘 저녁은 취소하자", "cancelled", "confirmed", None),
@@ -114,3 +114,30 @@ def test_back_and_forth_keeps_latest_change():
     texts = ["저녁 8시로 하자", "아니 9시로 하자", "역시 8시로 하자", "그래 8시로 하자"]
     got = [channel_filter.handle(_msg(t, i), state).decision for i, t in enumerate(texts)]
     assert got == ["change_confirmed", "change_confirmed", "change_confirmed", "silent_duplicate"]
+
+
+def _base_msg(text):  # 기본 상태(약속 20:45)
+    return schedule_change.detect(_msg(text), load_trip_state())
+
+
+@pytest.mark.parametrize(("text", "status", "after"), [
+    ("점심 1시에 보자", "confirmed", "2027-05-24T13:00:00+09:00"),
+    ("밤 12시에 보자", "confirmed", "2027-05-25T00:00:00+09:00"),  # 자정은 다음 날
+    ("한 시간 늦게 보자", "confirmed", "2027-05-24T21:45:00+09:00"),  # 한글 숫자
+    ("삼십 분 일찍 볼까?", "proposed", "2027-05-24T20:15:00+09:00"),
+    ("8시로 미루자", "clue", "2027-05-24T20:00:00+09:00"),  # 미루자인데 더 이름 → 잘못 읽었을 수 있어 단서
+    ("9시로 당기자", "clue", "2027-05-24T21:00:00+09:00"),
+    ("9시로 미루자", "confirmed", "2027-05-24T21:00:00+09:00"),
+])
+def test_clock_words_and_direction(text, status, after):
+    got = _base_msg(text)
+    assert (got.status, got.after.isoformat()) == (status, after)
+
+
+def test_two_appointments_same_day_are_not_guessed():
+    state = load_trip_state()
+    state.items.append(Item(id="APT-2", type="appointment", name="카페", at="2027-05-24T16:00:00+09:00"))
+    for text in ("약속 30분 늦게 하자", "5시로 미루자"):
+        got = schedule_change.detect(_msg(text), state)
+        assert (got.status, got.item_id, got.after) == ("clue", None, None), text
+    assert schedule_change.detect(_msg("저녁 9시로 미루자"), state).item_id == "APT-1"  # '저녁'이면 저녁 약속

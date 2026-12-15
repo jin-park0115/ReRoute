@@ -46,13 +46,13 @@ def test_example_summary_hides_ignored_text():
 def test_read_new_uses_cursor_and_sends_token_only_in_header(tmp_path):
     seen = []
     payload = {"ok": True, "messages": [
-        {"ts": "1811134860.000200", "user": "U-B", "text": "8시 어때?"},
-        {"ts": "1811134800.000100", "user": "U-A", "text": "저녁 8시로 미루자"},
+        {"ts": "1811134860.000200", "user": "U-B", "text": "9시 어때?"},
+        {"ts": "1811134800.000100", "user": "U-A", "text": "저녁 9시로 미루자"},
         {"ts": "1811134900.000300", "bot_id": "B1", "text": "봇 알림"},
     ]}
     cursor = tmp_path / "cursor.json"
     events = slack.read_new("C1", "xoxb-test", load_trip_state(), cursor, fake_opener(payload, seen))
-    assert [e.text for e in events] == ["저녁 8시로 미루자", "8시 어때?"]  # 오래된 순, 봇 제외
+    assert [e.text for e in events] == ["저녁 9시로 미루자", "9시 어때?"]  # 오래된 순, 봇 제외
     assert json.loads(cursor.read_text(encoding="utf-8")) == {"C1": "1811134900.000300"}
     request = seen[0]
     assert request.get_header("Authorization") == "Bearer xoxb-test" and "xoxb" not in request.full_url
