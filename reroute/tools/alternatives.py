@@ -1,11 +1,10 @@
 """도착 기한과 개인 기준을 먼저 적용하고 통과한 이동편을 순서대로 반환한다."""
 
-import json
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from reroute.tools.calc import pickup_done, propagate_delay
-from reroute.tools.loader import DATA
+from reroute.tools.flight_booking import booking_conditions, flight_route
 from reroute.tools.policy import preferred_choice
 from reroute.tools.timeutil import add_minutes, as_utc, parse_aware
 from reroute.types import TRAVELER_DEFAULTS, Alternative, Event, Impact, TripState
@@ -37,25 +36,12 @@ def _schedule(state: TripState, impact: Impact) -> tuple[list[str], list[str], l
 
 def _flight_candidates(state: TripState, event: Event, rules: dict[str, Any]) -> list[Alternative]:
     """예약편과 같은 날·노선에서 공지 시각 이후 출발하는 예제 항공편만 비교한다."""
-    # 출발 공항이 없는 기존 알림에서는 노선을 추정하지 않는다.
-    origin = event.departure_airport
-    if not origin or event.type != "flight_arrival_changed" or not event.sender_verified:
+    route = flight_route(state, event)
+    if not route:
         return []
-    booked = next((i for i in state.items if i.type == "flight" and i.status != "cancelled"
-                   and i.flight == event.flight), None)
-    if booked is None or state.trip_id != event.trip_id or event.after is None:
-        return []
+    flights, original, day = route
     zone = ZoneInfo(state.tz)
-    day = parse_aware(booked.arrive).astimezone(zone).date()
-    if event.before is not None and parse_aware(event.before).astimezone(zone).date() != day:
-        return []
-    flights = json.loads((DATA / "flights.json").read_text(encoding="utf-8"))["flights"]
-    original = next((f for f in flights if f["flight"] == booked.flight
-                     and (f["from"], f["to"]) == (origin, booked.location)
-                     and parse_aware(f["arrive"]).astimezone(zone).date() == day), None)
-    if original is None:
-        return []
-
+    passengers = booking_conditions(original, state.trip_id, rules)["passengers"]
     budget = rules.get("max_extra_cost")
     required = set(rules.get("must_keep", []))
     names = {i.id: getattr(i, "name", i.id) for i in state.items}
@@ -63,7 +49,7 @@ def _flight_candidates(state: TripState, event: Event, rules: dict[str, Any]) ->
     results = []
     for row in flights:
         number = row["flight"]
-        if number == booked.flight or (row["from"], row["to"]) != (original["from"], original["to"]):
+        if number == original["flight"] or (row["from"], row["to"]) != (original["from"], original["to"]):
             continue
         depart = parse_aware(row["depart"]).astimezone(zone)
         arrive = parse_aware(row["arrive"]).astimezone(zone)
@@ -77,7 +63,8 @@ def _flight_candidates(state: TripState, event: Event, rules: dict[str, Any]) ->
             # 숙소까지의 시간을 모르면 공항 도착만으로 지상 대안과 비교하지 않는다.
             continue
         kept, risks, unknown = _schedule(state, impact)
-        cost = row["change_fee"] + row["fare_diff"]
+        # 인원이 불명확하면 1인 단가만 표시하고 추천에서 제외한다.
+        cost = (row["change_fee"] + row["fare_diff"]) * (passengers or 1)
         reasons = []
         if not rules.get("allow_flight_change", TRAVELER_DEFAULTS["allow_flight_change"]):
             reasons.append("항공편 변경 비허용")
@@ -85,6 +72,10 @@ def _flight_candidates(state: TripState, event: Event, rules: dict[str, Any]) ->
             reasons.append(f"출발 준비 시간 부족(공지 후 최소 {MIN_FLIGHT_PREP_MIN}분 필요)")
         if row["seats_left"] <= 0:
             reasons.append("좌석 없음")
+        elif passengers is None:
+            reasons.append("탑승 인원 확인 필요(1인 요금 표시)")
+        elif row["seats_left"] < passengers:
+            reasons.append(f"잔여 {row['seats_left']}석 < 탑승 {passengers}명")
         over_budget = budget is not None and cost > budget
         if over_budget:
             reasons.append(f"추가 비용 {cost:,}원 > 예산 {budget:,}원")
@@ -93,6 +84,8 @@ def _flight_candidates(state: TripState, event: Event, rules: dict[str, Any]) ->
                 reasons.append(f"필수 일정 불가({names[key]})")
 
         detail = [f"{number} {depart:%H:%M} 출발 → {arrive:%H:%M} 공항 도착"]
+        if passengers and passengers > 1:
+            detail.append(f"{passengers}명 합계")
         if not over_budget:
             detail.append(f"추가 비용 {cost:,}원")
         detail.append("항공편 변경 비용만 반영, 도착 후 이동비 별도")

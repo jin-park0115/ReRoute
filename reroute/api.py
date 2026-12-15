@@ -26,6 +26,7 @@ from reroute.pipeline.runner import snapshot
 from reroute.tools import policy
 from reroute.tools.loader import load_scenario_inputs
 from reroute.tools.policy import Reason
+from reroute.tools.presentation import active_booking_cards, shown
 from reroute.types import Decision, Event
 
 DEFAULT_SCENARIO = "S1"
@@ -79,7 +80,7 @@ def _process(s: dict, event: Event) -> Decision:
     s["steps"].append({
         "after_event": event.event_id, "decision": d.decision, "reason": d.reason,
         "proposal_status": d.proposal.status if d.proposal else None, "llm_calls": d.llm_calls,
-        "shown": d.model_dump(mode="json", by_alias=True, include={"impact", "alternatives", "drafts"}),
+        "shown": shown(state, event, d),
     })
     return d
 
@@ -203,12 +204,30 @@ def _say(role: str, text: str, **extra) -> None:
     _S["chat"].append({"role": role, "text": text, "at": datetime.now(UTC).isoformat(), **extra})
 
 
+def _booking_reply(text: str) -> JSONResponse:
+    """활성 항공편 제안에 연결된 기록을 읽는다. 실행 가능한 확인 카드는 만들지 않는다."""
+    cards = active_booking_cards(_S["state"], _S["steps"])
+    card = cards[0] if len(cards) == 1 else None
+    if card:
+        reply = f"{card['flight']}편 예약 준비 카드예요. 예시이며 항공권 변경은 직접 확인해 주세요."
+    elif cards:
+        reply = "여러 항공편이 있어요. 비교 화면에서 원하는 편을 확인해 주세요."
+    else:
+        reply = "지금 확인할 대체 항공편 제안이 없어요."
+    _say("user", text)
+    _say("assistant", reply, card=None, booking_card=card)
+    return JSONResponse({"reply": reply, "booking_card": card, "card": None, "action": None,
+                         "by": "rules", "intent": {"kind": "booking_card"}, "llm_calls": 0, "trip": _trip()})
+
+
 @app.post("/chat")
 def post_chat(body: ChatIn, demo_key: str | None = DemoKey) -> JSONResponse:
     """말 한 줄 → 해석(AI 또는 규칙) → 답. 바꾸는 명령은 확인 카드만 돌려준다(실행은 /chat/confirm)."""
     with _LOCK:
         _ensure(demo_key)
         _S["mode"] = _mode(demo_key)
+        if "예약준비카드" in "".join(body.text.split()):
+            return _booking_reply(body.text)
         paid = _S["mode"] != "cached"
         # 하루 상한에 닿았으면 AI 대신 규칙으로 해석: 대화는 계속, 유료 호출 0회
         out = chat.reply(body.text, _S["state"], None if paid and _used_today() >= DAILY_LLM_CALLS else _S["mode"])

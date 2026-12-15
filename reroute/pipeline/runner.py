@@ -10,6 +10,7 @@ from reroute.agent import agent, tools_read
 from reroute.gates import channel_filter
 from reroute.gates.prefilter import gate_in
 from reroute.tools.loader import load_all_scenarios, load_scenario_inputs
+from reroute.tools.presentation import shown
 from reroute.types import Decision, Mode, RunLogLine, TripState
 
 RUNS = Path(__file__).resolve().parents[2] / "runs"
@@ -58,7 +59,7 @@ def replay(scenario_id: str, mode: Mode = "replay", runs_dir: Path | None = None
             "after_event": event.event_id,
             # 원문(body)까지. 단 버린 동행 메시지(#28)는 원문 없이 남긴다
             "event": event.model_dump(mode="json", exclude={"text", "body"} if channel_filter.ignored(d) else None),
-            "shown": d.model_dump(mode="json", by_alias=True, include={"impact", "alternatives", "drafts"}),
+            "shown": shown(state, event, d),
             **snapshot(state),
         })
 

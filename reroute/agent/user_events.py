@@ -6,6 +6,7 @@ from reroute.gates.recheck import pending_for_flight, recheck, source_record
 from reroute.pipeline import state as st
 from reroute.tools import calc, followup, policy
 from reroute.tools.alternatives import find_alternatives
+from reroute.tools.flight_booking import booking_card
 from reroute.tools.timeutil import as_utc
 from reroute.types import (
     Alternative,
@@ -63,12 +64,14 @@ def handle(event: Event, state: TripState) -> Decision | None:
     return None
 
 
-def _flight_terms(state: TripState, choice: Alternative, revised: Impact) -> dict:
+def _flight_terms(state: TripState, choice: Alternative, revised: Impact, notice: Event) -> dict:
     """문구가 바뀌어도 실제 조건과 인수 예정 시각이 같으면 제안을 유지한다."""
+    card = booking_card(state, notice, choice)
     pickups = {k: v.isoformat() for k, v in revised.new_times.items() if k.startswith("pickup_done.")}
     return {
         **choice.model_dump(mode="json", exclude={"reason"}),
         **pickups,
+        "booking": {k: card[k] for k in ("passengers", "checked_bag", "seat_preference")} if card else None,
         "pickup_done": revised.new_times["pickup_done"].isoformat() if "pickup_done" in revised.new_times else None,
         "must_keep": sorted(state.traveler.get("must_keep", [])),
     }
@@ -80,9 +83,12 @@ def remember_flight(state: TripState, event: Event, choice: Alternative) -> bool
     if base is None:
         return False
     revised = calc.propagate_delay(state, event.model_copy(update={"after": choice.airport_arrive}))
+    terms = _flight_terms(state, choice, revised, event)
+    if not terms["booking"]:
+        return False
     base["flight_offer"] = {
         "event": event.model_dump(mode="json", include=set(Event.model_fields) | {"body"}),
-        "choice": _flight_terms(state, choice, revised),
+        "choice": terms,
     }
     return True
 
@@ -127,7 +133,7 @@ def _flight_choice(state: TripState, event: Event, proposal: Proposal) -> Decisi
     options = find_alternatives(state, impact, state.traveler, event=now)
     chosen = next((a for a in options if a.id == proposal.alternative_id and a.passed), None)
     revised = calc.propagate_delay(state, notice.model_copy(update={"after": chosen.airport_arrive})) if chosen else None
-    if not chosen or _flight_terms(state, chosen, revised) != saved["choice"]:
+    if not chosen or _flight_terms(state, chosen, revised, notice) != saved["choice"]:
         st.withdraw(state, ref)
         return Decision(decision="hold", reason="항공편 조건이 바뀌어 제안 철회 · 다시 비교 필요")
     flight = next(i for i in state.items if i.type == "flight" and i.flight == notice.flight)

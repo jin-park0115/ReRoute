@@ -95,7 +95,8 @@ def apply_overrides(state_dict: dict, overrides: dict) -> dict:
             continue
         match path.split("."):
             # 새 옵션(TRAVELER_DEFAULTS)은 시나리오가 적은 경우에만 상태에 넣는다(안 적으면 기존 입력 그대로 → 녹화 호환)
-            case ["traveler", field] if field in raw["traveler"] or field in TRAVELER_DEFAULTS:
+            case ["traveler", field] if (field in raw["traveler"] or field in TRAVELER_DEFAULTS
+                                         or field in ("passengers", "seat_preference")):
                 raw["traveler"][field] = value
             case ["items", item_id, "reservation_id"] if item_id in items and items[item_id]["type"] == "rental":
                 items[item_id]["reservation_id"] = value
