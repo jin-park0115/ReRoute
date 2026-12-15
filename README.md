@@ -107,6 +107,7 @@ Python 버전과 `Asia/Seoul`이 출력되면 환경 확인이 끝납니다. 여
 | `python -m reroute replay S1` | 예제 이벤트를 실제 Deep Agents로 처리합니다. 모델 키가 필요하며 호출 비용이 발생할 수 있습니다. |
 | `python -m reroute replay --all --mode cached` | 저장된 모델 응답으로 흐름을 확인합니다. 키가 없는 환경을 위한 보조 경로이며 새 모델 실행과 구분합니다. |
 | `python -m eval.grade runs/` | 실행 기록을 기대 결과와 대조합니다. |
+| `uvicorn reroute.api:app --port 8000` | localhost 서버(#110). 모드는 위와 같이 정해집니다. **키가 있으면 서버 시작과 `POST /reset`마다 실제 모델이 4~5회 불려 비용이 듭니다**(S1 기준). 비용 없이 쓰려면 `.env`에 `REROUTE_MODE=cached`. |
 
 ### 실행 모드
 

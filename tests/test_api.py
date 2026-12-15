@@ -74,3 +74,35 @@ def test_reset_other_scenario(client):
 @pytest.mark.parametrize("method,path", [("post", "/chat"), ("post", "/options"), ("get", "/bookings"), ("post", "/trip")])
 def test_placeholders(client, method, path):
     assert getattr(client, method)(path).status_code == 501
+
+
+def test_double_approve_applies_once(client, monkeypatch):
+    """승인 버튼을 거의 동시에 두 번 눌러도 한 번만 적용된다(재확인과 상태 변경 사이에 끼어들기 방지)."""
+    from concurrent.futures import ThreadPoolExecutor
+    from time import sleep
+
+    from reroute.pipeline import state as st
+
+    move = st.move
+    monkeypatch.setattr(st, "move", lambda *a: (sleep(0.2), move(*a))[1])
+    with ThreadPoolExecutor(2) as pool:
+        codes = sorted(r.status_code for r in pool.map(lambda _: client.post("/approve"), range(2)))
+    assert codes == [200, 409]
+
+
+def test_failed_reset_keeps_previous_trip(client, monkeypatch):
+    from reroute.agent import agent
+
+    before, records = client.get("/trip").json(), dict(tools_read._RECORDS)
+
+    def boom(*a, **k):
+        raise RuntimeError("CacheMiss 흉내")
+    monkeypatch.setattr(agent, "run", boom)
+    with pytest.raises(RuntimeError):
+        client.post("/reset", json={"scenario_id": "S6"})
+    assert client.get("/trip").json() == before and tools_read._RECORDS == records
+
+
+def test_cors_allows_frontend_dev_server(client):
+    r = client.options("/trip", headers={"Origin": "http://localhost:5173", "Access-Control-Request-Method": "GET"})
+    assert r.headers["access-control-allow-origin"] == "http://localhost:5173"
