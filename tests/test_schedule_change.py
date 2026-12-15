@@ -464,6 +464,18 @@ def test_recovery_after_sick_change_is_a_clue(texts, last):
     assert (d.decision, sc and sc.item_id, sc and sc.why) == last
     assert all(channel_filter.ignored(x) for x in decisions)  # 원문은 남기지 않는다
 
+
+def test_flight_news_from_chat_is_only_a_clue_and_yields_to_airline_notice():
+    # 대화의 항공 소식은 단서 1건(같은 소식 반복은 조용히). 항공사 공지를 받은 뒤에는 대화 소식을 조용히 넘긴다
+    state = _state()
+    first = channel_filter.handle(_msg("비행기 30분 지연됐대", 0), state)
+    assert first.decision == "clue_only_unverified" and first.schedule_change.item_id == "FLT-1"
+    assert first.schedule_change.after is None and channel_filter.ignored(first)
+    assert channel_filter.handle(_msg("비행기 연착이래", 1), state).decision == "silent_duplicate"
+    state = _state()
+    state.notified.append({"key": {"after": "2027-05-24T20:30:00+09:00"}, "occurred_at": "2027-05-24T13:00:00+09:00"})
+    assert channel_filter.handle(_msg("비행기 지연됐대", 0), state).decision == "silent_duplicate"
+
 def _shown(decisions):
     out = []
     for d in decisions:

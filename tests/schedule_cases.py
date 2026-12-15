@@ -67,21 +67,21 @@ CASES = [
     ("변화 없음", "어제 8시에 본 식당 좋더라", None, *NO),
     ("변화 없음", "2시간 뒤에 보자", None, *NO),
     # 다른 예약 이야기(약속 변경 아님)
-    ("다른 예약", "비행기 9시로 바꿨대", None, *NO),
+    ("항공 단서", "비행기 9시로 바꿨대", "clue_only_unverified", "changed", "clue", "FLT-1", None),  # 항공편은 메일 기준, 대화는 단서만
     ("다른 예약", "렌터카 픽업 8시로 하자", None, *NO),
     ("다른 예약", "숙소 체크인 10시로 하자", None, *NO),
     ("다른 예약", "기차 9시로 바꿨어", None, *NO),
     ("다른 예약", "택시 9시로 부르자", None, *NO),
     ("다른 예약", "공연 8시로 미뤄졌대", None, *NO),
     ("다른 예약", "카페 마감 10시로 바꿨대", None, *NO),
-    ("다른 예약", "비행기 9시로 바꿨대, 저녁 약속은 그대로", None, *NO),
+    ("항공 단서", "비행기 9시로 바꿨대, 저녁 약속은 그대로", "clue_only_unverified", "changed", "clue", "FLT-1", None),
     ("다른 예약", "저녁 먹고 숙소 체크인 10시로 바꾸자", None, *NO),
     ("다른 예약", "렌터카 8시로 바꿔줘", "not_followed", *NO),
     ("다른 예약", "비행기 늦어서 저녁 약속 9시로 미루자", "change_confirmed", "changed", "confirmed", "APT-1", "05-24 21:00"),
     # 지연 알림은 #28 지연 계산이 맡는다
     ("지연", "버스 40분 늦어 애월 그 식당에서 보자", None, *NO),
     ("지연", "40분 늦겠어 애월 그 식당에서 보자", None, *NO),
-    ("지연", "비행기 30분 연착이래", None, *NO),
+    ("항공 단서", "비행기 30분 연착이래", "clue_only_unverified", "changed", "clue", "FLT-1", None),
     # 사적 대화(원문을 남기지 않음)
     ("사적", "오늘 날씨 좋다", "ignore_private", *NO),
     ("사적", "한시름 놨다", "ignore_private", *NO),
@@ -136,6 +136,13 @@ CASES += [
     ("혼자 약속", "나 내일 10시에 친구 만나 우리도 같이 볼래?", "change_proposed", "new", "proposed", None, "05-25 10:00"),
     ("혼자 약속", "나 친구 만나서 늦어 저녁 9시로 미루자", "change_confirmed", "changed", "confirmed", "APT-1", "05-24 21:00"),
     ("여행 밖", "저녁 약속 다음 주로 미루자", "clue_only_unverified", "changed", "clue", "APT-1", None),  # 기존 항목은 그대로 감지
+    # 항공편은 항공사 메일(#12 연쇄 계산)이 기준. 대화는 "바뀔 수도 있다"는 단서로만(#119)
+    ("항공 단서", "KE1207 결항이래", "clue_only_unverified", "changed", "clue", "FLT-1", None),
+    ("항공 단서", "비행기 지연될 수도 있대", "clue_only_unverified", "changed", "clue", "FLT-1", None),
+    ("항공 단서", "나 비행기 1시간 연착이야", None, *NO),  # 말한 사람 자신의 비행기 → 동행자 도착 이야기(#28)
+    ("항공 단서", "비행기 늦어서 저녁 약속 9시로 미루자", "change_confirmed", "changed", "confirmed", "APT-1", "05-24 21:00"),
+    ("예약 지시", "내일 비행기 10시로 바꾸자", "not_followed", *NO),
+    ("예약 지시", "숙소 취소하자", "not_followed", *NO),
     ("사적", "저녁 8시에 혼자 일기 쓸 거야", "ignore_private", *NO),
     ("사적", "30분 일찍 자자", "ignore_private", *NO),
     # 날짜를 넘는 오전·오후, 새벽, 지난 시각

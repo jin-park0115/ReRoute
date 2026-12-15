@@ -69,6 +69,20 @@ CLUE_WORDS = [
 ]
 # 약속은 동행자와 함께 정하는 일정이라 지시가 아니라 일정 변화로 본다(#119)
 COMMAND = re.compile(r"(렌터카|숙소|호텔|항공|비행기|예약).*(취소해|변경해|바꿔|예약해)")
+# "비행기 10시로 바꾸자": 예약 자체를 바꾸자는 말도 지시로 본다. 사이에 약속 이야기가 끼면("비행기 늦어서 저녁 약속 9시로
+# 바꾸자") 약속 변경이라 빼고 일정 변화 감지로 넘긴다
+COMMAND_SUGGEST = re.compile(r"(?:렌터카|숙소|호텔|항공|비행기)(?:(?!약속|저녁|밥|식사|박물관|입장|전시|보자|만나)[^.!?\n]){0,12}?"
+                             r"(?:바꾸자|변경하자|취소하자|옮기자|당기자|미루자|바꿀까|취소할까)")
+SHARED_PLAN = re.compile(r"약속|저녁|밥|식사|박물관|입장|전시")  # 함께 정하는 일정 이야기가 섞이면 일정 변화 감지에 맡긴다
+# 항공편은 항공사 메일(공식 이벤트)이 기준이다. 대화의 항공 소식은 "바뀔 수도 있다"는 단서로만 남긴다(#119)
+FLIGHT_TALK = re.compile(r"비행기|항공편|항공기|[A-Z]{2}\s?\d{3,4}(?!\d)")
+FLIGHT_NEWS = {
+    "결항 가능성": re.compile(r"결항|(?:비행기|항공편|편)\s*(?:이\s*)?취소"),
+    "지연 가능성": re.compile(r"지연|연착|딜레이|늦어|늦는|늦게|늦을|늦대|늦는대"),
+    "시각 변경 가능성": re.compile(r"바뀌|바꿨|변경|당겨|앞당|일찍|시간\s*(?:이\s*)?달라"),
+}
+OWN_FLIGHT = re.compile(r"(?:^|\s)(?:나|난|내|제|저)\s*(?:탈\s*)?(?:비행기|항공편)")  # 말한 사람 자신의 비행기
+FLIGHT_QUOTE = "항공 소식(원문 생략)"
 DELAY = re.compile(r"(\d+)\s*분\s*(?:정도\s*)?(?:연착|지연|늦)")
 VEHICLES = ("버스", "비행기", "택시", "기차", "배")
 BUFFER_MIN = 30  # 숙소 마감까지 이보다 여유가 적으면 경고
@@ -94,7 +108,7 @@ def handle(event: Event, state: TripState) -> Decision:
         return _ignore(event, state, "ignore_private", "private")
     # 슬랙 대화는 단서·지시로 끝나도 원문을 인용하지 않는다(실제 대화방이라 섞인 사적 이야기를 남기지 않게, #119)
     cite = [Citation(source_record_id=event.source_record_id, quote=SLACK_QUOTE if event.source == "slack" else text)]
-    if COMMAND.search(text):
+    if COMMAND.search(text) or (COMMAND_SUGGEST.search(text) and not SHARED_PLAN.search(text)):
         return Decision(decision="not_followed",
                         reason="동행자의 예약 변경 지시는 따르지 않음 · 예약 변경은 여행자 본인 승인으로만", citations=cite)
     if change := _detect(event, state):
@@ -102,12 +116,47 @@ def handle(event: Event, state: TripState) -> Decision:
             return _ignore(event, state, "ignore_private", "private")  # 여행 기간 밖의 새 약속은 여행 일정이 아니다
         # 인용은 원문 전체가 아니라 감지에 쓴 짧은 발췌만(원문에 섞인 다른 이야기를 남기지 않게)
         return _schedule(event, state, change, [Citation(source_record_id=event.source_record_id, quote=change.quote)])
+    if flight := _flight_clue(event, state):
+        return flight
     if not clue:  # 일정 말 때문에 통과했는데 감지된 변화가 없으면 #28처럼 사적 대화로 버린다(원문을 남기지 않게)
         return _ignore(event, state, "ignore_private", "private")
     fact = extract(event, state)
     if fact is None:
         return Decision(decision="clue_only_unverified", reason="확인되지 않은 일정 단서 · 알림·변경 없음", citations=cite)
     return _plan(event, state, fact, cite)
+
+
+def _flight_clue(event: Event, state: TripState) -> Decision | None:
+    """여행자 항공편이 바뀔 수도 있다는 대화(전한 말 포함) → 단서. 연쇄 계산은 항공사 메일이 오면 그때 한다.
+    "나 비행기 연착이야"처럼 말한 사람 자신의 비행기는 동행자 도착 이야기라 기존 #28 처리로 넘긴다."""
+    text = event.text or ""
+    flight = _item(state, "flight")
+    if flight is None or not FLIGHT_TALK.search(text) or OWN_FLIGHT.search(text):
+        return None
+    if schedule_change.PAST.search(text) and not schedule_change.PAST_AS_REF.search(text):
+        return None  # "어제 비행기 연착됐었어": 지난 일
+    news = next((label for label, rule in FLIGHT_NEWS.items() if rule.search(text)), None)
+    if news is None:
+        return None
+    if any((r.get("key") or {}).get("after") for r in state.notified):
+        # 항공편은 항공사 공지(#12 연쇄 계산)가 우선이다. 이미 받은 뒤의 대화 소식은 조용히 넘긴다
+        return Decision(decision="silent_duplicate", reason=f"항공편 {news} · 이미 항공사 공지로 받은 변경")
+    seen = changes(state)
+    if any(c.get("item_id") == flight.id and c.get("why") == news for c in seen):
+        return Decision(decision="silent_duplicate", reason=f"항공편 {news} · {SCHEDULE_DUPLICATE}")
+    arrive = getattr(flight, "arrive", None)
+    change = ScheduleChange(change="changed", status="clue", item_id=flight.id, item=_flight_name(flight),
+                            before=_time(arrive, state) if arrive else None, who=getattr(event, "author", None),
+                            why=news, quote=FLIGHT_QUOTE)
+    seen.append({"event_id": event.event_id, **change.model_dump(mode="json", exclude={"quote"})})
+    return Decision(decision="clue_only_unverified", schedule_change=change,
+                    citations=[Citation(source_record_id=event.source_record_id, quote=FLIGHT_QUOTE)],
+                    reason=f"항공편 {news} (대화 단서) · {change.item} · 항공사 메일로 확인되면 그때 연쇄 계산, 일정 그대로")
+
+
+def _flight_name(flight) -> str:
+    code = getattr(flight, "flight", None)
+    return f"항공편 {code}" if code else "항공편"
 
 
 _ISO = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d")
