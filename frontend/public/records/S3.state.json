@@ -2,6 +2,7 @@
  "scenario_id": "S3",
  "budget": 50000,
  "initial": {
+  "preferences_log": [],
   "proposals": [],
   "items": [
    {
@@ -78,6 +79,7 @@
     "impact": null,
     "alternatives": []
    },
+   "preferences_log": [],
    "proposals": [],
    "items": [
     {
@@ -178,6 +180,7 @@
     },
     "alternatives": []
    },
+   "preferences_log": [],
    "proposals": [],
    "items": [
     {

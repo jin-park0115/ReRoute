@@ -1,7 +1,7 @@
 // 기록 → 화면 데이터. 판단(위험 여부, 대안 통과, 추천, 상태 전환)은 기록 값을 그대로 쓰고 다시 계산하지 않는다.
 // 화면에서 하는 계산은 시각 표시와 두 시각의 차이(지연 몇 분, 여유 몇 분)뿐이다.
 import type {
-  Alternative, Citation, Draft, Impact, Item, Proposal, RecordIndex, Run, RunLogLine, Snapshot, Step, TripEvent,
+  Alternative, Citation, Draft, Impact, Item, Proposal, RecordIndex, Run, RunLogLine, Snapshot, Step, TripEvent, UserOptions,
 } from '../types/records'
 
 export type Trip = RecordIndex['trip']
@@ -114,6 +114,22 @@ export function budgetVariants(runs: Record<string, Run>, runId: string): Run[] 
   if (!first) return []
   return Object.values(runs).filter((r) => r !== cur && r.record.budget !== cur.record.budget
     && r.record.steps[0] && eventKey(r.record.steps[0].event) === eventKey(first))
+}
+
+/** 같은 항공편 변경에서 시작해 옵션만 바꿔 돌린 기록들(현재 기록 포함). 설정 화면(#109)이 미리 보기로 쓴다 */
+export function optionVariants(runs: Record<string, Run>, runId: string): Run[] {
+  const start = (run?: Run) => {
+    const e = run?.record.steps[0]?.event
+    return e?.type === 'flight_arrival_changed' ? JSON.stringify([e.trip_id, e.flight, e.before, e.after]) : null
+  }
+  const key = start(runs[runId])
+  return key ? Object.values(runs).filter((r) => r.entry.options && start(r) === key) : []
+}
+
+/** 옵션이 모두 같은지(꼭 지킬 일정은 순서 무시) */
+export function sameOptions(a: UserOptions, b: UserOptions) {
+  const norm = (o: UserOptions) => JSON.stringify(Object.entries({ ...o, must_keep: [...o.must_keep].sort() }).sort())
+  return norm(a) === norm(b)
 }
 
 export const nextEvent =(run: Run, pos: number): TripEvent | undefined => run.record.steps[pos]?.event

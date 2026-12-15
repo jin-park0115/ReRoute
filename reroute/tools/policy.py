@@ -92,6 +92,8 @@ def clear_memory(trip_id: str, *, state: TripState) -> int:
 TRANSPORTS = ("taxi", "limousine", "public", "any")
 NOTIFY_READY = ("app",)  # 메일·문자는 실제 발송이 없어서 선택지에만 두고 "준비 중"
 NOTIFY_ALL = ("app", "email", "sms")
+OPTION_NAMES = ("max_extra_cost", "max_transfers", "checked_bag", "heavy_luggage", "must_keep",
+                "preferred_transport", "notify_by", "allow_flight_change")
 
 
 def _check_option(state: TripState, name: str, value: Any) -> str | None:

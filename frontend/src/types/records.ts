@@ -100,11 +100,24 @@ export interface Step extends Snapshot {
 export interface StateRecord { scenario_id: string; budget: number | null; initial: Snapshot; steps: Step[] }
 
 /** scripts/export_demo.py가 만드는 목록 */
+/** 실행에 쓴 사용자 옵션(#109). export_demo.py가 기본값까지 채워 싣는다 */
+export interface UserOptions {
+  max_extra_cost: number
+  max_transfers: number
+  checked_bag: boolean | null
+  heavy_luggage: boolean
+  must_keep: string[]
+  preferred_transport: 'taxi' | 'limousine' | 'public' | 'any'
+  notify_by: 'app' | 'email' | 'sms'
+  allow_flight_change: boolean
+}
+
 export interface ScenarioEntry {
   id: string
   scenario_id: string
   title: string
   budget: number | null
+  options?: UserOptions
   log: string
   state: string
 }

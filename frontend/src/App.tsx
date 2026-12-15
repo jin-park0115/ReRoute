@@ -7,6 +7,7 @@ import { AlternativesPage } from './pages/AlternativesPage'
 import { HomePage } from './pages/HomePage'
 import { ItineraryPage } from './pages/ItineraryPage'
 import { MessagesPage } from './pages/MessagesPage'
+import { SettingsPage } from './pages/SettingsPage'
 
 // 시연 모드: 주소에 ?demo가 있을 때만 시나리오 전환·기록 정보가 보인다
 const demo = new URLSearchParams(window.location.search).has('demo')
@@ -49,6 +50,7 @@ export default function App() {
     body = page === 'itinerary' ? <ItineraryPage {...props} />
       : page === 'messages' ? <MessagesPage {...props} toast={toast} edits={edits} setEdits={setEdits} />
         : page === 'alternatives' ? <AlternativesPage key={r.session} {...props} />
+          : page === 'settings' ? <SettingsPage key={r.session} {...props} toast={toast} />
           : <HomePage {...props} />
   }
   const bare = !v || !trip || r.busy // 페이지가 그리지 않을 때도 탭은 남긴다
@@ -56,7 +58,7 @@ export default function App() {
   return (
     <main className="mx-auto min-h-dvh max-w-[440px] bg-white px-[21px] pb-[calc(164px+env(safe-area-inset-bottom))] min-[600px]:shadow-[0_0_55px_#173c431a] max-[370px]:px-3.5">
       {demo && <DemoPanel r={r} />}
-      <Header trip={`${airport(v?.flight?.location) || '내'} 여행`} onTrip={() => go('itinerary')} />
+      <Header trip={`${airport(v?.flight?.location) || '내'} 여행`} onTrip={() => go('itinerary')} onSettings={trip ? () => go('settings') : undefined} />
       {body}
       {bare && <BottomBar page={page} go={go} />}
       {toastNode}
