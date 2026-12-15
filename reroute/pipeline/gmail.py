@@ -15,7 +15,7 @@ import html
 import json
 import os
 import re
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from email import message_from_bytes, policy
 from email.utils import parseaddr, parsedate_to_datetime
 from pathlib import Path
@@ -67,12 +67,17 @@ def parse_mail(raw: bytes, senders: dict[str, dict]) -> Mail:
     auth = str(msg.get("Authentication-Results", ""))
     # 표시 이름·From은 누구나 쓸 수 있다: 등록 주소이면서 수신 서버가 DKIM·DMARC 통과를 남긴 메일만 확인됨
     signed = re.search(r"\b(dkim|dmarc)=pass\b", auth) is not None
+    subject = str(msg["Subject"] or "")
+    item = info.get("item") if info else None
+    if info and signed:
+        # 시연 계정 하나가 두 역할을 맡을 때 등록된 제목만 업체 회신으로 분리한다.
+        item = info.get("subject_items", {}).get(subject.strip(), item)
     return Mail(
         record_id="mail-" + hashlib.sha256(str(msg["Message-ID"] or raw[:500]).encode()).hexdigest()[:12],
         sender=info["label"] if info and signed else "미확인 발신자",  # 사칭 메일에 업체 이름을 붙이지 않는다
         verified=bool(info) and signed,
-        item=info.get("item") if info else None,
-        subject=str(msg["Subject"] or ""),
+        item=item,
+        subject=subject,
         text=_text(msg),
         received_at=parsedate_to_datetime(str(msg["Date"])),
     )
@@ -112,7 +117,7 @@ def to_event(mail: Mail, state: TripState) -> tuple[Event | None, str]:
     if _BOOKING.search(mail.subject) or _BOOKING.search(mail.text):
         return None, "예약 메일(#113 예약 카드에서 읽음)"
     if mail.item:
-        return Event.model_validate({**base, "type": "vendor_reply", "item": mail.item, "body": _reply(mail.text)}), "업체 회신"
+        return Event.model_validate({**base, "type": "vendor_reply", "item": mail.item, "body": reply_text(mail.text)}), "업체 회신"
     return None, "여행 소식 아님"
 
 
@@ -130,7 +135,7 @@ def _date(line: str, received: datetime):
     return found.replace(year=received.year + 1) if found < received.date() - timedelta(days=7) else found
 
 
-def _reply(text: str) -> str:
+def reply_text(text: str) -> str:
     """회신 본문만: 서명(--)·인용(>)·원래 메일 머리 앞까지."""
     kept = []
     for line in text.splitlines():
@@ -161,28 +166,49 @@ def read_folder(folder: Path = EMAILS) -> list[Mail]:
     return [parse_mail(path.read_bytes(), senders) for path in sorted(folder.glob("*.eml"))]
 
 
-def read_gmail(query: str = "newer_than:7d", limit: int = 20) -> list[Mail]:
+def read_gmail(query: str = "newer_than:7d", limit: int = 20, *, interactive: bool = True,
+               seen: set[str] | None = None) -> list[Mail]:
     """시연 전용 계정의 메일함을 읽기 전용 권한으로. 처음 한 번 브라우저 로그인, 토큰은 runs/gmail/에만."""
     from google.auth.transport.requests import Request
     from google.oauth2.credentials import Credentials
     from google_auth_oauthlib.flow import InstalledAppFlow
     from googleapiclient.discovery import build
 
-    creds = Credentials.from_authorized_user_file(TOKEN, SCOPES) if TOKEN.exists() else None
+    token = TOKEN if interactive else ROOT / (os.getenv("GMAIL_TOKEN_FILE") or TOKEN)
+    creds = Credentials.from_authorized_user_file(token, SCOPES) if token.exists() else None
     if creds and creds.expired and creds.refresh_token:
         creds.refresh(Request())
     if not creds or not creds.valid:
+        if not interactive:
+            raise RuntimeError("Gmail 인증 필요")
         secret = os.environ.get("GMAIL_CREDENTIALS_FILE")
         if not secret:
             raise SystemExit("GMAIL_CREDENTIALS_FILE(.env)에 OAuth 클라이언트 파일 경로가 필요합니다")
         creds = InstalledAppFlow.from_client_secrets_file(str(ROOT / secret), SCOPES).run_local_server(port=0)
-    TOKEN.parent.mkdir(parents=True, exist_ok=True)
-    TOKEN.write_text(creds.to_json(), encoding="utf-8")
+    if interactive:
+        TOKEN.parent.mkdir(parents=True, exist_ok=True)
+        TOKEN.write_text(creds.to_json(), encoding="utf-8")
     box = build("gmail", "v1", credentials=creds, cache_discovery=False).users().messages()
     senders = load_senders()
     ids = box.list(userId="me", q=query, maxResults=limit).execute().get("messages", [])
-    return [parse_mail(base64.urlsafe_b64decode(box.get(userId="me", id=m["id"], format="raw").execute()["raw"]), senders)
-            for m in ids]
+    mails = []
+    for m in ids:
+        if seen is not None and m["id"] in seen:
+            continue
+        message = box.get(userId="me", id=m["id"], format="raw").execute()
+        try:
+            mail = parse_mail(base64.urlsafe_b64decode(message["raw"]), senders)
+            if not interactive:
+                # 회신이 승인보다 늦게 도착했는지는 발신자 Date 대신 수신 시각으로 검사한다.
+                mail.received_at = datetime.fromtimestamp(int(message["internalDate"]) / 1000, UTC)
+            mails.append(mail)
+        except (ValueError, TypeError, LookupError, AttributeError, OverflowError):
+            if interactive:
+                raise
+    if seen is not None:
+        seen.clear()
+        seen.update(m["id"] for m in ids)
+    return mails
 
 
 def main(argv: list[str] | None = None) -> int:
