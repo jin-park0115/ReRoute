@@ -50,7 +50,8 @@ def test_pending_or_untrusted_or_early_event_cannot_confirm():
     timeout.occurred_at -= timedelta(seconds=1)
     assert handle_followup(state, timeout).decision == "hold"
     reply.sender_verified = False
-    assert handle_followup(state, reply).decision == "hold"
+    untrusted = handle_followup(state, reply)
+    assert untrusted.decision == "hold" and not untrusted.citations
     reply.sender_verified = True
     reply.body = "5월 25일 09:00 픽업 가능합니다. 단, 추가 결제가 필요합니다."
     assert handle_followup(state, reply).decision == "hold"
