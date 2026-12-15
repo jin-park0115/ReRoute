@@ -22,6 +22,7 @@ from reroute.agent import agent, chat, tools_read
 from reroute.config import resolve_mode
 from reroute.gates import channel_filter
 from reroute.gates.prefilter import gate_in
+from reroute.gmail_api import router as gmail_router
 from reroute.pipeline.runner import snapshot
 from reroute.tools import policy
 from reroute.tools.loader import load_scenario_inputs
@@ -30,6 +31,7 @@ from reroute.types import Decision, Event
 
 DEFAULT_SCENARIO = "S1"
 app = FastAPI(title="ReRoute (localhost)")
+app.include_router(gmail_router)
 # 화면 개발 서버(vite 기본 5173)에서 부를 수 있게. localhost만 허용
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "https://reroute-demo.vercel.app"],
                    allow_methods=["*"], allow_headers=["*"])

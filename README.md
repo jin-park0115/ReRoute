@@ -180,3 +180,26 @@ python scripts/export_demo.py
 - [팀 기획안](docs/plan.html)에서 여행 흐름과 대안 비교를 볼 수 있습니다. 저장소를 내려받은 뒤 브라우저에서 열어 보세요.
 - 할 일과 작업 순서는 [GitHub Issues](https://github.com/jin-park0115/ReRoute/issues)가 기준입니다. 함수 형식은 `reroute/types.py`와 `tests/test_contract.py`에 있습니다.
 - [2026 LangChain Personal Agent Hackathon](https://aifactory.space/ko/competitions/9326) 참가 프로젝트입니다.
+
+### Gmail 연착 알림 시연 (#133)
+
+시연 계정 한 개와 기본 제주 여행 한 건을 사용한다. 공개 기록 재생과 상태를 공유하지 않는다. 전용 키가 없으면 비활성 상태다.
+
+1. 로컬 `.env`에 `GMAIL_CREDENTIALS_FILE`과 `GMAIL_SENDERS_FILE`을 지정한다. 등록할 시연 발신자 파일은 `runs/gmail/senders.json`처럼 Git에서 제외된 위치에 둔다. 형식은 `{"senders":{"demo@airline.example":{"label":"시연 항공사"}}}`이며 주소는 실제 시연 발신 주소로 교체한다.
+2. 시연 전용 계정으로 `python -m reroute.pipeline.gmail --gmail`을 한 번 실행해 읽기 전용 인증을 완료한다. 이미 인증했다면 생략한다. 웹 서버는 로그인 창을 열지 않는다.
+3. `python -c "import secrets; print(secrets.token_urlsafe(32))"`로 별도 키를 생성하고 서버의 `.env`에 `REROUTE_GMAIL_KEY`로 저장한다. 모델 시연 암호와 구분하고 프런트 환경변수나 URL에 넣지 않는다.
+4. 저장소 루트에서 `python -m uvicorn reroute.api:app --host 127.0.0.1 --port 8000`을 실행한다. 별도 PowerShell에서 아래 명령으로 화면을 띄운다.
+
+```powershell
+$env:VITE_API_URL = "http://127.0.0.1:8000"
+npm.cmd --prefix frontend run dev
+```
+
+[로컬 Gmail 알림](http://localhost:5173/?gmail)에서 시연 키를 입력하고 **자동 확인 시작**을 누른다. 등록한 발신자가 시연 계정으로 다음 문장을 한 줄로 보내면 편명과 날짜를 대조한다. 날짜 생략 시 수신일이 적용된다.
+
+> 2027년 5월 24일 KE1207편 제주 도착 예정 시각이 18:00에서 20:30으로 변경되었습니다.
+
+- 탭이 보이는 동안 30초마다 받은편지함의 최근 7일 중 최신 20건을 조회한다. 새로고침과 승인·거절 직전에는 즉시 재조회한다. 서버가 꺼지거나 탭을 닫으면 확인도 중단된다.
+- 기존 Gmail 파서가 인식하는 한·영 도착 변경 문구와 확인된 발신자만 지원한다. 에이전트가 계산한 통과 후보 중 첫 번째를 제안한다. 모델 호출, 외부 발송, 실제 예약 변경은 없다.
+- 전용 화면은 최신 변경 한 건을 표시한다. 키를 공유하는 시연자는 같은 상태를 본다. 서버 한 프로세스의 메모리에만 저장하므로 재시작하면 이전 메일이 다시 표시될 수 있다.
+- Render에서 사용할 때는 서버 전용 비밀 파일로 읽기 전용 토큰과 발신자 목록을 제공하고 `GMAIL_TOKEN_FILE`, `GMAIL_SENDERS_FILE`에 각각 절대 경로를 지정한다. `REROUTE_GMAIL_KEY`는 비밀 환경변수로 등록한다. 개인 메일 계정이나 OAuth 파일을 Git 또는 Vercel에 올리지 않는다.

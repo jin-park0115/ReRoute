@@ -161,28 +161,45 @@ def read_folder(folder: Path = EMAILS) -> list[Mail]:
     return [parse_mail(path.read_bytes(), senders) for path in sorted(folder.glob("*.eml"))]
 
 
-def read_gmail(query: str = "newer_than:7d", limit: int = 20) -> list[Mail]:
+def read_gmail(query: str = "newer_than:7d", limit: int = 20, *, interactive: bool = True,
+               seen: set[str] | None = None) -> list[Mail]:
     """시연 전용 계정의 메일함을 읽기 전용 권한으로. 처음 한 번 브라우저 로그인, 토큰은 runs/gmail/에만."""
     from google.auth.transport.requests import Request
     from google.oauth2.credentials import Credentials
     from google_auth_oauthlib.flow import InstalledAppFlow
     from googleapiclient.discovery import build
 
-    creds = Credentials.from_authorized_user_file(TOKEN, SCOPES) if TOKEN.exists() else None
+    token = TOKEN if interactive else ROOT / (os.getenv("GMAIL_TOKEN_FILE") or TOKEN)
+    creds = Credentials.from_authorized_user_file(token, SCOPES) if token.exists() else None
     if creds and creds.expired and creds.refresh_token:
         creds.refresh(Request())
     if not creds or not creds.valid:
+        if not interactive:
+            raise RuntimeError("Gmail 인증 필요")
         secret = os.environ.get("GMAIL_CREDENTIALS_FILE")
         if not secret:
             raise SystemExit("GMAIL_CREDENTIALS_FILE(.env)에 OAuth 클라이언트 파일 경로가 필요합니다")
         creds = InstalledAppFlow.from_client_secrets_file(str(ROOT / secret), SCOPES).run_local_server(port=0)
-    TOKEN.parent.mkdir(parents=True, exist_ok=True)
-    TOKEN.write_text(creds.to_json(), encoding="utf-8")
+    if interactive:
+        TOKEN.parent.mkdir(parents=True, exist_ok=True)
+        TOKEN.write_text(creds.to_json(), encoding="utf-8")
     box = build("gmail", "v1", credentials=creds, cache_discovery=False).users().messages()
     senders = load_senders()
     ids = box.list(userId="me", q=query, maxResults=limit).execute().get("messages", [])
-    return [parse_mail(base64.urlsafe_b64decode(box.get(userId="me", id=m["id"], format="raw").execute()["raw"]), senders)
-            for m in ids]
+    mails = []
+    for m in ids:
+        if seen is not None and m["id"] in seen:
+            continue
+        raw = box.get(userId="me", id=m["id"], format="raw").execute()["raw"]
+        try:
+            mails.append(parse_mail(base64.urlsafe_b64decode(raw), senders))
+        except (ValueError, TypeError, LookupError, AttributeError):
+            if interactive:
+                raise
+    if seen is not None:
+        seen.clear()
+        seen.update(m["id"] for m in ids)
+    return mails
 
 
 def main(argv: list[str] | None = None) -> int:
