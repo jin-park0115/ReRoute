@@ -73,7 +73,7 @@ def test_invariants(text):
         assert text.strip() not in json.dumps(state.model_dump(mode="json"), ensure_ascii=False)
     # 5. 같은 메시지를 다시 보내면 새 변화가 아니다
     again = channel_filter.handle(_msg(text, 1), state)
-    if sc is not None and (sc.after is not None or sc.change == "cancelled"):
+    if sc is not None and (sc.after is not None or sc.change == "cancelled") and (sc.item_id or sc.change == "new"):
         assert again.decision == "silent_duplicate"
     else:
         assert not again.decision.startswith("change_")

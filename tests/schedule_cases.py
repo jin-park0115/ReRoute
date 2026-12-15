@@ -103,6 +103,63 @@ CASES = [
     ("민감", "숙소비 5만원 보내줘", "ignore_sensitive", *NO),
 ]
 
+# ---- 영역별 동시 리뷰(개인정보·시각·슬랙·Codex)에서 나온 예문 ----
+CASES += [
+    # 일정 말과 민감 정보가 섞이면 통째로 버린다
+    ("민감", "저녁 9시로 하자 내 번호 +82 10 1234 5678", "ignore_sensitive", *NO),
+    ("민감", "저녁 9시로 하자 내 번호 공일공 일이삼사 오육칠팔", "ignore_sensitive", *NO),
+    ("민감", "저녁 9시로 하자 신한 110 123 456789로 부탁", "ignore_sensitive", *NO),
+    ("민감", "저녁 9시로 하자 메일은 minji.kim@gmail.com", "ignore_sensitive", *NO),
+    ("민감", "저녁 9시로 하자 3만 원씩 걷자", "ignore_sensitive", *NO),
+    ("민감", "저녁 9시로 하자 50000원 줘", "ignore_sensitive", *NO),
+    ("민감", "저녁 9시로 하자 김민지 주민번호 900101-2345678", "ignore_sensitive", *NO),
+    ("민감", "저녁 약속 미루자 엄마 입원하셨어", "ignore_sensitive", *NO),
+    ("민감", "약속 9시로 미루자 민지 남친이 온대", "ignore_sensitive", *NO),
+    ("민감", "약속 취소하자 걔랑 헤어졌대", "ignore_sensitive", *NO),
+    ("민감", "약속 취소하자 민지 임신했대", "ignore_sensitive", *NO),
+    ("민감", "8시에 보자 비밀번호는 1234", "ignore_sensitive", *NO),
+    ("사적", "저녁 8시에 혼자 일기 쓸 거야", "ignore_private", *NO),
+    ("사적", "30분 일찍 자자", "ignore_private", *NO),
+    # 날짜를 넘는 오전·오후, 새벽, 지난 시각
+    ("시각", "저녁 약속 내일 8시로 옮기자", "change_confirmed", "changed", "confirmed", "APT-1", "05-25 20:00"),
+    ("시각", "약속 밤 1시로 미루자", "change_confirmed", "changed", "confirmed", "APT-1", "05-25 01:00"),
+    ("시각", "약속 새벽 1시로 미루자", "change_confirmed", "changed", "confirmed", "APT-1", "05-25 01:00"),
+    ("단서", "약속 12시로 하자", "clue_only_unverified", "changed", "clue", "APT-1", "05-24 12:00"),  # 이미 지남
+    ("단서", "약속 오전 9시로 하자", "clue_only_unverified", "changed", "clue", "APT-1", "05-24 09:00"),
+    ("새 일정", "내일 저녁 약속 9시로 하자", "change_confirmed", "new", "confirmed", None, "05-25 21:00"),
+    ("새 일정", "3일 뒤에 저녁 7시에 보자", "change_confirmed", "new", "confirmed", None, "05-27 19:00"),
+    ("새 일정", "10일 뒤 저녁 8시에 보자", "change_confirmed", "new", "confirmed", None, "06-03 20:00"),
+    ("새 일정", "내일 박물관 끝나고 4시에 보자", "change_confirmed", "new", "confirmed", None, "05-25 16:00"),
+    ("새 일정", "어제 정한 대로 내일 저녁 8시에 보자", "change_confirmed", "new", "confirmed", None, "05-25 20:00"),
+    ("새 일정", "지영이랑 카페에서 내일 오후 3시에 만나", "change_confirmed", "new", "confirmed", None, "05-25 15:00"),
+    ("새 일정", "민수랑 스타벅스에서 내일 오후 3시에 보자", "change_confirmed", "new", "confirmed", None, "05-25 15:00"),
+    ("새 일정", "점심 12시에 보자", "clue_only_unverified", "new", "clue", None, "05-24 12:00"),  # 저녁 약속 아님, 이미 지남
+    # 고를 수 없는 시각, 여러 항목
+    ("여러 시각", "약속 9시, 10시 중에 정하자", "clue_only_unverified", "changed", "clue", "APT-1", None),
+    ("여러 시각", "약속 9시에서 10시 사이에 보자", "clue_only_unverified", "changed", "clue", "APT-1", None),
+    ("단서", "저녁 약속은 8시로 하고 박물관 취소하자", "clue_only_unverified", "changed", "clue", None, None),
+    # 추측·전한 말
+    ("단서", "약속 9시로 해야 할 것 같아", "clue_only_unverified", "changed", "clue", "APT-1", "05-24 21:00"),
+    ("단서", "약속 9시로 하면 좋겠다", "clue_only_unverified", "changed", "clue", "APT-1", "05-24 21:00"),
+    ("제안", "약속 9시로 하재", "change_proposed", "changed", "proposed", "APT-1", "05-24 21:00"),
+    ("제안", "약속 9시로 하자고 했어", "change_proposed", "changed", "proposed", "APT-1", "05-24 21:00"),
+    ("제안", "철수가 9시에 보자고 하던데", "change_proposed", "changed", "proposed", "APT-1", "05-24 21:00"),
+    # 지난 말을 기준으로 삼기·부정 뒤의 새 시각
+    ("시각", "아까 말한 대로 저녁 8시로 하자", "change_confirmed", "changed", "confirmed", "APT-1", "05-24 20:00"),
+    ("시각", "8시로 미루지 말고 9시로 하자", "change_confirmed", "changed", "confirmed", "APT-1", "05-24 21:00"),
+    ("시각", "약속 취소하지 말고 9시로 하자", "change_confirmed", "changed", "confirmed", "APT-1", "05-24 21:00"),
+    # 상대 시각
+    ("상대 시각", "약속 30분 당기자", "change_confirmed", "changed", "confirmed", "APT-1", "05-24 18:30"),
+    ("상대 시각", "약속 30분 늦추자", "change_confirmed", "changed", "confirmed", "APT-1", "05-24 19:30"),
+    ("단서", "내일 약속 30분 늦게 보자", "clue_only_unverified", "changed", "clue", None, None),  # 약속은 오늘
+    ("단서", "저녁 약속 999999999시간 미루자", "clue_only_unverified", "changed", "clue", "APT-1", None),
+    ("변화 없음", "30분 일찍 출발하자", None, *NO),
+    # 대상
+    ("취소", "저녁 약속 취소하고 내일 10시에 보자", "change_confirmed", "cancelled", "confirmed", "APT-1", None),
+    ("다른 예약", "비행기 취소됐어 저녁 약속 9시로 미루자", "change_confirmed", "changed", "confirmed", "APT-1", "05-24 21:00"),
+    ("시각", "내일 박물관 저녁 6시로 옮기자", "change_confirmed", "changed", "confirmed", "TKT-1", "05-25 18:00"),
+]
+
 # 같은 뜻의 변형을 만들 때 쓰는 앞뒤 말(뜻이 바뀌지 않아야 함)
 HARMLESS_PREFIX = ["", "아 ", "음 ", "그럼 ", "야 "]
 HARMLESS_SUFFIX = ["", "!", "~", " ㅋㅋ", " ㅎㅎ", ".", "!!"]

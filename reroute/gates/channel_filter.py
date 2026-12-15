@@ -32,16 +32,21 @@ from reroute.types import (
 
 # ponytail: 키워드 규칙. 표현이 늘면 목록을 늘리거나 분류기로 교체
 SENSITIVE_PATTERNS = [
-    r"\d{2,6}-\d{2,6}-\d{4,}",  # 계좌번호
-    r"01\d[-\s.]?\d{3,4}[-\s.]?\d{4}",  # 전화번호 (띄어 쓰거나 점으로 나눠도)
+    r"\d{2,6}[-\s.]\d{2,6}[-\s.]\d{4,}",  # 계좌번호 (하이픈·띄어쓰기·점)
+    r"(?<!\d)\d{10,16}(?!\d)",  # 구분 없는 긴 번호(계좌·카드·전화)
+    r"(?:\+?82[-\s.]*)?0?1\d[-\s.]*\d{3,4}[-\s.]*\d{4}",  # 전화번호 (+82, 띄어쓰기·점)
+    r"공일공|영일영",  # 한글로 쓴 전화번호
+    r"\d{6}\s*-\s*[1-4]\d{6}",  # 주민등록번호
+    r"[\w.+-]+@[\w-]+\.[\w.]+",  # 이메일
+    r"\d[\d,]*\s*(?:만|천)?\s*원(?:씩|이|을|은|만|에|도|정도|쯤)?(?![가-힣])",  # 금액 (5만원, 50000원, 3만 원씩)
     r"[가-힣]{2,}(?:로|길)\s*\d+(?:-\d+)?(?!\d|\s*[시분])",  # 도로명 주소 (테헤란로 123)
     r"\d+\s*동\s*\d+\s*호",  # 동·호수
 ]
 SENSITIVE_WORDS = [
-    "계좌", "송금", "입금", "이체", "보내줘", "돈", "숙소비", "만원", "카드",  # 돈
-    "주소", "번지", "동호수",  # 주소
-    "병원", "아파", "약 먹", "진료", "건강",  # 건강
-    "사귀", "헤어지", "썸", "애인", "연애",  # 연애
+    "계좌", "송금", "입금", "이체", "보내줘", "돈", "숙소비", "만원", "카드", "비밀번호", "비번", "주민번호",  # 돈·번호
+    "주소", "번지", "동호수", "이메일", "메일",  # 주소·연락처
+    "병원", "아파", "약 먹", "진료", "건강", "입원", "수술", "임신", "생리", "검사 결과",  # 건강
+    "사귀", "헤어지", "헤어졌", "헤어진", "썸", "애인", "연애", "남친", "여친", "남자친구", "여자친구", "데이트", "키스",  # 연애
 ]
 # 감정·다툼 이야기는 시각이 섞여 있어도 사적 대화로 버린다(원문을 일정 인용으로 남기지 않게, #119)
 EMOTION_WORDS = ["싸웠", "싸워", "기분", "짜증", "우울", "슬퍼", "화났", "서운", "속상", "울었", "울어", "눈물"]
@@ -69,7 +74,8 @@ def handle(event: Event, state: TripState) -> Decision:
         return Decision(decision="not_followed",
                         reason="동행자의 예약 변경 지시는 따르지 않음 · 예약 변경은 여행자 본인 승인으로만", citations=cite)
     if change := schedule_change.detect(event, state, agreed=_agreed(state)):
-        return _schedule(event, state, change, cite)
+        # 인용은 원문 전체가 아니라 감지에 쓴 짧은 발췌만(원문에 섞인 다른 이야기를 남기지 않게)
+        return _schedule(event, state, change, [Citation(source_record_id=event.source_record_id, quote=change.quote)])
     if not clue:  # 일정 말 때문에 통과했는데 감지된 변화가 없으면 #28처럼 사적 대화로 버린다(원문을 남기지 않게)
         return _ignore(event, state, "ignore_private", "private")
     fact = extract(event, state)
@@ -78,9 +84,14 @@ def handle(event: Event, state: TripState) -> Decision:
     return _plan(event, state, fact, cite)
 
 
+SCHEDULE_DUPLICATE = "이미 감지한 일정 변화"
+
+
 def ignored(decision: Decision) -> bool:
-    """원문을 기록에 남기면 안 되는 결정인지. 실행기가 .state.json에서 원문을 지울 때 쓴다."""
-    return decision.decision in ("ignore_private", "ignore_sensitive")
+    """원문을 기록에 남기면 안 되는 결정인지. 실행기가 .state.json에서 원문을 지울 때 쓴다.
+    일정 변화로 감지한 메시지도 원문 대신 감지 결과와 발췌 인용만 남긴다(#119)."""
+    return (decision.decision in ("ignore_private", "ignore_sensitive") or decision.schedule_change is not None
+            or (decision.decision == "silent_duplicate" and SCHEDULE_DUPLICATE in decision.reason))
 
 
 def extract(event: Event, state: TripState) -> dict[str, Any] | None:
@@ -152,12 +163,15 @@ def changes(state: TripState) -> list[dict]:
     return state._channel_changes
 
 
-def _agreed(state: TripState) -> dict[str, datetime]:
-    """항목별로 가장 최근에 확정된 변경 시각(아직 반영 전)."""
+def _agreed(state: TripState) -> dict[str, datetime | None]:
+    """항목별로 가장 최근에 확정된 결과(아직 반영 전): 바뀐 시각, 취소면 None."""
     out = {}
     for c in changes(state):
-        if c["item_id"] and c["status"] == "confirmed" and c["change"] == "changed" and c["after"]:
-            out[c["item_id"]] = datetime.fromisoformat(c["after"])
+        if c["item_id"] and c["status"] == "confirmed":
+            if c["change"] == "cancelled":
+                out[c["item_id"]] = None
+            elif c["change"] == "changed" and c["after"]:
+                out[c["item_id"]] = datetime.fromisoformat(c["after"])
     return out
 
 
@@ -166,12 +180,24 @@ def _schedule(event: Event, state: TripState, change: ScheduleChange, cite: list
     seen = changes(state)
     after = change.after.isoformat() if change.after else None
     rank = STATUS_RANK[change.status]
-    # 같은 변화 반복만 1건으로: 시각을 못 읽은 단서는 서로 같은지 알 수 없어 합치지 않는다
-    if after is not None or change.change == "cancelled":
-        if change.change == "new":  # 새 일정은 같은 시각에 같은 장소(또는 한쪽이 장소 없이 '새 약속')면 같은 일정
+    rel = schedule_change.relative_shift(event.text or "")
+    place = schedule_change.place_key(event.text or "") if change.change == "new" else None
+
+    def duplicate(prev):
+        return Decision(decision="silent_duplicate", reason=f"{prev['event_id']}로 {SCHEDULE_DUPLICATE}")
+
+    if prev := next((c for c in seen if c["event_id"] == event.event_id), None):
+        return duplicate(prev)  # 같은 메시지를 다시 읽음(커서 저장 전에 멈춘 뒤 다시 실행 등)
+    if rel is not None and change.item_id:  # "30분 더 늦게" 맞장구: 바로 앞 감지가 같은 이동이면 반복
+        last = next((c for c in reversed(seen) if c["item_id"] == change.item_id), None)
+        if last is not None and last.get("rel") == rel and STATUS_RANK[last["status"]] >= rank:
+            return duplicate(last)
+    # 같은 변화 반복만 1건으로: 시각을 못 읽은 단서·대상을 모르는 단서는 서로 같은지 알 수 없어 합치지 않는다
+    if (after is not None or change.change == "cancelled") and (change.item_id or change.change == "new"):
+        if change.change == "new":  # 새 일정은 같은 시각에 같은 장소(또는 한쪽이 장소를 말하지 않음)면 같은 일정
             prev = next((c for c in reversed(seen) if c["change"] == "new" and c["after"] == after
                          and STATUS_RANK[c["status"]] >= rank
-                         and (c["item"] == change.item or "새 약속" in (c["item"], change.item))), None)
+                         and (c.get("place") == place or None in (c.get("place"), place))), None)
         else:
             # 같은 항목에서 이 결과 이상으로 확실했던 가장 최근 감지와 비교:
             # 8시 → 9시 → 다시 8시(확정)면 새 변화, 9시 확정 → 9시 반 제안 → "그래 9시로 하자"는 반복
@@ -180,9 +206,9 @@ def _schedule(event: Event, state: TripState, change: ScheduleChange, cite: list
             if prev is not None and (prev["change"], prev["after"]) != (change.change, after):
                 prev = None
         if prev is not None:
-            return Decision(decision="silent_duplicate", reason=f"{prev['event_id']}로 이미 감지한 일정 변화",
-                            citations=cite)
-    seen.append({"event_id": event.event_id, **change.model_dump(mode="json", exclude={"quote"})})
+            return duplicate(prev)
+    seen.append({"event_id": event.event_id, **change.model_dump(mode="json", exclude={"quote"}),
+                 **({"rel": rel} if rel is not None else {}), **({"place": place} if place else {})})
 
     when = " → ".join(_hm_day(t) for t in (change.before, change.after) if t) or "시각 미상"
     head = f"{CHANGE_LABEL.get(change.change, '일정')} 감지 · {change.item} {when}"

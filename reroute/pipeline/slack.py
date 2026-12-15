@@ -40,7 +40,8 @@ API = "https://slack.com/api/conversations.history"
 REPLIES_API = "https://slack.com/api/conversations.replies"
 MAX_PAGES = 20
 FIRST_LOOKBACK = timedelta(hours=24)  # 커서가 없을 때 처음 읽는 범위: 채널 전체 기록을 읽지 않게
-SKIP_SUBTYPES = {"channel_join", "channel_leave", "bot_message", "message_deleted", "message_changed"}
+# 사람이 쓴 대화만: 채널 주제·이름 바꾸기·고정 같은 시스템 메시지는 읽지 않는다
+CHAT_SUBTYPES = {None, "thread_broadcast", "file_share", "me_message"}
 
 
 def load_examples(folder: Path = CHATS) -> list[dict]:
@@ -71,9 +72,15 @@ def _pages(url: str, base: dict, token: str, opener) -> list[dict]:
         except urllib.error.HTTPError as exc:  # 429 등. 토큰은 메시지에 넣지 않는다
             wait = exc.headers.get("Retry-After") if exc.headers else None
             raise RuntimeError(f"슬랙 읽기 실패: HTTP {exc.code}" + (f", {wait}초 뒤 다시" if wait else "")) from None
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise RuntimeError(f"슬랙 읽기 실패: 연결 안 됨({type(exc).__name__})") from None
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            raise RuntimeError("슬랙 읽기 실패: 응답이 JSON이 아님") from None
+        if not isinstance(data, dict):
+            raise RuntimeError("슬랙 읽기 실패: 응답 형식이 다름")  # noqa: TRY004
         if not data.get("ok"):
             raise RuntimeError(f"슬랙 읽기 실패: {data.get('error', 'unknown')}")  # 토큰은 메시지에 넣지 않는다
-        messages += data.get("messages", [])
+        messages += [m for m in data.get("messages", []) if isinstance(m, dict) and m.get("ts")]
         page = (data.get("response_metadata") or {}).get("next_cursor")
         if not page:  # 다음 쪽 커서가 있으면 has_more 표시와 상관없이 끝까지 읽는다
             break
@@ -88,12 +95,15 @@ def to_events(messages: list[dict], channel: str, state: TripState, users: dict[
     users = users or {}
     events = []
     for m in messages:
-        if m.get("subtype") in SKIP_SUBTYPES or m.get("bot_id") or not (m.get("text") or "").strip():
+        if m.get("subtype") not in CHAT_SUBTYPES or m.get("bot_id") or not (m.get("text") or "").strip():
             continue
         if after is not None and float(m["ts"]) <= float(after):
             continue
+        edited = (m.get("edited") or {}).get("ts")
         events.append(Event(
-            event_id=f"SLK-{m['ts']}", source="slack", source_record_id=f"{channel}/{m['ts']}",
+            # 고친 메시지는 새 이벤트
+            event_id=f"SLK-{m['ts']}" + (f"-e{edited}" if edited else ""),
+            source="slack", source_record_id=f"{channel}/{m['ts']}",
             trip_id=state.trip_id, type="channel_message", tz=state.tz,
             occurred_at=datetime.fromtimestamp(float(m["ts"]), UTC).astimezone(ZoneInfo(state.tz)),
             channel=channel, author=users.get(m.get("user"), "동행자"), text=plain(m["text"]),
@@ -103,13 +113,14 @@ def to_events(messages: list[dict], channel: str, state: TripState, users: dict[
 
 def plain(text: str) -> str:
     """슬랙 표기(<@U123>, <tel:…|010-…>, <https://…|글자>, &lt;)를 사람이 읽는 글로. 전화번호도 글자로 드러나 민감 정보 규칙에 걸린다."""
-    text = re.sub(r"<@[A-Z0-9]+>", "@동행자", text)
+    text = re.sub(r"<@[A-Z0-9]+(?:\|[^<>]*)?>", "@동행자", text)  # <@U123|김민지>의 이름도 남기지 않는다
     text = re.sub(r"<[^<>|]+\|([^<>]+)>", r"\1", text)
     text = re.sub(r"<([^<>]+)>", r"\1", text)
     return html.unescape(text)
 
 
-def read_cursor(path: Path = CURSOR) -> dict:
+def read_cursor(path: Path | None = None) -> dict:
+    path = path or CURSOR
     if not path.exists():
         return {}
     try:
@@ -121,12 +132,13 @@ def read_cursor(path: Path = CURSOR) -> dict:
     return cursor
 
 
-def save_cursor(cursor: dict, path: Path = CURSOR) -> None:
+def save_cursor(cursor: dict, path: Path | None = None) -> None:
+    path = path or CURSOR
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(cursor, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
-def read_new(channel: str, token: str, state: TripState, cursor_path: Path = CURSOR, opener=urllib.request.urlopen,
+def read_new(channel: str, token: str, state: TripState, cursor_path: Path | None = None, opener=urllib.request.urlopen,
              users: dict[str, str] | None = None, now: datetime | None = None) -> tuple[list[Event], dict]:
     """(마지막으로 읽은 뒤의 새 메시지·스레드 답글 Event, 다 처리하면 저장할 다음 커서). 커서는 여기서 옮기지 않는다."""
     saved = read_cursor(cursor_path)
@@ -150,17 +162,20 @@ def read_new(channel: str, token: str, state: TripState, cursor_path: Path = CUR
         if got:
             threads[m["ts"]] = got[-1]["ts"]
     # 새 글. 단, 지난 실행에서 스레드 답글로 이미 읽은 '채널에도 보내기' 답글은 빼고
-    fresh = [m for m in messages if float(m["ts"]) > float(oldest)
+    fresh = [m for m in messages if (float(m["ts"]) > float(oldest)
+                                     or float((m.get("edited") or {}).get("ts") or 0) > float(oldest))  # 고친 메시지
              and not (m.get("thread_ts") not in (None, m["ts"])
                       and float(m["ts"]) <= float(known.get(m["thread_ts"], 0)))]
     seen_ts = {m["ts"] for m in messages}  # '채널에도 보내기'한 답글은 두 곳에 다 나온다
     merged = sorted(fresh + [r for r in replies if r["ts"] not in seen_ts], key=lambda m: float(m["ts"]))
     events = to_events(merged, channel, state, users)
-    newest = max([m["ts"] for m in fresh] + ([saved[channel]] if saved.get(channel) else []), key=float, default=None)
+    # 다음 기준: 읽은 글과 고친 시각 중 가장 늦은 것(고친 메시지를 매번 다시 읽지 않게)
+    stamps = [t for m in fresh for t in (m["ts"], (m.get("edited") or {}).get("ts")) if t]
+    newest = max(stamps + ([saved[channel]] if saved.get(channel) else []), key=float, default=None)
     return events, {"ts": newest, "threads": threads}
 
 
-def commit_cursor(channel: str, nxt: dict | str | None, cursor_path: Path = CURSOR) -> None:
+def commit_cursor(channel: str, nxt: dict | str | None, cursor_path: Path | None = None) -> None:
     """메시지를 다 처리한 뒤 호출: 그 뒤부터 다음에 읽는다."""
     if isinstance(nxt, str):
         nxt = {"ts": nxt, "threads": {}}
@@ -174,6 +189,19 @@ def commit_cursor(channel: str, nxt: dict | str | None, cursor_path: Path = CURS
     else:
         cursor.pop(f"{channel}#threads", None)
     save_cursor(cursor, cursor_path)
+
+
+def load_changes() -> dict[str, list[dict]]:
+    """{여행/채널: 감지 목록}. 깨졌으면 알려 준다(지우면 감지 목록 없이 다시 시작)."""
+    if not CHANGES.exists():
+        return {}
+    try:
+        saved = json.loads(CHANGES.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        saved = None
+    if not isinstance(saved, dict) or not all(isinstance(v, list) for v in saved.values()):
+        raise RuntimeError(f"감지 목록 파일이 깨졌습니다({CHANGES.name}). 지우면 감지 목록 없이 다시 시작합니다")
+    return saved
 
 
 def summarize(events: list[Event], state: TripState) -> list[dict]:
@@ -203,16 +231,18 @@ def main(argv: list[str] | None = None) -> int:
             print(".env에 SLACK_BOT_TOKEN과 SLACK_CHANNEL이 필요합니다")
             return 1
         events, next_ts = read_new(channel, token, state)
-        if CHANGES.exists():
-            channel_filter.changes(state).extend(json.loads(CHANGES.read_text(encoding="utf-8")))
+        key = f"{state.trip_id}/{channel}"  # 여행·채널마다 따로: 다른 채널의 같은 말을 중복으로 보지 않게
+        saved = load_changes()
+        channel_filter.changes(state).extend(saved.get(key, []))
     else:
         events = [e for chat in load_examples() for e in to_events(chat["messages"], chat["channel"], state,
                                                                     chat.get("users"))]
     for row in summarize(events, state):
         print(json.dumps(row, ensure_ascii=False))
     if channel:
+        saved[key] = channel_filter.changes(state)
         CHANGES.parent.mkdir(parents=True, exist_ok=True)
-        CHANGES.write_text(json.dumps(channel_filter.changes(state), ensure_ascii=False, indent=1), encoding="utf-8")
+        CHANGES.write_text(json.dumps(saved, ensure_ascii=False, indent=1), encoding="utf-8")
         commit_cursor(channel, next_ts)
     return 0
 

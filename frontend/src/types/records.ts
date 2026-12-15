@@ -25,7 +25,7 @@ export interface ScheduleChange {
   before: IsoTime | null
   after: IsoTime | null
   who: string | null
-  quote: string
+  quote?: string  // 감지에 쓴 짧은 발췌. 감지 목록·CLI 출력에는 없음
 }
 
 /** runs/<id>.jsonl 한 줄 (RunLogLine) */

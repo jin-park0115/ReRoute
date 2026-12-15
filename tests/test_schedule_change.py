@@ -121,7 +121,7 @@ def _base_msg(text):  # 기본 상태(약속 20:45)
 
 
 @pytest.mark.parametrize(("text", "status", "after"), [
-    ("점심 1시에 보자", "confirmed", "2027-05-24T13:00:00+09:00"),
+    ("저녁 약속 오후 3시로 당기자", "confirmed", "2027-05-24T15:00:00+09:00"),  # 보낸 14시보다 앞이면 단서
     ("밤 12시에 보자", "confirmed", "2027-05-25T00:00:00+09:00"),  # 자정은 다음 날
     ("한 시간 늦게 보자", "confirmed", "2027-05-24T21:45:00+09:00"),  # 한글 숫자
     ("삼십 분 일찍 볼까?", "proposed", "2027-05-24T20:15:00+09:00"),
@@ -316,3 +316,71 @@ def test_reconfirming_after_a_proposal_is_a_repeat():
     got = [channel_filter.handle(_msg(t, i), state).decision
            for i, t in enumerate(["저녁 9시로 하자", "9시 반 어때?", "그래 9시로 하자"])]
     assert got == ["change_confirmed", "change_proposed", "silent_duplicate"]
+
+
+# ---- 영역별 동시 리뷰에서 나온 대화 순서·장소·인용 ----
+def _seq(texts, state=None):
+    state = state or _state()
+    return [channel_filter.handle(_msg(t, i), state) for i, t in enumerate(texts)], state
+
+
+def test_echoing_a_relative_shift_on_an_agreed_change_counts_once():
+    got, _ = _seq(["8시로 하자", "30분 더 늦게 보자", "30분 더 늦게 보자"])
+    assert [d.decision for d in got] == ["change_confirmed", "change_confirmed", "silent_duplicate"]
+    assert got[1].schedule_change.after.isoformat() == "2027-05-24T20:30:00+09:00"
+
+
+def test_reverting_to_the_original_time_is_kept():
+    got, _ = _seq(["8시로 하자", "약속 그대로 7시야", "30분 더 늦게 보자"])
+    assert [d.decision for d in got] == ["change_confirmed", "change_confirmed", "change_confirmed"]
+    assert got[2].schedule_change.after.isoformat() == "2027-05-24T19:30:00+09:00"
+
+
+def test_talk_about_a_cancelled_appointment_is_only_a_clue():
+    got, _ = _seq(["8시로 하자", "저녁 약속 취소하자", "30분 더 늦게 보자"])
+    assert got[2].decision == "clue_only_unverified"
+
+
+def test_unrelated_clues_without_item_are_not_merged():
+    got, _ = _seq(["내일 저녁 약속 취소하자", "모레 박물관 취소하자"])
+    assert [d.decision for d in got] == ["clue_only_unverified", "clue_only_unverified"]
+
+
+def test_same_event_read_twice_is_a_duplicate():
+    state = _state()
+    channel_filter.handle(_msg("30분 더 늦게 보자", 0), state)
+    assert channel_filter.handle(_msg("30분 더 늦게 보자", 0), state).decision == "silent_duplicate"
+
+
+def test_late_night_message_does_not_confirm_a_past_appointment():
+    late = _msg("약속 30분 늦게 보자").model_copy(update={"occurred_at": "2027-05-25T00:30:00+09:00"})
+    assert schedule_change.detect(late, load_trip_state()).status == "clue"
+
+
+@pytest.mark.parametrize("text", [
+    "김민지랑 강남역에서 보자 8시에", "내일 7시에 철수 회사에서 만나자", "8시에 역삼동 래미안에서 보자",
+    "8시에 모텔에서 보자", "내일 10시에 김철수 자택에서 보자", "민수랑 스타벅스에서 내일 오후 3시에 보자",
+])
+def test_new_meeting_label_keeps_no_names_or_places(text):
+    d = channel_filter.handle(_msg(text), _state())
+    assert d.schedule_change.item == "새 약속"
+    assert not any(w in d.reason for w in ("김민지", "강남역", "철수", "역삼동", "래미안", "모텔", "민수", "스타벅스"))
+
+
+def test_generic_place_is_kept_as_label():
+    assert schedule_change.detect(_msg("내일 10시에 공항 카페에서 보자"), _state()).item == "공항 카페"
+
+
+def test_citation_is_a_short_excerpt_not_the_whole_message():
+    d = channel_filter.handle(_msg("저녁 9시로 하자 그리고 다음 달에 민지 생일파티도 해야 돼"), _state())
+    assert d.decision == "change_confirmed"
+    quote = d.citations[0].quote
+    assert "9시" in quote and "민지" not in quote and "생일" not in quote
+    assert channel_filter.ignored(d)  # 실행기가 .state.json에서 원문을 지운다
+
+
+def test_detected_messages_keep_no_raw_text_in_run_files(tmp_path):
+    out = replay("S20", runs_dir=tmp_path)
+    state_file = json.loads(out["path"].with_suffix(".state.json").read_text(encoding="utf-8"))
+    for step in state_file["steps"]:
+        assert "text" not in step["event"]

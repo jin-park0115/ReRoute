@@ -221,3 +221,66 @@ def test_changes_carry_over_between_cli_runs(monkeypatch, tmp_path, capsys):
     rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert [r["decision"] for r in rows] == ["change_confirmed", "silent_duplicate", "change_confirmed"]
     assert "21:30" in rows[2]["reason"]
+
+
+def test_slack_user_label_is_replaced():
+    assert slack.plain("<@U07ABC|김민지> 9시 어때") == "@동행자 9시 어때"
+
+
+def test_system_messages_are_not_read_as_chat():
+    msgs = [{"ts": "1811134800.0", "subtype": "channel_topic", "text": "set the channel topic: 내일 저녁 9시로 하자"},
+            {"ts": "1811134801.0", "subtype": "pinned_item", "text": "pinned 9시"},
+            {"ts": "1811134802.0", "subtype": "thread_broadcast", "user": "U-A", "text": "9시 어때?"}]
+    assert [e.text for e in slack.to_events(msgs, "C1", load_trip_state())] == ["9시 어때?"]
+
+
+def test_edited_message_is_read_again_once(tmp_path):
+    msg = {"ts": "1811134800.000000", "user": "U-A", "text": "저녁 8시 45분에 보자"}
+
+    def opener(request, timeout):
+        return FakeResponse(json.dumps({"ok": True, "messages": [msg]}).encode("utf-8"))
+
+    cursor, now = tmp_path / "cursor.json", datetime(2027, 5, 24, 6, 0, tzinfo=UTC)
+    _, nxt = slack.read_new("C1", "x", load_trip_state(), cursor, opener, now=now)
+    slack.commit_cursor("C1", nxt, cursor)
+    msg.update(text="저녁 9시 반으로 미루자", edited={"ts": "1811134900.000000"})
+    events, nxt = slack.read_new("C1", "x", load_trip_state(), cursor, opener, now=now)
+    assert [(e.event_id, e.text) for e in events] == [("SLK-1811134800.000000-e1811134900.000000", "저녁 9시 반으로 미루자")]
+    slack.commit_cursor("C1", nxt, cursor)
+    assert slack.read_new("C1", "x", load_trip_state(), cursor, opener, now=now)[0] == []
+
+
+@pytest.mark.parametrize("failure", ["html", "url", "list"])
+def test_network_and_format_errors_are_reported_clearly(failure):
+    import urllib.error
+
+    def opener(request, timeout):
+        if failure == "url":
+            raise urllib.error.URLError("down")
+        return FakeResponse(b"<html>" if failure == "html" else b"[]")
+
+    with pytest.raises(RuntimeError, match="슬랙 읽기 실패") as err:
+        slack.fetch("C1", "xoxb-secret", opener=opener)
+    assert "xoxb" not in str(err.value)
+
+
+def test_broken_changes_file_gives_a_clear_message(monkeypatch, tmp_path):
+    path = tmp_path / "changes.json"
+    path.write_text("{깨짐", encoding="utf-8")
+    monkeypatch.setattr(slack, "CHANGES", path)
+    with pytest.raises(RuntimeError, match="감지 목록 파일이 깨졌"):
+        slack.load_changes()
+
+
+def test_changes_are_kept_per_channel(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(slack, "CHANGES", tmp_path / "changes.json")
+    monkeypatch.setattr(slack, "ENV_FILE", tmp_path / "none.env")
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "x")
+    monkeypatch.setattr(slack, "commit_cursor", lambda *a, **k: None)
+    msg = [{"ts": "1811134800.000000", "user": "U-A", "text": "저녁 9시로 하자"}]
+    monkeypatch.setattr(slack, "read_new", lambda channel, token, state: (slack.to_events(msg, channel, state), None))
+    for channel in ("C1", "C2"):
+        monkeypatch.setenv("SLACK_CHANNEL", channel)
+        assert slack.main(["--slack"]) == 0
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [r["decision"] for r in rows] == ["change_confirmed", "change_confirmed"]
