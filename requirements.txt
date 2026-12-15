@@ -18,3 +18,7 @@ langsmith==0.16.12
 pydantic==2.14.4
 python-dotenv==1.2.4
 tzdata==2026.6        # 윈도우에는 IANA 시간대 DB가 없어 zoneinfo("Asia/Seoul")에 필요
+
+# localhost 서버 (#110): uvicorn reroute.api:app
+fastapi==0.168.1
+uvicorn==0.57.0
