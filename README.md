@@ -98,6 +98,8 @@ python -c "import sys, deepagents, langchain, langgraph, langsmith, pydantic; fr
 
 Python 버전과 `Asia/Seoul`이 출력되면 환경 확인이 끝납니다. 여기까지는 API 키가 필요 없습니다. 모델과 추적 서비스의 키는 [.env.example](.env.example)을 `.env`로 복사해 채우고, `.env`는 Git에 올리지 않습니다.
 
+**가져다 쓴 한국어 처리 오픈소스.** 슬랙 대화의 일정 변화 감지(#119)에서 날짜·시각 해석은 [korean-datetime](https://github.com/jjlee6496/korean-datetime)(MIT)에 맡깁니다. 약속 찾기, 확정·제안 판단, 기존 일정 기준 오전·오후 고르기, 지난 시각 처리는 직접 구현했습니다. 옮기기·밀고 당기기 표현과 과거형 판단은 [ko-chrono](https://github.com/jwn7/ko-chrono)(MIT)의 방식을 참고해 파이썬으로 새로 썼고, 두 라이브러리의 테스트 예문을 우리 상황에 맞게 바꿔 [예문 표](tests/schedule_cases.py)에 넣었습니다.
+
 ### 실행기 구현 후 사용할 명령
 
 아래 명령은 [실행기](https://github.com/jin-park0115/ReRoute/issues/21)와 [모드 설정](https://github.com/jin-park0115/ReRoute/issues/22)의 목표 인터페이스입니다. 현재 커밋에서는 실행할 수 없습니다.

@@ -237,6 +237,35 @@ CASES += [
     ('korean-datetime', '저번주 금요일에 7시에 만났어', None, *NO),
 ]
 
+
+# ---- 라이브러리가 정리한 표현 형식에서 빠졌던 것 (ko-chrono '읽을 수 있는 표현' 표, korean-datetime 정답셋 범주) ----
+CASES += [
+    ('정오 자정', '내일 정오에 보자', 'change_confirmed', 'new', 'confirmed', None, '05-25 12:00'),
+    ('정오 자정', '약속 자정으로 미루자', 'change_confirmed', 'changed', 'confirmed', 'APT-1', '05-25 00:00'),
+    ('hh:mm', '약속 20:30으로 미루자', 'change_confirmed', 'changed', 'confirmed', 'APT-1', '05-24 20:30'),
+    ('hh:mm', '내일 18:00에 공항에서 보자', 'change_confirmed', 'new', 'confirmed', None, '05-25 18:00'),
+    ('줄임말', '토욜 저녁 7시에 보자', 'change_confirmed', 'new', 'confirmed', None, '05-29 19:00'),
+    ('줄임말', '낼 저녁 8시에 보자', 'change_confirmed', 'new', 'confirmed', None, '05-25 20:00'),
+    ('줄임말', '낼모레 저녁 7시에 보자', 'change_confirmed', 'new', 'confirmed', None, '05-26 19:00'),
+    ('요일', '다다음주 수요일 저녁 7시에 보자', 'change_confirmed', 'new', 'confirmed', None, '06-09 19:00'),
+    ('요일', '오는 금요일 저녁 7시에 보자', 'change_confirmed', 'new', 'confirmed', None, '05-28 19:00'),
+    ('요일', '이번 주 토요일 저녁 6시에 보자', 'change_confirmed', 'new', 'confirmed', None, '05-29 18:00'),
+    ('N일 뒤', '보름 뒤 저녁 7시에 보자', 'change_confirmed', 'new', 'confirmed', None, '06-08 19:00'),
+    ('날짜 형식', '6/3 저녁 7시에 보자', 'change_confirmed', 'new', 'confirmed', None, '06-03 19:00'),
+    ('날짜 형식', '2027-06-03 19:00에 보자', 'change_confirmed', 'new', 'confirmed', None, '06-03 19:00'),
+    ('날짜 형식', '6월 3일(목) 저녁 7시에 보자', 'change_confirmed', 'new', 'confirmed', None, '06-03 19:00'),
+    ('날짜 형식', '6월 3일 목요일 저녁 7시에 보자', 'change_confirmed', 'new', 'confirmed', None, '06-03 19:00'),
+    ('분 전', '약속 8시 15분 전으로 미루자', 'change_confirmed', 'changed', 'confirmed', 'APT-1', '05-24 19:45'),
+    ('한글 숫자', '약속 아홉시 십오분으로 미루자', 'change_confirmed', 'changed', 'confirmed', 'APT-1', '05-24 21:15'),
+    ('오전 오후 없음', '8시에 보자', 'change_confirmed', 'changed', 'confirmed', 'APT-1', '05-24 20:00'),
+    ('오전 오후 없음', '내일 10시에 공항에서 보자', 'change_confirmed', 'new', 'confirmed', None, '05-25 10:00'),
+    ('이동 날짜', '약속 하루 앞당기자', 'clue_only_unverified', 'changed', 'clue', 'APT-1', None),  # 약속이 오늘이라 어제로 감
+    ('이동 날짜', '약속 사흘 미루자', 'change_confirmed', 'changed', 'confirmed', 'APT-1', '05-27 19:00'),
+    ('이동 날짜', '약속 일주일 뒤로 미루자', 'change_confirmed', 'changed', 'confirmed', 'APT-1', '05-31 19:00'),
+    ('이동 시간', '약속 한 시간 반 뒤로 미루자', 'change_confirmed', 'changed', 'confirmed', 'APT-1', '05-24 20:30'),
+    ('변화 없음', '정오의 햇살 좋다', None, *NO),
+]
+
 # 같은 뜻의 변형을 만들 때 쓰는 앞뒤 말(뜻이 바뀌지 않아야 함)
 HARMLESS_PREFIX = ["", "아 ", "음 ", "그럼 ", "야 "]
 HARMLESS_SUFFIX = ["", "!", "~", " ㅋㅋ", " ㅎㅎ", ".", "!!"]

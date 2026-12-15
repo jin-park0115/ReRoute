@@ -14,6 +14,8 @@ import re
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from korean_datetime import Ambiguity, Grain, Kind, parse_all
+
 from reroute.tools.timeutil import parse_aware
 from reroute.types import Event, Item, ScheduleChange, TripState
 
@@ -76,7 +78,8 @@ CHOICE = re.compile(r"중에|중\s*(?:하나|아무)|사이")
 MEETISH = re.compile(r"보자|만나|볼까|어때|어떠|하자|로 해|로 하|미루|미뤄|미룰|당기|당겨|당길|옮기|옮겨|옮길|바꾸|바꿔|바꿨|바꿀|약속"
                      r"|늦추|늦춰|연기|변경|조정|땡기|땡겨|말고|대신")
 # "3시간"은 시각 아님. "7:30"도 시각. "7시 10분 전"(18:50)은 _clock_time에서 읽는다
-CLOCK = re.compile(r"(오전|오후|아침|점심|저녁|밤|새벽)?\s*(?:(\d{1,2})\s*시(?!간)\s*(반|(\d{1,2})\s*분)?|(?<![\d:])(\d{1,2}):([0-5]\d)(?![\d:]))")
+CLOCK = re.compile(r"(오전|오후|아침|점심|저녁|밤|새벽)?\s*(?:(\d{1,2})\s*시(?!간)\s*(반|(\d{1,2})\s*분)?|(?<![\d:])(\d{1,2}):([0-5]\d)(?![\d:])"
+                   r"|(정오|자정)(?=\s|$|[에으로까지쯤,.!?~]))")
 MINUTES_BEFORE = re.compile(r"\s*전(?:에|으로|까지)?(?![가-힣])")
 # 이동량 + (앞으로·뒤로) + 미루는 말. 날짜 단위(하루·이틀·일주일·3일)도 읽는다(ko-chrono의 방식)
 SHIFT = re.compile(r"(?:(\d+)\s*시간\s*(?:(반)|(\d+)\s*분)?|(\d+)\s*분"
@@ -279,6 +282,8 @@ def _change(target: Item, before, after, status, who, quote, sent, text: str = "
         status = "clue"  # "미루자"인데 더 이른 시각처럼 말과 방향이 반대 → 잘못 읽었을 수 있어 단서로만
     if after is not None and after < sent:
         status = "clue"  # 이미 지난 시각으로 바꾸자는 말 → 잘못 읽었을 수 있다
+        if after.date() < sent.date():
+            after = None  # 어제 이전("하루 앞당기자"인데 약속이 오늘)은 시각도 남기지 않는다
     return ScheduleChange(change="changed", status=status, item_id=target.id, item=_name(target),
                           before=before, after=after, who=who, quote=quote)
 
@@ -313,7 +318,7 @@ def _explicit(text: str, target: Item | None) -> bool:
     return bool(words and words.search(text))
 
 
-def _day(text: str, sent: datetime):
+def _day_rules(text: str, sent: datetime):
     """말한 날짜. 여러 번 말하면 마지막("오늘 말고 내일" → 내일)."""
     found = []  # (위치, 날짜)
     for m in DAY_RE.finditer(text):
@@ -381,8 +386,10 @@ def _about_other_booking(text: str, pos: int) -> bool:
     return other > ours
 
 
-def _clock_time(m: re.Match, day, zone, reference: datetime | None, part: str | None, sent: datetime) -> datetime | None:
-    if m.group(5):  # "7:30"
+def _clock_rules(m: re.Match, day, zone, reference: datetime | None, part: str | None, sent: datetime) -> datetime | None:
+    if m.group(7):  # 정오 12:00, 자정은 그날 밤이 지난 00:00
+        hour, minute, part = (12, 0, "오후") if m.group(7) == "정오" else (24, 0, None)
+    elif m.group(5):  # "7:30"
         hour, minute = int(m.group(5)), int(m.group(6))
     else:
         hour = int(m.group(2))
@@ -408,8 +415,12 @@ def _clock_time(m: re.Match, day, zone, reference: datetime | None, part: str | 
         ref = datetime(day.year, day.month, day.day, reference.hour, reference.minute, tzinfo=zone)
         am = datetime(day.year, day.month, day.day, hour, minute, tzinfo=zone)
         return min((am, am + timedelta(hours=12)), key=lambda t: abs(t - ref))
+    elif part is None and day == sent.date() and hour < 12:
+        # 기준 일정 없이 오늘 "8시에 보자"(오후 2시에 보냄) → 앞으로 올 가장 가까운 8시(20:00). korean-datetime의 방식
+        am = datetime(day.year, day.month, day.day, hour, minute, tzinfo=zone)
+        return am if am > sent else am + timedelta(hours=12) if am + timedelta(hours=12) > sent else am
     elif part is None and 1 <= hour <= 7:
-        hour += 12  # 기준 일정이 없을 때 "7시에 보자"는 새벽보다 저녁으로 읽는다
+        hour += 12  # 다른 날 "7시에 보자"는 새벽보다 저녁으로 읽는다
     when = datetime(day.year, day.month, day.day, hour % 24, minute, tzinfo=zone)
     if small_hours and when <= sent:
         when += timedelta(days=1)
@@ -468,3 +479,41 @@ def _at(item: Item, zone) -> datetime | None:
 
 def _name(item: Item) -> str:
     return getattr(item, "name", None) or item.id
+
+
+# ---- 날짜·시각 해석: korean-datetime(MIT, github.com/jjlee6496/korean-datetime)에 맡긴다 ----
+# 독립 예문(ko-chrono 메신저·스트레스 231개)에서 우리 규칙 110개, korean-datetime 177개를 맞혀 해석은 라이브러리로 바꿨다.
+# 오전·오후를 라이브러리가 추측한 경우(MERIDIEM)만 우리 규칙(기존 일정 시각에 가까운 쪽, 메시지의 저녁·밤)으로 정한다.
+_STANDALONE_DAY = re.compile(r"(?<![가-힣])(?:(?:내일|낼)\s*모레|오늘|내일|낼|모레|글피)(?=\s|$|[에은는도,.!?~])")
+
+
+def _kdt(text: str, sent: datetime) -> list:
+    return parse_all(text, now=sent.replace(tzinfo=None))
+
+
+def _day(text: str, sent: datetime):
+    """말한 날짜. 여러 번 말하면 마지막("오늘 말고 내일" → 내일). 라이브러리가 못 읽으면 우리 규칙."""
+    dated = [r for r in _kdt(text, sent) if r.kind in (Kind.DATE, Kind.DATETIME) and not r.is_range
+             and r.grain in (Grain.DAY, Grain.HOUR, Grain.MINUTE)]
+    if dated:
+        return dated[-1].start.date()
+    # 라이브러리가 문장을 통째로 못 읽은 드문 경우("내일 두시 반에 거기서 봐")만, 독립된 날짜 낱말일 때 우리 규칙.
+    # "내일정 확인해줘"·"오늘의집"·"3일 연속"은 날짜가 아니다
+    return _day_rules(text, sent) if _STANDALONE_DAY.search(text) else None
+
+
+def _clock_time(m: re.Match, day, zone, reference: datetime | None, part: str | None, sent: datetime) -> datetime | None:
+    """CLOCK 위치의 시각. 날짜(day)는 우리가 정한 날짜, 시·분은 라이브러리 해석."""
+    hit = next((r for r in _kdt(m.string, sent)
+                if r.kind in (Kind.TIME, Kind.DATETIME) and r.span[0] <= m.start(2) < r.span[1]), None) \
+        if m.group(2) else None
+    guessed = {Ambiguity.MERIDIEM, Ambiguity.NOON_OR_MIDNIGHT}
+    if hit is None or (m.group(1) is None and part is not None) or guessed & set(hit.ambiguities):
+        return _clock_rules(m, day, zone, reference, part, sent)  # 오전·오후·정오/자정 추측은 우리 규칙으로
+    start = hit.start  # 범위("3시부터 5시까지")면 시작
+    when = datetime(day.year, day.month, day.day, start.hour, start.minute, tzinfo=zone)
+    small_hours = (Ambiguity.DAY_ATTRIBUTION in hit.ambiguities
+                   or (Ambiguity.CYCLE_SHIFTED in hit.ambiguities and re.search(r"새벽|밤", hit.text)))
+    if small_hours and start.date() > sent.date() and when.date() == sent.date():
+        when += timedelta(days=1)  # "밤 1시"·"새벽 1시" → 그날 밤이 지난 새벽. 다른 지난 시각은 넘기지 않는다(단서)
+    return when
