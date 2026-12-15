@@ -1,0 +1,53 @@
+// 기록의 코드 값(판단 종류, 초안 종류, 업체 회신 상태 …)을 사용자 문구로 바꾸는 표. 판단은 하지 않는다.
+import { BedDouble, CalendarDays, CarFront, PlaneLanding, Ticket, Utensils, type LucideIcon } from 'lucide-react'
+import type { DecisionKind, DraftKind, RunLogLine, TripEvent, VendorStatus } from '../../types/records'
+import type { Tone } from './ui'
+
+const ITEM_ICON: Record<string, LucideIcon> = {
+  flight: PlaneLanding, rental: CarFront, appointment: Utensils, hotel: BedDouble, ticket: Ticket,
+}
+export const iconFor = (type: string) => ITEM_ICON[type] ?? CalendarDays
+
+// ponytail: 공항 코드 표기만. 공항이 늘면 여행 데이터에 이름을 싣는다
+const AIRPORT: Record<string, string> = { CJU: '제주', GMP: '김포', ICN: '인천', PUS: '부산' }
+export const airport = (code?: string | null) => (code && AIRPORT[code]) || code || ''
+
+export const DRAFT_ORDER: DraftKind[] = ['vendor_request', 'late_notice', 'hotel_notice', 'schedule_diff']
+export const DRAFT_LABEL: Record<DraftKind, string> = {
+  vendor_request: '렌터카 · 픽업 변경 문의',
+  late_notice: '약속 상대 · 지각 안내',
+  hotel_notice: '숙소 · 늦은 체크인 문의',
+  schedule_diff: '변경 일정표 · 동행 공유용',
+}
+
+export const VENDOR: Record<VendorStatus, { text: string; tone: Tone }> = {
+  not_requested: { text: '미확정', tone: 'neutral' },
+  waiting: { text: '업체 확인 대기', tone: 'neutral' },
+  confirmed: { text: '업체 확인 완료', tone: 'ok' },
+  declined: { text: '업체 거절', tone: 'warn' },
+  timeout: { text: '회신 없음', tone: 'warn' },
+}
+
+export const REJECT_REASON: Record<string, string> = {
+  cost_over: '비용 부담', transfer_inconvenient: '환승 불편', time_mismatch: '시간이 맞지 않음', custom: '직접 입력한 이유',
+}
+
+const DECISION: Partial<Record<DecisionKind, string>> = {
+  intervene: '일정 변경이 필요해요',
+  silent_duplicate: '이미 받은 변경 안내라 다시 알리지 않았어요',
+  silent_no_impact: '일정에 영향이 없는 소식이에요',
+  resume_silent: '답변을 반영했어요. 일정에 문제가 없어요',
+  resume_resolved: '업체가 변경을 확인했어요',
+  correct: '도착 시각이 정정돼 앞선 제안을 철회했어요',
+  apply_approved: '이동 계획을 일정에 반영했어요',
+  record_rejection: '제안을 거절하고 고른 방법으로 바꿨어요',
+}
+
+/** 이벤트를 처리한 직후 띄울 한 줄 */
+export function decisionToast(log: RunLogLine | undefined, event: TripEvent): string {
+  if (!log) return '새 소식이 도착했어요'
+  if (event.type === 'reply_timeout') return '업체 회신 마감이 지났어요'
+  if (event.type === 'vendor_reply' && log.decision !== 'resume_resolved') return '업체 회신을 확인해 주세요'
+  if (log.decision === 'hold') return log.reason.startsWith('질문:') ? '확인이 필요한 정보가 있어요' : '지금은 반영할 수 없어요. 최신 정보를 확인해 주세요'
+  return DECISION[log.decision] ?? '새 소식이 도착했어요'
+}

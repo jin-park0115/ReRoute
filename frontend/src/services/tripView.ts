@@ -1,0 +1,208 @@
+// 기록 → 화면 데이터. 판단(위험 여부, 대안 통과, 추천, 상태 전환)은 기록 값을 그대로 쓰고 다시 계산하지 않는다.
+// 화면에서 하는 계산은 시각 표시와 두 시각의 차이(지연 몇 분, 여유 몇 분)뿐이다.
+import type {
+  Alternative, Citation, Draft, Impact, Item, Proposal, RecordIndex, Run, RunLogLine, Snapshot, Step, TripEvent,
+} from '../types/records'
+
+export type Trip = RecordIndex['trip']
+export type Stage = 'normal' | 'question' | 'intervene' | 'approved' | 'rejected' | 'withdrawn'
+
+export interface Offer {
+  alternatives: Alternative[]
+  drafts: Draft[]
+  proposal: Proposal | null // 현재 상태
+  recommended: string | null
+  citations: Citation[]
+}
+
+export interface Vendor {
+  status: NonNullable<Item['vendor_status']>
+  card?: string
+  deadline?: string
+  reply?: { quote: string; at: string }
+}
+
+export interface TripView {
+  tz: string
+  budget: number | null
+  maxTransfers: number
+  stage: Stage
+  items: Item[]
+  flight?: Item
+  arrival?: string // 현재 도착 예정
+  arrivalSource?: Citation
+  impact: Impact | null
+  impactCitations: Citation[]
+  openRisks: string[]
+  offer: Offer | null
+  chosen: Alternative | null // 반영했거나(승인) 고른(거절 후) 대안, 대기 중이면 추천 대안
+  rejection: { reason?: string; chosen?: string | null } | null
+  question: { text: string; field?: string } | null
+  vendor: Vendor | null
+  last: RunLogLine | null // 직전 이벤트의 판단
+  sources: Record<string, { label: string; body?: string }>
+}
+
+// ---- 표시 형식 ----
+const timeFmt = new Map<string, Intl.DateTimeFormat>()
+function fmt(tz: string, kind: 'time' | 'day' | 'date') {
+  const key = tz + kind
+  if (!timeFmt.has(key)) {
+    const opts: Intl.DateTimeFormatOptions =
+      kind === 'time' ? { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }
+        : kind === 'day' ? { year: 'numeric', month: '2-digit', day: '2-digit' }
+          : { month: 'long', day: 'numeric', weekday: 'long' }
+    timeFmt.set(key, new Intl.DateTimeFormat(kind === 'time' ? 'en-GB' : kind === 'day' ? 'en-CA' : 'ko-KR', { timeZone: tz, ...opts }))
+  }
+  return timeFmt.get(key)!
+}
+export const hhmm = (iso: string, tz: string) => fmt(tz, 'time').format(new Date(iso))
+export const dayKey = (iso: string, tz: string) => fmt(tz, 'day').format(new Date(iso))
+export function dayLabel(iso: string, tz: string) {
+  const parts = fmt(tz, 'date').formatToParts(new Date(iso))
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? ''
+  const num = (t: string) => get(t).replace(/\D/g, '') // 환경에 따라 "5월"·"5"로 다르게 나와서 숫자만
+  return `${num('month')}월 ${num('day')}일 · ${get('weekday')}`
+}
+/** 기준일과 같은 날이면 "20:30", 다음 날이면 "내일 09:00" */
+export function when(iso: string, tz: string, base: string) {
+  const days = Math.round((Date.parse(dayKey(iso, tz)) - Date.parse(dayKey(base, tz))) / 86400000)
+  return `${days === 1 ? '내일 ' : days ? `${dayLabel(iso, tz).split(' · ')[0]} ` : ''}${hhmm(iso, tz)}`
+}
+export const minutesBetween =(from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / 60000)
+export function duration(min: number) {
+  const h = Math.floor(Math.abs(min) / 60), m = Math.abs(min) % 60
+  return [h && `${h}시간`, m && `${m}분`].filter(Boolean).join(' ') || '0분'
+}
+/** 받침에 맞는 "로/으로" (ㄹ 받침은 "로") */
+export function ro(word: string) {
+  const c = word.charCodeAt(word.length - 1) - 0xac00
+  const jong = c >= 0 && c <= 11171 ? c % 28 : 0
+  return `${word}${jong && jong !== 8 ? '으로' : '로'}`
+}
+export const won =(n: number) => `${n.toLocaleString('ko-KR')}원`
+
+// ---- 재생: 다음 이벤트와 사용자가 할 수 있는 행동 ----
+function eventKey(e: TripEvent) {
+  const { event_id, ...rest } = e
+  void event_id
+  return JSON.stringify(rest)
+}
+
+/** 같은 예산에서 pos까지 같은 이벤트를 받은 기록이면, 그 다음은 다른 선택의 결과로 이어서 재생할 수 있다 (예: S1 승인 · S5 거절) */
+export function samePrefix(a: Run, b: Run, pos: number) {
+  if (a.record.budget !== b.record.budget || b.record.steps.length <= pos) return false
+  for (let i = 0; i < pos; i++) if (eventKey(a.record.steps[i].event) !== eventKey(b.record.steps[i].event)) return false
+  return true
+}
+
+export interface UserAction { runId: string; event: TripEvent }
+
+/** 지금 단계에서 기록이 있는 사용자 행동(승인·거절·답변). 현재 기록을 먼저 둔다 */
+export function userActions(runs: Record<string, Run>, runId: string, pos: number): UserAction[] {
+  const cur = runs[runId]
+  if (!cur) return []
+  return [cur, ...Object.values(runs).filter((r) => r !== cur && samePrefix(cur, r, pos))]
+    .map((r) => ({ runId: r.entry.id, event: r.record.steps[pos]?.event }))
+    .filter((a): a is UserAction => a.event?.source === 'user')
+}
+
+/** 같은 첫 이벤트를 예산만 바꿔 돌린 기록들 (export_demo.py의 --budget 기록). 예산 비교 화면용 */
+export function budgetVariants(runs: Record<string, Run>, runId: string): Run[] {
+  const cur = runs[runId]
+  const first = cur?.record.steps[0]?.event
+  if (!first) return []
+  return Object.values(runs).filter((r) => r !== cur && r.record.budget !== cur.record.budget
+    && r.record.steps[0] && eventKey(r.record.steps[0].event) === eventKey(first))
+}
+
+export const nextEvent =(run: Run, pos: number): TripEvent | undefined => run.record.steps[pos]?.event
+
+// ---- 화면 데이터 ----
+function findLast<T>(arr: T[], ok: (x: T) => unknown): T | undefined {
+  for (let i = arr.length - 1; i >= 0; i--) if (ok(arr[i])) return arr[i]
+  return undefined
+}
+
+function sourceLabel(e: TripEvent) {
+  if (e.source === 'user') return '내 답변'
+  const who = e.type === 'vendor_reply' || e.type === 'reply_timeout' ? '업체' : '항공사'
+  return `${who} ${e.source === 'sms' ? '문자' : '메일'}`
+}
+
+export function deriveView(run: Run, pos: number, trip: Trip): TripView {
+  const tz = trip.tz
+  const steps = run.record.steps.slice(0, pos)
+  const snap: Snapshot = pos ? steps[pos - 1] : run.record.initial
+  const logOf = (s: Step) => run.log.find((l) => l.event_id === s.after_event)
+  const byId = (id: string) => snap.items.find((i) => i.id === id)
+  const flight = snap.items.find((i) => i.type === 'flight')
+
+  const flightStep = findLast(steps, (s) => s.event.type === 'flight_arrival_changed' && logOf(s)?.decision !== 'silent_duplicate')
+  const analysis = findLast(steps, (s) => s.shown.impact)
+  const offerIdx = steps.findLastIndex((s) => logOf(s)?.decision === 'intervene' && (s.shown.alternatives.length || s.shown.drafts.length))
+  const offerStep = offerIdx >= 0 ? steps[offerIdx] : undefined
+
+  let offer: Offer | null = null
+  if (offerStep) {
+    const before = offerIdx ? steps[offerIdx - 1].proposals : run.record.initial.proposals
+    const created = offerStep.proposals.find((p) => !before.some((q) => q.proposal_id === p.proposal_id))
+    const proposal = (created && snap.proposals.find((p) => p.proposal_id === created.proposal_id)) ?? null
+    if (proposal?.status !== 'withdrawn') {
+      offer = {
+        alternatives: offerStep.shown.alternatives,
+        drafts: offerStep.shown.drafts,
+        proposal,
+        recommended: proposal?.alternative_id ?? null,
+        citations: logOf(offerStep)?.citations ?? [],
+      }
+    }
+  }
+
+  const rejectStep = findLast(steps, (s) => s.event.type === 'user_rejected' && logOf(s)?.decision === 'record_rejection')
+  const rejection = rejectStep ? { reason: rejectStep.event.reason, chosen: rejectStep.event.chosen_instead } : null
+  const status = offer?.proposal?.status
+  const chosenId = status === 'rejected' ? rejection?.chosen : offer?.recommended
+  const chosen = offer?.alternatives.find((a) => a.id === chosenId && a.pass) ?? null
+
+  const last = steps.length ? logOf(steps[steps.length - 1]) ?? null : null
+  // ponytail: 질문 문구는 판단 사유의 "질문: " 뒤에서 읽는다. 기록에 질문 필드가 생기면 그 값으로 바꾼다
+  const question = last?.decision === 'hold' && last.reason.startsWith('질문:')
+    ? { text: last.reason.slice(3).trim(), field: nextEvent(run, pos)?.field }
+    : null
+
+  const car = snap.items.find((i) => i.type === 'rental' && i.vendor_status && i.vendor_status !== 'not_requested')
+  let vendor: Vendor | null = null
+  if (car?.vendor_status) {
+    const replyStep = findLast(steps, (s) => (s.event.type === 'vendor_reply' || s.event.type === 'reply_timeout') && s.event.item === car.id)
+    const quote = replyStep && (logOf(replyStep)?.citations[0]?.quote ?? replyStep.event.body)
+    vendor = {
+      status: car.vendor_status, card: car.home_card, deadline: car.reply_deadline,
+      reply: replyStep && quote && replyStep.event.type === 'vendor_reply' ? { quote, at: replyStep.event.occurred_at } : undefined,
+    }
+  }
+
+  const withdrawn = snap.proposals.some((p) => p.status === 'withdrawn') && !offer
+  const stage: Stage = question ? 'question'
+    : status === 'approved' ? 'approved'
+      : status === 'rejected' ? 'rejected'
+        : offer ? 'intervene'
+          : withdrawn ? 'withdrawn' : 'normal'
+  const impact = analysis?.shown.impact ?? null
+  const done = new Set(['rescheduled', 'cancelled'])
+  const openRisks = offer && impact ? impact.at_risk.filter((id) => !done.has(byId(id)?.status ?? '')) : []
+
+  const sources: TripView['sources'] = {}
+  for (const s of steps) sources[s.event.source_record_id] = { label: sourceLabel(s.event), body: s.event.body }
+
+  return {
+    tz, budget: run.record.budget, maxTransfers: trip.max_transfers, stage, items: snap.items, flight,
+    arrival: flightStep?.event.after ?? flight?.arrive ?? undefined,
+    arrivalSource: flightStep?.event.body ? { source_record_id: flightStep.event.source_record_id, quote: flightStep.event.body } : undefined,
+    impact, impactCitations: analysis ? logOf(analysis)?.citations ?? [] : [],
+    openRisks, offer, chosen, rejection, question, vendor, last, sources,
+  }
+}
+
+export const altName = (trip: Trip, id: string) => trip.alternatives.find((a) => a.id === id)?.name ?? id
+export const altTravelMin = (trip: Trip, id: string) => trip.alternatives.find((a) => a.id === id)?.travel_min

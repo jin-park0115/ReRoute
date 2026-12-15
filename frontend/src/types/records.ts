@@ -1,0 +1,119 @@
+// reroute/types.py와 실행기(runner.py)가 남기는 기록 형식을 그대로 옮긴 타입. 형식이 바뀌면 여기만 고친다.
+
+export type DecisionKind =
+  | 'intervene' | 'hold' | 'silent_duplicate' | 'silent_no_impact'
+  | 'resume_silent' | 'resume_resolved' | 'correct' | 'apply_approved' | 'record_rejection'
+  | 'extract_fact' | 'ignore_private' | 'ignore_sensitive' | 'clue_only_unverified' | 'not_followed'
+export type Mode = 'replay' | 'live' | 'cached'
+export type ItemStatus = 'booked' | 'at_risk' | 'rescheduled' | 'cancelled' | 'unresolved'
+export type ProposalStatus = 'pending_approval' | 'approved' | 'rejected' | 'expired' | 'withdrawn'
+export type VendorStatus = 'not_requested' | 'waiting' | 'confirmed' | 'declined' | 'timeout'
+export type DraftKind = 'schedule_diff' | 'vendor_request' | 'late_notice' | 'hotel_notice'
+
+/** 시각은 모두 시간대가 붙은 ISO 문자열 (예: 2027-05-24T20:30:00+09:00) */
+export type IsoTime = string
+
+export interface Citation { source_record_id: string; quote: string }
+
+/** runs/<id>.jsonl 한 줄 (RunLogLine) */
+export interface RunLogLine {
+  scenario_id: string
+  event_id: string
+  mode: Mode
+  decision: DecisionKind
+  reason: string
+  at_risk: string[]
+  proposal_status: ProposalStatus | null
+  tool_calls: string[]
+  llm_calls: number
+  citations: Citation[]
+  ts: IsoTime
+}
+
+/** Event: 입력 데이터라 정해지지 않은 필드도 그대로 들어온다 */
+export interface TripEvent {
+  event_id: string
+  source: 'email' | 'sms' | 'user' | 'vendor_reply' | 'slack'
+  source_record_id: string
+  sender_verified?: boolean
+  trip_id: string
+  type: string
+  flight?: string | null
+  before?: IsoTime | null
+  after?: IsoTime | null
+  tz: string
+  occurred_at: IsoTime
+  body?: string
+  // 사용자 이벤트
+  proposal_ref?: string
+  field?: string
+  value?: unknown
+  reason?: string
+  chosen_instead?: string | null
+  // 업체 회신
+  item?: string
+}
+
+export interface Item {
+  id: string
+  type: string
+  status: ItemStatus
+  revision?: number
+  name?: string
+  flight?: string
+  location?: string | null
+  arrive?: IsoTime
+  pickup_at?: IsoTime
+  closes?: string
+  at?: IsoTime
+  checkin_until?: IsoTime
+  vendor_status?: VendorStatus
+  reply_deadline?: IsoTime
+  home_card?: string
+}
+
+export interface Proposal { proposal_id: string; alternative_id: string; status: ProposalStatus }
+
+export interface Impact { at_risk: string[]; calc_steps: string[]; new_times: Record<string, IsoTime> }
+
+export interface Alternative { id: string; cost: number; transfers: number; arrive: IsoTime; pass: boolean; reason: string }
+
+export interface Draft { kind: DraftKind; text: string; citations: Citation[]; needs_vendor_confirmation: boolean }
+
+export interface Snapshot {
+  proposals: Proposal[]
+  items: Item[]
+  notified: { event_id: string; revision: number | null }[]
+}
+
+/** .state.json의 steps[]: 이벤트 하나를 처리한 직후 */
+export interface Step extends Snapshot {
+  after_event: string
+  event: TripEvent
+  shown: { impact: Impact | null; alternatives: Alternative[]; drafts: Draft[] }
+}
+
+export interface StateRecord { scenario_id: string; budget: number | null; initial: Snapshot; steps: Step[] }
+
+/** scripts/export_demo.py가 만드는 목록 */
+export interface ScenarioEntry {
+  id: string
+  scenario_id: string
+  title: string
+  budget: number | null
+  log: string
+  state: string
+}
+
+export interface RecordIndex {
+  trip: {
+    trip_id: string
+    tz: string
+    max_transfers: number
+    alternatives: { id: string; name: string; travel_min: number }[]
+  }
+  scenarios: ScenarioEntry[]
+}
+
+/** 한 시나리오 실행: 목록 항목 + 두 기록 파일 */
+export interface Run { entry: ScenarioEntry; record: StateRecord; log: RunLogLine[] }
