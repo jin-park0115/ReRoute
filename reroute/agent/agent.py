@@ -21,7 +21,7 @@ from reroute.agent.drafts import build_drafts
 from reroute.agent.prompts import SYSTEM_PROMPT
 from reroute.gates.citations import filter_drafts, rental_context, verify_citations
 from reroute.knowledge import search
-from reroute.tools import alternatives, calc
+from reroute.tools import alternatives, calc, policy
 from reroute.types import (
     Citation,
     Decision,
@@ -145,7 +145,8 @@ def make_tools(event: Event, state: TripState) -> list[StructuredTool]:
     ]
 
 
-def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatModel | None = None) -> Decision:
+def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatModel | None = None,
+        *, compare_memory: bool = False) -> Decision:
     """runner가 부르는 입구(#3 계약). Deep Agent가 도구로 읽고 계산한 뒤 결정한다."""
     # 승인·거절·정정은 코드 규칙으로 끝낸다(#9): AI 호출 0회
     if d := user_events.handle(event, state) or user_events.correction(event, state):
@@ -164,7 +165,12 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
     agent = build_agent(make_tools(event, state), response_format=AgentOutput, mode=mode,
                         model=model or make_model(mode, ambiguous=bool(reasons)))
     meta = {"model": config.pick_model(bool(reasons)) if model is None else "injected", "ambiguity": reasons}
-    out = run_event(agent, f"새 이벤트가 들어왔습니다:\n{event.model_dump_json()}", metadata=meta)
+    prompt = f"새 이벤트가 들어왔습니다:\n{event.model_dump_json()}"
+    if compare_memory:
+        prompt += ("\n사용자가 같은 조건에서 이동편을 다시 비교해 달라고 요청했습니다. "
+                   "get_trip_state, get_user_policy로 여행 상태와 이번 여행의 거절 이력을 읽고 "
+                   "propagate_delay, find_alternatives로 계산하세요. 통과 후보의 추천 순위를 반영하세요.")
+    out = run_event(agent, prompt, metadata=meta)
     called = [c["name"] for m in out["messages"] if isinstance(m, AIMessage) for c in m.tool_calls if c["name"] != "AgentOutput"]
     shown = {"tool_calls": called, "llm_calls": out["llm_calls"], "impact": impact, "alternatives": alts}
     o = out["decision"]
@@ -176,14 +182,20 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
         return Decision(decision="hold", reason="검증 실패: 계산상 위험 없음인데 개입 결정", **shown)
     passed = {a.id: a for a in alts if a.passed}
     chosen = None
+    reason = o.reason
     if o.alternative_id:
         chosen = passed.get(o.alternative_id)
         if chosen is None:  # 모델이 없는 후보나 제외된 후보를 고르면 제안하지 않음
             return Decision(decision="hold", reason=f"검증 실패: 대안 {o.alternative_id}는 통과 후보가 아님", **shown)
+        # 반복 선택이 유효할 때만 제안과 초안도 도구의 개인화 순위에 맞춘다.
+        preferred = policy.preferred_choice(state.preferences_log)
+        if o.decision == "intervene" and preferred in passed and preferred != chosen.id:
+            chosen = passed[preferred]
+            name = next(a.get("name", chosen.id) for a in state.alternatives if a["id"] == chosen.id)
+            reason = f"항공편 변경에 따른 이동 대안 · {name} · {chosen.reason}"
     proposal = Proposal(proposal_id=f"PRP-{event.event_id}", alternative_id=chosen.id) if chosen else None
     # 초안은 코드만 쓴다(#7): 같은 입력이면 같은 글, 인용은 원문 부분 문자열
     sources = tools_read.sources()
-    reason = o.reason
     drafts = []
     excluded_sources = set()
     if o.decision == "intervene":
