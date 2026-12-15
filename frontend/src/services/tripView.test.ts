@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import type { RecordIndex, Run, StateRecord } from '../types/records'
+import { heroScene } from '../components/common/labels'
 import { parseLog } from './records'
 import { budgetVariants, deriveView, minutesBetween, userActions } from './tripView'
 
@@ -69,4 +70,11 @@ it('예산 1만 원이면 리무진 추천, 택시는 예산 초과로 제외', 
 it('E14 업체 회신 마감이 지나면 시간 초과', () => {
   expect(view('E14', 2).vendor?.status).toBe('waiting')
   expect(view('E14', 3).vendor).toMatchObject({ status: 'timeout', card: '미해결' })
+})
+
+it('항공편 카드 그림: 도착지(제주·일본)와 도착 현지 시각(낮·밤)', () => {
+  expect(heroScene('CJU', '2027-05-24T18:00:00+09:00', 'Asia/Seoul')).toEqual({ place: 'jeju', night: false })
+  expect(heroScene('CJU', '2027-05-24T20:30:00+09:00', 'Asia/Seoul')).toEqual({ place: 'jeju', night: true })
+  expect(heroScene('NRT', '2027-05-24T05:59:00+09:00', 'Asia/Tokyo')).toEqual({ place: 'japan', night: true })
+  expect(heroScene('HND', '2027-05-24T06:00:00+09:00', 'Asia/Tokyo')).toEqual({ place: 'japan', night: false })
 })
