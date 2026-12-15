@@ -45,7 +45,7 @@ MONTH_DAY = re.compile(r"(?:(\d{1,2})\s*월\s*)?(\d{1,2})\s*일(?!요일)")
 RANGE = re.compile(r"\d{1,2}\s*(?:시\s*)?[~\-]\s*\d{1,2}\s*시")
 ALTERNATIVE = re.compile(r"^\s*(?:에\s*)?이?나(?:\s|$)|또는|아니면")
 # 시각만 있고 가리키는 말이 없을 때, 약속 이야기로 볼 만한 말(없으면 "3시에 낮잠 잘래" 같은 사적 대화)
-MEETISH = re.compile(r"보자|만나|볼까|어때|어떠|하자|로 해|로 하|미루|미뤄|당기|당겨|옮기|옮겨|바꾸|바꿔|바꿨|약속")
+MEETISH = re.compile(r"보자|만나|볼까|어때|어떠|하자|로 해|로 하|미루|미뤄|미룰|당기|당겨|당길|옮기|옮겨|옮길|바꾸|바꿔|바꿨|바꿀|약속")
 CLOCK = re.compile(r"(오전|오후|아침|점심|저녁|밤|새벽)?\s*(\d{1,2})\s*시(?!간)\s*(반|(\d{1,2})\s*분)?")  # "3시간"은 시각 아님
 SHIFT = re.compile(r"(?:(\d+)\s*시간\s*(?:(반)|(\d+)\s*분)?|(\d+)\s*분)\s*(?:(?:정도|더|만)\s*)*"
                    r"(늦게|뒤로|미루|일찍|먼저|당겨|앞당)")
@@ -135,7 +135,8 @@ def detect(event: Event, state: TripState, agreed: dict[str, datetime] | None = 
             label = place.group(1) if place and not PERSONAL_PLACE.search(place.group(1)) else "새 약속"
             return ScheduleChange(change="new", status=status if when else "clue", item=label, after=when,
                                   who=who, quote=quote)
-        when = None if unsure else _clock_time(clock, day or (start.date() if start else sent.date()), zone,
+        # 날짜는 원래 일정 기준("24시"를 두 번 말해도 같은 날 자정), 오전·오후 판단은 확정된 변경 기준
+        when = None if unsure else _clock_time(clock, day or (before.date() if before else sent.date()), zone,
                                                reference=start, part=part)
         return _change(target, before, when, status, who, quote, zone, text, start=start)
 

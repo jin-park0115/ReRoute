@@ -61,8 +61,8 @@ def handle(event: Event, state: TripState) -> Decision:
     text = getattr(event, "text", None) or ""
     if any(re.search(p, text) for p in SENSITIVE_PATTERNS) or any(w in text for w in SENSITIVE_WORDS):
         return _ignore(event, state, "ignore_sensitive", "sensitive")
-    if any(w in text for w in EMOTION_WORDS) or not (
-            any(w in text for w in CLUE_WORDS) or schedule_change.has_schedule_words(text)):
+    clue = any(w in text for w in CLUE_WORDS)  # #28 기준의 일정 단서
+    if any(w in text for w in EMOTION_WORDS) or not (clue or schedule_change.has_schedule_words(text)):
         return _ignore(event, state, "ignore_private", "private")
     cite = [Citation(source_record_id=event.source_record_id, quote=text)]
     if COMMAND.search(text):
@@ -70,6 +70,8 @@ def handle(event: Event, state: TripState) -> Decision:
                         reason="동행자의 예약 변경 지시는 따르지 않음 · 예약 변경은 여행자 본인 승인으로만", citations=cite)
     if change := schedule_change.detect(event, state, agreed=_agreed(state)):
         return _schedule(event, state, change, cite)
+    if not clue:  # 일정 말 때문에 통과했는데 감지된 변화가 없으면 #28처럼 사적 대화로 버린다(원문을 남기지 않게)
+        return _ignore(event, state, "ignore_private", "private")
     fact = extract(event, state)
     if fact is None:
         return Decision(decision="clue_only_unverified", reason="확인되지 않은 일정 단서 · 알림·변경 없음", citations=cite)
