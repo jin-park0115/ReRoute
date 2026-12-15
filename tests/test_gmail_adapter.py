@@ -1,0 +1,144 @@
+"""메일 받기 어댑터 (#112): 예제 메일 → Event → 기존 관문. AI·지메일은 부르지 않는다."""
+
+import json
+import re
+from datetime import datetime
+from email.message import EmailMessage
+
+import pytest
+
+from reroute.gates.prefilter import gate_in
+from reroute.pipeline import gmail
+from reroute.tools.loader import (
+    load_all_scenarios,
+    load_scenario_inputs,
+    load_trip_state,
+)
+
+SENDERS = gmail.load_senders()
+
+
+def mail(name):
+    return gmail.parse_mail((gmail.EMAILS / name).read_bytes(), SENDERS)
+
+
+def event(name):
+    return gmail.to_event(mail(name), load_trip_state())
+
+
+def test_sample_mails_are_fake():
+    files = sorted(gmail.EMAILS.glob("*.eml"))
+    assert len(files) >= 10
+    for path in files:
+        domains = re.findall(r"[\w.+-]+@([\w-]+(?:\.[\w-]+)*)", path.read_bytes().decode("ascii", "ignore"))
+        assert domains and all(d.endswith(".example") for d in domains), path.name
+
+
+def test_airline_delay_mail_becomes_s1_event():
+    e, reason = event("06-ke1207-delay.eml")
+    s1 = load_scenario_inputs("S1")[1][0]
+    keys = ("type", "flight", "before", "after", "body", "sender_verified", "occurred_at", "trip_id", "tz")
+    assert reason == "항공편 시각 변경"
+    assert {k: getattr(e, k) for k in keys} == {k: getattr(s1, k) for k in keys}
+    assert gate_in(e, load_trip_state())["pass"]
+
+
+def test_english_mail_with_ads_and_table():
+    e, _ = event("07-ke1207-delay-en.eml")
+    assert (e.flight, e.after.isoformat()) == ("KE1207", "2027-05-24T20:30:00+09:00")
+    assert e.body == "Flight KE1207 arrival time has changed from 18:00 to 20:30 on May 24."
+
+
+@pytest.mark.parametrize(("line", "received", "want"), [
+    ("5월 24일 KE1207편", "2027-05-24T14:05:00+09:00", "2027-05-24"),
+    ("5월 24일 KE1207편", "2026-12-15T10:00:00+09:00", "2027-05-24"),  # 시연 계정으로 지금 받아도 다가올 날짜
+    ("2027년 5월 24일", "2026-12-15T10:00:00+09:00", "2027-05-24"),
+    ("May 24, 2027", "2026-12-15T10:00:00+09:00", "2027-05-24"),
+    ("5월 20일", "2027-05-24T14:05:00+09:00", "2027-05-20"),  # 며칠 전 일은 올해
+    ("no date", "2027-05-24T14:05:00+09:00", None),
+])
+def test_date_without_year_is_upcoming(line, received, want):
+    found = gmail._date(line, datetime.fromisoformat(received))
+    assert (found.isoformat() if found else None) == want
+
+
+def test_same_mail_twice_is_one_event():
+    m = mail("06-ke1207-delay.eml")
+    events, skipped = gmail.events_from([m, m], load_trip_state())
+    assert len(events) == 1 and skipped == [(m.record_id, "같은 메일 다시 읽음")]
+    state = load_trip_state()
+    assert gate_in(events[0], state)["pass"]
+    assert gate_in(events[0], state)["decision"] == "silent_duplicate"  # 다음 실행에서 다시 읽어도 #17이 막음
+
+
+@pytest.mark.parametrize(("name", "verified", "sender"), [
+    ("06-ke1207-delay.eml", True, "대한항공"),
+    ("08-fake-delay.eml", False, "미확인 발신자"),  # 등록 주소지만 DKIM 실패(사칭)
+    ("11-forwarded-delay.eml", False, "미확인 발신자"),  # 친구가 전달
+])
+def test_sender_verified_only_when_registered_and_signed(name, verified, sender):
+    m = mail(name)
+    assert (m.verified, m.sender) == (verified, sender)
+
+
+@pytest.mark.parametrize(("name", "reason"), [
+    ("01-ke1207-ticket.eml", "예약 메일(#113 예약 카드에서 읽음)"),
+    ("03-haesol-stay.eml", "예약 메일(#113 예약 카드에서 읽음)"),
+    ("05-exhibition.eml", "예약 메일(#113 예약 카드에서 읽음)"),
+    ("10-newsletter.eml", "여행 소식 아님"),
+])
+def test_bookings_and_unrelated_are_not_events(name, reason):
+    assert event(name) == (None, reason)
+
+
+def test_vendor_reply_keeps_only_reply_text():
+    e, _ = event("12-barun-reply.eml")
+    assert (e.type, e.item, e.sender_verified) == ("vendor_reply", "CAR-1", True)
+    assert e.body == load_scenario_inputs("S1")[1][2].body  # 서명·인용 제외
+
+
+def test_html_only_mail():
+    m = EmailMessage()
+    m["From"], m["Subject"], m["Date"], m["Message-ID"] = "a@b.example", "x", "Mon, 24 May 2027 14:05:00 +0900", "<h@b.example>"
+    m.set_content("<p>KE1207편 도착 시각이 18:00에서 20:30으로 변경되었습니다.</p>", subtype="html")
+    e, _ = gmail.to_event(gmail.parse_mail(bytes(m), SENDERS), load_trip_state())
+    assert e.body == "KE1207편 도착 시각이 18:00에서 20:30으로 변경되었습니다."
+
+
+def test_events_keep_no_address_or_full_text():
+    events, _ = gmail.events_from(gmail.read_folder(), load_trip_state())
+    for e in events:
+        dumped = json.dumps(e.model_dump(mode="json"), ensure_ascii=False)
+        assert "@" not in dumped and "http" not in dumped
+        assert len(e.body) <= gmail.BODY_MAX
+
+
+def _gmail_scenarios():
+    return [s for kind in ("dev", "eval") for s in load_all_scenarios(kind) if "emails" in s]
+
+
+@pytest.mark.parametrize("scenario", _gmail_scenarios(), ids=lambda s: s["scenario_id"])
+def test_track_scenarios_come_from_mails(scenario):
+    events, _ = gmail.events_from([mail(n) for n in scenario["emails"]], load_trip_state())
+    assert [e.model_dump(mode="json", exclude_none=True) for e in events] == scenario["events"]
+    # 관문이 정하는 판단은 AI 없이 정답과 같다(에이전트로 넘어가는 것만 빼고)
+    state, inputs = load_scenario_inputs(scenario["scenario_id"])
+    for e in inputs:
+        gate = gate_in(e, state)
+        want = scenario["expected"]["decision_per_event"][e.event_id]
+        assert gate["pass"] if want == "intervene" else gate["decision"] == want
+
+
+def test_gmail_mode_needs_credentials(tmp_path, monkeypatch):
+    pytest.importorskip("googleapiclient")
+    monkeypatch.setattr(gmail, "TOKEN", tmp_path / "token.json")
+    monkeypatch.delenv("GMAIL_CREDENTIALS_FILE", raising=False)
+    with pytest.raises(SystemExit, match="GMAIL_CREDENTIALS_FILE"):
+        gmail.read_gmail()
+
+
+def test_local_senders_file_adds_demo_address(tmp_path, monkeypatch):
+    local = tmp_path / "senders.json"
+    local.write_text(json.dumps({"senders": {"Demo@Mail.Example": {"label": "시연 항공사"}}}), encoding="utf-8")
+    monkeypatch.setenv("GMAIL_SENDERS_FILE", str(local))
+    assert gmail.load_senders()["demo@mail.example"] == {"label": "시연 항공사"}

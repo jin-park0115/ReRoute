@@ -22,3 +22,7 @@ tzdata==2026.6        # 윈도우에는 IANA 시간대 DB가 없어 zoneinfo("As
 # localhost 서버 (#110): uvicorn reroute.api:app
 fastapi==0.168.1
 uvicorn==0.57.0
+
+# 지메일 읽기 전용 (#112). --gmail 모드에서만 불러오고, 예제 메일 모드·pytest에는 필요 없음
+google-api-python-client==2.204.1
+google-auth-oauthlib==1.5.0

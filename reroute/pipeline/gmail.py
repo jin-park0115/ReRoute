@@ -1,0 +1,212 @@
+"""메일 받기 (#112): 예제 .eml 파일(기본) 또는 지메일(읽기 전용)의 메일 → 기존 Event. 그다음은 기존 관문 그대로.
+
+python -m reroute.pipeline.gmail            # sample-data/emails/ 예제 메일
+python -m reroute.pipeline.gmail --gmail    # 시연 전용 지메일 계정 (GMAIL_CREDENTIALS_FILE 필요)
+
+메일 종류는 코드 규칙으로 가른다: 항공편 시각 변경 → flight_arrival_changed, 등록 업체의 회신 → vendor_reply.
+예약 확정 메일은 #113(예약 카드)이 읽으므로 이벤트로 만들지 않고, 여행과 무관한 메일도 버린다.
+기록에는 원문 전체·메일 주소를 남기지 않는다: body는 판단에 쓴 문장만, sender는 등록된 이름만.
+"""
+
+import argparse
+import base64
+import hashlib
+import html
+import json
+import os
+import re
+from datetime import date, datetime, timedelta
+from email import message_from_bytes, policy
+from email.utils import parseaddr, parsedate_to_datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from pydantic import BaseModel
+
+from reroute.tools.loader import DATA, ROOT, load_trip_state
+from reroute.tools.timeutil import local_time
+from reroute.types import Event, TripState
+
+EMAILS = DATA / "emails"
+TOKEN = ROOT / "runs" / "gmail" / "token.json"  # runs/는 git에 안 올라간다
+SCOPES = ["https://www.googleapis.com/auth/gmail.readonly"]
+BODY_MAX = 300
+
+_TIME = r"(\d{1,2}:\d{2})"
+_FLIGHT_CHANGE = [  # 편명, 변경 전, 변경 후
+    re.compile(rf"([A-Z0-9]{{2}}\d{{3,4}})편.*?{_TIME}\s*에서\s*{_TIME}\s*(?:으로|로)\s*변경"),
+    re.compile(rf"[Ff]light\s+([A-Z0-9]{{2}}\d{{3,4}}).*?from\s+{_TIME}\s+to\s+{_TIME}"),
+]
+_BOOKING = re.compile(r"예약\s*(?:이\s*)?(?:확정|완료)|예매\s*(?:가\s*)?완료|e-?티켓|booking\s+confirm", re.IGNORECASE)
+_MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun",
+                                       "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
+
+
+class Mail(BaseModel):
+    """읽은 메일. 발신 주소는 확인에만 쓰고 담지 않는다."""
+    record_id: str
+    sender: str  # 확인된 발신자의 등록 이름, 아니면 "미확인 발신자"
+    verified: bool
+    item: str | None = None  # 등록 업체면 담당 예약 항목
+    subject: str
+    text: str
+    received_at: datetime
+
+
+def load_senders() -> dict[str, dict]:
+    senders = json.loads((EMAILS / "senders.json").read_text(encoding="utf-8"))["senders"]
+    if local := os.environ.get("GMAIL_SENDERS_FILE"):  # 시연 계정용 실제 주소는 로컬 파일에만
+        senders |= json.loads(Path(local).read_text(encoding="utf-8"))["senders"]
+    return {addr.lower(): info for addr, info in senders.items()}
+
+
+def parse_mail(raw: bytes, senders: dict[str, dict]) -> Mail:
+    msg = message_from_bytes(raw, policy=policy.default)
+    addr = parseaddr(str(msg["From"] or ""))[1].lower()
+    info = senders.get(addr)
+    auth = str(msg.get("Authentication-Results", ""))
+    # 표시 이름·From은 누구나 쓸 수 있다: 등록 주소이면서 수신 서버가 DKIM·DMARC 통과를 남긴 메일만 확인됨
+    signed = re.search(r"\b(dkim|dmarc)=pass\b", auth) is not None
+    return Mail(
+        record_id="mail-" + hashlib.sha256(str(msg["Message-ID"] or raw[:500]).encode()).hexdigest()[:12],
+        sender=info["label"] if info and signed else "미확인 발신자",  # 사칭 메일에 업체 이름을 붙이지 않는다
+        verified=bool(info) and signed,
+        item=info.get("item") if info else None,
+        subject=str(msg["Subject"] or ""),
+        text=_text(msg),
+        received_at=parsedate_to_datetime(str(msg["Date"])),
+    )
+
+
+def _text(msg) -> str:
+    part = msg.get_body(preferencelist=("plain", "html"))
+    if part is None:
+        return ""
+    body = part.get_content()
+    if part.get_content_type() == "text/html":
+        body = html.unescape(re.sub(r"<[^>]+>", "\n", body))
+    return "\n".join(line.strip() for line in body.splitlines() if line.strip())
+
+
+def to_event(mail: Mail, state: TripState) -> tuple[Event | None, str]:
+    """이벤트(관문으로 보낼 것) 또는 None과 사유."""
+    tz = ZoneInfo(state.tz)
+    received = mail.received_at.astimezone(tz)
+    base = {
+        "event_id": "EVT-" + mail.record_id.upper(), "source": "email", "source_record_id": mail.record_id,
+        "sender": mail.sender, "sender_verified": mail.verified, "tz": state.tz,
+        "occurred_at": received.isoformat(), "trip_id": state.trip_id,
+    }
+    for line in mail.text.splitlines():
+        for pattern in _FLIGHT_CHANGE:
+            if m := pattern.search(line):
+                flight, before, after = m.groups()
+                day = _date(line, received) or received.date()
+                start = local_time(day, before.zfill(5), state.tz)
+                end = local_time(day, after.zfill(5), state.tz)
+                if end <= start:  # 자정을 넘긴 도착
+                    end = local_time(day + timedelta(days=1), after.zfill(5), state.tz)
+                body = line.lstrip("> ").strip()[:BODY_MAX]
+                return Event.model_validate({**base, "type": "flight_arrival_changed", "flight": flight,
+                                             "before": start.isoformat(), "after": end.isoformat(), "body": body}), "항공편 시각 변경"
+    if _BOOKING.search(mail.subject) or _BOOKING.search(mail.text):
+        return None, "예약 메일(#113 예약 카드에서 읽음)"
+    if mail.item:
+        return Event.model_validate({**base, "type": "vendor_reply", "item": mail.item, "body": _reply(mail.text)}), "업체 회신"
+    return None, "여행 소식 아님"
+
+
+def _date(line: str, received: datetime):
+    """메일 속 날짜. 연도가 있으면 그대로, 없으면 받은 날 기준 다가올 날짜(일주일 넘게 지난 날이면 다음 해)."""
+    if m := re.search(r"(?:(\d{4})년\s*)?(\d{1,2})월\s*(\d{1,2})일", line):
+        year, month, day = m[1], int(m[2]), int(m[3])
+    elif (m := re.search(r"\b([A-Z][a-z]{2})[a-z]*\.?\s+(\d{1,2})(?:,?\s+(\d{4}))?\b", line)) and m[1].lower() in _MONTHS:
+        year, month, day = m[3], _MONTHS[m[1].lower()], int(m[2])
+    else:
+        return None
+    if year:
+        return date(int(year), month, day)
+    found = date(received.year, month, day)
+    return found.replace(year=received.year + 1) if found < received.date() - timedelta(days=7) else found
+
+
+def _reply(text: str) -> str:
+    """회신 본문만: 서명(--)·인용(>)·원래 메일 머리 앞까지."""
+    kept = []
+    for line in text.splitlines():
+        if line.startswith((">", "--")) or re.search(r"(작성|wrote):$", line):
+            break
+        kept.append(line)
+    return " ".join(kept)[:BODY_MAX]
+
+
+def events_from(mails: list[Mail], state: TripState) -> tuple[list[Event], list[tuple[str, str]]]:
+    """받은 순서대로 이벤트와 (메일 ID, 버린 사유). 같은 메일을 두 번 읽어도 한 번만."""
+    events, skipped, seen = [], [], set()
+    for mail in sorted(mails, key=lambda m: m.received_at):
+        if mail.record_id in seen:
+            skipped.append((mail.record_id, "같은 메일 다시 읽음"))
+            continue
+        seen.add(mail.record_id)
+        event, reason = to_event(mail, state)
+        if event:
+            events.append(event)
+        else:
+            skipped.append((mail.record_id, reason))
+    return events, skipped
+
+
+def read_folder(folder: Path = EMAILS) -> list[Mail]:
+    senders = load_senders()
+    return [parse_mail(path.read_bytes(), senders) for path in sorted(folder.glob("*.eml"))]
+
+
+def read_gmail(query: str = "newer_than:7d", limit: int = 20) -> list[Mail]:
+    """시연 전용 계정의 메일함을 읽기 전용 권한으로. 처음 한 번 브라우저 로그인, 토큰은 runs/gmail/에만."""
+    from google.auth.transport.requests import Request
+    from google.oauth2.credentials import Credentials
+    from google_auth_oauthlib.flow import InstalledAppFlow
+    from googleapiclient.discovery import build
+
+    creds = Credentials.from_authorized_user_file(TOKEN, SCOPES) if TOKEN.exists() else None
+    if creds and creds.expired and creds.refresh_token:
+        creds.refresh(Request())
+    if not creds or not creds.valid:
+        secret = os.environ.get("GMAIL_CREDENTIALS_FILE")
+        if not secret:
+            raise SystemExit("GMAIL_CREDENTIALS_FILE(.env)에 OAuth 클라이언트 파일 경로가 필요합니다")
+        creds = InstalledAppFlow.from_client_secrets_file(secret, SCOPES).run_local_server(port=0)
+    TOKEN.parent.mkdir(parents=True, exist_ok=True)
+    TOKEN.write_text(creds.to_json(), encoding="utf-8")
+    box = build("gmail", "v1", credentials=creds, cache_discovery=False).users().messages()
+    senders = load_senders()
+    ids = box.list(userId="me", q=query, maxResults=limit).execute().get("messages", [])
+    return [parse_mail(base64.urlsafe_b64decode(box.get(userId="me", id=m["id"], format="raw").execute()["raw"]), senders)
+            for m in ids]
+
+
+def main(argv: list[str] | None = None) -> int:
+    """메일을 이벤트로 바꾸고 관문(#16~#18)까지만 돌려 본다. AI는 부르지 않는다."""
+    from dotenv import load_dotenv
+
+    from reroute.gates.prefilter import gate_in
+
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--gmail", action="store_true", help="예제 파일 대신 지메일(읽기 전용)")
+    p.add_argument("--query", default="newer_than:7d", help="지메일 검색어")
+    args = p.parse_args(argv)
+    load_dotenv(ROOT / ".env")
+    state = load_trip_state()
+    mails = read_gmail(args.query) if args.gmail else read_folder()
+    events, skipped = events_from(mails, state)
+    for event in events:
+        gate = gate_in(event, state)
+        result = "에이전트로" if gate["pass"] else f"{gate['decision']} · {gate['reason']}"
+        print(f"{event.source_record_id}\t{event.type}\t{result}")
+    for record_id, reason in skipped:
+        print(f"{record_id}\t-\t{reason}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

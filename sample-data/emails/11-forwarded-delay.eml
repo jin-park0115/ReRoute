@@ -1,0 +1,17 @@
+From: =?utf-8?b?7Lmc6rWs?= <friend@mail.example>
+To: traveler@reroute-demo.example
+Subject: Fwd: =?utf-8?b?W+yatO2VrSDsoJXrs7RdIEtFMTIwN+2OuCDrj4TssKkg7Iuc6rCB?=
+ =?utf-8?b?IOuzgOqyvSDslYjrgrQ=?=
+Date: Mon, 24 May 2027 14:30:00 +0900
+Message-ID: <fwd-1@mail.example>
+Authentication-Results: mx.reroute-demo.example; dkim=pass
+ header.d=mail.example; spf=pass; dmarc=pass
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: base64
+MIME-Version: 1.0
+
+7J206rGwIOuEiCDruYTtlonquLAg7JWE64uI7JW8PwoKLS0tLS0tLS0tLSBGb3J3YXJkZWQgbWVz
+c2FnZSAtLS0tLS0tLS0KRnJvbTog64yA7ZWc7ZWt6rO1IDxub3JlcGx5QGFpcmxpbmUuZXhhbXBs
+ZT4KU3ViamVjdDogW+yatO2VrSDsoJXrs7RdIEtFMTIwN+2OuCDrj4TssKkg7Iuc6rCBIOuzgOqy
+vSDslYjrgrQKCj4gS0UxMjA37Y64IOygnOyjvCDrj4TssKkg7JiI7KCVIOyLnOqwgeydtCAxODow
+MOyXkOyEnCAyMDozMOycvOuhnCDrs4Dqsr3rkJjsl4jsirXri4jri6QuCg==

@@ -1,0 +1,16 @@
+From: =?utf-8?b?64yA7ZWc7ZWt6rO1?= <noreply@airline.example>
+To: traveler@reroute-demo.example
+Subject: =?utf-8?b?W+yerOuwnOyGoV1b7Jq07ZWtIOygleuztF0gS0UxMjA37Y64IOuPhA==?=
+ =?utf-8?b?7LCpIOyLnOqwgSDrs4Dqsr0g7JWI64K0?=
+Date: Mon, 24 May 2027 14:40:00 +0900
+Message-ID: <delay-0524-02@airline.example>
+Authentication-Results: mx.reroute-demo.example; dkim=pass
+ header.d=airline.example; spf=pass; dmarc=pass
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: base64
+MIME-Version: 1.0
+
+6rOg6rCd64uYLCDslYjrhZXtlZjshLjsmpQuCgpLRTEyMDftjrgg7KCc7KO8IOuPhOywqSDsmIjs
+oJUg7Iuc6rCB7J20IDE4OjAw7JeQ7IScIDIwOjMw7Jy866GcIOuzgOqyveuQmOyXiOyKteuLiOuL
+pC4K7J207Jqp7JeQIOu2iO2OuOydhCDrk5zroKQg7KOE7Iah7ZWp64uI64ukLgoK64yA7ZWc7ZWt
+6rO1IOuTnOumvAo=
