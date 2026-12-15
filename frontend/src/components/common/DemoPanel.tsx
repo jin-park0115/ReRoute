@@ -1,11 +1,37 @@
 // 시연 모드(?demo)에서만: 기록 재생 표시, 시나리오 전환, 외부 이벤트(업체 회신·정정 메일 등) 받기, 처음부터
-import { RotateCcw, SkipForward, X } from 'lucide-react'
+import { RotateCcw, Server, SkipForward, X } from 'lucide-react'
 import { useState } from 'react'
 import type { Replay } from '../../hooks/useReplay'
+import { API_URL, ping } from '../../services/api'
 import { won } from '../../services/tripView'
 
 const USER_EVENT: Record<string, string> = {
   user_approved: '승인', user_rejected: '거절·다른 방법 선택', user_answer: '질문에 답하기',
+}
+
+type ServerState = 'unknown' | 'checking' | 'up' | 'down'
+const SERVER_TEXT: Record<ServerState, string> = {
+  unknown: '확인 전', checking: '확인 중… (잠들어 있으면 1분쯤 걸려요)', up: '깨어 있음', down: '응답 없음 · 기록으로 재생해요',
+}
+
+/** 서버(#125) 상태와 깨우기. 무료 요금제는 15분 쉬면 잠들어서 촬영 전에 한 번 깨운다 */
+function ServerBox({ by }: { by?: 'server' | 'record' }) {
+  const [state, setState] = useState<ServerState>('unknown')
+  const wake = () => {
+    setState('checking')
+    ping(60000).then((ok) => setState(ok ? 'up' : 'down'))
+  }
+  if (!API_URL) return <p className="sub">서버 주소가 없어 기록 재생만 해요.</p>
+  return (
+    <div className="box">
+      <div className="flex items-center justify-between gap-2">
+        <b className="flex items-center gap-1.5 text-sm"><Server size={15} aria-hidden /> 서버 · {SERVER_TEXT[state]}</b>
+        <button type="button" className="link" disabled={state === 'checking'} onClick={wake}>깨우기</button>
+      </div>
+      <p className="sub">승인·거절은 서버가 처리하고, 안 되면 기록으로 이어 가요. 서버도 녹화 재생이라 AI 비용이 없어요.</p>
+      {by && <p className="sub">마지막 승인·거절: {by === 'server' ? '서버가 처리' : '기록 재생'}</p>}
+    </div>
+  )
 }
 
 export function DemoPanel({ r }: { r: Replay }) {
@@ -62,6 +88,8 @@ export function DemoPanel({ r }: { r: Replay }) {
                 </>
               )}
             </div>
+
+            <ServerBox by={r.arrival && /^user_(approved|rejected)$/.test(r.arrival.event.type) ? r.arrival.by : undefined} />
 
             <details className="box">
               <summary>실행 기록 정보</summary>
