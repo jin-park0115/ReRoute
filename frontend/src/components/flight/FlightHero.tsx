@@ -27,7 +27,11 @@ export function FlightHero({ v }: { v: TripView }) {
         </div>
         {diff > 0 && <Badge tone={tone}>도착 {duration(diff)} 지연</Badge>}
         {diff < 0 && <Badge tone="ok">도착 {duration(diff)} 빨라짐</Badge>}
-        {diff === 0 && <Badge tone="ok">예정대로 도착</Badge>}
+        {diff === 0 && (f.vendor_status
+          ? <Badge tone={f.vendor_status === 'confirmed' ? 'ok' : 'warn'}>
+            {f.vendor_status === 'confirmed' ? '항공사 확인 완료' : f.vendor_status === 'waiting' ? '앱 일정 반영 · 항공권 변경 필요' : '항공권 재확인 필요'}
+          </Badge>
+          : <Badge tone="ok">예정대로 도착</Badge>)}
       </div>
     </div>
   )

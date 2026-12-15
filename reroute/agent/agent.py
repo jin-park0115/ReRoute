@@ -131,7 +131,9 @@ def make_tools(event: Event, state: TripState) -> list[StructuredTool]:
     def find_alternatives() -> list[dict]:
         """위험 항목의 대안 후보와 각 후보의 통과 여부·제외 이유(사용자 기준 반영)."""
         impact = calc.propagate_delay(state, event)
-        return [a.model_dump(mode="json", by_alias=True) for a in alternatives.find_alternatives(state, impact, state.traveler)]
+        return [a.model_dump(mode="json", by_alias=True) for a in alternatives.find_alternatives(
+            state, impact, state.traveler, event=event,
+        )]
 
     def search_failure_knowledge(query: str, type: str | None = None) -> list[dict]:
         """업체 영업시간·수하물 처리 같은 실패 사례 지식을 키워드로 찾는다. type: rental|flight|hotel|appointment"""
@@ -160,12 +162,18 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
     if q := questions.needs_deadline(state, impact):
         return _ask(event, state, *q)
     tools_read.register_event(event)
-    alts = alternatives.find_alternatives(state, impact, state.traveler)
+    alts = alternatives.find_alternatives(state, impact, state.traveler, event=event)
+    has_flights = any(a.kind == "flight" for a in alts)
     reasons = config.ambiguity(state, impact, alts)
     agent = build_agent(make_tools(event, state), response_format=AgentOutput, mode=mode,
                         model=model or make_model(mode, ambiguous=bool(reasons)))
     meta = {"model": config.pick_model(bool(reasons)) if model is None else "injected", "ambiguity": reasons}
     prompt = f"새 이벤트가 들어왔습니다:\n{event.model_dump_json()}"
+    if has_flights:
+        prompt += ("\n원문과 정책을 읽고 propagate_delay, find_alternatives를 호출하세요. "
+                   "기존 편의 위험 일정이 있으면 intervene으로 알리고, 도구가 추천한 첫 통과 후보의 id를 그대로 선택하세요. "
+                   "항공편과 지상 이동을 함께 비교합니다. 필수 일정 확인 필요는 실패가 아닙니다. "
+                   "항공편 비용에는 도착 후 이동비가 빠져 있습니다. 승인 전이며 실제 예약은 변경하지 않습니다.")
     if compare_memory:
         prompt += ("\n사용자가 같은 조건에서 이동편을 다시 비교해 달라고 요청했습니다. "
                    "get_trip_state, get_user_policy로 여행 상태와 이번 여행의 거절 이력을 읽고 "
@@ -191,8 +199,17 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
         preferred = policy.preferred_choice(state.preferences_log)
         if o.decision == "intervene" and preferred in passed and preferred != chosen.id:
             chosen = passed[preferred]
-            name = next(a.get("name", chosen.id) for a in state.alternatives if a["id"] == chosen.id)
+            name = next((a.get("name", chosen.id) for a in state.alternatives if a["id"] == chosen.id), chosen.id)
             reason = f"항공편 변경에 따른 이동 대안 · {name} · {chosen.reason}"
+    if has_flights:
+        if o.decision != "intervene":
+            return Decision(decision="hold", reason="항공편 변경 여부 재확인 필요", **shown)
+        if chosen is None and passed:
+            return Decision(decision="hold", reason="통과 후보 선택 필요", **shown)
+        # 후보의 시각·비용·확인 항목은 계산 결과만 사용한다.
+        reason = " · ".join(impact.calc_steps)
+        if chosen:
+            reason += f" · {chosen.reason}"
     proposal = Proposal(proposal_id=f"PRP-{event.event_id}", alternative_id=chosen.id) if chosen else None
     # 초안은 코드만 쓴다(#7): 같은 입력이면 같은 글, 인용은 원문 부분 문자열
     sources = tools_read.sources()
@@ -217,9 +234,14 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
             ]
             reason += f" · 초안 {len(blocked)}건 차단: " + ", ".join(details)
             # 업체 요청이 차단된 제안으로 승인·회신 대기를 시작하지 않는다.
-            if not drafts or any(check["kind"] == "vendor_request" for check in blocked):
+            if not drafts or any(check["kind"] in ("vendor_request", "flight_change_request") for check in blocked):
                 proposal = None
 
+    if chosen and chosen.kind == "flight":
+        if not proposal or not any(d.kind == "flight_change_request" for d in drafts):
+            return Decision(decision="hold", reason="항공편 변경 원문 근거 확인 필요", **shown)
+        if not user_events.remember_flight(state, event, chosen):
+            return Decision(decision="hold", reason="항공편 제안의 원본 알림 없음", **shown)
     cites = [c for c in o.citations if c.source_record_id not in excluded_sources
              and verify_citations({"citations": [c]}, sources)["ok"]]
     if len(cites) < len(o.citations):

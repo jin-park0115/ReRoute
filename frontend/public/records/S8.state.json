@@ -1,0 +1,464 @@
+{
+ "scenario_id": "S8",
+ "budget": 50000,
+ "initial": {
+  "preferences_log": [],
+  "proposals": [],
+  "items": [
+   {
+    "id": "FLT-1",
+    "type": "flight",
+    "status": "booked",
+    "revision": 1,
+    "flight": "KE1207",
+    "arrive": "2027-05-24T18:00:00+09:00",
+    "location": "CJU",
+    "baggage_min_checked": 20,
+    "baggage_min_none": 10
+   },
+   {
+    "id": "CAR-1",
+    "type": "rental",
+    "status": "booked",
+    "revision": 1,
+    "name": "바른렌터카 제주공항점",
+    "pickup_at": "2027-05-24T19:00:00+09:00",
+    "opens": "08:00",
+    "closes": "20:00",
+    "duration_min": 20
+   },
+   {
+    "id": "APT-1",
+    "type": "appointment",
+    "status": "booked",
+    "revision": 1,
+    "name": "친구와 저녁 약속",
+    "at": "2027-05-24T20:45:00+09:00",
+    "duration_min": 60,
+    "location": null
+   },
+   {
+    "id": "HTL-1",
+    "type": "hotel",
+    "status": "booked",
+    "revision": 1,
+    "name": "해솔 스테이",
+    "checkin_until": "2027-05-24T23:00:00+09:00"
+   },
+   {
+    "id": "TKT-1",
+    "type": "ticket",
+    "status": "booked",
+    "revision": 1,
+    "name": "제주 박물관 입장권",
+    "at": "2027-05-25T14:00:00+09:00"
+   }
+  ],
+  "notified": []
+ },
+ "steps": [
+  {
+   "after_event": "EVT-801",
+   "event": {
+    "event_id": "EVT-801",
+    "source": "email",
+    "source_record_id": "s8-email-1",
+    "sender_verified": true,
+    "trip_id": "TRIP-JEJU-01",
+    "type": "flight_arrival_changed",
+    "flight": "KE1207",
+    "before": "2027-05-24T18:00:00+09:00",
+    "after": "2027-05-24T20:30:00+09:00",
+    "tz": "Asia/Seoul",
+    "occurred_at": "2027-05-24T14:05:00+09:00",
+    "departure_airport": "GMP",
+    "sender": "noreply@airline.example",
+    "body": "김포(GMP) 출발 제주(CJU)행 KE1207편 제주 도착 예정 시각이 18:00에서 20:30으로 변경되었습니다."
+   },
+   "shown": {
+    "drafts": [
+     {
+      "kind": "flight_change_request",
+      "text": "안녕하세요. KE1207 도착이 오늘 20:30으로 지연되어 문의드립니다.\nKE9002 오늘 17:50 출발 → 오늘 19:05 공항 도착 편으로 변경할 수 있을까요?\n예상 항공편 변경 비용 50,000원 · 도착 후 이동비 별도\n좌석과 실제 변경 요금을 확인 부탁드립니다.",
+      "citations": [
+       {
+        "source_record_id": "s8-email-1",
+        "quote": "18:00에서 20:30"
+       }
+      ],
+      "needs_vendor_confirmation": true
+     },
+     {
+      "kind": "schedule_diff",
+      "text": "[변경 일정안] KE1207 대신 KE9002 오늘 17:50 출발 → 오늘 19:05 공항 도착\n예상 항공편 변경 비용 50,000원 · 도착 후 이동비 별도\n공항에서 택시로 직행 시 오늘 20:15 숙소 도착 예상\n유지 가능 · 바른렌터카 제주공항점, 해솔 스테이\n필수 일정 확인 필요 · 제주 박물관 입장권\n확인 필요 · 친구와 저녁 약속\n항공권은 직접 변경해야 하며 항공사 확인 전입니다.",
+      "citations": [
+       {
+        "source_record_id": "s8-email-1",
+        "quote": "18:00에서 20:30"
+       }
+      ],
+      "needs_vendor_confirmation": false
+     }
+    ],
+    "impact": {
+     "at_risk": [
+      "CAR-1",
+      "APT-1"
+     ],
+     "calc_steps": [
+      "20:30 + 수하물 20분 = 20:50 공항 출발",
+      "20:50 + 셔틀 15분 = 21:05 카운터 + 인수 20분 = 21:25 인수 완료 예상 > 20:00 마감 → 당일 픽업 불가, 다음 날 09:00 요청 후보(업체 확인 필요)",
+      "20:50 공항 출발 > 20:45 약속 → 지각 확정",
+      "20:50 + 택시 50분 = 21:40 숙소 도착 ≤ 23:00 체크인 마감"
+     ],
+     "new_times": {
+      "FLT-1": "2027-05-24T20:30:00+09:00",
+      "airport_exit": "2027-05-24T20:50:00+09:00",
+      "rental_counter": "2027-05-24T21:05:00+09:00",
+      "pickup_done": "2027-05-24T21:25:00+09:00",
+      "CAR-1": "2027-05-25T09:00:00+09:00",
+      "taxi_hotel_arrival": "2027-05-24T21:40:00+09:00"
+     }
+    },
+    "alternatives": [
+     {
+      "id": "ALT-FLIGHT-KE9002",
+      "cost": 50000,
+      "transfers": 0,
+      "arrive": "2027-05-24T20:15:00+09:00",
+      "pass": true,
+      "reason": "KE9002 17:50 출발 → 19:05 공항 도착 · 추가 비용 50,000원 · 항공편 변경 비용만 반영, 도착 후 이동비 별도 · 필수 일정 확인 필요(제주 박물관 입장권) · 차량 인수 완료 예상 20:00 · 택시 직행 시 숙소 20:15 도착 · 유지 가능 바른렌터카 제주공항점, 해솔 스테이 · 확인 필요 친구와 저녁 약속 · 추천(가장 빠른 도착)",
+      "kind": "flight",
+      "flight": "KE9002",
+      "depart": "2027-05-24T17:50:00+09:00",
+      "airport_arrive": "2027-05-24T19:05:00+09:00",
+      "kept": [
+       "CAR-1",
+       "HTL-1"
+      ],
+      "at_risk": [],
+      "unconfirmed": [
+       "APT-1",
+       "TKT-1"
+      ]
+     },
+     {
+      "id": "ALT-TAXI",
+      "cost": 42000,
+      "transfers": 0,
+      "arrive": "2027-05-24T21:40:00+09:00",
+      "pass": true,
+      "reason": "조건 충족 · 42,000원 · 환승 0회 · 21:40 도착"
+     },
+     {
+      "id": "ALT-LIMO",
+      "cost": 5500,
+      "transfers": 0,
+      "arrive": "2027-05-24T22:10:00+09:00",
+      "pass": true,
+      "reason": "조건 충족 · 5,500원 · 환승 0회 · 22:10 도착"
+     },
+     {
+      "id": "ALT-FLIGHT-KE9001",
+      "cost": 62000,
+      "transfers": 0,
+      "arrive": "2027-05-24T19:10:00+09:00",
+      "pass": false,
+      "reason": "KE9001 16:45 출발 → 18:00 공항 도착 · 항공편 변경 비용만 반영, 도착 후 이동비 별도 · 필수 일정 확인 필요(제주 박물관 입장권) · 추가 비용 62,000원 > 예산 50,000원 · 차량 인수 완료 예상 18:55 · 택시 직행 시 숙소 19:10 도착 · 유지 가능 바른렌터카 제주공항점, 해솔 스테이 · 확인 필요 친구와 저녁 약속",
+      "kind": "flight",
+      "flight": "KE9001",
+      "depart": "2027-05-24T16:45:00+09:00",
+      "airport_arrive": "2027-05-24T18:00:00+09:00",
+      "kept": [
+       "CAR-1",
+       "HTL-1"
+      ],
+      "at_risk": [],
+      "unconfirmed": [
+       "APT-1",
+       "TKT-1"
+      ]
+     },
+     {
+      "id": "ALT-FLIGHT-RR201",
+      "cost": 20000,
+      "transfers": 0,
+      "arrive": "2027-05-24T19:40:00+09:00",
+      "pass": false,
+      "reason": "RR201 17:15 출발 → 18:30 공항 도착 · 추가 비용 20,000원 · 항공편 변경 비용만 반영, 도착 후 이동비 별도 · 필수 일정 확인 필요(제주 박물관 입장권) · 좌석 없음 · 차량 인수 완료 예상 19:25 · 택시 직행 시 숙소 19:40 도착 · 유지 가능 바른렌터카 제주공항점, 해솔 스테이 · 확인 필요 친구와 저녁 약속",
+      "kind": "flight",
+      "flight": "RR201",
+      "depart": "2027-05-24T17:15:00+09:00",
+      "airport_arrive": "2027-05-24T18:30:00+09:00",
+      "kept": [
+       "CAR-1",
+       "HTL-1"
+      ],
+      "at_risk": [],
+      "unconfirmed": [
+       "APT-1",
+       "TKT-1"
+      ]
+     },
+     {
+      "id": "ALT-FLIGHT-RR202",
+      "cost": 32000,
+      "transfers": 0,
+      "arrive": "2027-05-24T20:16:00+09:00",
+      "pass": false,
+      "reason": "RR202 17:51 출발 → 19:06 공항 도착 · 추가 비용 32,000원 · 항공편 변경 비용만 반영, 도착 후 이동비 별도 · 필수 일정 확인 필요(제주 박물관 입장권) · 필수 일정 불가(바른렌터카 제주공항점) · 차량 인수 완료 예상 20:01 · 택시 직행 시 숙소 20:16 도착 · 유지 가능 해솔 스테이 · 확인 필요 친구와 저녁 약속",
+      "kind": "flight",
+      "flight": "RR202",
+      "depart": "2027-05-24T17:51:00+09:00",
+      "airport_arrive": "2027-05-24T19:06:00+09:00",
+      "kept": [
+       "HTL-1"
+      ],
+      "at_risk": [
+       "CAR-1"
+      ],
+      "unconfirmed": [
+       "APT-1",
+       "TKT-1"
+      ]
+     },
+     {
+      "id": "ALT-FLIGHT-RR203",
+      "cost": 15000,
+      "transfers": 0,
+      "arrive": "2027-05-24T21:35:00+09:00",
+      "pass": false,
+      "reason": "RR203 19:10 출발 → 20:25 공항 도착 · 추가 비용 15,000원 · 항공편 변경 비용만 반영, 도착 후 이동비 별도 · 필수 일정 확인 필요(제주 박물관 입장권) · 필수 일정 불가(바른렌터카 제주공항점) · 차량 인수 완료 예상 21:20 · 택시 직행 시 숙소 21:35 도착 · 유지 가능 해솔 스테이 · 확인 필요 친구와 저녁 약속",
+      "kind": "flight",
+      "flight": "RR203",
+      "depart": "2027-05-24T19:10:00+09:00",
+      "airport_arrive": "2027-05-24T20:25:00+09:00",
+      "kept": [
+       "HTL-1"
+      ],
+      "at_risk": [
+       "CAR-1"
+      ],
+      "unconfirmed": [
+       "APT-1",
+       "TKT-1"
+      ]
+     },
+     {
+      "id": "ALT-CALLTAXI",
+      "cost": 58000,
+      "transfers": 0,
+      "arrive": "2027-05-24T21:35:00+09:00",
+      "pass": false,
+      "reason": "예산 초과(58,000원 > 50,000원)"
+     },
+     {
+      "id": "ALT-FLIGHT-RR204",
+      "cost": 12000,
+      "transfers": 0,
+      "arrive": "2027-05-24T21:55:00+09:00",
+      "pass": false,
+      "reason": "RR204 19:30 출발 → 20:45 공항 도착 · 추가 비용 12,000원 · 항공편 변경 비용만 반영, 도착 후 이동비 별도 · 필수 일정 확인 필요(제주 박물관 입장권) · 필수 일정 불가(바른렌터카 제주공항점) · 차량 인수 완료 예상 21:40 · 택시 직행 시 숙소 21:55 도착 · 유지 가능 해솔 스테이 · 위험 친구와 저녁 약속",
+      "kind": "flight",
+      "flight": "RR204",
+      "depart": "2027-05-24T19:30:00+09:00",
+      "airport_arrive": "2027-05-24T20:45:00+09:00",
+      "kept": [
+       "HTL-1"
+      ],
+      "at_risk": [
+       "CAR-1",
+       "APT-1"
+      ],
+      "unconfirmed": [
+       "TKT-1"
+      ]
+     },
+     {
+      "id": "ALT-BUS",
+      "cost": 3000,
+      "transfers": 2,
+      "arrive": "2027-05-24T22:30:00+09:00",
+      "pass": false,
+      "reason": "환승 한도 초과(2회 > 1회)"
+     }
+    ]
+   },
+   "preferences_log": [],
+   "proposals": [
+    {
+     "proposal_id": "PRP-EVT-801",
+     "alternative_id": "ALT-FLIGHT-KE9002",
+     "status": "pending_approval"
+    }
+   ],
+   "items": [
+    {
+     "id": "FLT-1",
+     "type": "flight",
+     "status": "booked",
+     "revision": 1,
+     "flight": "KE1207",
+     "arrive": "2027-05-24T18:00:00+09:00",
+     "location": "CJU",
+     "baggage_min_checked": 20,
+     "baggage_min_none": 10
+    },
+    {
+     "id": "CAR-1",
+     "type": "rental",
+     "status": "booked",
+     "revision": 1,
+     "name": "바른렌터카 제주공항점",
+     "pickup_at": "2027-05-24T19:00:00+09:00",
+     "opens": "08:00",
+     "closes": "20:00",
+     "duration_min": 20
+    },
+    {
+     "id": "APT-1",
+     "type": "appointment",
+     "status": "booked",
+     "revision": 1,
+     "name": "친구와 저녁 약속",
+     "at": "2027-05-24T20:45:00+09:00",
+     "duration_min": 60,
+     "location": null
+    },
+    {
+     "id": "HTL-1",
+     "type": "hotel",
+     "status": "booked",
+     "revision": 1,
+     "name": "해솔 스테이",
+     "checkin_until": "2027-05-24T23:00:00+09:00"
+    },
+    {
+     "id": "TKT-1",
+     "type": "ticket",
+     "status": "booked",
+     "revision": 1,
+     "name": "제주 박물관 입장권",
+     "at": "2027-05-25T14:00:00+09:00"
+    }
+   ],
+   "notified": [
+    {
+     "event_id": "EVT-801",
+     "revision": 2
+    }
+   ]
+  },
+  {
+   "after_event": "EVT-802",
+   "event": {
+    "event_id": "EVT-802",
+    "source": "user",
+    "source_record_id": "s8-user-2",
+    "sender_verified": false,
+    "trip_id": "TRIP-JEJU-01",
+    "type": "user_approved",
+    "flight": null,
+    "before": null,
+    "after": null,
+    "tz": "Asia/Seoul",
+    "occurred_at": "2027-05-24T14:12:00+09:00",
+    "proposal_ref": "first_proposal",
+    "body": "대체편으로 앱 일정을 바꿔 주세요. 항공권은 제가 변경할게요."
+   },
+   "shown": {
+    "drafts": [],
+    "impact": {
+     "at_risk": [],
+     "calc_steps": [
+      "19:05 + 수하물 20분 = 19:25 공항 출발",
+      "19:25 + 셔틀 15분 = 19:40 카운터 + 인수 20분 = 20:00 인수 완료 예상 ≤ 20:00 마감 → 픽업 가능",
+      "20:45 약속 장소 미정 → 이동 시간 확인 필요",
+      "19:25 + 택시 50분 = 20:15 숙소 도착 ≤ 23:00 체크인 마감"
+     ],
+     "new_times": {
+      "FLT-1": "2027-05-24T19:05:00+09:00",
+      "airport_exit": "2027-05-24T19:25:00+09:00",
+      "rental_counter": "2027-05-24T19:40:00+09:00",
+      "pickup_done": "2027-05-24T20:00:00+09:00",
+      "taxi_hotel_arrival": "2027-05-24T20:15:00+09:00"
+     }
+    },
+    "alternatives": []
+   },
+   "preferences_log": [],
+   "proposals": [
+    {
+     "proposal_id": "PRP-EVT-801",
+     "alternative_id": "ALT-FLIGHT-KE9002",
+     "status": "approved"
+    }
+   ],
+   "items": [
+    {
+     "id": "FLT-1",
+     "type": "flight",
+     "status": "booked",
+     "revision": 2,
+     "flight": "KE9002",
+     "arrive": "2027-05-24T19:05:00+09:00",
+     "location": "CJU",
+     "baggage_min_checked": 20,
+     "baggage_min_none": 10,
+     "depart": "2027-05-24T17:50:00+09:00",
+     "vendor_status": "waiting",
+     "vendor_proposal_id": "PRP-EVT-801",
+     "vendor_requested_at": "2027-05-24T14:12:00+09:00",
+     "reply_deadline": "2027-05-24T17:50:00+09:00"
+    },
+    {
+     "id": "CAR-1",
+     "type": "rental",
+     "status": "booked",
+     "revision": 1,
+     "name": "바른렌터카 제주공항점",
+     "pickup_at": "2027-05-24T19:00:00+09:00",
+     "opens": "08:00",
+     "closes": "20:00",
+     "duration_min": 20
+    },
+    {
+     "id": "APT-1",
+     "type": "appointment",
+     "status": "booked",
+     "revision": 1,
+     "name": "친구와 저녁 약속",
+     "at": "2027-05-24T20:45:00+09:00",
+     "duration_min": 60,
+     "location": null
+    },
+    {
+     "id": "HTL-1",
+     "type": "hotel",
+     "status": "booked",
+     "revision": 1,
+     "name": "해솔 스테이",
+     "checkin_until": "2027-05-24T23:00:00+09:00"
+    },
+    {
+     "id": "TKT-1",
+     "type": "ticket",
+     "status": "booked",
+     "revision": 1,
+     "name": "제주 박물관 입장권",
+     "at": "2027-05-25T14:00:00+09:00"
+    }
+   ],
+   "notified": [
+    {
+     "event_id": "EVT-801",
+     "revision": 2
+    },
+    {
+     "event_id": "EVT-802",
+     "revision": null
+    }
+   ]
+  }
+ ]
+}

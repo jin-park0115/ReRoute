@@ -8,7 +8,8 @@ import hmac
 import os
 import threading
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from time import monotonic
 from typing import Any
 
 from dotenv import load_dotenv
@@ -32,7 +33,7 @@ app = FastAPI(title="ReRoute (localhost)")
 # 화면 개발 서버(vite 기본 5173)에서 부를 수 있게. localhost만 허용
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "https://reroute-demo.vercel.app"],
                    allow_methods=["*"], allow_headers=["*"])
-_S: dict[str, Any] = {}  # scenario_id, mode, state, steps, seq
+_S: dict[str, Any] = {}  # scenario_id, mode, state, steps, seq, scenario_time, started
 # 일반 함수 핸들러는 스레드풀에서 동시에 돈다: 승인 두 번 눌림 등이 _S를 같이 바꾸지 않게 한 번에 하나씩
 _LOCK = threading.Lock()
 # 공개 서버 보호(#40): 공개 서버면 시연 암호(REROUTE_DEMO_KEY)가 맞을 때만 실제 모델. 하루 상한은 어디서나
@@ -93,6 +94,8 @@ def reset(scenario_id: str = DEFAULT_SCENARIO, demo_key: str | None = None) -> N
     tools_read._RECORDS.clear()  # runner.replay와 같은 이유: 원문 저장소가 프로세스 전역이라 이전 여행 원문이 섞이지 않게
     try:
         for event in events:
+            # 화면에서 응답할 차례가 된 시각까지만 진행한다. 예제의 승인·거절 내용은 쓰지 않는다.
+            s["scenario_time"] = event.occurred_at
             if event.source == "user":
                 break  # 승인·거절은 화면·챗봇이 /approve·/reject로 보낸다
             _process(s, event)
@@ -100,6 +103,7 @@ def reset(scenario_id: str = DEFAULT_SCENARIO, demo_key: str | None = None) -> N
         tools_read._RECORDS.clear()  # 실패(CacheMiss 등)하면 이전 여행을 그대로 둔다
         tools_read._RECORDS.update(old)
         raise
+    s["started"] = monotonic()
     _S.clear()  # 다 만든 뒤에만 바꿔 넣는다: 반쯤 만든 상태가 남지 않게
     _S.update(s)
 
@@ -108,8 +112,12 @@ def _user_event(type_: str, **fields) -> Decision:
     """화면의 버튼을 시나리오의 사용자 이벤트(user_approved·user_rejected)와 같은 모양으로 만든다."""
     _S["seq"] += 1
     rid = f"api-{_S['seq']}"
+    # 시연 시각에 실제로 기다린 시간을 더해 출발 직전의 늦은 승인도 검사한다.
+    now = datetime.now(UTC)
+    if "scenario_time" in _S:
+        now = _S["scenario_time"] + timedelta(seconds=monotonic() - _S["started"])
     event = Event(event_id=f"API-{_S['seq']}", source="user", source_record_id=rid, type=type_,
-                  trip_id=_S["state"].trip_id, tz=_S["state"].tz, occurred_at=datetime.now(UTC), **fields)
+                  trip_id=_S["state"].trip_id, tz=_S["state"].tz, occurred_at=now, **fields)
     return _process(_S, event)
 
 

@@ -20,13 +20,13 @@ export function heroScene(code: string | null | undefined, iso: string, tz: stri
   return { place: code && JAPAN.has(code) ? 'japan' : 'jeju', night: hour < 6 || hour >= 19 } as const
 }
 
-export const DRAFT_ORDER: DraftKind[] = ['vendor_request', 'late_notice', 'hotel_notice', 'schedule_diff']
+export const DRAFT_ORDER: DraftKind[] = ['flight_change_request', 'vendor_request', 'late_notice', 'hotel_notice', 'schedule_diff']
 export const DRAFT_LABEL: Record<DraftKind, string> = {
   vendor_request: '렌터카 · 픽업 변경 문의',
   late_notice: '약속 상대 · 지각 안내',
   hotel_notice: '숙소 · 늦은 체크인 문의',
   schedule_diff: '변경 일정표 · 동행 공유용',
-  flight_change_request: '항공사 · 항공편 변경 문의',
+  flight_change_request: '항공사 · 변경 문의',
 }
 
 export const VENDOR: Record<VendorStatus, { text: string; tone: Tone }> = {

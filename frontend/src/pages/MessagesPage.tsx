@@ -21,10 +21,11 @@ export function MessagesPage({ r, go, toast, edits, setEdits }: PageProps & {
         {!drafts.length && (
           <div className="box"><b>지금 보낼 연락이 없어요</b><p className="sub">일정에 문제가 생기면 바로 쓸 문구를 준비해 드릴게요.</p></div>
         )}
-        {drafts.map((d) => (
-          <DraftCard key={d.kind} draft={d} v={v} toast={toast} value={edits[d.kind] ?? d.text}
-            onChange={(text) => setEdits((e) => ({ ...e, [d.kind]: text }))} />
-        ))}
+        {drafts.map((d) => {
+          const key = `${d.kind}-${d.text}`
+          return <DraftCard key={key} draft={d} v={v} toast={toast} value={edits[key] ?? d.text}
+            onChange={(text) => setEdits((e) => ({ ...e, [key]: text }))} />
+        })}
       </div>
       <BottomBar page="messages" go={go} />
     </>
