@@ -12,6 +12,7 @@ from reroute.types import (
     Citation,
     Decision,
     Event,
+    Impact,
     Item,
     Proposal,
     TripState,
@@ -58,14 +59,27 @@ def handle(event: Event, state: TripState) -> Decision | None:
     return None
 
 
-def remember_flight(state: TripState, event: Event, choice: Alternative) -> None:
+def _flight_terms(state: TripState, choice: Alternative, revised: Impact) -> dict:
+    """문구가 바뀌어도 실제 조건과 인수 예정 시각이 같으면 제안을 유지한다."""
+    pickup = revised.new_times.get("pickup_done")
+    return {
+        **choice.model_dump(mode="json", exclude={"reason"}),
+        "pickup_done": pickup.isoformat() if pickup else None,
+        "must_keep": sorted(state.traveler.get("must_keep", [])),
+    }
+
+
+def remember_flight(state: TripState, event: Event, choice: Alternative) -> bool:
     """승인 전에는 예약을 건드리지 않고 원래 알림에 검증용 후보를 보관한다."""
     base = next((n for n in state.notified if n["event_id"] == event.event_id), None)
-    if base is not None:
-        base["flight_offer"] = {
-            "event": event.model_dump(mode="json", include=set(Event.model_fields) | {"body"}),
-            "choice": choice.model_dump(mode="json"),
-        }
+    if base is None:
+        return False
+    revised = calc.propagate_delay(state, event.model_copy(update={"after": choice.airport_arrive}))
+    base["flight_offer"] = {
+        "event": event.model_dump(mode="json", include=set(Event.model_fields) | {"body"}),
+        "choice": _flight_terms(state, choice, revised),
+    }
+    return True
 
 
 def _flight_choice(state: TripState, event: Event, proposal: Proposal) -> Decision:
@@ -108,13 +122,13 @@ def _flight_choice(state: TripState, event: Event, proposal: Proposal) -> Decisi
     now = notice.model_copy(update={"occurred_at": event.occurred_at})
     options = find_alternatives(state, impact, state.traveler, event=now)
     chosen = next((a for a in options if a.id == proposal.alternative_id and a.passed), None)
-    if not chosen or chosen.model_dump(mode="json") != saved["choice"]:
+    revised = calc.propagate_delay(state, notice.model_copy(update={"after": chosen.airport_arrive})) if chosen else None
+    if not chosen or _flight_terms(state, chosen, revised) != saved["choice"]:
         st.withdraw(state, ref)
         return Decision(decision="hold", reason="항공편 조건이 바뀌어 제안 철회 · 다시 비교 필요")
     flight = next(i for i in state.items if i.type == "flight" and i.flight == notice.flight)
     if getattr(flight, "vendor_status", "not_requested") not in ("not_requested", "confirmed", "declined", "timeout"):
         return Decision(decision="hold", reason="이미 항공사 확인 대기 중")
-    revised = calc.propagate_delay(state, notice.model_copy(update={"after": chosen.airport_arrive}))
     applied, reason = st.approve(state, ref)
     if not applied:
         return Decision(decision="hold", reason=reason)
@@ -156,6 +170,7 @@ def _airline_reply(state: TripState, event: Event, flight: Item) -> Decision:
     if (due or event.source not in ("email", "vendor_reply") or not event.sender_verified
             or event.flight not in (None, flight.flight)):
         return Decision(decision="hold", reason="항공사 발신자·편명·회신 시각 확인 필요")
+    # shortcut: 예제 회신 두 문장만 지원한다. 실제 메일은 #113처럼 내용을 추출한 뒤 코드로 검증한다.
     replies = {f"{flight.flight}편으로 변경되었습니다": "confirmed",
                f"{flight.flight}편으로 변경이 불가합니다": "declined"}
     outcome = replies.get(text.removesuffix("."))

@@ -82,6 +82,88 @@ def proposed(sid="S8"):
     return TripState.model_validate_json(state.model_dump_json()), answer
 
 
+@pytest.fixture
+def flight_api(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from reroute import api
+
+    monkeypatch.setattr(api, "_S", {})
+    monkeypatch.setattr(agent, "make_model", lambda *args, **kwargs: ranked())
+    return TestClient(api.app)
+
+
+def test_api_approve_flight(flight_api):
+    assert flight_api.post("/reset", json={"scenario_id": "S8"}).status_code == 200
+    response = flight_api.post("/approve")
+    data = response.json()
+    assert response.status_code == 200, data["reason"]
+    assert data["decision"] == "apply_approved"
+    trip = data["trip"]
+    flight = next(i for i in trip["items"] if i["id"] == "FLT-1")
+    assert (flight["flight"], flight["vendor_status"]) == ("KE9002", "waiting")
+    assert trip["proposals"][0]["status"] == "approved"
+    assert not trip["preferences_log"]
+
+
+@pytest.mark.parametrize(("seconds", "status"), [(0, 200), (1, 409)])
+def test_api_flight_prep_boundary(flight_api, monkeypatch, seconds, status):
+    from reroute import api
+
+    # 14:12부터 기다려 17:50 출발까지 정확히 60분 남으면 승인, 1초라도 모자라면 철회.
+    clock = iter([0, (2 * 60 + 38) * 60 + seconds])
+    monkeypatch.setattr(api, "monotonic", lambda: next(clock))
+    assert flight_api.post("/reset", json={"scenario_id": "S8"}).status_code == 200
+    response = flight_api.post("/approve")
+    assert response.status_code == status
+    proposal = response.json()["trip"]["proposals"][0]
+    assert proposal["status"] == ("approved" if status == 200 else "withdrawn")
+
+
+def test_api_reject_flight_once(flight_api):
+    assert flight_api.post("/reset", json={"scenario_id": "S9"}).status_code == 200
+    body = {"chosen_instead": "ALT-TAXI"}
+    response = flight_api.post("/reject", json=body)
+    data = response.json()
+    assert response.status_code == 200, data["reason"]
+    assert data["decision"] == "record_rejection"
+    trip = data["trip"]
+    assert next(i["flight"] for i in trip["items"] if i["id"] == "FLT-1") == "KE1207"
+    assert trip["proposals"][0]["status"] == "rejected"
+    (row,) = trip["preferences_log"]
+    assert (row["chosen"], row["count"]) == ("ALT-TAXI", 1)
+    assert flight_api.post("/reject", json=body).status_code == 409
+    assert flight_api.get("/trip").json()["preferences_log"] == [row]
+
+
+def test_missing_notification_holds_before_proposal():
+    state, (notice, _) = load_scenario_inputs("S8")
+    result = agent.run(notice, state, model=ranked())
+    assert result.decision == "hold" and not result.proposal and not result.drafts
+    assert "알림" in result.reason
+
+
+def test_flight_description_is_not_an_approval_condition(monkeypatch):
+    from reroute.agent import user_events
+
+    state, answer = proposed()
+    find = user_events.find_alternatives
+
+    def reworded(*args, **kwargs):
+        return [a.model_copy(update={"reason": "다듬은 문구"}) for a in find(*args, **kwargs)]
+
+    monkeypatch.setattr(user_events, "find_alternatives", reworded)
+    assert agent.run(answer, state).decision == "apply_approved"
+
+
+def test_answer_before_flight_notice_stays_on_hold():
+    state, answer = proposed()
+    answer.occurred_at = parse_aware("2027-05-24T14:04:59+09:00")
+    result = agent.run(answer, state)
+    assert result.decision == "hold" and "제안 이전" in result.reason
+    assert state.proposals[0].status == "pending_approval"
+
+
 def test_missing_source_does_not_create_an_approvable_flight():
     state, events = load_scenario_inputs("S8")
     notice = events[0].model_copy(update={"body": None})
@@ -100,13 +182,17 @@ def test_excluded_candidate_is_held():
     assert d.decision == "hold" and d.proposal is None and not d.drafts
 
 
-@pytest.mark.parametrize("change", ["late", "budget", "correction"])
+@pytest.mark.parametrize("change", ["late", "budget", "correction", "pickup", "required"])
 def test_recheck_before_approval(change):
     state, answer = proposed()
     if change == "late":
         answer.occurred_at = parse_aware("2027-05-24T17:00:00+09:00")
     elif change == "budget":
         state.traveler["max_extra_cost"] = 49999
+    elif change == "pickup":
+        next(i for i in state.items if i.type == "rental").duration_min -= 1
+    elif change == "required":
+        state.traveler["must_keep"] = ["CAR-1"]
     else:
         earlier = state.notified[0]
         state.notified.append({**earlier, "event_id": "changed", "revision": earlier["revision"] + 1})

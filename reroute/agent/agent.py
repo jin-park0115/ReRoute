@@ -240,7 +240,8 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
     if chosen and chosen.kind == "flight":
         if not proposal or not any(d.kind == "flight_change_request" for d in drafts):
             return Decision(decision="hold", reason="항공편 변경 원문 근거 확인 필요", **shown)
-        user_events.remember_flight(state, event, chosen)
+        if not user_events.remember_flight(state, event, chosen):
+            return Decision(decision="hold", reason="항공편 제안의 원본 알림 없음", **shown)
     cites = [c for c in o.citations if c.source_record_id not in excluded_sources
              and verify_citations({"citations": [c]}, sources)["ok"]]
     if len(cites) < len(o.citations):
