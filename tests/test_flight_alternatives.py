@@ -1,0 +1,135 @@
+"""대체 항공편 비교는 예제 원문과 파이썬 계산만 사용한다."""
+
+import json
+
+import pytest
+
+from reroute.tools.alternatives import FlightAlternative, find_alternatives
+from reroute.tools.calc import propagate_delay
+from reroute.tools.loader import DATA, load_scenario_inputs
+from reroute.tools.policy import get_user_policy
+from reroute.tools.timeutil import as_utc, parse_aware
+
+
+@pytest.fixture
+def trip():
+    state, events = load_scenario_inputs("S1")
+    return state, events[0]
+
+
+def compare(trip, **overrides):
+    state, event = trip
+    rules = {**get_user_policy(state), **overrides}
+    return find_alternatives(state, propagate_delay(state, event), rules, event=event)
+
+
+def flights(options):
+    return {a.flight: a for a in options if isinstance(a, FlightAlternative)}
+
+
+def test_sample_schedule():
+    rows = json.loads((DATA / "flights.json").read_text(encoding="utf-8"))["flights"]
+    assert 6 <= len(rows) <= 10
+    assert len({r["flight"] for r in rows}) == len(rows)
+    for row in rows:
+        assert (row["from"], row["to"]) == ("GMP", "CJU")
+        assert as_utc(row["depart"]) < as_utc(row["arrive"])
+        assert row["airline"] and isinstance(row["same_airline"], bool)
+        assert row["seats_left"] >= 0
+
+
+def test_same_input_preserves_state_and_ground_only_results(trip):
+    state, event = trip
+    before = state.model_dump(), event.model_dump()
+    options = compare(trip)
+    assert compare(trip) == options
+    assert (state.model_dump(), event.model_dump()) == before
+    assert set(flights(options)) == {"KE9001", "RR201", "KE9002", "RR202", "RR203", "RR204"}
+    assert options[0].id == "ALT-FLIGHT-KE9002"
+    assert options[0].model_dump(mode="json", by_alias=True)["kind"] == "flight"
+    ground = find_alternatives(state, propagate_delay(state, event), state.traveler)
+    assert len(ground) == 4
+    assert [(a.id, a.cost, a.arrive.strftime("%H:%M")) for a in ground if a.passed] == [
+        ("ALT-TAXI", 42000, "21:40"), ("ALT-LIMO", 5500, "22:10"),
+    ]
+
+
+def test_pickup_deadline_and_must_keep(trip):
+    choices = flights(compare(trip, must_keep=["CAR-1"]))
+    on_time, late = choices["KE9002"], choices["RR202"]
+    assert on_time.passed and on_time.cost == 10000 + 40000
+    assert on_time.arrive.strftime("%H:%M") == "19:05"
+    assert "택시 직행 시 숙소 20:15 도착" in on_time.reason
+    assert "20:00" in on_time.reason and "CAR-1" in on_time.kept
+    assert "HTL-1" in on_time.kept and "APT-1" in on_time.unconfirmed
+    assert not late.passed and late.cost == 12000 + 20000
+    assert late.arrive.strftime("%H:%M") == "19:06"
+    assert "20:01" in late.reason and "필수 일정" in late.reason and "CAR-1" in late.at_risk
+    assert flights(compare(trip))["RR202"].passed
+
+
+def test_cost_seats_policy_and_order(trip):
+    choices = flights(compare(trip))
+    assert not choices["KE9001"].passed and "추가 비용 62,000원 > 예산 50,000원" in choices["KE9001"].reason
+    assert not choices["RR201"].passed and "좌석 없음" in choices["RR201"].reason
+    assert flights(compare(trip, max_extra_cost=None))["KE9001"].passed
+    assert compare(trip, max_extra_cost=10000)[0].id == "ALT-LIMO"
+    assert not any(a.passed for a in flights(compare(trip, max_extra_cost=10000)).values())
+    assert compare(trip, priority="cheapest")[0].id == "ALT-LIMO"
+    disabled = compare(trip, allow_flight_change=False)
+    assert disabled[0].id == "ALT-TAXI"
+    assert len(flights(disabled)) == 6
+    assert all(not a.passed and "변경 비허용" in a.reason for a in flights(disabled).values())
+
+
+def test_only_future_departures_in_utc(trip):
+    _, event = trip
+    event.occurred_at = parse_aware("2027-05-24T08:50:00+00:00")  # 현지 17:50
+    assert set(flights(compare(trip))) == {"RR202", "RR203", "RR204"}
+    event.occurred_at = parse_aware("2027-05-24T19:30:00+09:00")
+    assert not flights(compare(trip))
+
+
+def test_same_destination_for_ranking(trip):
+    _, event = trip
+    event.occurred_at = parse_aware("2027-05-24T19:10:00+09:00")
+    options = compare(trip)
+    # 20:45 공항 도착편은 숙소까지 21:55가 돼, 기존 편의 택시 21:40보다 느리다.
+    assert flights(options)["RR204"].hotel_arrival.strftime("%H:%M") == "21:55"
+    assert options[0].id == "ALT-TAXI"
+
+
+def test_baggage_and_required_ticket(trip):
+    state, _ = trip
+    state.traveler["checked_bag"] = None
+    assert compare(trip) == []
+    state.traveler["checked_bag"] = False
+    assert flights(compare(trip, must_keep=["CAR-1"]))["RR202"].passed
+    ticket = next(i for i in state.items if i.id == "TKT-1")
+    ticket.at = "2027-05-24T19:14:00+09:00"
+    choice = flights(compare(trip))["KE9002"]
+    assert not choice.passed and "TKT-1" in choice.at_risk
+
+
+def test_other_trip_or_route_does_not_get_sample_flights(trip):
+    state, event = trip
+    event.before = parse_aware("2027-05-23T18:00:00+09:00")
+    assert not flights(compare(trip))
+    event.before = parse_aware("2027-05-24T18:00:00+09:00")
+    state.items[0].location = "GMP"
+    assert not flights(compare(trip))
+    state.items[0].location = "CJU"
+    event.trip_id = "OTHER"
+    assert compare(trip) == []
+
+def test_required_appointment_and_hotel(trip):
+    state, _ = trip
+    state.traveler["must_keep"] = ["APT-1", "HTL-1"]
+    on_time = flights(compare(trip))["RR203"]
+    assert on_time.passed and "APT-1" in on_time.unconfirmed  # 20:45 공항 출발, 약속 장소 미정
+    late = flights(compare(trip))["RR204"]
+    assert not late.passed and "APT-1" in late.at_risk
+    hotel = next(i for i in state.items if i.type == "hotel")
+    hotel.checkin_until = "2027-05-24T20:14:00+09:00"
+    choice = flights(compare(trip))["KE9002"]
+    assert not choice.passed and "HTL-1" in choice.at_risk
