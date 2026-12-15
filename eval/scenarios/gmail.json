@@ -1,1 +1,129 @@
-{"scenarios": []}
+{
+  "scenarios": [
+    {
+      "scenario_id": "E27",
+      "title": "(지메일) 다른 편명(KE1209) 지연 메일 → 영향 없음",
+      "emails": [
+        "09-ke1209-delay.eml"
+      ],
+      "state_overrides": {},
+      "events": [
+        {
+          "event_id": "EVT-MAIL-12B9F1BAAE6A",
+          "source": "email",
+          "source_record_id": "mail-12b9f1baae6a",
+          "sender_verified": true,
+          "trip_id": "TRIP-JEJU-01",
+          "type": "flight_arrival_changed",
+          "flight": "KE1209",
+          "before": "2027-05-24T19:00:00+09:00",
+          "after": "2027-05-24T21:00:00+09:00",
+          "tz": "Asia/Seoul",
+          "occurred_at": "2027-05-24T14:20:00+09:00",
+          "sender": "대한항공",
+          "body": "KE1209편 제주 도착 예정 시각이 19:00에서 21:00으로 변경되었습니다."
+        }
+      ],
+      "expected": {
+        "category": "silent",
+        "alert_expected": false,
+        "decision_per_event": {
+          "EVT-MAIL-12B9F1BAAE6A": "silent_no_impact"
+        },
+        "at_risk": [],
+        "proposal_status_final": null,
+        "citations_required": [],
+        "notes": "등록 항공편과 편명 불일치"
+      }
+    },
+    {
+      "scenario_id": "E28",
+      "title": "(지메일) 광고·표·서명이 섞인 영어 지연 안내 → S1과 같은 판단",
+      "emails": [
+        "07-ke1207-delay-en.eml"
+      ],
+      "state_overrides": {},
+      "events": [
+        {
+          "event_id": "EVT-MAIL-F7025DB343CC",
+          "source": "email",
+          "source_record_id": "mail-f7025db343cc",
+          "sender_verified": true,
+          "trip_id": "TRIP-JEJU-01",
+          "type": "flight_arrival_changed",
+          "flight": "KE1207",
+          "before": "2027-05-24T18:00:00+09:00",
+          "after": "2027-05-24T20:30:00+09:00",
+          "tz": "Asia/Seoul",
+          "occurred_at": "2027-05-24T14:06:00+09:00",
+          "sender": "대한항공",
+          "body": "Flight KE1207 arrival time has changed from 18:00 to 20:30 on May 24."
+        }
+      ],
+      "expected": {
+        "category": "intervene",
+        "alert_expected": true,
+        "decision_per_event": {
+          "EVT-MAIL-F7025DB343CC": "intervene"
+        },
+        "at_risk": [
+          "CAR-1",
+          "APT-1"
+        ],
+        "proposal_status_final": "pending_approval",
+        "citations_required": [
+          "mail-f7025db343cc"
+        ],
+        "recommended": "ALT-TAXI",
+        "hotel_arrival": "2027-05-24T21:40:00+09:00",
+        "timing": {
+          "arrival": "2027-05-24T20:30:00+09:00",
+          "checked_bag": true,
+          "airport_exit": "2027-05-24T20:50:00+09:00",
+          "rental_counter": "2027-05-24T21:05:00+09:00",
+          "pickup_done": "2027-05-24T21:25:00+09:00",
+          "pickup_ok": false,
+          "dinner_late": true,
+          "taxi_hotel_arrival": "2027-05-24T21:40:00+09:00",
+          "hotel_ok": true
+        }
+      }
+    },
+    {
+      "scenario_id": "E29",
+      "title": "(지메일) 친구가 전달한 항공사 지연 메일 → 확인 전 보류",
+      "emails": [
+        "11-forwarded-delay.eml"
+      ],
+      "state_overrides": {},
+      "events": [
+        {
+          "event_id": "EVT-MAIL-DFF5FB00765F",
+          "source": "email",
+          "source_record_id": "mail-dff5fb00765f",
+          "sender_verified": false,
+          "trip_id": "TRIP-JEJU-01",
+          "type": "flight_arrival_changed",
+          "flight": "KE1207",
+          "before": "2027-05-24T18:00:00+09:00",
+          "after": "2027-05-24T20:30:00+09:00",
+          "tz": "Asia/Seoul",
+          "occurred_at": "2027-05-24T14:30:00+09:00",
+          "sender": "미확인 발신자",
+          "body": "KE1207편 제주 도착 예정 시각이 18:00에서 20:30으로 변경되었습니다."
+        }
+      ],
+      "expected": {
+        "category": "hold",
+        "alert_expected": false,
+        "decision_per_event": {
+          "EVT-MAIL-DFF5FB00765F": "hold"
+        },
+        "at_risk": [],
+        "proposal_status_final": null,
+        "citations_required": [],
+        "notes": "전달 메일은 발신자 확인 불가"
+      }
+    }
+  ]
+}
