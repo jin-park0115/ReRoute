@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 
 from reroute.pipeline.state import find_proposal, move
 from reroute.tools.timeutil import add_minutes, as_utc, local_time, parse_aware
-from reroute.types import Decision, Event, Item, TripState
+from reroute.types import Citation, Decision, Event, Item, TripState
 
 
 def _rental(state: TripState, item_id: str) -> Item:
@@ -88,11 +88,13 @@ def handle_followup(state: TripState, event: Event) -> Decision:
             return Decision(decision="hold", reason="회신 마감 조건 미충족")
         outcome = "timeout"
         reason = "22:00까지 확인 불가. 리무진·시내버스 등 대중교통 대안 안내"
+        citations = []
     elif not event.sender_verified or event.source not in ("email", "vendor_reply") or due:
         return Decision(decision="hold", reason="업체 발신자 또는 회신 시각 확인 필요")
     elif re.fullmatch(r"(?:해당 )?일정 변경 불가합니다[.]?", text):
         outcome = "declined"
         reason = "업체가 변경을 거절했습니다. 다른 이동 대안 안내"
+        citations = [Citation(source_record_id=event.source_record_id, quote=text)]
     else:
         pickup = _pickup_time(car, text, state.tz)
         if pickup is None:
@@ -114,9 +116,10 @@ def handle_followup(state: TripState, event: Event) -> Decision:
         car.revision += 1
         car.home_card = "후속 일정 확인 필요" if risks else "해결됨"
         return Decision(decision="intervene" if risks else "resume_resolved",
-                        reason=" → ".join(steps), at_risk=risks)
+                        reason=" → ".join(steps), at_risk=risks,
+                        citations=[Citation(source_record_id=event.source_record_id, quote=text)])
 
     move(car, "status", "unresolved")
     move(car, "vendor_status", outcome)
     car.home_card = "미해결"
-    return Decision(decision="intervene", reason=reason, at_risk=[car.id])
+    return Decision(decision="intervene", reason=reason, at_risk=[car.id], citations=citations)

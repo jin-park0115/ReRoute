@@ -94,6 +94,11 @@ def test_vendor_followup_reaches_expected_final_state(sid):
     assert car.vendor_status == expected["vendor_status_final"]
     last = out["log"][-1]
     assert (last["decision"], last["llm_calls"]) == (expected["decision_per_event"][last["event_id"]], 0)
+    if car.vendor_status in ("confirmed", "declined"):
+        reply = load_scenario(sid)[-1]
+        assert last["citations"] == [{"source_record_id": reply.source_record_id, "quote": reply.body}]
+    else:
+        assert last["citations"] == []
 
 
 def test_s1_timeline_shows_waiting_then_confirmed(runs):
