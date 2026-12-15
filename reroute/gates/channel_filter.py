@@ -33,7 +33,9 @@ from reroute.types import (
 # ponytail: 키워드 규칙. 표현이 늘면 목록을 늘리거나 분류기로 교체
 SENSITIVE_PATTERNS = [
     r"\d{2,6}-\d{2,6}-\d{4,}",  # 계좌번호
-    r"01\d-?\d{3,4}-?\d{4}",  # 전화번호
+    r"01\d[-\s.]?\d{3,4}[-\s.]?\d{4}",  # 전화번호 (띄어 쓰거나 점으로 나눠도)
+    r"[가-힣]{2,}(?:로|길)\s*\d+(?:-\d+)?(?!\d|\s*[시분])",  # 도로명 주소 (테헤란로 123)
+    r"\d+\s*동\s*\d+\s*호",  # 동·호수
 ]
 SENSITIVE_WORDS = [
     "계좌", "송금", "입금", "이체", "보내줘", "돈", "숙소비", "만원", "카드",  # 돈
@@ -42,7 +44,7 @@ SENSITIVE_WORDS = [
     "사귀", "헤어지", "썸", "애인", "연애",  # 연애
 ]
 # 감정·다툼 이야기는 시각이 섞여 있어도 사적 대화로 버린다(원문을 일정 인용으로 남기지 않게, #119)
-EMOTION_WORDS = ["싸웠", "싸워", "기분", "짜증", "우울", "슬퍼", "화났", "서운", "속상"]
+EMOTION_WORDS = ["싸웠", "싸워", "기분", "짜증", "우울", "슬퍼", "화났", "서운", "속상", "울었", "울어", "눈물"]
 CLUE_WORDS = [
     "연착", "지연", "늦", "도착", "출발", "보자", "만나", "결항", "취소", "변경",
     "공항", "버스", "비행기", "택시", "렌터카", "식당", "숙소", "체크인",
@@ -161,15 +163,21 @@ def _schedule(event: Event, state: TripState, change: ScheduleChange, cite: list
     """감지만 기록한다. 일정 반영은 #33 확인 카드(edit_item·add_item)가 changes(state)를 읽어 처리한다."""
     seen = changes(state)
     after = change.after.isoformat() if change.after else None
+    rank = STATUS_RANK[change.status]
     # 같은 변화 반복만 1건으로: 시각을 못 읽은 단서는 서로 같은지 알 수 없어 합치지 않는다
     if after is not None or change.change == "cancelled":
-        if change.change == "new":  # 새 일정은 장소 이름이 메시지마다 달라도(공항 카페/새 약속) 같은 시각이면 같은 일정
-            prev = next((c for c in reversed(seen) if c["change"] == "new" and c["after"] == after), None)
-        else:  # 같은 항목의 가장 최근 감지와만 비교: 8시 → 9시 → 다시 8시면 세 번째도 새 변화
-            prev = next((c for c in reversed(seen) if c["item_id"] == change.item_id), None)
+        if change.change == "new":  # 새 일정은 같은 시각에 같은 장소(또는 한쪽이 장소 없이 '새 약속')면 같은 일정
+            prev = next((c for c in reversed(seen) if c["change"] == "new" and c["after"] == after
+                         and STATUS_RANK[c["status"]] >= rank
+                         and (c["item"] == change.item or "새 약속" in (c["item"], change.item))), None)
+        else:
+            # 같은 항목에서 이 결과 이상으로 확실했던 가장 최근 감지와 비교:
+            # 8시 → 9시 → 다시 8시(확정)면 새 변화, 9시 확정 → 9시 반 제안 → "그래 9시로 하자"는 반복
+            prev = next((c for c in reversed(seen) if c["item_id"] == change.item_id
+                         and STATUS_RANK[c["status"]] >= rank), None)
             if prev is not None and (prev["change"], prev["after"]) != (change.change, after):
                 prev = None
-        if prev is not None and STATUS_RANK[prev["status"]] >= STATUS_RANK[change.status]:
+        if prev is not None:
             return Decision(decision="silent_duplicate", reason=f"{prev['event_id']}로 이미 감지한 일정 변화",
                             citations=cite)
     seen.append({"event_id": event.event_id, **change.model_dump(mode="json", exclude={"quote"})})

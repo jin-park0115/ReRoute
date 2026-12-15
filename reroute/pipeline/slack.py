@@ -33,6 +33,9 @@ from reroute.types import Event, TripState
 
 CHATS = DATA / "chats" / "slack"
 CURSOR = ROOT / "runs" / "slack" / "cursor.json"  # runs/는 git에 안 올라간다
+# 실행마다 감지 목록(원문 제외)을 이어받아야 다음 실행에서도 "같은 변화 1건"·"30분 더 늦게"가 맞다
+CHANGES = ROOT / "runs" / "slack" / "changes.json"
+ENV_FILE = ROOT / ".env"
 API = "https://slack.com/api/conversations.history"
 REPLIES_API = "https://slack.com/api/conversations.replies"
 MAX_PAGES = 20
@@ -72,7 +75,7 @@ def _pages(url: str, base: dict, token: str, opener) -> list[dict]:
             raise RuntimeError(f"슬랙 읽기 실패: {data.get('error', 'unknown')}")  # 토큰은 메시지에 넣지 않는다
         messages += data.get("messages", [])
         page = (data.get("response_metadata") or {}).get("next_cursor")
-        if not data.get("has_more") or not page:
+        if not page:  # 다음 쪽 커서가 있으면 has_more 표시와 상관없이 끝까지 읽는다
             break
     else:
         raise RuntimeError(f"슬랙 읽기 중단: {MAX_PAGES}쪽 넘음")  # 커서를 옮기지 않아 다음에 이어 읽는다
@@ -146,7 +149,10 @@ def read_new(channel: str, token: str, state: TripState, cursor_path: Path = CUR
         replies += got
         if got:
             threads[m["ts"]] = got[-1]["ts"]
-    fresh = [m for m in messages if float(m["ts"]) > float(oldest)]
+    # 새 글. 단, 지난 실행에서 스레드 답글로 이미 읽은 '채널에도 보내기' 답글은 빼고
+    fresh = [m for m in messages if float(m["ts"]) > float(oldest)
+             and not (m.get("thread_ts") not in (None, m["ts"])
+                      and float(m["ts"]) <= float(known.get(m["thread_ts"], 0)))]
     seen_ts = {m["ts"] for m in messages}  # '채널에도 보내기'한 답글은 두 곳에 다 나온다
     merged = sorted(fresh + [r for r in replies if r["ts"] not in seen_ts], key=lambda m: float(m["ts"]))
     events = to_events(merged, channel, state, users)
@@ -191,18 +197,22 @@ def main(argv: list[str] | None = None) -> int:
     if args.slack:
         from dotenv import load_dotenv  # .env.example대로 .env에 둔 토큰·채널을 읽는다
 
-        load_dotenv(ROOT / ".env")
+        load_dotenv(ENV_FILE)
         token, channel = os.environ.get("SLACK_BOT_TOKEN"), os.environ.get("SLACK_CHANNEL")
         if not token or not channel:
             print(".env에 SLACK_BOT_TOKEN과 SLACK_CHANNEL이 필요합니다")
             return 1
         events, next_ts = read_new(channel, token, state)
+        if CHANGES.exists():
+            channel_filter.changes(state).extend(json.loads(CHANGES.read_text(encoding="utf-8")))
     else:
         events = [e for chat in load_examples() for e in to_events(chat["messages"], chat["channel"], state,
                                                                     chat.get("users"))]
     for row in summarize(events, state):
         print(json.dumps(row, ensure_ascii=False))
     if channel:
+        CHANGES.parent.mkdir(parents=True, exist_ok=True)
+        CHANGES.write_text(json.dumps(channel_filter.changes(state), ensure_ascii=False, indent=1), encoding="utf-8")
         commit_cursor(channel, next_ts)
     return 0
 

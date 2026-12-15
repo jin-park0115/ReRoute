@@ -263,3 +263,56 @@ def test_long_message_is_fast():
     start = time.perf_counter()
     schedule_change.detect(_msg("가" * 20000 + " 저녁 8시에 보자"), _state())
     assert time.perf_counter() - start < 1
+
+
+# Codex 리뷰에서 나온 경우들
+@pytest.mark.parametrize(("text", "decision"), [
+    ("내 번호 010 1234 5678 저녁 9시로 하자", "ignore_sensitive"),  # 띄어 쓴 전화번호
+    ("내일 10시에 서울 강남구 테헤란로 123 김철수네 집에서 보자", "ignore_sensitive"),  # 도로명 주소
+    ("어제 저녁 8시에 혼자 울었어", "ignore_private"),
+])
+def test_sensitive_and_private_variants(text, decision):
+    d = channel_filter.handle(_msg(text), _state())
+    assert d.decision == decision and d.citations == []
+
+
+def test_person_name_place_is_not_kept_as_label():
+    assert schedule_change.detect(_msg("내일 10시에 김철수네 집에서 보자"), _state()).item == "새 약속"
+
+
+@pytest.mark.parametrize(("text", "change", "status", "item_id", "after"), [
+    ("내일 저녁 약속 취소하자", "cancelled", "clue", None, None),  # 약속은 오늘
+    ("저녁 약속 9시 미확정", "changed", "clue", "APT-1", "2027-05-24T21:00:00+09:00"),
+    ("약속 취소 아냐 9시로 하자", "changed", "confirmed", "APT-1", "2027-05-24T21:00:00+09:00"),
+    ("6월 30일 오후 2시에 만나자", "new", "confirmed", None, "2027-06-30T14:00:00+09:00"),
+    ("약속 1시간 30분 늦게 보자", "changed", "confirmed", "APT-1", "2027-05-24T20:30:00+09:00"),
+])
+def test_codex_review_cases(text, change, status, item_id, after):
+    got = schedule_change.detect(_msg(text), _state())
+    assert (got.change, got.status, got.item_id, got.after and got.after.isoformat()) == \
+        (change, status, item_id, after)
+
+
+def test_delay_with_neggetseo_keeps_28_calculation():
+    assert schedule_change.detect(_msg("40분 늦겠어 애월 그 식당에서 보자"), _state()) is None
+
+
+def test_going_back_to_original_time_counts():
+    state = load_trip_state()  # 약속 20:45
+    for i, t in enumerate(["저녁 9시로 하자", "다시 저녁 8시 45분으로 하자"]):
+        channel_filter.handle(_msg(t, i), state)
+    got = channel_filter.handle(_msg("30분 더 늦게 보자", 2), state).schedule_change
+    assert got.after.isoformat() == "2027-05-24T21:15:00+09:00"
+
+
+def test_new_meetings_at_same_time_in_different_places_are_two():
+    state = _state()
+    assert channel_filter.handle(_msg("내일 10시에 공항 카페에서 보자", 0), state).decision == "change_confirmed"
+    assert channel_filter.handle(_msg("내일 10시에 시청 앞에서 보자", 1), state).decision == "change_confirmed"
+
+
+def test_reconfirming_after_a_proposal_is_a_repeat():
+    state = _state()
+    got = [channel_filter.handle(_msg(t, i), state).decision
+           for i, t in enumerate(["저녁 9시로 하자", "9시 반 어때?", "그래 9시로 하자"])]
+    assert got == ["change_confirmed", "change_proposed", "silent_duplicate"]

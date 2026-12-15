@@ -88,8 +88,10 @@ def test_api_error_does_not_leak_token():
     assert "not_in_channel" in str(err.value) and "xoxb" not in str(err.value)
 
 
-def test_cli_without_token_refuses(monkeypatch, capsys):
+def test_cli_without_token_refuses(monkeypatch, capsys, tmp_path):
     monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("SLACK_CHANNEL", raising=False)
+    monkeypatch.setattr(slack, "ENV_FILE", tmp_path / "none.env")  # 개발자 PC의 진짜 .env를 읽지 않게
     assert slack.main(["--slack"]) == 1
     assert slack.main([]) == 0
     assert "change_confirmed" in capsys.readouterr().out
@@ -167,3 +169,55 @@ def test_broken_cursor_file_gives_a_clear_message(tmp_path, content):
     path.write_text(content, encoding="utf-8")
     with pytest.raises(RuntimeError, match="커서 파일이 깨졌"):
         slack.read_cursor(path)
+
+
+def test_next_page_is_read_even_without_has_more():
+    pages = [{"ok": True, "messages": [{"ts": "2.0", "text": "a"}], "response_metadata": {"next_cursor": "P2"}},
+             {"ok": True, "messages": [{"ts": "1.0", "text": "b"}]}]
+    calls = []
+
+    def opener(request, timeout):
+        calls.append(request.full_url)
+        return FakeResponse(json.dumps(pages[len(calls) - 1]).encode("utf-8"))
+
+    assert [m["ts"] for m in slack.fetch("C1", "x", opener=opener)] == ["1.0", "2.0"]
+
+
+def test_broadcast_reply_read_in_thread_is_not_read_again(tmp_path):
+    parent = {"ts": "1811134800.000000", "user": "U-A", "text": "저녁 몇 시?", "reply_count": 1,
+              "thread_ts": "1811134800.000000"}
+    reply = {"ts": "1811134900.000000", "user": "U-B", "text": "저녁 9시로 하자", "thread_ts": parent["ts"],
+             "subtype": "thread_broadcast"}
+    history = [parent]
+
+    def opener(request, timeout):
+        body = [parent, reply] if "conversations.replies" in request.full_url else history
+        return FakeResponse(json.dumps({"ok": True, "messages": body}).encode("utf-8"))
+
+    cursor, now = tmp_path / "cursor.json", datetime(2027, 5, 24, 6, 0, tzinfo=UTC)
+    events, nxt = slack.read_new("C1", "x", load_trip_state(), cursor, opener, now=now)
+    assert [e.text for e in events] == ["저녁 몇 시?", "저녁 9시로 하자"]  # 기록에 늦게 나타난 답글을 스레드에서 먼저 읽음
+    slack.commit_cursor("C1", nxt, cursor)
+    parent["latest_reply"] = reply["ts"]
+    history[:] = [parent, reply]  # 다음 실행에서 기록에도 나타남
+    events, _ = slack.read_new("C1", "x", load_trip_state(), cursor, opener, now=now)
+    assert events == []
+
+
+def test_changes_carry_over_between_cli_runs(monkeypatch, tmp_path, capsys):
+    msgs = [[{"ts": "1811134800.000000", "user": "U-A", "text": "저녁 9시로 하자"}],
+            [{"ts": "1811134900.000000", "user": "U-B", "text": "저녁 9시로 하자"},
+             {"ts": "1811135000.000000", "user": "U-B", "text": "30분 더 늦게 보자"}]]
+    run = iter(msgs)
+    monkeypatch.setattr(slack, "CHANGES", tmp_path / "changes.json")
+    monkeypatch.setattr(slack, "ENV_FILE", tmp_path / "none.env")
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "x")
+    monkeypatch.setenv("SLACK_CHANNEL", "C1")
+    monkeypatch.setattr(slack, "commit_cursor", lambda *a, **k: None)
+    monkeypatch.setattr(slack, "read_new", lambda channel, token, state: (
+        slack.to_events(next(run), channel, state), None))
+    assert slack.main(["--slack"]) == 0
+    assert slack.main(["--slack"]) == 0
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [r["decision"] for r in rows] == ["change_confirmed", "silent_duplicate", "change_confirmed"]
+    assert "21:30" in rows[2]["reason"]
