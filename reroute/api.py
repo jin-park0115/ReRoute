@@ -28,7 +28,7 @@ from reroute.types import Decision, Event
 DEFAULT_SCENARIO = "S1"
 app = FastAPI(title="ReRoute (localhost)")
 # 화면 개발 서버(vite 기본 5173)에서 부를 수 있게. localhost만 허용
-app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "https://reroute-demo.vercel.app"],
                    allow_methods=["*"], allow_headers=["*"])
 _S: dict[str, Any] = {}  # scenario_id, mode, state, steps, seq
 # 일반 함수 핸들러는 스레드풀에서 동시에 돈다: 승인 두 번 눌림 등이 _S를 같이 바꾸지 않게 한 번에 하나씩
