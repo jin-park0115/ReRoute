@@ -262,7 +262,7 @@ def _schedule(event: Event, state: TripState, change: ScheduleChange, cite: list
                  **({"rel": rel} if rel is not None else {}), **({"place": place} if place else {})})
 
     when = " → ".join(_hm_day(t) for t in (change.before, change.after) if t) or "시각 미상"
-    head = f"{CHANGE_LABEL.get(change.change, '일정')} 감지 · {change.item} {when}" + (f" · {change.why}" if change.why else "")
+    head = f"{CHANGE_LABEL.get(change.change, '일정')} 감지 · {change.item} {when}" + _why(change)
     if change.status == "confirmed":
         return Decision(decision="change_confirmed", citations=cite, schedule_change=change,
                         reason=f"{head} (확정) · 반영은 '이렇게 바꿀까요?' 확인 카드(#33)를 거쳐서만")
@@ -271,6 +271,15 @@ def _schedule(event: Event, state: TripState, change: ScheduleChange, cite: list
                         reason=f"{head} (제안) · 알림만, 일정 그대로")
     return Decision(decision="clue_only_unverified", citations=cite, schedule_change=change,
                     reason=f"{head} (단서) · 시각을 확정할 수 없어 알림만, 일정 그대로")
+
+
+def _why(change: ScheduleChange) -> str:
+    """사유 표시. 개인 사정은 누구의 사정인지만 붙인다(동행자A님의 개인 사정으로)."""
+    if not change.why:
+        return ""
+    if change.why == schedule_change.PRIVATE_REASON and change.who:
+        return f" · {change.who}님의 {change.why}"
+    return f" · {change.why}"
 
 
 def _hm_day(t: datetime) -> str:

@@ -424,10 +424,10 @@ def test_excerpt_is_built_from_known_words_only(text):
     ("저녁 약속 감기라 취소", "아파서"),
     ("약속 열나서 취소하자", "아파서"),
     ("회사 가야 해서 저녁 9시로 미루자", "회사에 가야 해서"),
-    ("약속 소개팅땜 9시로 미뤄", None),  # 정해 둔 사유가 아니면 남기지 않는다
-    ("저녁 약속 8시로 미루자 남자 친구도 와", None),
-    ("약속 취소하자 걔랑 헤어졌대", None),
-    ("카페 가서 8시에 보자", None),
+    ("약속 소개팅땜 9시로 미뤄", "개인 사정으로"),  # 연애는 무슨 일인지 남기지 않는다
+    ("저녁 약속 8시로 미루자 남자 친구도 와", "개인 사정으로"),
+    ("약속 취소하자 걔랑 헤어졌대", "개인 사정으로"),
+    ("카페 가서 8시에 보자", None),  # 정해 둔 사유가 아니면 남기지 않는다
 ])
 def test_reason_is_kept_only_as_fixed_words(text, why):
     # 사정이 섞여도 변화는 잡고(#119), 사유는 정해 둔 말로만 남긴다. 원문은 지우고 다른 사정 말은 어디에도 남지 않는다
@@ -435,9 +435,11 @@ def test_reason_is_kept_only_as_fixed_words(text, why):
     d = channel_filter.handle(_msg(text), state)
     assert d.schedule_change is not None and d.schedule_change.why == why and channel_filter.ignored(d)
     kept = d.model_dump_json() + json.dumps(channel_filter.changes(state), ensure_ascii=False)
-    for w in (why or "", "아파서"):
+    for w in (why or "", "아파서", "개인 사정으로"):
         kept = kept.replace(w, "")
     assert not any(w in kept for w in channel_filter.REASON_WORDS + ["헤어", "산부인과", "치과", "회사"])
+    if why == "개인 사정으로":
+        assert "동행자A님의 개인 사정으로" in d.reason
 
 
 @pytest.mark.parametrize(("texts", "last"), [

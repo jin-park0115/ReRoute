@@ -169,10 +169,18 @@ _REASON_PLACE = re.compile("(" + "|".join(sorted(_CLINICS + _ERRANDS, key=len, r
                            + "|\\s*(때문에|땜에|땜))")
 
 
+# 연애 이야기는 무슨 일인지 남기지 않고 "개인 사정으로"만
+_PRIVATE = re.compile(r"사귀|헤어|썸(?![가-힣])|애인|연애|남친|여친|남자\s*친구|여자\s*친구|데이트|키스|소개팅|고백")
+PRIVATE_REASON = "개인 사정으로"
+
+
 def why(text: str) -> str | None:
-    """일정이 바뀐 사유를 정해 둔 말로. 아픈 이야기는 "아파서", 병원 종류는 "병원", 모르는 말은 남기지 않는다."""
+    """일정이 바뀐 사유를 정해 둔 말로. 아픈 이야기는 "아파서", 병원 종류는 "병원", 연애는 "개인 사정으로",
+    모르는 말은 남기지 않는다."""
     if _SICK.search(text):
         return "아파서"
+    if _PRIVATE.search(text):
+        return PRIVATE_REASON
     hit = _REASON_PLACE.search(text)
     if hit is None:
         return None
