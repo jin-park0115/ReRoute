@@ -5,7 +5,8 @@ import sys
 
 import pytest
 
-from eval.grade import DEV, EVAL, FAILURES, ROOT, load_results, markdown, summarize
+from eval.grade import FAILURES, ROOT, load_results, markdown, summarize
+from reroute.tools.loader import load_all_scenarios
 
 
 def read(path):
@@ -14,7 +15,7 @@ def read(path):
 
 @pytest.fixture
 def write_run(tmp_path):
-    scenarios = {s["scenario_id"]: s for path in (DEV, EVAL) for s in read(path)["scenarios"]}
+    scenarios = {s["scenario_id"]: s for kind in ("dev", "eval") for s in load_all_scenarios(kind)}
 
     def write(sid, run_id=None, edit=None):
         scenario = scenarios[sid]

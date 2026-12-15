@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from reroute.tools.timeutil import parse_aware
-from reroute.types import Event, TripState
+from reroute.types import TRAVELER_DEFAULTS, Event, TripState
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "sample-data"
@@ -56,7 +56,8 @@ def _state(overrides: dict) -> TripState:
     items = {item["id"]: item for item in raw["items"]}
     for path, value in overrides.items():
         match path.split("."):
-            case ["traveler", field] if field in raw["traveler"]:
+            # 새 옵션(TRAVELER_DEFAULTS)은 시나리오가 적은 경우에만 상태에 넣는다(안 적으면 기존 입력 그대로 → 녹화 호환)
+            case ["traveler", field] if field in raw["traveler"] or field in TRAVELER_DEFAULTS:
                 raw["traveler"][field] = value
             case ["items", item_id, field] if item_id in items and field not in ("id", "type"):
                 if field not in items[item_id] and field != "open_24h":

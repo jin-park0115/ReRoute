@@ -12,8 +12,7 @@ from time import sleep
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
-from eval.grade import DEV, EVAL
-from reroute.tools.loader import load_trip_state
+from reroute.tools.loader import load_all_scenarios, load_trip_state
 from reroute.types import Citation, DecisionKind, RunLogLine
 
 PROMPT_VERSION = "baseline-v1"
@@ -58,10 +57,9 @@ def make_model(mode):
 
 
 def load_scenarios(sets=("dev", "eval"), ids=None) -> list[tuple[str, dict]]:
-    paths = {"dev": DEV, "eval": EVAL}
     selected = []
     for group in sets:
-        scenarios = json.loads(paths[group].read_text(encoding="utf-8"))["scenarios"]
+        scenarios = load_all_scenarios(group)
         selected.extend((group, s) for s in scenarios if ids is None or s["scenario_id"] in ids)
     return selected
 

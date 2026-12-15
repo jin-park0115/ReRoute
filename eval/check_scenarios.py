@@ -198,6 +198,9 @@ def check_scenarios(files=None):
             for path in scenario_files(name)[1:]:
                 for row in json.loads(path.read_text(encoding="utf-8"))["scenarios"]:
                     sid = row.get("scenario_id")
+                    # _inputs는 앞글자(S/E)로 dev·eval을 고르므로 다른 앞글자는 실행할 수 없다
+                    if not isinstance(sid, str) or not sid.startswith("S" if name == "dev" else "E"):
+                        errors.append(f"{path.name} {name} 트랙에 맞지 않는 scenario_id {sid!r}")
                     if sid in seen:
                         errors.append(f"scenario_id 중복 {sid}")
                     seen.add(sid)
