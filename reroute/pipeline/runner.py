@@ -6,13 +6,14 @@ from pathlib import Path
 from typing import Any
 
 from reroute.agent import agent, tools_read
+from reroute.gates import channel_filter
 from reroute.gates.prefilter import gate_in
 from reroute.tools.loader import DATA, load_scenario_inputs
 from reroute.types import Decision, Mode, RunLogLine, TripState
 
 RUNS = Path(__file__).resolve().parents[2] / "runs"
-# 미구현 선택 기능은 건너뛰고 성공 건수에서 뺀다. 구현되면 여기서 지운다
-OPTIONAL = {"S7": "선택 기능 #28 미구현"}
+# 미구현 선택 기능은 건너뛰고 성공 건수에서 뺀다. 구현되면 여기서 지운다 (S7은 #28로 구현됨)
+OPTIONAL: dict[str, str] = {}
 
 
 def dev_scenarios() -> list[str]:
@@ -31,11 +32,14 @@ def replay(scenario_id: str, mode: Mode = "replay", runs_dir: Path | None = None
     initial = snapshot(state)
     timeline: list[dict] = []
     for event in events:
-        gate = gate_in(event, state)
-        if gate["pass"]:
-            d = agent.run(event, state, mode)
+        if event.source == "slack":  # 동행 채널은 코드 규칙으로만 거른다(#28). AI에 넘기지 않음
+            d = channel_filter.handle(event, state)
         else:
-            d = Decision(decision=gate["decision"], reason=gate["reason"])
+            gate = gate_in(event, state)
+            if gate["pass"]:
+                d = agent.run(event, state, mode)
+            else:
+                d = Decision(decision=gate["decision"], reason=gate["reason"])
         if d.proposal:
             state.proposals.append(d.proposal)
         lines.append(RunLogLine(
@@ -47,7 +51,8 @@ def replay(scenario_id: str, mode: Mode = "replay", runs_dir: Path | None = None
         ))
         timeline.append({
             "after_event": event.event_id,
-            "event": event.model_dump(mode="json"),  # 원문(body)까지
+            # 원문(body)까지. 단 버린 동행 메시지(#28)는 원문 없이 남긴다
+            "event": event.model_dump(mode="json", exclude={"text", "body"} if channel_filter.ignored(d) else None),
             "shown": d.model_dump(mode="json", by_alias=True, include={"impact", "alternatives", "drafts"}),
             **snapshot(state),
         })

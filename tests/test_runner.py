@@ -30,12 +30,17 @@ def test_cli_single_scenario_without_key_runs_cached(runs, capsys):
     assert {json.loads(line)["mode"] for line in log.read_text(encoding="utf-8").splitlines()} == {"cached"}
 
 
-def test_all_runs_dev_set_and_skips_optional(runs):
+def test_all_runs_dev_set(runs):
     results = {r["scenario_id"]: r for r in runner.run_many(runner.dev_scenarios(), "cached")}
     assert list(results) == ["S1", "S2", "S3", "S4", "S5", "S6", "S7"]
-    assert results["S7"]["status"] == "skipped"
-    assert all(r["status"] == "ok" for sid, r in results.items() if sid != "S7")
-    assert len(list(runs.glob("*.jsonl"))) == 6  # 건너뛴 S7은 기록 없음 → 채점기가 '선택 기능 미실행'으로 처리
+    assert all(r["status"] == "ok" for r in results.values())  # S7은 #28 동행 채널 필터로 실행
+    assert len(list(runs.glob("*.jsonl"))) == 7
+
+
+def test_optional_scenarios_are_skipped(runs, monkeypatch):
+    monkeypatch.setattr(runner, "OPTIONAL", {"S7": "선택 기능 미구현"})
+    (result,) = runner.run_many(["S7"], "cached")
+    assert result["status"] == "skipped" and not list(runs.glob("*.jsonl"))
 
 
 def test_one_failure_does_not_stop_others(monkeypatch):
