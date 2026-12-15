@@ -134,3 +134,21 @@ export interface RecordIndex {
 
 /** 한 시나리오 실행: 목록 항목 + 두 기록 파일 */
 export interface Run { entry: ScenarioEntry; record: StateRecord; log: RunLogLine[] }
+
+/** records/bookings.json (#113 reroute/agent/booking_extract.py의 Card). 값은 인용이 원문과 맞은 것만 */
+export type BookingKind = 'flight' | 'rental' | 'hotel' | 'ticket' | 'event' | 'other'
+export interface BookingValue { value: string; quote: string }
+export interface BookingCard {
+  id: string
+  kind: BookingKind
+  title: string
+  summary: string
+  status: 'sure' | 'check' | 'excluded'
+  reason: string | null
+  at: IsoTime | null
+  deadline: IsoTime | null
+  values: Record<string, BookingValue>
+  dropped: string[]
+  revisions: number
+}
+export interface BookingRecord { prompt_version: string; trip_id: string; tz: string; cards: BookingCard[] }
