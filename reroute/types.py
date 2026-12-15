@@ -104,6 +104,9 @@ class Decision(BaseModel):
     citations: list[Citation] = []
     tool_calls: list[str] = []
     llm_calls: int = 0
+    # 시연 화면(#32)이 다시 계산하지 않고 보여 주도록 코드가 낸 계산·대안을 그대로 싣는다. jsonl에는 안 들어감
+    impact: Impact | None = None
+    alternatives: list[Alternative] = []
 
 
 class RunLogLine(BaseModel):

@@ -170,23 +170,23 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
     meta = {"model": config.pick_model(bool(reasons)) if model is None else "injected", "ambiguity": reasons}
     out = run_event(agent, f"새 이벤트가 들어왔습니다:\n{event.model_dump_json()}", metadata=meta)
     called = [c["name"] for m in out["messages"] if isinstance(m, AIMessage) for c in m.tool_calls if c["name"] != "AgentOutput"]
+    shown = {"tool_calls": called, "llm_calls": out["llm_calls"], "impact": impact, "alternatives": alts}
     o = out["decision"]
     if not isinstance(o, AgentOutput):
-        return Decision(decision="hold", reason=f"결정 없음: {out['detail']}", tool_calls=called, llm_calls=out["llm_calls"])
+        return Decision(decision="hold", reason=f"결정 없음: {out['detail']}", **shown)
 
     passed = {a.id: a for a in alts if a.passed}
     chosen = None
     if o.alternative_id:
         chosen = passed.get(o.alternative_id)
         if chosen is None:  # 모델이 없는 후보나 제외된 후보를 고르면 제안하지 않음
-            return Decision(decision="hold", reason=f"검증 실패: 대안 {o.alternative_id}는 통과 후보가 아님",
-                            tool_calls=called, llm_calls=out["llm_calls"])
+            return Decision(decision="hold", reason=f"검증 실패: 대안 {o.alternative_id}는 통과 후보가 아님", **shown)
     proposal = Proposal(proposal_id=f"PRP-{event.event_id}", alternative_id=chosen.id) if chosen else None
     # 초안은 코드만 쓴다(#7): 같은 입력이면 같은 글, 인용은 원문 부분 문자열
     drafts = build_drafts(event, state, impact, chosen, tools_read.sources()) if o.decision == "intervene" else []
     return Decision(
         decision=o.decision, reason=o.reason, at_risk=o.at_risk, proposal=proposal,
-        drafts=drafts, citations=o.citations, tool_calls=called, llm_calls=out["llm_calls"],
+        drafts=drafts, citations=o.citations, **shown,
     )
 
 

@@ -55,7 +55,7 @@ def test_one_failure_does_not_stop_others(monkeypatch):
 def test_s1_timeline_records_proposal_then_approval(runs):
     runner.run_many(["S1"], "cached")
     (state_file,) = runs.glob("S1-*.state.json")
-    timeline = json.loads(state_file.read_text(encoding="utf-8"))
+    timeline = json.loads(state_file.read_text(encoding="utf-8"))["steps"]
     assert [t["after_event"] for t in timeline] == ["EVT-101", "EVT-102", "EVT-103"]
     assert timeline[0]["proposals"][0]["status"] == "pending_approval"
     assert timeline[1]["proposals"][0]["status"] == "approved"
@@ -99,11 +99,41 @@ def test_vendor_followup_reaches_expected_final_state(sid):
 def test_s1_timeline_shows_waiting_then_confirmed(runs):
     runner.run_many(["S1"], "cached")
     (state_file,) = runs.glob("S1-*.state.json")
-    car = [next(i for i in t["items"] if i["id"] == "CAR-1") for t in json.loads(state_file.read_text(encoding="utf-8"))]
-    assert [(c["status"], c["vendor_status"]) for c in car] == [
+    car = [next(i for i in t["items"] if i["id"] == "CAR-1")
+           for t in json.loads(state_file.read_text(encoding="utf-8"))["steps"]]
+    assert [(c["status"], c.get("vendor_status")) for c in car] == [
         ("booked", None), ("at_risk", "waiting"), ("rescheduled", "confirmed")]
 
 
 def test_direct_replay_writes_to_patched_runs(runs):
     # replay()를 직접 불러도 바뀐 RUNS를 따라야 함(전엔 정의 시점 경로라 실제 runs/에 가짜 기록이 쌓였음)
     assert runner.replay("S2", "cached")["path"].parent == runs
+
+
+def test_state_file_carries_what_demo_screen_shows(runs):
+    """#32: 화면이 다시 계산하지 않도록 시작 상태·원문·계산식·대안 통과/제외 이유·초안·바뀐 시각이 기록에 있다."""
+    runner.run_many(["S1"], "cached")
+    (state_file,) = runs.glob("S1-*.state.json")
+    rec = json.loads(state_file.read_text(encoding="utf-8"))
+    assert rec["budget"] == 50000
+    assert next(i for i in rec["initial"]["items"] if i["id"] == "CAR-1")["pickup_at"] == "2027-05-24T19:00:00+09:00"
+    first = rec["steps"][0]
+    assert "20:30" in first["event"]["body"]
+    assert first["shown"]["impact"]["calc_steps"]
+    alts = {a["id"]: a for a in first["shown"]["alternatives"]}
+    assert alts["ALT-TAXI"]["pass"] and not alts["ALT-BUS"]["pass"] and "환승" in alts["ALT-BUS"]["reason"]
+    assert {d["kind"] for d in first["shown"]["drafts"]} >= {"schedule_diff", "vendor_request"}
+    last_car = next(i for i in rec["steps"][-1]["items"] if i["id"] == "CAR-1")
+    assert last_car["pickup_at"] != "2027-05-24T19:00:00+09:00"  # 업체 회신 뒤 바뀐 픽업 시각
+
+
+def test_budget_override_needs_out_and_reaches_agent(runs, tmp_path, monkeypatch):
+    with pytest.raises(SystemExit):  # 예산 바꾼 기록이 runs/에 섞이면 채점이 틀어짐
+        cli.main(["replay", "S1", "--budget", "10000"])
+    seen = []
+    real = agent.run
+    monkeypatch.setattr(agent, "run", lambda e, s, m="replay", model=None: (
+        seen.append(s.traveler["max_extra_cost"]), real(e, s, m, model))[1])
+    out = runner.replay("S2", "cached", tmp_path / "demo", budget=10000)
+    assert out["path"].parent == tmp_path / "demo" and set(seen) <= {10000}
+    assert json.loads(out["path"].with_suffix(".state.json").read_text(encoding="utf-8"))["budget"] == 10000
