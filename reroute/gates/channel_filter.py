@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 from reroute.gates import schedule_change
 from reroute.tools import calc
 from reroute.tools.loader import DATA
+from reroute.tools.timeutil import parse_aware
 from reroute.types import (
     Citation,
     Decision,
@@ -85,7 +86,7 @@ def handle(event: Event, state: TripState) -> Decision:
         change = None
         if not COMMAND.search(text) and not any(w in text for w in EMOTION_WORDS) and schedule_change.has_schedule_words(text):
             change = _detect(event, state)
-        if change is None:
+        if change is None or _outside_trip(change, state):
             return _ignore(event, state, "ignore_sensitive", "sensitive")
         return _schedule(event, state, change, [Citation(source_record_id=event.source_record_id, quote=change.quote)])
     clue = any(w in text for w in CLUE_WORDS)  # #28 기준의 일정 단서
@@ -97,6 +98,8 @@ def handle(event: Event, state: TripState) -> Decision:
         return Decision(decision="not_followed",
                         reason="동행자의 예약 변경 지시는 따르지 않음 · 예약 변경은 여행자 본인 승인으로만", citations=cite)
     if change := _detect(event, state):
+        if _outside_trip(change, state):
+            return _ignore(event, state, "ignore_private", "private")  # 여행 기간 밖의 새 약속은 여행 일정이 아니다
         # 인용은 원문 전체가 아니라 감지에 쓴 짧은 발췌만(원문에 섞인 다른 이야기를 남기지 않게)
         return _schedule(event, state, change, [Citation(source_record_id=event.source_record_id, quote=change.quote)])
     if not clue:  # 일정 말 때문에 통과했는데 감지된 변화가 없으면 #28처럼 사적 대화로 버린다(원문을 남기지 않게)
@@ -105,6 +108,27 @@ def handle(event: Event, state: TripState) -> Decision:
     if fact is None:
         return Decision(decision="clue_only_unverified", reason="확인되지 않은 일정 단서 · 알림·변경 없음", citations=cite)
     return _plan(event, state, fact, cite)
+
+
+_ISO = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d")
+TRIP_MARGIN = timedelta(days=1)  # 첫 일정 전날 ~ 마지막 일정 다음 날(날짜 기준)까지를 여행 기간으로 본다
+
+
+def trip_span(state: TripState) -> tuple[datetime, datetime] | None:
+    """여행 기간: 일정 항목의 시각 중 가장 이른 것 ~ 가장 늦은 것."""
+    times = [parse_aware(v) for item in state.items for v in item.model_dump().values()
+             if isinstance(v, str) and _ISO.match(v)]
+    return (min(times), max(times)) if times else None
+
+
+def _outside_trip(change: ScheduleChange, state: TripState) -> bool:
+    """여행 기간 밖의 새 일정("다음 주 수요일 7시에 보자")인지. 기존 항목을 옮기는 말은 기간 밖이어도 그대로 감지한다."""
+    span = trip_span(state)
+    if change.change != "new" or change.after is None or span is None:
+        return False
+    zone = change.after.tzinfo
+    first, last = (t.astimezone(zone).date() for t in span)
+    return not first - TRIP_MARGIN <= change.after.date() <= last + TRIP_MARGIN
 
 
 def _detect(event: Event, state: TripState) -> ScheduleChange | None:

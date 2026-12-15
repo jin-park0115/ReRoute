@@ -6,7 +6,7 @@ import json
 import pytest
 from schedule_cases import CASES, HARMLESS_PREFIX, HARMLESS_SUFFIX
 
-from reroute.gates import channel_filter
+from reroute.gates import channel_filter, schedule_change
 from reroute.tools.loader import load_trip_state
 from reroute.types import Event
 
@@ -34,6 +34,10 @@ def _run(text, state=None, n=0):
 def test_case_table(kind, text, decision, change, status, item_id, after):
     d, _ = _run(text)
     sc = d.schedule_change
+    detected = schedule_change.detect(_msg(text), _state())
+    if change and sc is None and detected is not None and channel_filter._outside_trip(detected, _state()):
+        # 여행 기간 밖의 새 약속: 날짜는 표대로 읽되(감지기), 필터는 사적 대화로 버린다(#119)
+        sc, decision = detected, "ignore_private"
     got = (sc.change, sc.status, sc.item_id, sc.after and f"{sc.after:%m-%d %H:%M}") if sc else (None,) * 4
     assert got == (change, status, item_id, after)
     if decision is None:

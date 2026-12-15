@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from test_schedule_table import CASES, _msg, _state
 
-from reroute.gates import channel_filter
+from reroute.gates import channel_filter, schedule_change
 from reroute.tools.loader import load_all_scenarios, load_scenario_inputs
 
 REGENERATE = "시나리오·예문을 바꿨으면 python tests/make_main_snapshot.py로 스냅샷을 다시 만든다"
@@ -30,8 +30,15 @@ def _identifying(text: str) -> bool:
             or any(w in text for w in channel_filter.SENSITIVE_WORDS))
 
 
+def _outside_trip(text: str) -> bool:
+    change = schedule_change.detect(_msg(text), _state())
+    return change is not None and channel_filter._outside_trip(change, _state())
+
+
 def _check(before: str, d, text: str) -> None:
     detected = d.schedule_change is not None or d.decision == "silent_duplicate"  # 이미 감지한 변화의 반복
+    if d.decision == "ignore_private" and _outside_trip(text):
+        return  # 여행 기간 밖의 새 약속은 단서로도 남기지 않고 사적 대화로 버린다(#119)
     if d.decision == "ignore_sensitive" or (before, d.decision) in INTENDED:
         return  # 더 엄격해진 쪽(민감 정보로 버림)과 일부러 바꾼 결정은 허용
     if before == "ignore_sensitive":

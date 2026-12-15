@@ -98,6 +98,10 @@ SHIFT = re.compile(r"(?:(\d+)\s*시간\s*(?:(반)|(\d+)\s*분)?|(\d+)\s*분"
 DAY_UNITS = {"하루": 1, "이틀": 2, "사흘": 3, "나흘": 4, "닷새": 5, "일주일": 7}
 MAX_SHIFT_MIN = 24 * 60  # 시간·분 이동이 하루보다 크면 잘못 읽은 것으로 보고 단서로만
 MAX_SHIFT_DAYS = 7  # 날짜 이동은 일주일까지
+# 말한 사람 혼자의 약속("나 7시에 친구 만나", "저 내일 회식 있어요")과 함께 정하는 약속("우리 7시에 보자")
+PERSONAL = re.compile(r"(?:^|\s)(?:나|난|내가|저|전|제가)\s.*(?:친구|동생|언니|오빠|누나|형|엄마|아빠|부모님|가족|선배|후배|"
+                      r"동기|회사\s*사람|거래처|손님|회식|모임|동창|약속\s*있)")
+TOGETHER = re.compile(r"우리|같이|다들|보자|만나자|볼래|만날래|볼까|만날까|모이자|가자")
 PLACE = re.compile(r"([가-힣A-Za-z]{1,15}(?:\s[가-힣A-Za-z]{1,15})?)\s*에서\s*(?:보자|만나)")
 # 새 일정 이름으로 남기는 일반 장소 말. 그 밖의 말(사람 이름·동네·건물 이름)은 남기지 않는다
 VENUES = ("공항", "카페", "식당", "역", "터미널", "로비", "정류장", "광장", "해변", "시장", "항구", "입구", "주차장", "편의점")
@@ -321,6 +325,8 @@ def detect(event: Event, state: TripState, agreed: dict[str, datetime | None] | 
                 status = "clue"  # 이미 지난 시각
             if last == "new" and MOVE.search(text) and not _explicit(text, target):
                 status = "clue"  # 방금 잡은 새 일정을 옮기자는 말("내일 11시로 미루자") → 또 하나의 새 일정이 아니다
+            if PERSONAL.search(text) and not TOGETHER.search(text):
+                status = "clue"  # "나 7시에 친구 만나": 말한 사람 혼자의 약속 → 우리 일정으로 확정하지 않는다
             return ScheduleChange(change="new", status=status if when else "clue", item=_label(place), after=when,
                                   who=who, quote=quote)
         if status == "clue" and not (MOVE.search(text) or MEETISH.search(text) or LATE_CLUE.search(text)

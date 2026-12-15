@@ -195,14 +195,13 @@ def commit_cursor(channel: str, nxt: dict | str | None, cursor_path: Path | None
     save_cursor(cursor, cursor_path)
 
 
-_ISO = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d")
 KEEP_AFTER_TRIP = timedelta(days=1)  # 여행 마지막 일정 다음 날까지만 감지 목록을 둔다
 
 
 def trip_end(state: TripState) -> datetime | None:
     """여행의 마지막 시각: 일정 항목과 감지한 바뀐 시각 중 가장 늦은 것."""
-    times = [parse_aware(v) for item in state.items for v in item.model_dump().values()
-             if isinstance(v, str) and _ISO.match(v)]
+    span = channel_filter.trip_span(state)
+    times = [span[1]] if span else []
     times += [parse_aware(c["after"]) for c in channel_filter.changes(state) if c.get("after")]
     return max(times) if times else None
 
