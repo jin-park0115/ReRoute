@@ -1,0 +1,104 @@
+import { ArrowLeft, Circle, CircleCheck } from 'lucide-react'
+import { useState } from 'react'
+import { airport } from '../components/common/labels'
+import { Badge, BottomBar, Evidence, type PageProps } from '../components/common/ui'
+import { BudgetCompare } from '../components/alternatives/BudgetCompare'
+import { altName, altTravelMin, hhmm, minutesBetween, ro, won } from '../services/tripView'
+
+export function AlternativesPage({ r, trip, go, demo }: PageProps) {
+  const v = r.view!
+  const offer = v.offer
+  const passed = offer?.alternatives.filter((a) => a.pass) ?? []
+  const excluded = offer?.alternatives.filter((a) => !a.pass) ?? []
+  const pending = offer?.proposal?.status === 'pending_approval'
+  const [selected, setSelected] = useState(v.chosen?.id ?? passed[0]?.id)
+  const pick = passed.find((a) => a.id === selected)
+  const hotel = v.items.find((i) => i.type === 'hotel')
+  const exit = v.impact?.new_times.airport_exit
+
+  // 추천안 그대로면 승인, 다른 대안이면 "추천 거절 + 이 대안 선택". 기록에 있는 행동만 누를 수 있다
+  const action = !pick || !pending ? undefined : pick.id === offer?.recommended
+    ? r.actions.find((a) => a.event.type === 'user_approved')
+    : r.actions.find((a) => a.event.type === 'user_rejected' && a.event.chosen_instead === pick.id)
+  const name = pick ? altName(trip, pick.id) : ''
+
+  const cta = !pending
+    ? <button type="button" className="primary" onClick={() => go('itinerary')}>변경한 일정 보기　→</button>
+    : <button type="button" className="primary" disabled={!action || !!r.busy} onClick={() => action && r.act(action)}>
+      {action ? `${ro(name)} ${pick?.id === offer?.recommended ? '일정에 반영하기' : '바꾸기'}　→`
+        : demo ? '시연 기록에 없는 선택이에요' : '지금은 선택할 수 없어요'}
+    </button>
+
+  return (
+    <>
+      <div className="fade-in">
+        <button type="button" className="link flex items-center gap-1" onClick={() => go('home')}>
+          <ArrowLeft size={16} aria-hidden /> 오늘로 돌아가기
+        </button>
+        <h1>{hotel ? '숙소까지 어떻게 갈까요?' : '이동 방법 비교'}</h1>
+        <p className="sub">
+          {exit && `${hhmm(exit, v.tz)} ${airport(v.flight?.location)}공항 출발 · `}
+          추가 예산 {won(v.budget ?? 0)} · 환승 {v.maxTransfers}회까지
+        </p>
+
+        {!offer && <div className="box"><b>지금은 비교할 이동 방법이 없어요</b><p className="sub">일정에 변경이 생기면 대안을 찾아 드릴게요.</p></div>}
+        {offer && !passed.length && (
+          <div className="box"><b>조건에 맞는 이동 방법이 없어요</b><p className="sub">아래 제외 이유를 확인하고 숙소에 늦은 체크인을 문의해 주세요.</p></div>
+        )}
+
+        {passed.map((a) => {
+          const on = a.id === selected
+          const min = altTravelMin(trip, a.id)
+          return (
+            <button key={a.id} type="button" aria-pressed={on} disabled={!pending && !on}
+              onClick={() => pending && setSelected(a.id)}
+              className={`mt-3 w-full rounded-[18px] border-2 p-4 text-left transition-colors duration-200 ${on ? 'border-chosen bg-chosen-bg' : 'border-choice'} disabled:opacity-55`}>
+              <div className="flex items-center justify-between gap-2.5">
+                <span className="flex items-center gap-2">
+                  {on ? <CircleCheck size={20} className="text-chosen" aria-hidden /> : <Circle size={20} className="text-mute" aria-hidden />}
+                  {altName(trip, a.id)}
+                </span>
+                {a.id === offer?.recommended && <Badge tone="ok">추천</Badge>}
+              </div>
+              <div className="mt-3 flex items-center justify-between gap-2.5">
+                <strong className="text-[21px] tabular-nums">{hhmm(a.arrive, v.tz)} 도착</strong>
+                <span className="tabular-nums">{won(a.cost)}</span>
+              </div>
+              <small className="text-[13px] font-normal text-sub">
+                {[min && `${min}분`, a.transfers ? `환승 ${a.transfers}회` : '환승 없음'].filter(Boolean).join(' · ')}
+              </small>
+            </button>
+          )
+        })}
+
+        {pick && hotel?.checkin_until && (
+          <div className="box">
+            <b>체크인까지 {minutesBetween(pick.arrive, hotel.checkin_until)}분 여유가 있어요</b>
+            <p className="sub">{pick.reason}</p>
+          </div>
+        )}
+
+        {excluded.length > 0 && (
+          <details className="box">
+            <summary>제외한 이동 방법 {excluded.length}개</summary>
+            <ul className="mt-2 space-y-2">
+              {excluded.map((a) => (
+                <li key={a.id} className="text-sm">
+                  <b>{altName(trip, a.id)}</b> · {won(a.cost)}
+                  <small className="block text-[13px] text-sub">{a.reason}</small>
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
+        <Evidence summary="추천 이유와 근거" steps={v.impact?.calc_steps} quotes={offer?.citations} sources={v.sources} />
+        <BudgetCompare r={r} trip={trip} />
+        <p className="sub mt-4">
+          {pending ? '반영하면 앱 일정이 바뀌고 렌터카 업체 회신을 기다려요. 예약 변경과 메시지 발송은 직접 해 주세요.'
+            : '이동 계획이 정해졌어요. 렌터카와 약속은 연락 초안에서 확인해 주세요.'}
+        </p>
+      </div>
+      <BottomBar page="alternatives" go={go} cta={offer && passed.length ? cta : undefined} />
+    </>
+  )
+}

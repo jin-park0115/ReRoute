@@ -1,0 +1,83 @@
+// 시연 모드(?demo)에서만: 기록 재생 표시, 시나리오 전환, 외부 이벤트(업체 회신·정정 메일 등) 받기, 처음부터
+import { RotateCcw, SkipForward, X } from 'lucide-react'
+import { useState } from 'react'
+import type { Replay } from '../../hooks/useReplay'
+import { won } from '../../services/tripView'
+
+const USER_EVENT: Record<string, string> = {
+  user_approved: '승인', user_rejected: '거절·다른 방법 선택', user_answer: '질문에 답하기',
+}
+
+export function DemoPanel({ r }: { r: Replay }) {
+  const [open, setOpen] = useState(false)
+  if (r.load.status !== 'ready' || !r.run) return null
+  const { index } = r.load
+  const steps = r.run.record.steps
+  const next = r.next
+  const log = r.run.log.slice(0, r.pos)
+  const ai = log.reduce((n, l) => n + l.llm_calls, 0)
+  const runTs = r.run.log[0]?.ts.slice(0, 19).replace('T', ' ')
+
+  return (
+    <>
+      <div className="-mx-[21px] flex items-center justify-between gap-2 bg-icon-bg px-[21px] py-1.5 text-xs text-icon max-[370px]:-mx-3.5 max-[370px]:px-3.5">
+        <span>기록 재생 중 · 실제 발송·예약 변경 없음</span>
+        <button type="button" className="min-h-8 rounded-lg bg-white px-2.5" onClick={() => setOpen(true)}>시연 패널</button>
+      </div>
+      {open && (
+        <div className="fixed inset-0 z-40 flex items-end justify-center bg-ink/30" onClick={() => setOpen(false)}>
+          <div role="dialog" aria-label="시연 패널" onClick={(e) => e.stopPropagation()}
+            className="fade-in max-h-[85dvh] w-[min(440px,100%)] overflow-y-auto rounded-t-3xl bg-white p-5 pb-[max(20px,env(safe-area-inset-bottom))]">
+            <div className="flex items-center justify-between">
+              <b>시연 패널</b>
+              <button type="button" aria-label="닫기" className="grid size-11 place-items-center" onClick={() => setOpen(false)}><X size={20} /></button>
+            </div>
+
+            <p className="sub">시나리오</p>
+            <div className="mt-1 grid gap-1.5">
+              {index.scenarios.map((s) => (
+                <button key={s.id} type="button" onClick={() => r.select(s.id)}
+                  className={`min-h-11 rounded-xl border-2 px-3 py-2 text-left text-sm font-normal ${s.id === r.runId ? 'border-chosen bg-chosen-bg' : 'border-choice'}`}>
+                  <b>{s.id}</b> {s.title}{s.budget != null && ` (예산 ${won(s.budget)})`}
+                </button>
+              ))}
+            </div>
+
+            <div className="box">
+              <div className="flex items-center justify-between">
+                <b className="text-sm">이벤트 {r.pos} / {steps.length}</b>
+                <button type="button" className="link flex items-center gap-1" onClick={r.reset}><RotateCcw size={15} /> 처음부터</button>
+              </div>
+              {!next && <p className="sub">기록의 마지막 이벤트까지 재생했어요.</p>}
+              {next && next.source === 'user' && (
+                <p className="sub">다음은 사용자 행동({USER_EVENT[next.type] ?? next.type})이에요. 화면의 버튼으로 진행해 주세요.</p>
+              )}
+              {next && next.source !== 'user' && (
+                <>
+                  <p className="sub">다음 소식: {next.body ?? next.type}</p>
+                  <button type="button" className="primary mt-3 flex items-center justify-center gap-1.5" disabled={!!r.busy}
+                    onClick={() => { r.advance(); setOpen(false) }}>
+                    <SkipForward size={18} /> 다음 소식 받기
+                  </button>
+                </>
+              )}
+            </div>
+
+            <details className="box">
+              <summary>실행 기록 정보</summary>
+              <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[13px]">
+                <dt className="text-sub">기록</dt><dd>{r.run.entry.log}</dd>
+                <dt className="text-sub">실행 시각</dt><dd>{runTs} (UTC)</dd>
+                <dt className="text-sub">모드</dt><dd>{r.run.log[0]?.mode}</dd>
+                <dt className="text-sub">AI 호출</dt><dd>{ai}회 (지금까지)</dd>
+              </dl>
+              {log.map((l) => (
+                <p key={l.event_id} className="mt-2 text-[13px]"><b>{l.event_id} · {l.decision}</b><br /><span className="text-sub">{l.reason}</span></p>
+              ))}
+            </details>
+          </div>
+        </div>
+      )}
+    </>
+  )
+}

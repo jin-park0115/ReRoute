@@ -1,0 +1,117 @@
+import { iconFor, VENDOR } from '../components/common/labels'
+import { BottomBar, Evidence, Line, type LineProps, type PageProps } from '../components/common/ui'
+import { FlightHero } from '../components/flight/FlightHero'
+import { altName, dayLabel, hhmm, minutesBetween, ro, when, type Trip, type TripView } from '../services/tripView'
+import type { Item } from '../types/records'
+
+const HEAD: Record<TripView['stage'], (v: TripView, trip: Trip) => [string, string]> = {
+  normal: (v) => ['오늘 일정은\n예정대로예요', v.impact ? '다시 계산해 보니 오늘 일정을 모두 지킬 수 있어요.' : '변경 소식이 오면 영향을 바로 확인해 드릴게요.'],
+  question: () => ['확인할 정보가\n하나 있어요', '답에 따라 오늘 일정에 미치는 영향이 달라져요.'],
+  intervene: (v) => [
+    `오늘 일정 ${v.openRisks.length}건을\n조정해야 해요`,
+    v.impact?.at_risk.some((id) => v.items.find((i) => i.id === id)?.type === 'hotel')
+      ? '숙소 체크인 마감도 지키기 어려워요.' : '숙소 체크인은 시간 안에 가능해요.',
+  ],
+  approved: (v) => ['이동 계획을\n일정에 반영했어요',
+    v.vendor?.status === 'confirmed' ? '렌터카 업체가 변경을 확인했어요.'
+      : v.vendor?.status === 'waiting' ? '렌터카 업체의 확인을 기다리고 있어요.' : '남은 일정을 확인해 주세요.'],
+  rejected: (v, trip) => ['추천 대신\n고른 방법으로 바꿨어요',
+    `${v.chosen ? `${ro(altName(trip, v.chosen.id))} 숙소까지 이동해요. ` : ''}다른 일정은 아직 조정이 필요해요.`],
+  withdrawn: () => ['도착 시각이\n정정됐어요', '다시 계산해 보니 오늘 일정을 모두 지킬 수 있어요. 앞선 변경 제안은 철회했어요.'],
+}
+
+/** 오늘 일정 한 줄. 시각은 기록 값, 상태 배지는 기록의 위험 항목·업체 상태 */
+function itemLine(i: Item, v: TripView, trip: Trip, base: string): LineProps | null {
+  const t = v.impact?.new_times ?? {}
+  const risk = v.openRisks.includes(i.id)
+  const icon = iconFor(i.type)
+  if (i.type === 'rental' && i.pickup_at) {
+    const card = i.home_card ? { text: i.home_card, tone: i.vendor_status ? VENDOR[i.vendor_status].tone : 'neutral' as const } : undefined
+    const detail = i.vendor_status === 'waiting' && t[i.id]
+      ? `${when(t[i.id], v.tz, base)} 픽업 요청 · ${i.reply_deadline ? `${hhmm(i.reply_deadline, v.tz)}까지 ` : ''}회신 대기`
+      : risk && t.rental_counter ? `${i.closes} 마감 · ${hhmm(t.rental_counter, v.tz)} 카운터 도착 예상`
+        : `${i.name} · ${i.closes} 마감${t.pickup_done && !i.vendor_status ? ` · ${hhmm(t.pickup_done, v.tz)} 인수 완료 예상` : ''}`
+    return { icon, time: when(i.pickup_at, v.tz, base), title: '렌터카 픽업', detail, badge: card ?? (risk ? { text: '변경 필요', tone: 'warn' } : undefined) }
+  }
+  if (i.type === 'appointment' && i.at) {
+    const detail = `${i.location ?? '장소 미정'}${risk && t.airport_exit ? ` · 공항 출발은 ${hhmm(t.airport_exit, v.tz)}` : ''}`
+    return { icon, time: hhmm(i.at, v.tz), title: i.name, detail, badge: risk ? { text: '지각 예상', tone: 'warn' } : undefined }
+  }
+  if (i.type === 'hotel' && i.checkin_until) {
+    const late = v.offer && v.impact?.at_risk.includes(i.id)
+    const c = v.chosen
+    return {
+      icon, time: hhmm(i.checkin_until, v.tz), title: '체크인 마감',
+      detail: c ? `${altName(trip, c.id)} 이용 시 ${hhmm(c.arrive, v.tz)} 도착` : late ? '마감 전에 도착할 이동 방법이 없어요' : i.name,
+      badge: late ? { text: '마감 초과 위험', tone: 'warn' } : c ? { text: `${minutesBetween(c.arrive, i.checkin_until)}분 여유`, tone: 'ok' } : undefined,
+    }
+  }
+  return null // 오늘 일정이 아닌 항목(입장권 등)은 내 일정에서 보여 준다
+}
+
+export function HomePage({ r, trip, go }: PageProps) {
+  const v = r.view!
+  const base = v.flight?.arrive ?? ''
+  const [title, sub] = HEAD[v.stage](v, trip)
+  const lines = v.items.map((i) => itemLine(i, v, trip, base)).filter((l): l is LineProps => !!l)
+  const q = v.question
+  const answers = [true, false].map((value) => ({
+    value, action: r.actions.find((a) => a.event.type === 'user_answer' && a.event.field === q?.field && a.event.value === value),
+  }))
+  const offer = v.offer
+  const canCompare = offer?.proposal?.status === 'pending_approval' && offer.alternatives.some((a) => a.pass)
+  const cta = v.stage === 'question' ? null
+    : canCompare ? { label: '숙소까지 이동 방법 비교하기', to: 'alternatives' as const }
+      : v.stage === 'intervene' && offer?.drafts.length ? { label: '연락 초안 확인하기', to: 'messages' as const }
+        : { label: v.stage === 'approved' || v.stage === 'rejected' ? '변경한 일정 보기' : '내 일정 보기', to: 'itinerary' as const }
+
+  return (
+    <>
+      <div className="fade-in">
+        <h1 className="whitespace-pre-line">{title}</h1>
+        <p className="sub">{sub}</p>
+        <FlightHero v={v} />
+
+        {q && (
+          <div className="box">
+            <b>{q.text}</b>
+            <p className="sub">답해 주시면 일정 영향을 다시 계산해요.</p>
+            <div className="mt-3 flex gap-2">
+              {answers.map(({ value, action }) => (
+                <button key={String(value)} type="button" disabled={!action} onClick={() => action && r.act(action)}
+                  className="min-h-11 flex-1 rounded-xl border-2 border-choice bg-white px-3 py-2.5 transition-colors duration-200 enabled:hover:border-chosen disabled:opacity-45">
+                  {value ? '있어요' : '없어요'}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="flex items-end justify-between gap-2.5">
+          <h2>오늘의 일정</h2>
+          {base && <small className="mb-1.5 text-[13px] text-sub">{dayLabel(base, v.tz)}</small>}
+        </div>
+        {lines.map((l, k) => <Line key={k} {...l} />)}
+
+        {v.vendor?.reply && (
+          <div className="box">
+            <div className="flex items-center justify-between gap-2">
+              <b>렌터카 업체 회신</b>
+              <small className="text-[13px] text-sub">{hhmm(v.vendor.reply.at, v.tz)} 수신</small>
+            </div>
+            <p className="mt-1.5 text-sm">“{v.vendor.reply.quote}”</p>
+          </div>
+        )}
+
+        {offer && offer.drafts.length > 0 && (
+          <button type="button" className="link" onClick={() => go('messages')}>업체와 약속 상대에게 보낼 문구 보기 →</button>
+        )}
+        <Evidence summary="도착 시간은 어떻게 계산했나요?" steps={v.impact?.calc_steps}
+          quotes={v.arrivalSource ? [v.arrivalSource] : []} sources={v.sources} />
+      </div>
+      <BottomBar page="home" go={go} cta={cta && (
+        <button type="button" className="primary" onClick={() => go(cta.to)}>{cta.label}　→</button>
+      )} />
+    </>
+  )
+}

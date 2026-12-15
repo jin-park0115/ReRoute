@@ -1,0 +1,60 @@
+// 실제 기록(public/records)으로 화면 데이터 변환을 확인한다. 기록을 다시 만들면(export_demo.py) 이 테스트로 깨짐을 잡는다.
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { describe, expect, it } from 'vitest'
+import type { RecordIndex, Run, StateRecord } from '../types/records'
+import { parseLog } from './records'
+import { deriveView, minutesBetween, userActions } from './tripView'
+
+const DIR = fileURLToPath(new URL('../../public/records', import.meta.url))
+const read = (f: string) => readFileSync(join(DIR, f), 'utf-8')
+const index = JSON.parse(read('index.json')) as RecordIndex
+const runs: Record<string, Run> = Object.fromEntries(index.scenarios.map((e) => [e.id, {
+  entry: e, record: JSON.parse(read(e.state)) as StateRecord, log: parseLog(read(e.log)),
+}]))
+const view = (id: string, pos: number) => deriveView(runs[id], pos, index.trip)
+
+describe('S1 개입 → 승인 → 업체 회신', () => {
+  it('시작 전에는 정상 일정', () => {
+    expect(view('S1', 0).stage).toBe('normal')
+  })
+  it('개입: 위험 2건, 택시 추천, 초안 3건', () => {
+    const v = view('S1', 1)
+    expect(v.stage).toBe('intervene')
+    expect(v.openRisks).toEqual(['CAR-1', 'APT-1'])
+    expect(v.offer?.recommended).toBe('ALT-TAXI')
+    expect(v.offer?.drafts.map((d) => d.kind)).toEqual(['schedule_diff', 'vendor_request', 'late_notice'])
+    expect(minutesBetween(v.flight!.arrive!, v.arrival!)).toBe(150)
+  })
+  it('같은 첫 이벤트의 S5 거절(리무진)로 이어 갈 수 있다', () => {
+    const acts = userActions(runs, 'S1', 1).map((a) => [a.runId, a.event.type, a.event.chosen_instead ?? null])
+    expect(acts).toEqual([['S1', 'user_approved', null], ['S5', 'user_rejected', 'ALT-LIMO']])
+  })
+  it('승인 후 업체 확인 대기, 회신 후 해결', () => {
+    expect(view('S1', 2)).toMatchObject({ stage: 'approved', vendor: { status: 'waiting' }, chosen: { id: 'ALT-TAXI' } })
+    const done = view('S1', 3)
+    expect(done.vendor?.status).toBe('confirmed')
+    expect(done.vendor?.reply?.quote).toContain('09:00')
+    expect(done.openRisks).toEqual(['APT-1'])
+  })
+})
+
+it('S3 질문 후 답하면 영향 없음', () => {
+  expect(view('S3', 1).question).toEqual({ text: '위탁 수하물이 있으신가요?', field: 'traveler.checked_bag' })
+  expect(view('S3', 2)).toMatchObject({ stage: 'normal', question: null })
+})
+
+it('S4 정정되면 제안을 숨긴다', () => {
+  expect(view('S4', 2)).toMatchObject({ stage: 'withdrawn', offer: null, openRisks: [] })
+})
+
+it('S5 거절하면 고른 대안을 보여 준다', () => {
+  expect(view('S5', 2)).toMatchObject({ stage: 'rejected', chosen: { id: 'ALT-LIMO' }, rejection: { reason: 'cost_over' } })
+})
+
+it('S6 통과한 대안이 없으면 제안 없이 개입', () => {
+  const v = view('S6', 1)
+  expect(v).toMatchObject({ stage: 'intervene', chosen: null })
+  expect(v.offer?.alternatives.some((a) => a.pass)).toBe(false)
+})

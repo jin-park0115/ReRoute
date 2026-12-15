@@ -1,0 +1,248 @@
+{
+ "scenario_id": "S3",
+ "budget": 50000,
+ "initial": {
+  "proposals": [],
+  "items": [
+   {
+    "id": "FLT-1",
+    "type": "flight",
+    "status": "booked",
+    "revision": 1,
+    "flight": "KE1207",
+    "arrive": "2027-05-24T18:00:00+09:00",
+    "location": "CJU",
+    "baggage_min_checked": 20,
+    "baggage_min_none": 10
+   },
+   {
+    "id": "CAR-1",
+    "type": "rental",
+    "status": "booked",
+    "revision": 1,
+    "name": "바른렌터카 제주공항점",
+    "pickup_at": "2027-05-24T19:00:00+09:00",
+    "opens": "08:00",
+    "closes": "20:00",
+    "duration_min": 20
+   },
+   {
+    "id": "APT-1",
+    "type": "appointment",
+    "status": "booked",
+    "revision": 1,
+    "name": "친구와 저녁 약속",
+    "at": "2027-05-24T20:45:00+09:00",
+    "duration_min": 60,
+    "location": null
+   },
+   {
+    "id": "HTL-1",
+    "type": "hotel",
+    "status": "booked",
+    "revision": 1,
+    "name": "해솔 스테이",
+    "checkin_until": "2027-05-24T23:00:00+09:00"
+   },
+   {
+    "id": "TKT-1",
+    "type": "ticket",
+    "status": "booked",
+    "revision": 1,
+    "name": "제주 박물관 입장권",
+    "at": "2027-05-25T14:00:00+09:00"
+   }
+  ],
+  "notified": []
+ },
+ "steps": [
+  {
+   "after_event": "EVT-301",
+   "event": {
+    "event_id": "EVT-301",
+    "source": "email",
+    "source_record_id": "msg-ke1207-b1",
+    "sender_verified": true,
+    "trip_id": "TRIP-JEJU-01",
+    "type": "flight_arrival_changed",
+    "flight": "KE1207",
+    "before": "2027-05-24T18:00:00+09:00",
+    "after": "2027-05-24T19:10:00+09:00",
+    "tz": "Asia/Seoul",
+    "occurred_at": "2027-05-24T14:05:00+09:00",
+    "sender": "noreply@airline.example",
+    "body": "KE1207편 제주 도착 예정 시각이 18:00에서 19:10으로 변경되었습니다."
+   },
+   "shown": {
+    "drafts": [],
+    "impact": null,
+    "alternatives": []
+   },
+   "proposals": [],
+   "items": [
+    {
+     "id": "FLT-1",
+     "type": "flight",
+     "status": "booked",
+     "revision": 1,
+     "flight": "KE1207",
+     "arrive": "2027-05-24T18:00:00+09:00",
+     "location": "CJU",
+     "baggage_min_checked": 20,
+     "baggage_min_none": 10
+    },
+    {
+     "id": "CAR-1",
+     "type": "rental",
+     "status": "booked",
+     "revision": 1,
+     "name": "바른렌터카 제주공항점",
+     "pickup_at": "2027-05-24T19:00:00+09:00",
+     "opens": "08:00",
+     "closes": "20:00",
+     "duration_min": 20
+    },
+    {
+     "id": "APT-1",
+     "type": "appointment",
+     "status": "booked",
+     "revision": 1,
+     "name": "친구와 저녁 약속",
+     "at": "2027-05-24T20:45:00+09:00",
+     "duration_min": 60,
+     "location": null
+    },
+    {
+     "id": "HTL-1",
+     "type": "hotel",
+     "status": "booked",
+     "revision": 1,
+     "name": "해솔 스테이",
+     "checkin_until": "2027-05-24T23:00:00+09:00"
+    },
+    {
+     "id": "TKT-1",
+     "type": "ticket",
+     "status": "booked",
+     "revision": 1,
+     "name": "제주 박물관 입장권",
+     "at": "2027-05-25T14:00:00+09:00"
+    }
+   ],
+   "notified": [
+    {
+     "event_id": "EVT-301",
+     "revision": 2
+    },
+    {
+     "event_id": "Q-EVT-301",
+     "revision": null
+    }
+   ]
+  },
+  {
+   "after_event": "EVT-302",
+   "event": {
+    "event_id": "EVT-302",
+    "source": "user",
+    "source_record_id": "answer-1",
+    "sender_verified": false,
+    "trip_id": "TRIP-JEJU-01",
+    "type": "user_answer",
+    "flight": null,
+    "before": null,
+    "after": null,
+    "tz": "Asia/Seoul",
+    "occurred_at": "2027-05-24T14:10:00+09:00",
+    "field": "traveler.checked_bag",
+    "value": false,
+    "body": "아니요, 위탁 수하물은 없어요."
+   },
+   "shown": {
+    "drafts": [],
+    "impact": {
+     "at_risk": [],
+     "calc_steps": [
+      "19:10 + 수하물 10분 = 19:20 공항 출발",
+      "19:20 + 셔틀 15분 = 19:35 카운터 + 인수 20분 = 19:55 인수 완료 예상 ≤ 20:00 마감 → 픽업 가능",
+      "20:45 약속 장소 미정 → 이동 시간 확인 필요",
+      "19:20 + 택시 50분 = 20:10 숙소 도착 ≤ 23:00 체크인 마감"
+     ],
+     "new_times": {
+      "FLT-1": "2027-05-24T19:10:00+09:00",
+      "airport_exit": "2027-05-24T19:20:00+09:00",
+      "rental_counter": "2027-05-24T19:35:00+09:00",
+      "pickup_done": "2027-05-24T19:55:00+09:00",
+      "taxi_hotel_arrival": "2027-05-24T20:10:00+09:00"
+     }
+    },
+    "alternatives": []
+   },
+   "proposals": [],
+   "items": [
+    {
+     "id": "FLT-1",
+     "type": "flight",
+     "status": "booked",
+     "revision": 1,
+     "flight": "KE1207",
+     "arrive": "2027-05-24T18:00:00+09:00",
+     "location": "CJU",
+     "baggage_min_checked": 20,
+     "baggage_min_none": 10
+    },
+    {
+     "id": "CAR-1",
+     "type": "rental",
+     "status": "booked",
+     "revision": 1,
+     "name": "바른렌터카 제주공항점",
+     "pickup_at": "2027-05-24T19:00:00+09:00",
+     "opens": "08:00",
+     "closes": "20:00",
+     "duration_min": 20
+    },
+    {
+     "id": "APT-1",
+     "type": "appointment",
+     "status": "booked",
+     "revision": 1,
+     "name": "친구와 저녁 약속",
+     "at": "2027-05-24T20:45:00+09:00",
+     "duration_min": 60,
+     "location": null
+    },
+    {
+     "id": "HTL-1",
+     "type": "hotel",
+     "status": "booked",
+     "revision": 1,
+     "name": "해솔 스테이",
+     "checkin_until": "2027-05-24T23:00:00+09:00"
+    },
+    {
+     "id": "TKT-1",
+     "type": "ticket",
+     "status": "booked",
+     "revision": 1,
+     "name": "제주 박물관 입장권",
+     "at": "2027-05-25T14:00:00+09:00"
+    }
+   ],
+   "notified": [
+    {
+     "event_id": "EVT-301",
+     "revision": 2
+    },
+    {
+     "event_id": "Q-EVT-301",
+     "revision": null
+    },
+    {
+     "event_id": "EVT-302",
+     "revision": null
+    }
+   ]
+  }
+ ]
+}

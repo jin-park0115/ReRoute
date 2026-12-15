@@ -1,0 +1,64 @@
+"""시연 화면(#32)용 기록을 frontend/public/records/에 만든다. 저장된 응답(cached)만 써서 유료 호출이 없다.
+
+python scripts/export_demo.py
+저장된 응답이 없는 장면(예산 1만 원, 회신 시간 초과·거절)은 건너뛰고, 캐시가 생기면 다시 돌리면 화면에 나타난다.
+"""
+
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from reroute.pipeline import runner
+from reroute.tools.loader import DATA, EVAL
+
+OUT = ROOT / "frontend" / "public" / "records"
+# (화면용 키, 시나리오, 예산). 예산 비교와 회신 장면은 저장된 응답이 있을 때만 들어간다
+EXTRA = [("S1-b10000", "S1", 10000), ("E14", "E14", None), ("E15", "E15", None)]
+
+
+def titles() -> dict[str, str]:
+    # 평가 정답(expected)은 읽지 않는다: 제목만
+    rows = [*json.loads((DATA / "events.json").read_text(encoding="utf-8"))["scenarios"],
+            *json.loads(EVAL.read_text(encoding="utf-8"))["scenarios"]]
+    return {r["scenario_id"]: r.get("title", r["scenario_id"]) for r in rows}
+
+
+def main() -> int:
+    OUT.mkdir(parents=True, exist_ok=True)
+    for old in OUT.glob("*.json*"):
+        old.unlink()
+    trip = json.loads((DATA / "trip_state.json").read_text(encoding="utf-8"))
+    names = titles()
+    jobs = [(sid, sid, None) for sid in runner.dev_scenarios() if sid not in runner.OPTIONAL] + EXTRA
+    scenarios = []
+    for key, sid, budget in jobs:
+        try:
+            out = runner.replay(sid, "cached", OUT, budget)
+        except Exception as exc:  # noqa: BLE001 — 저장된 응답 없음은 건너뛰고 알린다
+            print(f"{key}\t건너뜀\t{type(exc).__name__}")
+            continue
+        log = Path(out["path"])
+        log.with_suffix(".state.json").replace(OUT / f"{key}.state.json")
+        log.replace(OUT / f"{key}.jsonl")
+        scenarios.append({"id": key, "scenario_id": sid, "title": names.get(sid, sid), "budget": budget,
+                          "log": f"{key}.jsonl", "state": f"{key}.state.json"})
+        print(f"{key}\t완료")
+    index = {
+        "trip": {
+            "trip_id": trip["trip_id"], "tz": trip["tz"],
+            "max_transfers": trip["traveler"]["max_transfers"],
+            # 대안 기록에는 ID만 있어서 이름·소요 시간은 여행 데이터에서 가져온다
+            "alternatives": [{k: a[k] for k in ("id", "name", "travel_min")} for a in trip["alternatives"]],
+        },
+        "scenarios": scenarios,
+    }
+    (OUT / "index.json").write_text(json.dumps(index, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"{len(scenarios)}건 → {OUT}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,73 @@
+@import "pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css";
+@import "tailwindcss";
+
+/* 목업(docs/design/reroute-mobile-mockup.html)의 색과 치수 */
+@theme {
+  --font-sans: "Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, "Malgun Gothic", sans-serif;
+  --color-primary: #006f62;
+  --color-link: #007365;
+  --color-ink: #152c36;
+  --color-sub: #587079;
+  --color-mute: #687d85;
+  --color-page: #e6ecec;
+  --color-surface: #f3f7f7;
+  --color-chip: #eff5f5;
+  --color-icon-bg: #eff4f6;
+  --color-icon: #315465;
+  --color-line: #edf1f2;
+  --color-field: #cddadc;
+  --color-warn-bg: #fff0e8;
+  --color-warn: #a53d1e;
+  --color-ok-bg: #e2f6ee;
+  --color-ok: #09755f;
+  --color-hero: #ffebd6;
+  --color-hero-old: #735f56;
+  --color-choice: #e3ebec;
+  --color-chosen-bg: #edfaf6;
+  --color-chosen: #008571;
+  --color-toast: #15343c;
+}
+
+@layer base {
+  body {
+    margin: 0;
+    background: var(--color-page);
+    color: var(--color-ink);
+    font: 15px/1.5 var(--font-sans);
+    letter-spacing: -0.45px;
+    word-break: keep-all;
+    -webkit-tap-highlight-color: transparent;
+  }
+  button, textarea { font: inherit; color: inherit; letter-spacing: inherit; }
+  button { cursor: pointer; font-weight: 700; }
+  button:not(:disabled):active { transform: scale(.98); }
+  button:disabled { cursor: not-allowed; }
+  h1 { font-size: 25px; font-weight: 700; letter-spacing: -1.3px; line-height: 1.36; }
+  h2 { font-size: 18px; font-weight: 700; letter-spacing: -.8px; margin: 23px 0 6px; }
+  :focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; border-radius: 6px; }
+}
+
+@layer components {
+  .sub { color: var(--color-sub); font-size: 13px; margin-top: 5px; }
+  .box { background: var(--color-surface); border-radius: 18px; padding: 17px; margin-top: 16px; }
+  .box > summary { cursor: pointer; font-weight: 700; font-size: 14px; min-height: 24px; }
+  .link { color: var(--color-link); font-size: 14px; padding: 12px 0; min-height: 44px; text-align: left; }
+  .badge {
+    display: inline-block; flex: none; white-space: nowrap; border-radius: 8px; padding: 4px 8px;
+    font-size: 12px; font-weight: 700; color: var(--color-warn); background: var(--color-warn-bg);
+  }
+  .badge.ok { color: var(--color-ok); background: var(--color-ok-bg); }
+  .badge.neutral { color: var(--color-icon); background: var(--color-icon-bg); }
+  .primary {
+    width: 100%; min-height: 52px; border-radius: 16px; padding: 16px; font-size: 16px;
+    background: var(--color-primary); color: white; transition: background-color 200ms;
+  }
+  .primary:disabled { background: #b8c7c9; }
+  .fade-in { animation: fade-in 200ms ease-out; }
+}
+
+@keyframes fade-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 1ms !important; transition-duration: 1ms !important; }
+}
