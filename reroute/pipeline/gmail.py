@@ -56,7 +56,7 @@ class Mail(BaseModel):
 def load_senders() -> dict[str, dict]:
     senders = json.loads((EMAILS / "senders.json").read_text(encoding="utf-8"))["senders"]
     if local := os.environ.get("GMAIL_SENDERS_FILE"):  # 시연 계정용 실제 주소는 로컬 파일에만
-        senders |= json.loads(Path(local).read_text(encoding="utf-8"))["senders"]
+        senders |= json.loads((ROOT / local).read_text(encoding="utf-8"))["senders"]  # .env의 상대 경로는 저장소 기준
     return {addr.lower(): info for addr, info in senders.items()}
 
 
@@ -175,7 +175,7 @@ def read_gmail(query: str = "newer_than:7d", limit: int = 20) -> list[Mail]:
         secret = os.environ.get("GMAIL_CREDENTIALS_FILE")
         if not secret:
             raise SystemExit("GMAIL_CREDENTIALS_FILE(.env)에 OAuth 클라이언트 파일 경로가 필요합니다")
-        creds = InstalledAppFlow.from_client_secrets_file(secret, SCOPES).run_local_server(port=0)
+        creds = InstalledAppFlow.from_client_secrets_file(str(ROOT / secret), SCOPES).run_local_server(port=0)
     TOKEN.parent.mkdir(parents=True, exist_ok=True)
     TOKEN.write_text(creds.to_json(), encoding="utf-8")
     box = build("gmail", "v1", credentials=creds, cache_discovery=False).users().messages()

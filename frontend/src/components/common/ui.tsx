@@ -1,14 +1,16 @@
 // 목업의 공통 조각: 머리말, 일정 줄, 배지, 하단 고정 영역, 알림, 상태 화면
-import { CalendarDays, CornerUpRight, House, Inbox, LoaderCircle, MessageSquare, RefreshCw, SlidersHorizontal, type LucideIcon } from 'lucide-react'
+import { CalendarDays, CornerUpRight, House, Inbox, LoaderCircle, Mail, MessageSquare, RefreshCw, SlidersHorizontal, type LucideIcon } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Replay } from '../../hooks/useReplay'
 import type { Trip, TripView } from '../../services/tripView'
 import type { Citation } from '../../types/records'
 
-export type Page = 'home' | 'itinerary' | 'messages' | 'alternatives' | 'settings'
+export type Page = 'home' | 'itinerary' | 'messages' | 'alternatives' | 'settings' | 'bookings'
 export type Tone = 'warn' | 'ok' | 'neutral'
 
-export function Header({ trip, onTrip, onSettings }: { trip: string; onTrip: () => void; onSettings?: () => void }) {
+export function Header({ trip, onTrip, onSettings, onBookings }: {
+  trip: string; onTrip: () => void; onSettings?: () => void; onBookings?: () => void
+}) {
   return (
     <header className="flex h-[66px] items-center justify-between gap-2.5">
       <span className="flex items-center gap-1 text-[22px] font-bold tracking-[-1px] text-primary">
@@ -18,6 +20,11 @@ export function Header({ trip, onTrip, onSettings }: { trip: string; onTrip: () 
         <button type="button" onClick={onTrip} className="flex min-h-11 items-center">
           <span className="rounded-3xl bg-chip px-[13px] py-[9px] text-[13px] font-semibold">{trip}　›</span>
         </button>
+        {onBookings && (
+          <button type="button" onClick={onBookings} aria-label="예약 메일 가져오기" className="grid size-11 place-items-center rounded-full text-icon">
+            <Mail size={20} strokeWidth={2} aria-hidden />
+          </button>
+        )}
         {onSettings && (
           <button type="button" onClick={onSettings} aria-label="여행 설정" className="grid size-11 place-items-center rounded-full text-icon">
             <SlidersHorizontal size={20} strokeWidth={2} aria-hidden />
@@ -56,7 +63,7 @@ export function Line({ icon: Icon, time, title, detail, badge, muted }: LineProp
   )
 }
 
-const NAV: [Exclude<Page, 'alternatives' | 'settings'>, string, LucideIcon][] = [
+const NAV: [Exclude<Page, 'alternatives' | 'settings' | 'bookings'>, string, LucideIcon][] = [
   ['home', '오늘', House], ['itinerary', '내 일정', CalendarDays], ['messages', '연락 초안', MessageSquare],
 ]
 

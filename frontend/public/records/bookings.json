@@ -1,0 +1,185 @@
+{
+ "prompt_version": "booking-v1",
+ "trip_id": "TRIP-JEJU-01",
+ "tz": "Asia/Seoul",
+ "cards": [
+  {
+   "id": "mail-982a446e3a85",
+   "kind": "hotel",
+   "title": "해솔 스테이",
+   "summary": "5/24 15:00 · 마감 23:00",
+   "status": "sure",
+   "reason": null,
+   "at": "2027-05-24T15:00:00+09:00",
+   "deadline": "2027-05-24T23:00:00+09:00",
+   "values": {
+    "title": {
+     "value": "해솔 스테이",
+     "quote": "제목: 예약 완료: 해솔 스테이 5/24 1박"
+    },
+    "date": {
+     "value": "5월 24일",
+     "quote": "체크인: 5월 24일 15:00~23:00 (23:00 이후 체크인 불가)"
+    },
+    "time": {
+     "value": "15:00",
+     "quote": "체크인: 5월 24일 15:00~23:00 (23:00 이후 체크인 불가)"
+    },
+    "deadline": {
+     "value": "23:00",
+     "quote": "체크인: 5월 24일 15:00~23:00 (23:00 이후 체크인 불가)"
+    },
+    "reservation_id": {
+     "value": "HS-7781",
+     "quote": "예약번호: HS-7781"
+    },
+    "location": {
+     "value": "제주특별자치도 제주시 해안로 1",
+     "quote": "주소: 제주특별자치도 제주시 해안로 1"
+    }
+   },
+   "dropped": [],
+   "revisions": 1
+  },
+  {
+   "id": "mail-854244aa7bac",
+   "kind": "flight",
+   "title": "KE1207",
+   "summary": "5/24 18:00 · 제주(CJU) 도착",
+   "status": "sure",
+   "reason": null,
+   "at": "2027-05-24T18:00:00+09:00",
+   "deadline": null,
+   "values": {
+    "title": {
+     "value": "KE1207",
+     "quote": "편명: KE1207 김포(GMP) → 제주(CJU)"
+    },
+    "date": {
+     "value": "2027년 5월 24일",
+     "quote": "도착: 2027년 5월 24일 18:00"
+    },
+    "time": {
+     "value": "18:00",
+     "quote": "도착: 2027년 5월 24일 18:00"
+    },
+    "reservation_id": {
+     "value": "AB12CD",
+     "quote": "예약번호: AB12CD"
+    },
+    "location": {
+     "value": "제주(CJU)",
+     "quote": "편명: KE1207 김포(GMP) → 제주(CJU)"
+    },
+    "flight": {
+     "value": "KE1207",
+     "quote": "편명: KE1207 김포(GMP) → 제주(CJU)"
+    }
+   },
+   "dropped": [],
+   "revisions": 1
+  },
+  {
+   "id": "mail-7c23c0058e1b",
+   "kind": "rental",
+   "title": "바른렌터카 제주공항점",
+   "summary": "5/24 19:00 · 마감 20:00",
+   "status": "sure",
+   "reason": null,
+   "at": "2027-05-24T19:00:00+09:00",
+   "deadline": "2027-05-24T20:00:00+09:00",
+   "values": {
+    "title": {
+     "value": "바른렌터카 제주공항점",
+     "quote": "지점: 바른렌터카 제주공항점"
+    },
+    "date": {
+     "value": "5월 24일",
+     "quote": "픽업: 5월 24일 19:00"
+    },
+    "time": {
+     "value": "19:00",
+     "quote": "픽업: 5월 24일 19:00"
+    },
+    "deadline": {
+     "value": "20:00",
+     "quote": "영업시간: 08:00~20:00 (마감 이후 픽업 불가)"
+    },
+    "reservation_id": {
+     "value": "BR-0524",
+     "quote": "예약번호: BR-0524"
+    },
+    "location": {
+     "value": "바른렌터카 제주공항점",
+     "quote": "지점: 바른렌터카 제주공항점"
+    }
+   },
+   "dropped": [],
+   "revisions": 1
+  },
+  {
+   "id": "mail-70aca7e49179",
+   "kind": "ticket",
+   "title": "제주 박물관",
+   "summary": "5/25 14:00",
+   "status": "sure",
+   "reason": null,
+   "at": "2027-05-25T14:00:00+09:00",
+   "deadline": null,
+   "values": {
+    "title": {
+     "value": "제주 박물관",
+     "quote": "제주 박물관 입장권 예매가 완료되었습니다."
+    },
+    "date": {
+     "value": "5월 25일",
+     "quote": "관람일시: 5월 25일 14:00"
+    },
+    "time": {
+     "value": "14:00",
+     "quote": "관람일시: 5월 25일 14:00"
+    },
+    "reservation_id": {
+     "value": "MU-5525",
+     "quote": "예매번호: MU-5525"
+    }
+   },
+   "dropped": [],
+   "revisions": 1
+  },
+  {
+   "id": "mail-52fb84e5494b",
+   "kind": "event",
+   "title": "전시",
+   "summary": "5/25 11:00",
+   "status": "check",
+   "reason": "날짜만 겹쳐요 · 지역 정보 없음",
+   "at": "2027-05-25T11:00:00+09:00",
+   "deadline": null,
+   "values": {
+    "title": {
+     "value": "전시",
+     "quote": "전시 예약이 확정되었습니다."
+    },
+    "date": {
+     "value": "5월 25일",
+     "quote": "관람일: 5월 25일 11:00"
+    },
+    "time": {
+     "value": "11:00",
+     "quote": "관람일: 5월 25일 11:00"
+    },
+    "reservation_id": {
+     "value": "EX-0525",
+     "quote": "예약번호: EX-0525"
+    },
+    "location": {
+     "value": "추후 안내",
+     "quote": "장소: 추후 안내"
+    }
+   },
+   "dropped": [],
+   "revisions": 1
+  }
+ ]
+}

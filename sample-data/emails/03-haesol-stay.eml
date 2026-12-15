@@ -7,25 +7,28 @@ Authentication-Results: mx.reroute-demo.example; dkim=pass
  header.d=haesol.example; spf=pass; dmarc=pass
 MIME-Version: 1.0
 Content-Type: multipart/alternative;
- boundary="===============8101686440455703842=="
+ boundary="===============1727291153672199529=="
 
---===============8101686440455703842==
+--===============1727291153672199529==
 Content-Type: text/plain; charset="utf-8"
 Content-Transfer-Encoding: 8bit
 
 해솔 스테이 예약이 완료되었습니다.
+주소: 제주특별자치도 제주시 해안로 1
 체크인: 5월 24일 15:00~23:00 (23:00 이후 체크인 불가)
 예약번호: HS-7781
 
---===============8101686440455703842==
+--===============1727291153672199529==
 Content-Type: text/html; charset="utf-8"
 Content-Transfer-Encoding: base64
 MIME-Version: 1.0
 
 PGh0bWw+PGJvZHk+PHRhYmxlPjx0cj48dGQ+PGI+7ZW07IaUIOyKpO2FjOydtDwvYj4g7JiI7JW9
-7J20IOyZhOujjOuQmOyXiOyKteuLiOuLpC48L3RkPjwvdHI+PHRyPjx0ZD7ssrTtgazsnbg6IDXs
-m5QgMjTsnbwgMTU6MDB+MjM6MDAgKDIzOjAwIOydtO2bhCDssrTtgazsnbgg67aI6rCAKTwvdGQ+
-PC90cj48dHI+PHRkPuyYiOyVveuyiO2YuDogSFMtNzc4MTwvdGQ+PC90cj48L3RhYmxlPjxpbWcg
-c3JjPSdodHRwczovL2hhZXNvbC5leGFtcGxlL2Jhbm5lci5wbmcnPjwvYm9keT48L2h0bWw+Cg==
+7J20IOyZhOujjOuQmOyXiOyKteuLiOuLpC48L3RkPjwvdHI+PHRyPjx0ZD7so7zshow6IOygnOyj
+vO2KueuzhOyekOy5mOuPhCDsoJzso7zsi5wg7ZW07JWI66GcIDE8L3RkPjwvdHI+PHRyPjx0ZD7s
+srTtgazsnbg6IDXsm5QgMjTsnbwgMTU6MDB+MjM6MDAgKDIzOjAwIOydtO2bhCDssrTtgazsnbgg
+67aI6rCAKTwvdGQ+PC90cj48dHI+PHRkPuyYiOyVveuyiO2YuDogSFMtNzc4MTwvdGQ+PC90cj48
+L3RhYmxlPjxpbWcgc3JjPSdodHRwczovL2hhZXNvbC5leGFtcGxlL2Jhbm5lci5wbmcnPjwvYm9k
+eT48L2h0bWw+Cg==
 
---===============8101686440455703842==--
+--===============1727291153672199529==--
