@@ -384,3 +384,20 @@ def test_detected_messages_keep_no_raw_text_in_run_files(tmp_path):
     state_file = json.loads(out["path"].with_suffix(".state.json").read_text(encoding="utf-8"))
     for step in state_file["steps"]:
         assert "text" not in step["event"]
+
+
+@pytest.mark.parametrize("text", ["내일 7시에 철수 회사에서 만나자", "내일 10시에 김철수 자택에서 보자",
+                                  "철수가 9시에 보자고 하던데", "약속 8시로 민지 때문에 미루자"])
+def test_excerpt_keeps_only_schedule_words_after_the_time(text):
+    d = channel_filter.handle(_msg(text), _state())
+    assert d.citations and not any(w in d.citations[0].quote for w in ("철수", "김철수", "민지"))
+
+
+def test_minutes_before_the_hour():
+    d = channel_filter.handle(_msg("약속 7시 10분 전으로 당기자"), _state())
+    assert d.schedule_change.after.isoformat() == "2027-05-24T18:50:00+09:00"
+
+
+def test_range_uses_the_start_time():
+    d = channel_filter.handle(_msg("내일 3시부터 5시까지 보자"), _state())
+    assert d.schedule_change.after.isoformat() == "2027-05-25T15:00:00+09:00"
