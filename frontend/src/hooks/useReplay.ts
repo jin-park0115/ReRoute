@@ -25,12 +25,12 @@ export function useReplay(demo: boolean) {
   const [session, setSession] = useState(0) // 바뀌면 초안 편집·대안 선택 같은 화면 상태도 비운다
   const timer = useRef<number>(undefined)
 
-  const start = useCallback((id: string, runs: Record<string, Run>) => {
+  const start = useCallback((id: string, runs: Record<string, Run>, at?: number) => {
     window.clearTimeout(timer.current)
     setBusy(null)
     setArrival(null)
     setRunId(id)
-    setPos(demo ? 0 : Math.min(1, runs[id]?.record.steps.length ?? 0))
+    setPos(Math.min(at ?? (demo ? 0 : 1), runs[id]?.record.steps.length ?? 0))
     setSession((s) => s + 1)
   }, [demo])
 
@@ -80,7 +80,7 @@ export function useReplay(demo: boolean) {
     load, runs, run, runId, pos, view, next, actions, busy, arrival, session,
     retry: fetchAll,
     reset: () => start(runId, runs),
-    select: (id: string) => start(id, runs),
+    select: (id: string, at?: number) => start(id, runs, at),
     advance, act,
   }
 }

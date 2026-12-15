@@ -2,6 +2,7 @@
  "scenario_id": "S2",
  "budget": 50000,
  "initial": {
+  "preferences_log": [],
   "proposals": [],
   "items": [
    {
@@ -164,6 +165,7 @@
      }
     ]
    },
+   "preferences_log": [],
    "proposals": [
     {
      "proposal_id": "PRP-EVT-201",
@@ -250,6 +252,7 @@
     "impact": null,
     "alternatives": []
    },
+   "preferences_log": [],
    "proposals": [
     {
      "proposal_id": "PRP-EVT-201",
@@ -336,6 +339,7 @@
     "impact": null,
     "alternatives": []
    },
+   "preferences_log": [],
    "proposals": [
     {
      "proposal_id": "PRP-EVT-201",

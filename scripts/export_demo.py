@@ -1,7 +1,7 @@
 """시연 화면(#32)용 기록을 frontend/public/records/에 만든다. 저장된 응답(cached)만 써서 유료 호출이 없다.
 
 python scripts/export_demo.py
-저장된 응답이 없는 장면(예산 1만 원, 회신 시간 초과·거절)은 건너뛰고, 캐시가 생기면 다시 돌리면 화면에 나타난다.
+저장된 응답이 없는 장면은 건너뛰고, 캐시가 생기면 다시 돌리면 화면에 나타난다.
 """
 
 import contextlib
@@ -18,6 +18,7 @@ from dotenv import load_dotenv
 from reroute.agent.cache import CacheMiss
 from reroute.pipeline import runner
 from reroute.tools.loader import DATA, load_all_scenarios
+from reroute.tools.policy import OPTION_NAMES, get_option
 
 OUT = ROOT / "frontend" / "public" / "records"
 # (화면용 키, 시나리오, 예산). 예산 비교와 회신 장면은 저장된 응답이 있을 때만 들어간다
@@ -61,8 +62,10 @@ def main() -> int:
         log = Path(out["path"])
         log.with_suffix(".state.json").replace(OUT / f"{key}.state.json")
         log.replace(OUT / f"{key}.jsonl")
+        # 설정 화면(#109)이 옵션이 같은 기록을 고르도록 실행에 쓴 옵션 값을 싣는다(기본값 포함)
+        options = {name: get_option(out["final_state"], name) for name in OPTION_NAMES}
         scenarios.append({"id": key, "scenario_id": sid, "title": names.get(sid, sid), "budget": budget,
-                          "log": f"{key}.jsonl", "state": f"{key}.state.json"})
+                          "options": options, "log": f"{key}.jsonl", "state": f"{key}.state.json"})
         print(f"{key}\t완료")
     index = {
         "trip": {

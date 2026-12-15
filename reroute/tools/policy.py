@@ -6,7 +6,7 @@ from typing import Any, Literal, get_args
 
 from reroute.pipeline.state import find_proposal, reject
 from reroute.tools.timeutil import as_utc
-from reroute.types import Proposal, TripState
+from reroute.types import TRAVELER_DEFAULTS, Event, Proposal, TripState
 
 Reason = Literal["cost_over", "transfer_inconvenient", "time_mismatch", "custom"]
 
@@ -84,3 +84,90 @@ def clear_memory(trip_id: str, *, state: TripState) -> int:
         ]
     state.preferences_log.clear()
     return count
+
+
+# --- 사용자 옵션 (#109) ---------------------------------------------------------------
+# 옵션 이름·허용 값을 여기 한곳에 둔다. 설정 화면과 챗봇(#33 "예산 3만 원으로")이 같은 함수로 바꾼다.
+# 새 옵션의 기본값은 types.TRAVELER_DEFAULTS(state에 없으면 그 값을 쓴다: 녹화 응답을 깨지 않으려고)
+TRANSPORTS = ("taxi", "limousine", "public", "any")
+NOTIFY_READY = ("app",)  # 메일·문자는 실제 발송이 없어서 선택지에만 두고 "준비 중"
+NOTIFY_ALL = ("app", "email", "sms")
+OPTION_NAMES = ("max_extra_cost", "max_transfers", "checked_bag", "heavy_luggage", "must_keep",
+                "preferred_transport", "notify_by", "allow_flight_change")
+
+
+def _check_option(state: TripState, name: str, value: Any) -> str | None:
+    """잘못된 값이면 사람이 읽는 이유, 맞으면 None."""
+    is_int = isinstance(value, int) and not isinstance(value, bool)
+    match name:
+        case "max_extra_cost":
+            return None if is_int and value >= 0 else "예산은 0원 이상 정수여야 해요"
+        case "max_transfers":
+            return None if is_int and 0 <= value <= 3 else "환승은 0~3회 중에서 골라 주세요"
+        case "checked_bag":
+            return None if value in (True, False, None) else "위탁 수하물은 있음·없음·모름 중 하나예요"
+        case "heavy_luggage" | "allow_flight_change":
+            return None if isinstance(value, bool) else "예 또는 아니오로 골라 주세요"
+        case "must_keep":
+            ids = {i.id for i in state.items}
+            if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+                return "꼭 지킬 일정은 일정 목록에서 골라 주세요"
+            missing = [v for v in value if v not in ids]
+            return f"이 여행에 없는 일정이에요: {', '.join(missing)}" if missing else None
+        case "preferred_transport":
+            return None if value in TRANSPORTS else "선호 이동 수단은 택시·리무진·대중교통·상관없음 중 하나예요"
+        case "notify_by":
+            if value in NOTIFY_READY:
+                return None
+            return "메일·문자 알림은 준비 중이에요" if value in NOTIFY_ALL else "알림 방식은 앱 알림만 고를 수 있어요"
+    return f"알 수 없는 옵션: {name}"
+
+
+def get_option(state: TripState, name: str) -> Any:
+    """state에 없으면 기본값(TRAVELER_DEFAULTS)."""
+    return state.traveler.get(name, TRAVELER_DEFAULTS.get(name))
+
+
+def set_user_option(state: TripState, name: str, value: Any) -> tuple[TripState, str | None]:
+    """(새 상태, 오류). 값 검사 → 사본에 적용 → 변경 이력 1건. 잘못된 값이면 원래 상태와 이유를 돌려준다."""
+    if error := _check_option(state, name, value):
+        return state, error
+    before = get_option(state, name)
+    if before == value:
+        return state, None
+    new = state.model_copy(deep=True)
+    new.traveler[name] = deepcopy(value)
+    new.options_log = [*getattr(state, "options_log", []), {"name": name, "before": before, "after": value}]
+    return new, None
+
+
+def recheck_after_options(state: TripState) -> list[dict[str, Any]]:
+    """옵션을 바꾼 뒤 승인 대기 제안이 아직 조건을 통과하는지. 제안은 바꾸지 않는다(사용자 확인 후 반영).
+
+    [{proposal_id, valid, reason, recommended}] — recommended는 지금 옵션의 추천 대안(없으면 None).
+    """
+    from reroute.tools import (  # alternatives가 이 모듈을 import하므로 순환을 피해 안에서
+        alternatives,
+        calc,
+    )
+
+    rows = []
+    for p in state.proposals:
+        if p.status != "pending_approval":
+            continue
+        # ponytail: 근거 이벤트는 제안 ID 규칙(PRP-{event_id})으로 찾는다(recheck.py와 같은 규칙)
+        base = next((r for r in state.notified if r["event_id"] == p.proposal_id.removeprefix("PRP-")), None)
+        flight = next((i for i in state.items if i.type == "flight"), None)
+        if base is None or not base.get("key") or flight is None:
+            rows.append({"proposal_id": p.proposal_id, "valid": False, "reason": "제안 근거를 찾지 못해 다시 계산 못 함",
+                         "recommended": None})
+            continue
+        probe = Event(event_id="probe", source="email", source_record_id="probe", trip_id=state.trip_id,
+                      type="flight_arrival_changed", flight=flight.flight, after=base["key"]["after"],
+                      occurred_at=base["occurred_at"])
+        options = alternatives.find_alternatives(state, calc.propagate_delay(state, probe), {})
+        mine = next((a for a in options if a.id == p.alternative_id), None)
+        best = next((a.id for a in options if a.passed), None)
+        rows.append({"proposal_id": p.proposal_id, "valid": bool(mine and mine.passed),
+                     "reason": mine.reason if mine else "제안한 대안이 목록에 없음", "recommended": best})
+    return rows

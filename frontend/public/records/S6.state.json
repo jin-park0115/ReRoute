@@ -2,6 +2,7 @@
  "scenario_id": "S6",
  "budget": 50000,
  "initial": {
+  "preferences_log": [],
   "proposals": [],
   "items": [
    {
@@ -165,6 +166,7 @@
      }
     ]
    },
+   "preferences_log": [],
    "proposals": [],
    "items": [
     {

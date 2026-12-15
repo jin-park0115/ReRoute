@@ -32,6 +32,18 @@
    "scenario_id": "S1",
    "title": "지연으로 렌터카 픽업 불가 · 약속 지각 → 대안·초안·승인 → 업체 회신으로 해결",
    "budget": null,
+   "options": {
+    "max_extra_cost": 50000,
+    "max_transfers": 1,
+    "checked_bag": true,
+    "heavy_luggage": true,
+    "must_keep": [
+     "TKT-1"
+    ],
+    "preferred_transport": "any",
+    "notify_by": "app",
+    "allow_flight_change": true
+   },
    "log": "S1.jsonl",
    "state": "S1.state.json"
   },
@@ -40,6 +52,18 @@
    "scenario_id": "S2",
    "title": "같은 변경 문자 중복 · 게이트 변경 · 10분 지연은 영향 없음",
    "budget": null,
+   "options": {
+    "max_extra_cost": 50000,
+    "max_transfers": 1,
+    "checked_bag": true,
+    "heavy_luggage": true,
+    "must_keep": [
+     "TKT-1"
+    ],
+    "preferred_transport": "any",
+    "notify_by": "app",
+    "allow_flight_change": true
+   },
    "log": "S2.jsonl",
    "state": "S2.state.json"
   },
@@ -48,6 +72,18 @@
    "scenario_id": "S3",
    "title": "위탁 수하물 정보 없음 → 보류 후 질문 → 재개",
    "budget": null,
+   "options": {
+    "max_extra_cost": 50000,
+    "max_transfers": 1,
+    "checked_bag": false,
+    "heavy_luggage": true,
+    "must_keep": [
+     "TKT-1"
+    ],
+    "preferred_transport": "any",
+    "notify_by": "app",
+    "allow_flight_change": true
+   },
    "log": "S3.jsonl",
    "state": "S3.state.json"
   },
@@ -56,6 +92,18 @@
    "scenario_id": "S4",
    "title": "정정 메일로 원래 계획 복구 → 앞선 안내 정정·제안 철회",
    "budget": null,
+   "options": {
+    "max_extra_cost": 50000,
+    "max_transfers": 1,
+    "checked_bag": true,
+    "heavy_luggage": true,
+    "must_keep": [
+     "TKT-1"
+    ],
+    "preferred_transport": "any",
+    "notify_by": "app",
+    "allow_flight_change": true
+   },
    "log": "S4.jsonl",
    "state": "S4.state.json"
   },
@@ -64,6 +112,18 @@
    "scenario_id": "S5",
    "title": "택시 제안 거절(비용 초과) → 리무진 버스 선택·선호 기록",
    "budget": null,
+   "options": {
+    "max_extra_cost": 50000,
+    "max_transfers": 1,
+    "checked_bag": true,
+    "heavy_luggage": true,
+    "must_keep": [
+     "TKT-1"
+    ],
+    "preferred_transport": "any",
+    "notify_by": "app",
+    "allow_flight_change": true
+   },
    "log": "S5.jsonl",
    "state": "S5.state.json"
   },
@@ -72,14 +132,78 @@
    "scenario_id": "S6",
    "title": "(평가용) 22:30 도착 → 숙소 체크인 마감도 넘김 → 판단 전환",
    "budget": null,
+   "options": {
+    "max_extra_cost": 50000,
+    "max_transfers": 1,
+    "checked_bag": true,
+    "heavy_luggage": true,
+    "must_keep": [
+     "TKT-1"
+    ],
+    "preferred_transport": "any",
+    "notify_by": "app",
+    "allow_flight_change": true
+   },
    "log": "S6.jsonl",
    "state": "S6.state.json"
+  },
+  {
+   "id": "S10",
+   "scenario_id": "S10",
+   "title": "(옵션) 짐 무거움 · 예산 1만 원 · 환승 2회까지 → 시내버스는 짐 때문에 제외, 리무진 추천",
+   "budget": null,
+   "options": {
+    "max_extra_cost": 10000,
+    "max_transfers": 2,
+    "checked_bag": true,
+    "heavy_luggage": true,
+    "must_keep": [
+     "TKT-1"
+    ],
+    "preferred_transport": "any",
+    "notify_by": "app",
+    "allow_flight_change": true
+   },
+   "log": "S10.jsonl",
+   "state": "S10.state.json"
+  },
+  {
+   "id": "S11",
+   "scenario_id": "S11",
+   "title": "(옵션) 선호 이동 수단 리무진 → 택시도 조건을 넘지만 리무진 추천",
+   "budget": null,
+   "options": {
+    "max_extra_cost": 50000,
+    "max_transfers": 1,
+    "checked_bag": true,
+    "heavy_luggage": true,
+    "must_keep": [
+     "TKT-1"
+    ],
+    "preferred_transport": "limousine",
+    "notify_by": "app",
+    "allow_flight_change": true
+   },
+   "log": "S11.jsonl",
+   "state": "S11.state.json"
   },
   {
    "id": "S1-b10000",
    "scenario_id": "S1",
    "title": "지연으로 렌터카 픽업 불가 · 약속 지각 → 대안·초안·승인 → 업체 회신으로 해결",
    "budget": 10000,
+   "options": {
+    "max_extra_cost": 10000,
+    "max_transfers": 1,
+    "checked_bag": true,
+    "heavy_luggage": true,
+    "must_keep": [
+     "TKT-1"
+    ],
+    "preferred_transport": "any",
+    "notify_by": "app",
+    "allow_flight_change": true
+   },
    "log": "S1-b10000.jsonl",
    "state": "S1-b10000.state.json"
   },
@@ -88,6 +212,18 @@
    "scenario_id": "E14",
    "title": "렌터카 회신 기한 경과",
    "budget": null,
+   "options": {
+    "max_extra_cost": 50000,
+    "max_transfers": 1,
+    "checked_bag": true,
+    "heavy_luggage": true,
+    "must_keep": [
+     "TKT-1"
+    ],
+    "preferred_transport": "any",
+    "notify_by": "app",
+    "allow_flight_change": true
+   },
    "log": "E14.jsonl",
    "state": "E14.state.json"
   }

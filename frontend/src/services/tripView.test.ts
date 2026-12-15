@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 import type { RecordIndex, Run, StateRecord } from '../types/records'
 import { heroScene } from '../components/common/labels'
 import { parseLog } from './records'
-import { budgetVariants, deriveView, minutesBetween, userActions } from './tripView'
+import { budgetVariants, deriveView, minutesBetween, optionVariants, sameOptions, userActions } from './tripView'
 
 const DIR = fileURLToPath(new URL('../../public/records', import.meta.url))
 const read = (f: string) => readFileSync(join(DIR, f), 'utf-8')
@@ -77,4 +77,16 @@ it('항공편 카드 그림: 도착지(제주·일본)와 도착 현지 시각(�
   expect(heroScene('CJU', '2027-05-24T20:30:00+09:00', 'Asia/Seoul')).toEqual({ place: 'jeju', night: true })
   expect(heroScene('NRT', '2027-05-24T05:59:00+09:00', 'Asia/Tokyo')).toEqual({ place: 'japan', night: true })
   expect(heroScene('HND', '2027-05-24T06:00:00+09:00', 'Asia/Tokyo')).toEqual({ place: 'japan', night: false })
+})
+
+it('설정 화면: 같은 항공편 변경에서 옵션만 바꾼 기록을 찾는다', () => {
+  const group = optionVariants(runs, 'S1').map((r) => r.entry.id).sort()
+  expect(group).toEqual(expect.arrayContaining(['S1', 'S1-b10000', 'S10', 'S11']))
+  const s1 = runs.S1.entry.options!
+  const find = (o: object) => optionVariants(runs, 'S1').find((r) => sameOptions(r.entry.options!, { ...s1, ...o }))?.entry.id
+  expect(find({ max_extra_cost: 10000 })).toBe('S1-b10000')
+  expect(find({ preferred_transport: 'limousine' })).toBe('S11')
+  expect(find({ max_extra_cost: 10000, max_transfers: 2 })).toBe('S10')
+  expect(find({ max_transfers: 3 })).toBeUndefined()
+  expect(view('S10', 1).offer?.alternatives.find((a) => a.id === 'ALT-BUS')?.reason).toBe('짐이 무거워 대중교통 제외')
 })
