@@ -26,6 +26,7 @@ export const DRAFT_LABEL: Record<DraftKind, string> = {
   late_notice: '약속 상대 · 지각 안내',
   hotel_notice: '숙소 · 늦은 체크인 문의',
   schedule_diff: '변경 일정표 · 동행 공유용',
+  flight_change_request: '항공사 · 항공편 변경 문의',
 }
 
 export const VENDOR: Record<VendorStatus, { text: string; tone: Tone }> = {

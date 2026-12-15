@@ -8,7 +8,7 @@ export type Mode = 'replay' | 'live' | 'cached'
 export type ItemStatus = 'booked' | 'at_risk' | 'rescheduled' | 'cancelled' | 'unresolved'
 export type ProposalStatus = 'pending_approval' | 'approved' | 'rejected' | 'expired' | 'withdrawn'
 export type VendorStatus = 'not_requested' | 'waiting' | 'confirmed' | 'declined' | 'timeout'
-export type DraftKind = 'schedule_diff' | 'vendor_request' | 'late_notice' | 'hotel_notice'
+export type DraftKind = 'schedule_diff' | 'vendor_request' | 'late_notice' | 'hotel_notice' | 'flight_change_request'
 
 /** 시각은 모두 시간대가 붙은 ISO 문자열 (예: 2027-05-24T20:30:00+09:00) */
 export type IsoTime = string
@@ -76,7 +76,11 @@ export interface Proposal { proposal_id: string; alternative_id: string; status:
 
 export interface Impact { at_risk: string[]; calc_steps: string[]; new_times: Record<string, IsoTime> }
 
-export interface Alternative { id: string; cost: number; transfers: number; arrive: IsoTime; pass: boolean; reason: string }
+/** B 트랙 새 옵션(#105). 기록에 없으면 기본값: preferred_transport 'any', notify_by 'app', allow_flight_change true */
+export interface TravelerOptions { preferred_transport?: string; notify_by?: string; allow_flight_change?: boolean }
+
+/** kind가 없으면 'ground'(기존 이동 수단). 'flight'는 대체 항공편(#105) */
+export interface Alternative { id: string; cost: number; transfers: number; arrive: IsoTime; pass: boolean; reason: string; kind?: 'ground' | 'flight' }
 
 export interface Draft { kind: DraftKind; text: string; citations: Citation[]; needs_vendor_confirmation: boolean }
 

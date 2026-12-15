@@ -9,7 +9,7 @@ from typing import Any
 from reroute.agent import agent, tools_read
 from reroute.gates import channel_filter
 from reroute.gates.prefilter import gate_in
-from reroute.tools.loader import DATA, load_scenario_inputs
+from reroute.tools.loader import load_all_scenarios, load_scenario_inputs
 from reroute.types import Decision, Mode, RunLogLine, TripState
 
 RUNS = Path(__file__).resolve().parents[2] / "runs"
@@ -18,7 +18,7 @@ OPTIONAL: dict[str, str] = {}
 
 
 def dev_scenarios() -> list[str]:
-    return [s["scenario_id"] for s in json.loads((DATA / "events.json").read_text(encoding="utf-8"))["scenarios"]]
+    return [s["scenario_id"] for s in load_all_scenarios("dev")]
 
 
 def replay(scenario_id: str, mode: Mode = "replay", runs_dir: Path | None = None,

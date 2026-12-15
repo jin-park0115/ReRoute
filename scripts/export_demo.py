@@ -17,7 +17,7 @@ from dotenv import load_dotenv
 
 from reroute.agent.cache import CacheMiss
 from reroute.pipeline import runner
-from reroute.tools.loader import DATA, EVAL
+from reroute.tools.loader import DATA, load_all_scenarios
 
 OUT = ROOT / "frontend" / "public" / "records"
 # (화면용 키, 시나리오, 예산). 예산 비교와 회신 장면은 저장된 응답이 있을 때만 들어간다
@@ -26,8 +26,7 @@ EXTRA = [("S1-b10000", "S1", 10000), ("E14", "E14", None), ("E15", "E15", None)]
 
 def titles() -> dict[str, str]:
     # 평가 정답(expected)은 읽지 않는다: 제목만
-    rows = [*json.loads((DATA / "events.json").read_text(encoding="utf-8"))["scenarios"],
-            *json.loads(EVAL.read_text(encoding="utf-8"))["scenarios"]]
+    rows = [*load_all_scenarios("dev"), *load_all_scenarios("eval")]
     return {r["scenario_id"]: r.get("title", r["scenario_id"]) for r in rows}
 
 

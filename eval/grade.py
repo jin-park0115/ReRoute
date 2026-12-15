@@ -8,6 +8,8 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from reroute.tools.loader import load_all_scenarios
+
 ROOT = Path(__file__).resolve().parents[1]
 DEV = ROOT / "sample-data/events.json"
 EVAL = ROOT / "eval/scenarios_eval.json"
@@ -105,13 +107,9 @@ def grade(scenario: dict[str, Any], log: list[dict[str, Any]]) -> dict[str, Any]
     }
 
 
-def load_results(runs_dir, dev_path=DEV, eval_path=EVAL):
+def load_results(runs_dir):
     """기록이 없는 시나리오도 한 행으로 보존한다."""
-    scenarios = {}
-    for path in (dev_path, eval_path):
-        doc = read_json(path)
-        for scenario in doc["scenarios"]:
-            scenarios[scenario["scenario_id"]] = (doc["set"], scenario)
+    scenarios = {s["scenario_id"]: (kind, s) for kind in ("dev", "eval") for s in load_all_scenarios(kind)}
 
     results, recorded = [], set()
     for path in sorted(Path(runs_dir).glob("*.jsonl")):
