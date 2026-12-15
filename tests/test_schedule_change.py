@@ -416,17 +416,45 @@ def test_excerpt_is_built_from_known_words_only(text):
 
 
 
-@pytest.mark.parametrize("text", [
-    "병원 가야 해서 9시로 약속 미루자", "약속 응급실가서 9시로 미루자", "약속 소개팅땜 9시로 미뤄",
-    "저녁 약속 8시로 미루자 남자 친구도 와", "약속 취소하자 걔랑 헤어졌대", "저녁 약속 감기라 취소",
+@pytest.mark.parametrize(("text", "why"), [
+    ("병원 가야 해서 9시로 약속 미루자", "병원에 가야 해서"),
+    ("산부인과 가야 해서 약속 9시로 미루자", "병원에 가야 해서"),  # 병원 종류는 남기지 않는다
+    ("치과 때문에 약속 30분 늦게 보자", "병원 때문에"),
+    ("약속 응급실가서 9시로 미루자", "아파서"),  # 어디가 어떻게 아픈지는 "아파서"로만
+    ("저녁 약속 감기라 취소", "아파서"),
+    ("약속 열나서 취소하자", "아파서"),
+    ("회사 가야 해서 저녁 9시로 미루자", "회사에 가야 해서"),
+    ("약속 소개팅땜 9시로 미뤄", None),  # 정해 둔 사유가 아니면 남기지 않는다
+    ("저녁 약속 8시로 미루자 남자 친구도 와", None),
+    ("약속 취소하자 걔랑 헤어졌대", None),
+    ("카페 가서 8시에 보자", None),
 ])
-def test_reason_is_dropped_but_change_is_kept(text):
-    # 사정(건강·연애)은 이유로만 빼고 변화는 잡는다(#119). 인용·이유·기록 어디에도 사정이 남지 않고, 원문도 지운다
+def test_reason_is_kept_only_as_fixed_words(text, why):
+    # 사정이 섞여도 변화는 잡고(#119), 사유는 정해 둔 말로만 남긴다. 원문은 지우고 다른 사정 말은 어디에도 남지 않는다
     state = _state()
     d = channel_filter.handle(_msg(text), state)
-    assert d.schedule_change is not None and channel_filter.ignored(d)
+    assert d.schedule_change is not None and d.schedule_change.why == why and channel_filter.ignored(d)
     kept = d.model_dump_json() + json.dumps(channel_filter.changes(state), ensure_ascii=False)
-    assert not any(w in kept for w in channel_filter.REASON_WORDS + ["헤어"])
+    for w in (why or "", "아파서"):
+        kept = kept.replace(w, "")
+    assert not any(w in kept for w in channel_filter.REASON_WORDS + ["헤어", "산부인과", "치과", "회사"])
+
+
+@pytest.mark.parametrize(("texts", "last"), [
+    # 아파서 바뀐 일정 뒤의 "다 나았어"는 되돌릴 수 있다는 단서(알림만, 시각은 사람이 정함)
+    (["저녁 약속 감기라 취소", "나 이제 다 나았어"], ("clue_only_unverified", "APT-1", "나아져서")),
+    (["약속 열나서 9시로 미루자", "몸 괜찮아졌어"], ("clue_only_unverified", "APT-1", "나아져서")),
+    (["저녁 약속 감기라 취소", "다 나았어", "다 나았어"], ("ignore_private", None, None)),  # 한 번만 알린다
+    (["다 나았어"], ("ignore_private", None, None)),  # 아파서 바뀐 일정이 없으면 사적 대화
+    (["회사 가야 해서 9시로 미루자", "다 나았어"], ("ignore_private", None, None)),
+])
+def test_recovery_after_sick_change_is_a_clue(texts, last):
+    state = _state()
+    decisions = [channel_filter.handle(_msg(t, i), state) for i, t in enumerate(texts)]
+    d = decisions[-1]
+    sc = d.schedule_change
+    assert (d.decision, sc and sc.item_id, sc and sc.why) == last
+    assert all(channel_filter.ignored(x) for x in decisions)  # 원문은 남기지 않는다
 
 def _shown(decisions):
     out = []

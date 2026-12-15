@@ -78,6 +78,8 @@ def handle(event: Event, state: TripState) -> Decision:
     text = getattr(event, "text", None) or ""
     if any(re.search(p, text) for p in SENSITIVE_PATTERNS) or any(w in text for w in SENSITIVE_WORDS):
         return _ignore(event, state, "ignore_sensitive", "sensitive")
+    if not schedule_change.has_schedule_words(text) and (back := _recovered(event, state)):
+        return back  # "다 나았어": 아파서 바뀐 일정이 되돌아갈 수 있다는 단서(알림만)
     if any(w in text for w in REASON_WORDS):
         # "병원 가야 해서 9시로 약속 미루자": 변화(9시로 미루자)만 남기고, 지시·단서·감정으로 끝나면 원문 없이 버린다
         change = None
@@ -108,7 +110,27 @@ def handle(event: Event, state: TripState) -> Decision:
 def _detect(event: Event, state: TripState) -> ScheduleChange | None:
     seen = changes(state)
     last = (seen[-1]["item_id"] or "new") if seen else None
-    return schedule_change.detect(event, state, agreed=_agreed(state), last=last)
+    change = schedule_change.detect(event, state, agreed=_agreed(state), last=last)
+    return change and change.model_copy(update={"why": schedule_change.why(event.text or "")})
+
+
+# 아파서 바뀐 일정 뒤에 오는 "다 나았어"·"몸 괜찮아졌어"는 일정이 되돌아갈 수 있다는 단서(#119)
+RECOVERED = re.compile(r"괜찮아졌|괜찮아짐|나았|나아졌|좋아졌|회복|멀쩡해|열\s*(?:이\s*)?(?:내렸|떨어졌)|살아났")
+RECOVERED_QUOTE = "몸이 나았다는 말(원문 생략)"
+
+
+def _recovered(event: Event, state: TripState) -> Decision | None:
+    """바로 앞까지 '아파서' 바뀐 일정이 그대로면 단서로 남긴다. 시각은 정하지 않고 사람이 확인한다."""
+    text = event.text or ""
+    if not RECOVERED.search(text) or any(w in text for w in EMOTION_WORDS):
+        return None
+    sick = next((c for c in reversed(changes(state)) if c.get("why") == "아파서" and c.get("item_id")), None)
+    if sick is None or next(c for c in reversed(changes(state)) if c.get("item_id") == sick["item_id"]) is not sick:
+        return None  # 그 뒤에 이미 다른 변화(나았다는 단서 포함)가 있으면 다시 알리지 않는다
+    before = datetime.fromisoformat(sick["before"]) if sick.get("before") else None
+    change = ScheduleChange(change="changed", status="clue", item_id=sick["item_id"], item=sick["item"],
+                            before=before, who=getattr(event, "author", None), why="나아져서", quote=RECOVERED_QUOTE)
+    return _schedule(event, state, change, [Citation(source_record_id=event.source_record_id, quote=RECOVERED_QUOTE)])
 
 
 SCHEDULE_DUPLICATE = "이미 감지한 일정 변화"
@@ -240,7 +262,7 @@ def _schedule(event: Event, state: TripState, change: ScheduleChange, cite: list
                  **({"rel": rel} if rel is not None else {}), **({"place": place} if place else {})})
 
     when = " → ".join(_hm_day(t) for t in (change.before, change.after) if t) or "시각 미상"
-    head = f"{CHANGE_LABEL.get(change.change, '일정')} 감지 · {change.item} {when}"
+    head = f"{CHANGE_LABEL.get(change.change, '일정')} 감지 · {change.item} {when}" + (f" · {change.why}" if change.why else "")
     if change.status == "confirmed":
         return Decision(decision="change_confirmed", citations=cite, schedule_change=change,
                         reason=f"{head} (확정) · 반영은 '이렇게 바꿀까요?' 확인 카드(#33)를 거쳐서만")

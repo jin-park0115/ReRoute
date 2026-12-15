@@ -25,6 +25,7 @@ export interface ScheduleChange {
   before: IsoTime | null
   after: IsoTime | null
   who: string | null
+  why: string | null  // 바뀐 사유. 정해 둔 말로만(아파서·병원에 가야 해서)
   quote?: string  // 감지에 쓴 짧은 발췌. 감지 목록·CLI 출력에는 없음
 }
 

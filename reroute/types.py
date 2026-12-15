@@ -129,6 +129,7 @@ class ScheduleChange(BaseModel):
     before: datetime | None = None
     after: datetime | None = None  # 규칙으로 못 읽으면 None (그때 status는 clue)
     who: str | None = None
+    why: str | None = None  # 바뀐 사유. 정해 둔 말로만 남긴다(아파서·병원에 가야 해서). 어디가 어떻게 아픈지는 남기지 않는다
     quote: str
 
 

@@ -159,6 +159,27 @@ def has_schedule_words(text: str) -> bool:
                 or (refers and (MOVE.search(text) or CANCEL.search(text) or STAY.search(text))))
 
 
+# 사유는 원문을 잘라 쓰지 않고 정해 둔 말로만 남긴다(#119). 어디가 어떻게 아픈지는 "아파서"로만
+_SICK = re.compile(r"아파|아퍼|아프|아팠|감기|몸살|열(?:이)?\s*나|배탈|다쳤|다쳐|입원|수술|진료|약\s*먹|임신|생리|우울|검사\s*결과|응급실")
+_CLINICS = ("병원", "치과", "약국", "한의원", "정신과", "산부인과", "피부과", "안과", "이비인후과", "응급실")
+_ERRANDS = ("회사", "학교", "학원", "집", "공항", "은행", "마트", "시장", "우체국", "주민센터", "구청", "도서관",
+            "미용실", "헬스장", "알바", "출장", "면접", "회의")
+_GOING = r"\s*(?:에|엘|을|를)?\s*(?:가야|가\s*봐야|가봐야|들러야|들려야|다녀와야|갔다\s*와야|갔다\s*와서|다녀와서|가느라|가는\s*바람에)"
+_REASON_PLACE = re.compile("(" + "|".join(sorted(_CLINICS + _ERRANDS, key=len, reverse=True)) + ")(?:" + _GOING
+                           + "|\\s*(때문에|땜에|땜))")
+
+
+def why(text: str) -> str | None:
+    """일정이 바뀐 사유를 정해 둔 말로. 아픈 이야기는 "아파서", 병원 종류는 "병원", 모르는 말은 남기지 않는다."""
+    if _SICK.search(text):
+        return "아파서"
+    hit = _REASON_PLACE.search(text)
+    if hit is None:
+        return None
+    place = "병원" if hit.group(1) in _CLINICS else hit.group(1)
+    return f"{place} 때문에" if hit.group(2) else f"{place}에 가야 해서"
+
+
 def relative_shift(text: str) -> int | None:
     """"30분 더 늦게"처럼 이미 확정된 변경 위에 더하는 이동(분). 같은 말의 맞장구를 반복으로 보려고 쓴다."""
     m = SHIFT.search(_digits(text))
