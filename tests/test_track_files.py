@@ -73,3 +73,11 @@ def test_check_rejects_wrong_prefix_in_track(tmp_path, monkeypatch):
     _track(tmp_path, monkeypatch, ("flight.json", [{**_base("eval")[0], "scenario_id": "E40"}]))
     errors, _, _ = check_scenarios.check_scenarios()
     assert any("맞지 않는 scenario_id 'E40'" in e for e in errors)
+
+
+def test_track_counts_cover_every_track_scenario():
+    from reroute.tools.loader import load_all_scenarios, scenario_files
+    tracks = check_scenarios.track_counts()
+    for kind in ("dev", "eval"):
+        fixed = len(json.loads(scenario_files(kind)[0].read_text(encoding="utf-8"))["scenarios"])
+        assert fixed + sum(c[kind] for c in tracks.values()) == len(load_all_scenarios(kind))

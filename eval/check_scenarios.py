@@ -225,7 +225,26 @@ def main():
         ("alert_expected=false", alerts_false["dev"], alerts_false["eval"]),
     ]:
         print(f"{label:<22} {d:>3} {e:>4} {d+e:>5}")
+    tracks = track_counts()
+    if tracks:  # 위 표는 기존 고정 세트(분류별 6건 규칙) 기준. 트랙 파일(#105)은 따로 센다
+        print(f"\n{'track':<22} {'dev':>3} {'eval':>4} {'total':>5}")
+        for track, c in tracks.items():
+            print(f"{track:<22} {c['dev']:>3} {c['eval']:>4} {c['dev'] + c['eval']:>5}")
+        td = dev.total() + sum(c["dev"] for c in tracks.values())
+        te = evaluation.total() + sum(c["eval"] for c in tracks.values())
+        print(f"{'all (고정+트랙)':<22} {td:>3} {te:>4} {td + te:>5}")
     return 0
+
+
+def track_counts() -> dict[str, Counter]:
+    """트랙 파일별 시나리오 수 {트랙 이름: {dev, eval}}. 비어 있는 트랙은 뺀다."""
+    tracks: dict[str, Counter] = {}
+    for name in FILES:
+        for path in scenario_files(name)[1:]:
+            rows = json.loads(path.read_text(encoding="utf-8"))["scenarios"]
+            if rows:
+                tracks.setdefault(path.stem, Counter())[name] += len(rows)
+    return dict(sorted(tracks.items()))
 
 
 if __name__ == "__main__":
