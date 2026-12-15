@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import type { RecordIndex, Run, StateRecord } from '../types/records'
 import { parseLog } from './records'
-import { deriveView, minutesBetween, userActions } from './tripView'
+import { budgetVariants, deriveView, minutesBetween, userActions } from './tripView'
 
 const DIR = fileURLToPath(new URL('../../public/records', import.meta.url))
 const read = (f: string) => readFileSync(join(DIR, f), 'utf-8')
@@ -57,4 +57,16 @@ it('S6 통과한 대안이 없으면 제안 없이 개입', () => {
   const v = view('S6', 1)
   expect(v).toMatchObject({ stage: 'intervene', chosen: null })
   expect(v.offer?.alternatives.some((a) => a.pass)).toBe(false)
+})
+
+it('예산 1만 원이면 리무진 추천, 택시는 예산 초과로 제외', () => {
+  expect(budgetVariants(runs, 'S1').map((r) => r.entry.id)).toContain('S1-b10000')
+  const v = view('S1-b10000', 1)
+  expect(v.offer?.recommended).toBe('ALT-LIMO')
+  expect(v.offer?.alternatives.find((a) => a.id === 'ALT-TAXI')?.pass).toBe(false)
+})
+
+it('E14 업체 회신 마감이 지나면 시간 초과', () => {
+  expect(view('E14', 2).vendor?.status).toBe('waiting')
+  expect(view('E14', 3).vendor).toMatchObject({ status: 'timeout', card: '미해결' })
 })

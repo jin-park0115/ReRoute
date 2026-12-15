@@ -4,8 +4,10 @@ python scripts/export_demo.py
 저장된 응답이 없는 장면(예산 1만 원, 회신 시간 초과·거절)은 건너뛰고, 캐시가 생기면 다시 돌리면 화면에 나타난다.
 """
 
+import contextlib
 import json
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -13,6 +15,7 @@ sys.path.insert(0, str(ROOT))
 
 from dotenv import load_dotenv
 
+from reroute.agent.cache import CacheMiss
 from reroute.pipeline import runner
 from reroute.tools.loader import DATA, EVAL
 
@@ -28,6 +31,17 @@ def titles() -> dict[str, str]:
     return {r["scenario_id"]: r.get("title", r["scenario_id"]) for r in rows}
 
 
+def replay_cached(sid: str, budget: int | None) -> dict:
+    try:
+        return runner.replay(sid, "cached", OUT, budget)
+    except CacheMiss:
+        # 로컬 녹화(runs/cache)가 저장소 예제(sample-data/cache)와 첫 질문이 같으면 로컬 답이 먼저 읽혀
+        # 예제 흐름이 끊긴다(예: S1 1만 원 녹화가 S1을 가림). 로컬 캐시가 없는 빈 폴더에서 예제만으로 한 번 더.
+        # ponytail: runs/cache가 상대 경로라 cwd로 비켜 간다. 캐시 폴더를 인자로 받게 되면 그걸로 바꾼다
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            return runner.replay(sid, "cached", OUT, budget)
+
+
 def main() -> int:
     # python -m reroute와 같이 .env의 LangSmith 설정을 읽어 기록을 만들 때도 추적이 남게 한다.
     # 모드는 아래에서 cached로 고정이라 모델 키가 있어도 유료 호출은 없다
@@ -41,7 +55,7 @@ def main() -> int:
     scenarios = []
     for key, sid, budget in jobs:
         try:
-            out = runner.replay(sid, "cached", OUT, budget)
+            out = replay_cached(sid, budget)
         except Exception as exc:  # noqa: BLE001 — 저장된 응답 없음은 건너뛰고 알린다
             print(f"{key}\t건너뜀\t{type(exc).__name__}")
             continue

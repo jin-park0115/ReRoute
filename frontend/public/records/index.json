@@ -74,6 +74,22 @@
    "budget": null,
    "log": "S6.jsonl",
    "state": "S6.state.json"
+  },
+  {
+   "id": "S1-b10000",
+   "scenario_id": "S1",
+   "title": "지연으로 렌터카 픽업 불가 · 약속 지각 → 대안·초안·승인 → 업체 회신으로 해결",
+   "budget": 10000,
+   "log": "S1-b10000.jsonl",
+   "state": "S1-b10000.state.json"
+  },
+  {
+   "id": "E14",
+   "scenario_id": "E14",
+   "title": "렌터카 회신 기한 경과",
+   "budget": null,
+   "log": "E14.jsonl",
+   "state": "E14.state.json"
   }
  ]
 }
