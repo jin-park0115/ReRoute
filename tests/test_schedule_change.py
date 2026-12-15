@@ -198,3 +198,68 @@ def test_detected_changes_are_not_shown_to_the_ai():
     state = _state()
     channel_filter.handle(_msg("내일 10시에 애월 김철수네 집에서 보자"), state)
     assert channel_filter.changes(state) and "김철수" not in json.dumps(state.model_dump(mode="json"), ensure_ascii=False)
+
+
+
+# 두 번째 외부 리뷰에서 나온 경우들
+@pytest.mark.parametrize("text", [
+    "세 시즌 정주행했어", "한 시도 못 쉬었어", "너 네 시선이 좀 그래", "한시름 놨다", "나 머리 스타일 바꿨어",
+    "엄마가 폰 바꿔줬어", "동생이 이름 바꿨대", "어젯밤 두 시에 잤어", "나 3시에 낮잠 잘래",
+])
+def test_private_talk_is_still_dropped_without_text(text):
+    d = channel_filter.handle(_msg(text), _state())
+    assert d.decision == "ignore_private" and d.citations == []
+
+
+def test_repeating_a_relative_shift_is_one_change():
+    state = _state()
+    got = [channel_filter.handle(_msg(t, i), state).decision
+           for i, t in enumerate(["30분 늦게 보자", "30분 늦게 보자", "그래 30분 늦게 보자"])]
+    assert got == ["change_confirmed", "silent_duplicate", "silent_duplicate"]
+
+
+@pytest.mark.parametrize(("text", "status", "after"), [
+    ("저녁 약속 8시에서 9시로 미루자", "confirmed", "2027-05-24T21:00:00+09:00"),
+    ("8시 말고 9시로 하자", "confirmed", "2027-05-24T21:00:00+09:00"),
+    ("저녁 8시에 보자 아니 9시에 보자", "confirmed", "2027-05-24T21:00:00+09:00"),
+    ("저녁 7시 말고 8시로 미루자", "confirmed", "2027-05-24T20:00:00+09:00"),
+    ("8시나 9시에 보자", "clue", None),
+    ("7~8시에 보자", "clue", None),
+    ("늦으니까 저녁 9시로 하자", "confirmed", "2027-05-24T21:00:00+09:00"),  # -니까는 묻는 말이 아님
+])
+def test_several_times_in_one_message(text, status, after):
+    got = schedule_change.detect(_msg(text), _state())
+    assert (got.status, got.after and got.after.isoformat()) == (status, after)
+
+
+@pytest.mark.parametrize("text", [
+    "비행기 9시로 바꿨대, 저녁 약속은 그대로", "저녁 먹고 숙소 체크인 10시로 바꾸자", "카페 마감 10시로 바꿨대",
+    "기차 9시로 바꿨어", "공연 8시로 미뤄졌대", "택시 9시로 부르자",
+    "저녁 약속 취소 안 해도 돼", "약속 취소는 하지 말자", "저녁 약속 취소 안 됐어 8시 그대로야",
+])
+def test_other_subjects_and_negated_cancels_change_nothing(text):
+    assert schedule_change.detect(_msg(text), _state()) is None
+
+
+def test_appointment_after_another_booking_word_is_still_read():
+    got = schedule_change.detect(_msg("비행기 늦어서 저녁 약속 9시로 미루자"), _state())
+    assert (got.item_id, got.after.isoformat()) == ("APT-1", "2027-05-24T21:00:00+09:00")
+
+
+@pytest.mark.parametrize(("text", "change", "after"), [
+    ("오늘 말고 내일 저녁 8시에 보자", "new", "2027-05-25T20:00:00+09:00"),
+    ("내일모레 저녁 8시에 보자", "new", "2027-05-26T20:00:00+09:00"),
+    ("다음 주 금요일 저녁 8시로 하자", "new", "2027-06-04T20:00:00+09:00"),  # 2027-05-24는 월요일
+    ("저녁 24시로 미루자", "changed", "2027-05-25T00:00:00+09:00"),
+    ("비 오니까 저녁 약속 취소하자", "cancelled", None),
+])
+def test_day_words(text, change, after):
+    got = schedule_change.detect(_msg(text), _state())
+    assert (got.change, got.status, got.after and got.after.isoformat()) == (change, "confirmed", after)
+
+
+def test_long_message_is_fast():
+    import time
+    start = time.perf_counter()
+    schedule_change.detect(_msg("가" * 20000 + " 저녁 8시에 보자"), _state())
+    assert time.perf_counter() - start < 1

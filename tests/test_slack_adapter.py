@@ -62,8 +62,8 @@ def test_read_new_uses_cursor_and_sends_token_only_in_header(tmp_path):
     slack.commit_cursor("C1", next_ts, cursor)
     assert json.loads(cursor.read_text(encoding="utf-8")) == {"C1": "1811134900.000300"}
     # 다음 읽기는 커서 이후만 요청하고, 같은 메시지가 다시 와도 이벤트로 만들지 않는다
-    events, _ = slack.read_new("C1", "xoxb-test", load_trip_state(), cursor, fake_opener(payload, seen))
-    assert "oldest=1811134900.000300" in seen[1].full_url and events == []
+    events, _ = slack.read_new("C1", "xoxb-test", load_trip_state(), cursor, fake_opener(payload, seen), now=now)
+    assert events == []
 
 
 def test_slack_markup_is_decoded_so_phone_numbers_are_caught():
@@ -136,6 +136,34 @@ def test_thread_replies_are_read_once_and_followed_across_runs(tmp_path):
     assert saved == {"C1": "1811134820.000100", "C1#threads": {"1811134800.000100": "1811134820.000100"}}
 
     replies.append({"ts": "1811134900.000100", "user": "U-B", "text": "9시 반은?", "thread_ts": parent["ts"]})
-    history.clear()  # 커서 뒤로 새 글은 없고, 기억한 스레드에 새 답글만 있다
+    parent["latest_reply"] = "1811134900.000100"  # 커서 뒤로 새 글은 없고, 기억한 스레드에 새 답글만 있다
+    history[:] = [parent, replies[2]]
     events, _ = slack.read_new("C1", "xoxb-test", load_trip_state(), cursor, opener, now=now)
     assert [e.text for e in events] == ["9시 반은?"]
+
+
+def test_reply_to_a_parent_read_before_it_had_replies_is_not_lost(tmp_path):
+    parent = {"ts": "1811134800.000000", "user": "U-A", "text": "저녁 몇 시에 볼까"}
+    reply = {"ts": "1811134900.000000", "user": "U-B", "text": "저녁 9시로 하자", "thread_ts": parent["ts"]}
+    calls = []
+
+    def opener(request, timeout):
+        calls.append(request.full_url)
+        body = [parent, reply] if "conversations.replies" in request.full_url else [parent]
+        return FakeResponse(json.dumps({"ok": True, "messages": body}).encode("utf-8"))
+
+    cursor, now = tmp_path / "cursor.json", datetime(2027, 5, 24, 6, 0, tzinfo=UTC)
+    events, nxt = slack.read_new("C1", "x", load_trip_state(), cursor, opener, now=now)
+    assert [e.text for e in events] == ["저녁 몇 시에 볼까"]
+    slack.commit_cursor("C1", nxt, cursor)
+    parent.update(reply_count=1, thread_ts=parent["ts"], latest_reply=reply["ts"])  # 나중에 답글이 달림
+    events, _ = slack.read_new("C1", "x", load_trip_state(), cursor, opener, now=now)
+    assert [e.text for e in events] == ["저녁 9시로 하자"]
+
+
+@pytest.mark.parametrize("content", ["{깨짐", '"1811134800.0"'])
+def test_broken_cursor_file_gives_a_clear_message(tmp_path, content):
+    path = tmp_path / "cursor.json"
+    path.write_text(content, encoding="utf-8")
+    with pytest.raises(RuntimeError, match="커서 파일이 깨졌"):
+        slack.read_cursor(path)

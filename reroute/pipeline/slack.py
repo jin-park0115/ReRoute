@@ -7,8 +7,9 @@ python -m reroute.pipeline.slack --slack    # 시연 전용 워크스페이스 (
   봇을 초대한 채널만 읽힌다. 마켓플레이스 밖 배포 앱은 2025-05-29부터 대화 읽기 횟수가 제한된다(내부용 앱 제외).
 - 마지막으로 읽은 메시지 시각을 runs/slack/cursor.json에 두고 그 뒤 메시지만 가져온다(서버 없이 주기적 읽기).
   처음 읽을 때는 최근 24시간만 본다. 커서는 메시지를 다 처리한 뒤에 옮긴다(도중에 실패하면 다음에 다시 읽음).
-- 스레드 답글은 conversations.replies로 따로 읽는다. 최근 24시간 안에 시작된 스레드를 커서 파일에 기억해 두고
-  다음 실행 때 그 뒤 답글만 가져온다(더 오래된 스레드에 달린 답글은 읽지 않는다).
+- 스레드 답글은 conversations.replies로 따로 읽는다. 매번 최근 24시간 글을 다시 훑어 답글이 달린 첫 글을 찾고,
+  커서 파일에 스레드마다 마지막으로 읽은 답글을 기억해 그 뒤 답글만 가져온다
+  (첫 글을 읽을 땐 답글이 없다가 나중에 달려도 놓치지 않음. 24시간보다 오래된 스레드의 답글은 읽지 않는다).
 - 요청 한도(429)는 실패로 알리고, 커서를 옮기지 않아 다음 실행에 다시 읽는다.
 - 바꾼 Event는 실행기의 슬랙 분기 그대로 channel_filter(#28 → #119 감지)로만 간다. AI는 부르지 않는다.
 - 출력·기록에 토큰과 버린 메시지 원문을 남기지 않는다.
@@ -106,7 +107,15 @@ def plain(text: str) -> str:
 
 
 def read_cursor(path: Path = CURSOR) -> dict:
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    if not path.exists():
+        return {}
+    try:
+        cursor = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        cursor = None
+    if not isinstance(cursor, dict):
+        raise RuntimeError(f"커서 파일이 깨졌습니다({path.name}). 지우면 최근 24시간부터 다시 읽습니다")  # noqa: TRY004
+    return cursor
 
 
 def save_cursor(cursor: dict, path: Path = CURSOR) -> None:
@@ -120,23 +129,29 @@ def read_new(channel: str, token: str, state: TripState, cursor_path: Path = CUR
     saved = read_cursor(cursor_path)
     since = ((now or datetime.now(UTC)) - FIRST_LOOKBACK).timestamp()
     oldest = saved.get(channel) or f"{since:.6f}"
-    messages = fetch(channel, token, oldest, opener=opener)
-    # 스레드: {첫 글 ts: 마지막으로 읽은 답글 ts}. 최근 24시간 안에 시작된 것만 계속 지켜본다
-    threads = {t: seen for t, seen in saved.get(f"{channel}#threads", {}).items() if float(t) >= since}
+    # 새 글만이 아니라 최근 24시간 글을 다시 받는다: 예전에 읽은 첫 글에 새 답글이 달렸는지 알려면 필요
+    window = oldest if float(oldest) < since else f"{since:.6f}"
+    messages = fetch(channel, token, window, opener=opener)
+    # 스레드: {첫 글 ts: 마지막으로 읽은 답글 ts}. 최근 24시간 안의 것만 기억한다
+    known = {t: seen for t, seen in saved.get(f"{channel}#threads", {}).items() if float(t) >= since}
+    threads, replies = dict(known), []
     for m in messages:
-        if m.get("reply_count") or m.get("thread_ts") == m["ts"]:
-            threads.setdefault(m["ts"], m["ts"])
-    replies = []
-    for parent, seen in sorted(threads.items()):
-        got = fetch_replies(channel, token, parent, seen, opener=opener)
+        if not (m.get("reply_count") or m.get("thread_ts") == m["ts"]):
+            continue
+        seen = known.get(m["ts"], m["ts"])
+        threads[m["ts"]] = seen
+        if m.get("latest_reply") and float(m["latest_reply"]) <= float(seen):
+            continue  # 새 답글 없음 → 부르지 않는다
+        got = fetch_replies(channel, token, m["ts"], seen, opener=opener)
         replies += got
         if got:
-            threads[parent] = got[-1]["ts"]
+            threads[m["ts"]] = got[-1]["ts"]
     fresh = [m for m in messages if float(m["ts"]) > float(oldest)]
     seen_ts = {m["ts"] for m in messages}  # '채널에도 보내기'한 답글은 두 곳에 다 나온다
     merged = sorted(fresh + [r for r in replies if r["ts"] not in seen_ts], key=lambda m: float(m["ts"]))
     events = to_events(merged, channel, state, users)
-    return events, {"ts": messages[-1]["ts"] if messages else saved.get(channel), "threads": threads}
+    newest = max([m["ts"] for m in fresh] + ([saved[channel]] if saved.get(channel) else []), key=float, default=None)
+    return events, {"ts": newest, "threads": threads}
 
 
 def commit_cursor(channel: str, nxt: dict | str | None, cursor_path: Path = CURSOR) -> None:
