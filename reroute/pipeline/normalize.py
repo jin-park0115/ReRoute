@@ -48,6 +48,8 @@ def normalize(raw: dict[str, Any] | Event, state: TripState) -> Normalized:
 
     if event.trip_id != state.trip_id:
         return result("unrelated", "다른 여행")
+    if event.type == "flight_cancelled":  # 메일 어댑터(#112): 결항은 계산하지 않고 사람에게 확인을 맡긴다
+        return result("hold", "항공편 결항 · 직접 확인 필요" if event.sender_verified else "미확인 발신자의 결항 통지")
     if kind is None:
         return result("hold", f"알 수 없는 이벤트 유형: {event.source}/{event.type}")
 
