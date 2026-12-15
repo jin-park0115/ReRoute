@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import re
 import sys
 from collections import Counter
 from pathlib import Path
@@ -18,15 +19,10 @@ def read_json(path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
-def string_values(value):
-    if isinstance(value, str):
-        yield value
-    elif isinstance(value, dict):
-        for child in value.values():
-            yield from string_values(child)
-    elif isinstance(value, list):
-        for child in value:
-            yield from string_values(child)
+# dev/eval에서 메일·업체 회신·사용자 답변 원문은 body, 채널 메시지 원문은 text에 있다.
+EVENT_TEXT_FIELDS = ("body", "text")
+ITEM_IDS = {item["id"] for item in read_json(ROOT / "sample-data/trip_state.json")["items"]}
+ITEM_ID_PATTERN = re.compile(r"(?<![A-Za-z0-9_-])[A-Z]+-[0-9]+(?![A-Za-z0-9_-])")
 
 
 def grade(scenario: dict[str, Any], log: list[dict[str, Any]]) -> dict[str, Any]:
@@ -36,12 +32,16 @@ def grade(scenario: dict[str, Any], log: list[dict[str, Any]]) -> dict[str, Any]
     positions = {event["event_id"]: i for i, event in enumerate(events)}
     sources = {item["id"]: [item["condition"]] for item in read_json(FAILURES)["items"]}
     for event in events:
-        sources.setdefault(event["source_record_id"], []).extend(string_values(event))
+        sources.setdefault(event["source_record_id"], []).extend(
+            event[field] for field in EVENT_TEXT_FIELDS if isinstance(event.get(field), str)
+        )
 
     seen, cited = set(), set()
     mismatches, unsupported = [], []
     duplicate = claims = 0
     last_position = -1
+    at_risk = set()
+    last_alert = None
     actual = []
     for line in log:
         eid, decision = line["event_id"], line["decision"]
@@ -65,7 +65,11 @@ def grade(scenario: dict[str, Any], log: list[dict[str, Any]]) -> dict[str, Any]
                 "actual": decision,
                 "reason": ", ".join(reasons),
             })
+        if decision == "intervene":
+            for entry in line.get("at_risk", []):
+                at_risk.update(ITEM_IDS.intersection(ITEM_ID_PATTERN.findall(entry)))
         if decision in ALERTS:
+            last_alert = decision
             duplicate += int(target == "silent_duplicate") + int(eid in seen)
         seen.add(eid)
         for citation in line.get("citations", []):
@@ -75,6 +79,9 @@ def grade(scenario: dict[str, Any], log: list[dict[str, Any]]) -> dict[str, Any]
             if not quote.strip() or not any(quote in s for s in sources.get(source, [])):
                 unsupported.append({"event_id": eid, **citation})
 
+    if last_alert == "correct":
+        at_risk.clear()
+    expected_risk = set(expected["at_risk"])
     missing = [eid for eid in positions if eid not in seen]
     modes = list(dict.fromkeys(line["mode"] for line in log))
     return {
@@ -82,6 +89,9 @@ def grade(scenario: dict[str, Any], log: list[dict[str, Any]]) -> dict[str, Any]
         "expected_decisions": [decisions[eid] for eid in positions],
         "actual_decisions": actual,
         "correct": None if missing else not mismatches,
+        "at_risk_expected": sorted(expected_risk),
+        "at_risk_actual": sorted(at_risk),
+        "at_risk_match": None if missing else at_risk == expected_risk,
         "incomplete_events": missing,
         "mismatches": mismatches,
         "false_alarm": None if expected["alert_expected"] else any(d in ALERTS for d in actual),
@@ -130,6 +140,9 @@ def load_results(runs_dir, dev_path=DEV, eval_path=EVAL):
                 "set": group,
                 "scenario_id": sid,
                 "run_id": None,
+                "at_risk_expected": sorted(expected["at_risk"]),
+                "at_risk_actual": [],
+                "at_risk_match": None,
                 "skip_reason": reason,
                 "expected_decisions": [
                     expected["decision_per_event"][event["event_id"]] for event in scenario["events"]
@@ -172,6 +185,7 @@ def summarize(results, include_synthetic=False):
             "metrics": {
                 "accuracy": ratio(selected, "correct"),
                 "false_alarm_rate": ratio(selected, "false_alarm"),
+                "at_risk_match": ratio(selected, "at_risk_match"),
                 "duplicate": sum(r["duplicate"] for r in selected),
                 "unsupported_claims": sum(r["unsupported_claims"] for r in selected),
                 "claims": sum(r["claims"] for r in selected),
@@ -202,6 +216,10 @@ def markdown(report):
                 status = {True: "✅", False: "❌", None: "⏸ 미완료"}[row["correct"]]
                 reasons.extend(f"{m['event_id']} {m['reason']}" for m in row["mismatches"])
                 reasons.extend(f"{eid} 누락" for eid in row["incomplete_events"])
+            if row["at_risk_match"] is False:
+                expected = ", ".join(row["at_risk_expected"])
+                actual = ", ".join(row["at_risk_actual"])
+                reasons.append(f"위험 항목 불일치(정답 [{expected}] / 실제 [{actual}])")
             mode = row.get("mode", "")
             cells = [row["run_id"], row["scenario_id"], ", ".join(mode) if isinstance(mode, list) else mode,
                      " → ".join(row["expected_decisions"]), " → ".join(row.get("actual_decisions", [])),
@@ -210,7 +228,8 @@ def markdown(report):
                                            for c in cells) + " |")
         metrics = data["metrics"]
         lines.append("")
-        for label, key in [("판단 정확도", "accuracy"), ("오경고율", "false_alarm_rate")]:
+        for label, key in [("판단 정확도", "accuracy"), ("오경고율", "false_alarm_rate"),
+                           ("위험 항목 일치", "at_risk_match")]:
             rate = metrics[key]
             fraction = f"{rate['numerator']}/{rate['denominator']}"
             lines.append(f"- {label} {fraction}" + ("" if rate["denominator"] else " (미측정)"))

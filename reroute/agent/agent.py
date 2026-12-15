@@ -19,6 +19,7 @@ from reroute.agent import config, questions, tools_read, user_events
 from reroute.agent.cache import FileLLMCache
 from reroute.agent.drafts import build_drafts
 from reroute.agent.prompts import SYSTEM_PROMPT
+from reroute.gates.citations import verify_citations
 from reroute.knowledge import search
 from reroute.tools import alternatives, calc
 from reroute.types import (
@@ -153,16 +154,11 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
     if event.type == "user_answer":
         return _resume(event, state, mode, model)
     if q := questions.needs_question(event, state, calc.propagate_delay):
-        field, text = q
-        # notified의 다른 독자(dedupe·recheck·runner)가 쓰는 키를 모두 채운 '질문 알림' 기록
-        state.notified.append({
-            "event_id": f"Q-{event.event_id}", "source": "question", "source_record_id": field,
-            "hash": None, "occurred_at": event.occurred_at.isoformat(), "key": None, "revision": None,
-            "question": field, "event": event.model_dump(mode="json"),
-        })
-        return Decision(decision="hold", reason=f"질문: {text}")
-    tools_read.register_event(event)
+        return _ask(event, state, *q)
     impact = calc.propagate_delay(state, event)
+    if q := questions.needs_deadline(state, impact):
+        return _ask(event, state, *q)
+    tools_read.register_event(event)
     alts = alternatives.find_alternatives(state, impact, state.traveler)
     reasons = config.ambiguity(state, impact, alts)
     agent = build_agent(make_tools(event, state), response_format=AgentOutput, mode=mode,
@@ -174,6 +170,10 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
     if not isinstance(o, AgentOutput):
         return Decision(decision="hold", reason=f"결정 없음: {out['detail']}", tool_calls=called, llm_calls=out["llm_calls"])
 
+    # 위험 여부는 계산이 정한다: 계산상 위험이 없는데 개입하겠다면 지어낸 것이므로 보류(E04)
+    if o.decision == "intervene" and not impact.at_risk:
+        return Decision(decision="hold", reason="검증 실패: 계산상 위험 없음인데 개입 결정",
+                        tool_calls=called, llm_calls=out["llm_calls"])
     passed = {a.id: a for a in alts if a.passed}
     chosen = None
     if o.alternative_id:
@@ -183,11 +183,24 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
                             tool_calls=called, llm_calls=out["llm_calls"])
     proposal = Proposal(proposal_id=f"PRP-{event.event_id}", alternative_id=chosen.id) if chosen else None
     # 초안은 코드만 쓴다(#7): 같은 입력이면 같은 글, 인용은 원문 부분 문자열
-    drafts = build_drafts(event, state, impact, chosen, tools_read.sources()) if o.decision == "intervene" else []
+    sources = tools_read.sources()
+    drafts = build_drafts(event, state, impact, chosen, sources) if o.decision == "intervene" else []
+    # 결정 인용도 초안과 같은 #19 검증: 원문 본문에 실제로 있는 문구만 남긴다
+    cites = [c for c in o.citations if verify_citations({"citations": [c]}, sources)["ok"]]
     return Decision(
-        decision=o.decision, reason=o.reason, at_risk=o.at_risk, proposal=proposal,
-        drafts=drafts, citations=o.citations, tool_calls=called, llm_calls=out["llm_calls"],
+        decision=o.decision, reason=o.reason, at_risk=impact.at_risk, proposal=proposal,
+        drafts=drafts, citations=cites, tool_calls=called, llm_calls=out["llm_calls"],
     )
+
+
+def _ask(event: Event, state: TripState, field: str, text: str) -> Decision:
+    # notified의 다른 독자(dedupe·recheck·runner)가 쓰는 키를 모두 채운 '질문 알림' 기록
+    state.notified.append({
+        "event_id": f"Q-{event.event_id}", "source": "question", "source_record_id": field,
+        "hash": None, "occurred_at": event.occurred_at.isoformat(), "key": None, "revision": None,
+        "question": field, "event": event.model_dump(mode="json"),
+    })
+    return Decision(decision="hold", reason=f"질문: {text}")
 
 
 def _resume(event: Event, state: TripState, mode: Mode, model: BaseChatModel | None) -> Decision:
@@ -196,6 +209,7 @@ def _resume(event: Event, state: TripState, mode: Mode, model: BaseChatModel | N
     asked = next((n for n in reversed(state.notified) if n.get("question") == field), None)
     if asked is None:
         return Decision(decision="hold", reason=f"묻지 않은 항목의 답: {field}")
+    tools_read.register_event(event)  # 다시 판단할 때 사용자 답변도 인용할 수 있게(E05)
     group = field.split(".")[0]
     setattr(state, group, getattr(questions.apply_answer(state, event), group))
     original = Event.model_validate(asked["event"])

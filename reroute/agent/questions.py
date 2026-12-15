@@ -6,6 +6,9 @@ from reroute.types import Event, Impact, TripState
 
 QUESTIONS = {"traveler.checked_bag": "위탁 수하물이 있으신가요?"}  # 값 → 질문 문구
 
+# 렌터카 마감 시각은 참/거짓이 아니라 두 번 계산할 수 없다: 계산식이 '확인 필요'라고 적으면 묻는다(E04)
+DEADLINE_FIELD, DEADLINE_TEXT = "rental.closes", "렌터카 지점은 몇 시까지 차량을 인수할 수 있나요?"
+
 Calc = Callable[[TripState, Event], Impact]
 
 
@@ -35,6 +38,16 @@ def needs_question(event: Event, state: TripState, calc: Calc) -> tuple[str, str
         # 어느 쪽이든 위험인 일정이 있으면 이미 개입이 확실하니 묻지 않는다(S1 20:30)
         if a != b and not (a & b):
             return field, text
+    return None
+
+
+def needs_deadline(state: TripState, impact: Impact) -> tuple[str, str] | None:
+    """마감 시각을 몰라 픽업 가능 여부를 못 정하면 (field, 질문). 이미 물었으면 None.
+    shortcut: 답(user_answer)으로 마감 시각을 채워 재개하지는 않음(apply_answer 미지원), 평가 사례에 답 이벤트가 생기면 추가"""
+    if any(n.get("question") == DEADLINE_FIELD for n in state.notified):
+        return None
+    if any("마감 시각 확인 필요" in s for s in impact.calc_steps):
+        return DEADLINE_FIELD, DEADLINE_TEXT
     return None
 
 
