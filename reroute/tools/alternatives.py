@@ -10,6 +10,7 @@ from reroute.tools.policy import preferred_choice
 from reroute.tools.timeutil import add_minutes, as_utc, parse_aware
 from reroute.types import TRAVELER_DEFAULTS, Alternative, Event, Impact, TripState
 
+MIN_FLIGHT_PREP_MIN = 60  # 예제에서 공지 후 공항 이동과 수속에 확보하는 최소 시간
 MODE_LABEL = {"taxi": "택시", "limousine": "리무진", "public": "대중교통"}
 
 
@@ -37,7 +38,7 @@ def _schedule(state: TripState, impact: Impact) -> tuple[list[str], list[str], l
 def _flight_candidates(state: TripState, event: Event, rules: dict[str, Any]) -> list[Alternative]:
     """예약편과 같은 날·노선에서 공지 시각 이후 출발하는 예제 항공편만 비교한다."""
     # 출발 공항이 없는 기존 알림에서는 노선을 추정하지 않는다.
-    origin = getattr(event, "departure_airport", None)
+    origin = event.departure_airport
     if not origin or event.type != "flight_arrival_changed" or not event.sender_verified:
         return []
     booked = next((i for i in state.items if i.type == "flight" and i.status != "cancelled"
@@ -58,6 +59,7 @@ def _flight_candidates(state: TripState, event: Event, rules: dict[str, Any]) ->
     budget = rules.get("max_extra_cost")
     required = set(rules.get("must_keep", []))
     names = {i.id: getattr(i, "name", i.id) for i in state.items}
+    earliest = as_utc(add_minutes(event.occurred_at, MIN_FLIGHT_PREP_MIN))
     results = []
     for row in flights:
         number = row["flight"]
@@ -70,11 +72,17 @@ def _flight_candidates(state: TripState, event: Event, rules: dict[str, Any]) ->
 
         # 예약 항목과 셔틀 연결은 유지하고 도착 시각만 가정해서 다시 계산한다.
         impact = propagate_delay(state, event.model_copy(update={"after": arrive}))
+        hotel_at = impact.new_times.get("taxi_hotel_arrival")
+        if hotel_at is None:
+            # 숙소까지의 시간을 모르면 공항 도착만으로 지상 대안과 비교하지 않는다.
+            continue
         kept, risks, unknown = _schedule(state, impact)
         cost = row["change_fee"] + row["fare_diff"]
         reasons = []
         if not rules.get("allow_flight_change", TRAVELER_DEFAULTS["allow_flight_change"]):
             reasons.append("항공편 변경 비허용")
+        if as_utc(depart) < earliest:
+            reasons.append(f"출발 준비 시간 부족(공지 후 최소 {MIN_FLIGHT_PREP_MIN}분 필요)")
         if row["seats_left"] <= 0:
             reasons.append("좌석 없음")
         over_budget = budget is not None and cost > budget
@@ -87,20 +95,25 @@ def _flight_candidates(state: TripState, event: Event, rules: dict[str, Any]) ->
         detail = [f"{number} {depart:%H:%M} 출발 → {arrive:%H:%M} 공항 도착"]
         if not over_budget:
             detail.append(f"추가 비용 {cost:,}원")
-        detail.extend(reasons or ["조건 충족"])
+        detail.append("항공편 변경 비용만 반영, 도착 후 이동비 별도")
+        pending = [key for key in unknown if key in required]
+        if pending:
+            detail.append("필수 일정 확인 필요(" + ", ".join(names[key] for key in pending) + ")")
+        elif not reasons:
+            detail.append("조건 충족")
+        detail.extend(reasons)
         if "pickup_done" in impact.new_times:
             detail.append(f"차량 인수 완료 예상 {impact.new_times['pickup_done']:%H:%M}")
-        hotel_at = impact.new_times.get("taxi_hotel_arrival")
-        if hotel_at:
-            detail.append(f"택시 직행 시 숙소 {hotel_at:%H:%M} 도착")
+        detail.append(f"택시 직행 시 숙소 {hotel_at:%H:%M} 도착")
         other_risks = [key for key in risks if key not in required]
-        for title, ids in (("유지 가능", kept), ("위험", other_risks), ("확인 필요", unknown)):
+        other_unknown = [key for key in unknown if key not in required]
+        for title, ids in (("유지 가능", kept), ("위험", other_risks), ("확인 필요", other_unknown)):
             if ids:
                 detail.append(f"{title} " + ", ".join(names[key] for key in ids))
         results.append(Alternative(
-            kind="flight", id=f"ALT-FLIGHT-{number}", flight=number, depart=depart, arrive=arrive, cost=cost,
+            kind="flight", id=f"ALT-FLIGHT-{number}", flight=number, depart=depart, arrive=hotel_at, cost=cost,
             transfers=0, passed=not reasons, reason=" · ".join(detail),
-            hotel_arrival=hotel_at, kept=kept, at_risk=risks, unconfirmed=unknown,
+            airport_arrive=arrive, kept=kept, at_risk=risks, unconfirmed=unknown,
         ))
     return results
 
@@ -153,7 +166,7 @@ def find_alternatives(
     preferred = preferred_choice(state.preferences_log)
 
     def rank(candidate: Alternative):
-        arrival = as_utc(candidate.hotel_arrival or candidate.arrive)
+        arrival = as_utc(candidate.arrive)
         order = (arrival, candidate.cost) if priority == "fastest" else (candidate.cost, arrival)
         wanted = want == "any" or modes.get(candidate.id) == want
         return not candidate.passed, not wanted, candidate.id != preferred, order, candidate.transfers, candidate.id

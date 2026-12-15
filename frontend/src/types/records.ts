@@ -39,6 +39,7 @@ export interface TripEvent {
   trip_id: string
   type: string
   flight?: string | null
+  departure_airport?: string | null
   before?: IsoTime | null
   after?: IsoTime | null
   tz: string
@@ -84,13 +85,13 @@ export interface Alternative {
   id: string
   cost: number
   transfers: number
-  arrive: IsoTime // 지상 이동은 숙소, 항공편은 공항 도착
+  arrive: IsoTime // 숙소 도착 예상. 항공편은 공항에서 택시 직행 기준.
   pass: boolean
   reason: string
   kind?: 'ground' | 'flight'
   flight?: string
   depart?: IsoTime
-  hotel_arrival?: IsoTime // 공항에서 택시로 바로 이동할 때
+  airport_arrive?: IsoTime // 대체 항공편의 공항 도착
   kept?: string[]
   at_risk?: string[]
   unconfirmed?: string[]

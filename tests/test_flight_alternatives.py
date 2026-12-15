@@ -59,12 +59,14 @@ def test_pickup_deadline_and_must_keep(trip):
     choices = flights(compare(trip, must_keep=["CAR-1"]))
     on_time, late = choices["KE9002"], choices["RR202"]
     assert on_time.passed and on_time.cost == 10000 + 40000
-    assert on_time.arrive.strftime("%H:%M") == "19:05"
+    assert on_time.airport_arrive.strftime("%H:%M") == "19:05"
+    assert on_time.arrive.strftime("%H:%M") == "20:15"
     assert "택시 직행 시 숙소 20:15 도착" in on_time.reason
     assert "20:00" in on_time.reason and "CAR-1" in on_time.kept
     assert "HTL-1" in on_time.kept and "APT-1" in on_time.unconfirmed
     assert not late.passed and late.cost == 12000 + 20000
-    assert late.arrive.strftime("%H:%M") == "19:06"
+    assert late.airport_arrive.strftime("%H:%M") == "19:06"
+    assert late.arrive.strftime("%H:%M") == "20:16"
     assert "20:01" in late.reason and "필수 일정" in late.reason and "CAR-1" in late.at_risk
     assert flights(compare(trip))["RR202"].passed
 
@@ -83,6 +85,33 @@ def test_cost_seats_policy_and_order(trip):
     assert all(not a.passed and "변경 비허용" in a.reason for a in flights(disabled).values())
 
 
+def test_change_fee_budget_and_separate_ground_cost(trip):
+    choices = flights(compare(trip, max_extra_cost=50000))
+    assert choices["KE9002"].passed and choices["KE9002"].cost == 50000
+    assert all("도착 후 이동비 별도" in a.reason for a in choices.values())
+    assert not flights(compare(trip, max_extra_cost=49999))["KE9002"].passed
+
+
+@pytest.mark.parametrize(("notice", "eligible"), [
+    ("08:49", False),  # 김포 17:49 공지, 출발까지 1분
+    ("07:51", False),
+    ("07:50", True),   # 정확히 60분
+])
+def test_minimum_prep_time_in_utc(trip, notice, eligible):
+    _, event = trip
+    event.occurred_at = parse_aware(f"2027-05-24T{notice}:00+00:00")
+    candidate = flights(compare(trip))["KE9002"]
+    assert candidate.passed is eligible
+    assert ("최소 60분 필요" in candidate.reason) is not eligible
+
+
+def test_no_airport_time_fallback_when_hotel_eta_unknown(trip):
+    state, _ = trip
+    state.alternatives = [a for a in state.alternatives if a["id"] != "ALT-TAXI"]
+    options = compare(trip)
+    assert options and not flights(options)
+
+
 def test_only_future_departures_in_utc(trip):
     _, event = trip
     event.occurred_at = parse_aware("2027-05-24T08:50:00+00:00")  # 현지 17:50
@@ -93,10 +122,11 @@ def test_only_future_departures_in_utc(trip):
 
 def test_same_destination_for_ranking(trip):
     _, event = trip
-    event.occurred_at = parse_aware("2027-05-24T19:10:00+09:00")
+    event.occurred_at = parse_aware("2027-05-24T18:30:00+09:00")
     options = compare(trip)
     # 20:45 공항 도착편은 숙소까지 21:55가 돼, 기존 편의 택시 21:40보다 느리다.
-    assert flights(options)["RR204"].hotel_arrival.strftime("%H:%M") == "21:55"
+    last = flights(options)["RR204"]
+    assert last.passed and last.arrive.strftime("%H:%M") == "21:55"
     assert options[0].id == "ALT-TAXI"
 
 
@@ -129,6 +159,8 @@ def test_required_appointment_and_hotel(trip):
     state.traveler["must_keep"] = ["APT-1", "HTL-1"]
     on_time = flights(compare(trip))["RR203"]
     assert on_time.passed and "APT-1" in on_time.unconfirmed  # 20:45 공항 출발, 약속 장소 미정
+    assert "필수 일정 확인 필요(친구와 저녁 약속)" in on_time.reason
+    assert "조건 충족" not in on_time.reason and on_time.reason.count("친구와 저녁 약속") == 1
     late = flights(compare(trip))["RR204"]
     assert not late.passed and "APT-1" in late.at_risk
     hotel = next(i for i in state.items if i.type == "hotel")
@@ -160,8 +192,9 @@ def test_flight_fields_survive_decision_snapshot(trip):
     first = shown["alternatives"][0]
     assert first["kind"] == "flight" and first["flight"] == "KE9002"
     assert first["depart"] == "2027-05-24T17:50:00+09:00"
-    assert first["arrive"] == "2027-05-24T19:05:00+09:00"
-    assert first["hotel_arrival"] == "2027-05-24T20:15:00+09:00"
+    assert first["airport_arrive"] == "2027-05-24T19:05:00+09:00"
+    assert first["arrive"] == "2027-05-24T20:15:00+09:00"
+    assert "hotel_arrival" not in first
     assert first["kept"] == ["CAR-1", "HTL-1"] and first["at_risk"] == []
     assert first["unconfirmed"] == ["APT-1", "TKT-1"]
     assert Decision.model_validate_json(decision.model_dump_json(by_alias=True)) == decision
@@ -172,6 +205,7 @@ def test_unchanged_ground_format_and_order(sid):
     state, events = load_scenario_inputs(sid)
     event = events[0]
     options = compare((state, event))
+    assert event.departure_airport is None and "departure_airport" not in event.model_dump(mode="json")
     assert options == find_alternatives(state, propagate_delay(state, event), state.traveler)
     for option in options:
         assert set(option.model_dump(by_alias=True)) == {"id", "cost", "transfers", "arrive", "pass", "reason"}
@@ -179,6 +213,7 @@ def test_unchanged_ground_format_and_order(sid):
 
 def test_route_and_sender_are_required(trip):
     state, event = trip
+    assert event.departure_airport == event.model_dump(mode="json")["departure_airport"] == "GMP"
     assert not flights(compare((state, event.model_copy(update={"departure_airport": "ICN"}))))
     assert not flights(compare((state, event.model_copy(update={"sender_verified": False}))))
 

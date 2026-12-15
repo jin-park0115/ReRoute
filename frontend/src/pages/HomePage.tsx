@@ -16,7 +16,7 @@ const HEAD: Record<TripView['stage'], (v: TripView, trip: Trip) => [string, stri
     v.vendor?.status === 'confirmed' ? '렌터카 업체가 변경을 확인했어요.'
       : v.vendor?.status === 'waiting' ? '렌터카 업체의 확인을 기다리고 있어요.' : '남은 일정을 확인해 주세요.'],
   rejected: (v, trip) => ['추천 대신\n고른 방법으로 바꿨어요',
-    `${v.chosen ? `${ro(altName(trip, v.chosen.id))} 숙소까지 이동해요. ` : ''}다른 일정은 아직 조정이 필요해요.`],
+    `${v.chosen ? `${ro(altName(trip, v.chosen))} 숙소까지 이동해요. ` : ''}다른 일정은 아직 조정이 필요해요.`],
   withdrawn: () => ['도착 시각이\n정정됐어요', '다시 계산해 보니 오늘 일정을 모두 지킬 수 있어요. 앞선 변경 제안은 철회했어요.'],
 }
 
@@ -42,7 +42,7 @@ function itemLine(i: Item, v: TripView, trip: Trip, base: string): LineProps | n
     const c = v.chosen
     return {
       icon, time: hhmm(i.checkin_until, v.tz), title: '체크인 마감',
-      detail: c ? `${altName(trip, c.id)} 이용 시 ${hhmm(c.arrive, v.tz)} 도착` : late ? '마감 전에 도착할 이동 방법이 없어요' : i.name,
+      detail: c ? `${altName(trip, c)} 이용 시 ${hhmm(c.arrive, v.tz)} 도착` : late ? '마감 전에 도착할 이동 방법이 없어요' : i.name,
       badge: late ? { text: '마감 초과 위험', tone: 'warn' } : c ? { text: `${minutesBetween(c.arrive, i.checkin_until)}분 여유`, tone: 'ok' } : undefined,
     }
   }

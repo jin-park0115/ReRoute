@@ -1,5 +1,5 @@
 import type { Replay } from '../../hooks/useReplay'
-import { altName, budgetVariants, deriveView, hhmm, won, type Trip } from '../../services/tripView'
+import { altArrival, altCost, altName, budgetVariants, deriveView, won, type Trip } from '../../services/tripView'
 
 /** 같은 도착 변경에서 예산만 바꾼 기록이 있으면 추천 결과를 나란히 보여 준다. 기록이 없으면 그리지 않는다 */
 export function BudgetCompare({ r, trip }: { r: Replay; trip: Trip }) {
@@ -20,11 +20,11 @@ export function BudgetCompare({ r, trip }: { r: Replay; trip: Trip }) {
               <small className="text-[13px] text-sub">추가 예산 {won(budget)}</small>
               {rec ? (
                 <>
-                  <b className="mt-1 block">{altName(trip, rec.id)}</b>
-                  <p className="text-sm tabular-nums">{won(rec.cost)} · {hhmm(rec.arrive, v.tz)} 도착</p>
+                  <b className="mt-1 block">{altName(trip, rec)}</b>
+                  <p className="text-sm tabular-nums">{altCost(rec)} · {altArrival(rec, v.tz)}</p>
                 </>
               ) : <b className="mt-1 block">추천 없음</b>}
-              {out.map((a) => <small key={a.id} className="mt-1.5 block text-xs text-sub">{altName(trip, a.id)} 제외: {a.reason}</small>)}
+              {out.map((a) => <small key={a.id} className="mt-1.5 block text-xs text-sub">{altName(trip, a)} 제외: {a.reason}</small>)}
             </div>
           )
         })}

@@ -1,7 +1,7 @@
 import { MapPin } from 'lucide-react'
 import { airport, iconFor, VENDOR } from '../components/common/labels'
 import { BottomBar, Line, type LineProps, type PageProps } from '../components/common/ui'
-import { altName, altTravelMin, dayKey, dayLabel, hhmm, minutesBetween, won } from '../services/tripView'
+import { altCost, altName, altTravelMin, dayKey, dayLabel, hhmm, minutesBetween, won } from '../services/tripView'
 
 type Row = LineProps & { at: string; key: string }
 
@@ -63,9 +63,9 @@ export function ItineraryPage({ r, trip, go }: PageProps) {
       rows.push({ key: i.id, at: i.at, icon, time: hhmm(i.at, tz), title: i.name ?? i.type })
     }
   }
-  if (c && t.airport_exit) {
+  if (c && c.kind !== 'flight' && t.airport_exit) {
     const min = altTravelMin(trip, c.id)
-    rows.push({ key: 'move', at: t.airport_exit, icon: MapPin, time: hhmm(t.airport_exit, tz), title: `공항 출발 · ${altName(trip, c.id)}`,
+    rows.push({ key: 'move', at: t.airport_exit, icon: MapPin, time: hhmm(t.airport_exit, tz), title: `공항 출발 · ${altName(trip, c)}`,
       detail: [min && `${min}분`, c.transfers ? `환승 ${c.transfers}회` : '환승 없음', won(c.cost)].filter(Boolean).join(' · ') })
   }
 
@@ -85,9 +85,10 @@ export function ItineraryPage({ r, trip, go }: PageProps) {
             <small className="text-[13px] text-sub">{airport(v.flight?.location)}공항　→　{hotel.name}</small>
             {c ? (
               <>
-                <h2 className="mt-1.5 mb-1.5">{altName(trip, c.id)} · {won(c.cost)}</h2>
+                <h2 className="mt-1.5 mb-1.5">{altName(trip, c)} · {altCost(c)}</h2>
                 <p className="sub">{status === 'approved' ? '승인 완료 · 앱 일정에 반영했어요.'
                   : status === 'rejected' ? '추천 대신 직접 고른 방법이에요.'
+                    : c.kind === 'flight' ? '아직 승인 전이에요. 예산에는 항공편 변경 비용만 반영했어요.'
                     : `아직 승인 전이에요. 추가 예산 ${won(v.budget ?? 0)} 이내예요.`}</p>
               </>
             ) : (
