@@ -1,6 +1,7 @@
 """#119 슬랙 대화 → 일정 변화 감지. 코드 규칙만, AI 호출 없음."""
 
 import json
+import re
 
 import pytest
 
@@ -247,7 +248,7 @@ def test_appointment_after_another_booking_word_is_still_read():
 
 
 @pytest.mark.parametrize(("text", "change", "after"), [
-    ("오늘 말고 내일 저녁 8시에 보자", "new", "2027-05-25T20:00:00+09:00"),
+    ("오늘 말고 내일 저녁 8시에 보자", "changed", "2027-05-25T20:00:00+09:00"),
     ("내일모레 저녁 8시에 보자", "new", "2027-05-26T20:00:00+09:00"),
     ("다음 주 금요일 저녁 8시로 하자", "new", "2027-06-04T20:00:00+09:00"),  # 2027-05-24는 월요일
     ("저녁 24시로 미루자", "changed", "2027-05-25T00:00:00+09:00"),
@@ -401,3 +402,44 @@ def test_minutes_before_the_hour():
 def test_range_uses_the_start_time():
     d = channel_filter.handle(_msg("내일 3시부터 5시까지 보자"), _state())
     assert d.schedule_change.after.isoformat() == "2027-05-25T15:00:00+09:00"
+
+
+# ---- 처음 보는 코드처럼 다시 본 리뷰에서 나온 것 ----
+@pytest.mark.parametrize("text", [
+    "약속 지수랑 9시로 하자", "밥 혜진이랑 8시에 보자", "저녁 8시 민수네 집 앞에서 보자", "저녁 약속 9시로하자김민수",
+    "저녁 약속 9시로 할머니 제사라서", "저녁 약속 9시로 해수 오빠 집 앞", "저녁 약속 내일 10시 산부인과 들렀다 보자",
+])
+def test_excerpt_is_built_from_known_words_only(text):
+    # 발췌는 원문을 잘라 쓰지 않고 정해진 낱말만 이어 붙인다: 사이에 낀 이름·병원은 들어갈 수 없다
+    got = schedule_change.detect(_msg(text), _state())
+    assert not re.search(r"지수|혜진|민수|김민수|할머니|해수|산부인과", got.quote)
+
+
+def _shown(decisions):
+    out = []
+    for d in decisions:
+        sc = d.schedule_change
+        out.append((d.decision, sc.item_id, f"{sc.after:%m-%d %H:%M}" if sc.after else None) if sc else (d.decision,))
+    return out
+
+
+@pytest.mark.parametrize(("texts", "last"), [
+    # 다른 항목 이야기에 맞장구친 말은 저녁 약속을 바꾸지 않는다
+    (["박물관 3시로 미루자", "ㅇㅇ 3시로 하자"], ("clue_only_unverified", None, None)),
+    (["박물관 4시 어때?", "좋아 4시로 하자"], ("clue_only_unverified", None, None)),
+    (["내일 10시에 공항 카페에서 보자", "ㅇㅇ 10시에 보자"], ("clue_only_unverified", None, None)),
+    # 방금 잡은 새 일정을 옮기는 말은 또 하나의 새 일정이 아니다
+    (["내일 10시에 공항 카페에서 보자", "내일 11시로 미루자"], ("clue_only_unverified", None, "05-25 11:00")),
+    # 취소를 되돌리는 말은 사라지지 않고 단서로 남는다(사람이 확인)
+    (["오늘 저녁 취소하자", "취소 취소! 8시에 보자"], ("clue_only_unverified", "APT-1", "05-24 20:00")),
+    (["저녁 약속 취소하자", "저녁 약속 취소 취소"], ("clue_only_unverified", "APT-1", None)),
+    (["오늘 저녁 취소하자", "저녁 약속 다시 7시로 하자"], ("clue_only_unverified", "APT-1", None)),
+    # 원래대로 되돌리는 말
+    (["저녁 8시로 미루자", "저녁 약속 원래대로 하자"], ("change_confirmed", "APT-1", "05-24 19:00")),
+    (["저녁 8시로 미루자", "저녁 약속 그대로 하자"], ("change_confirmed", "APT-1", "05-24 19:00")),
+    # 제안을 거두는 말은 약속 취소가 아니다
+    (["저녁 8시로 미루자", "저녁 8시로 미루자는 건 취소"], ("clue_only_unverified", "APT-1", None)),
+])
+def test_conversation_context(texts, last):
+    got, _ = _seq(texts)
+    assert _shown(got)[-1] == last

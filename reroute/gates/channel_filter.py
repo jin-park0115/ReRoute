@@ -41,12 +41,19 @@ SENSITIVE_PATTERNS = [
     r"\d[\d,]*\s*(?:만|천)?\s*원(?:씩|이|을|은|만|에|도|정도|쯤)?(?![가-힣])",  # 금액 (5만원, 50000원, 3만 원씩)
     r"[가-힣]{2,}(?:로|길)\s*\d+(?:-\d+)?(?!\d|\s*[시분])",  # 도로명 주소 (테헤란로 123)
     r"\d+\s*동\s*\d+\s*호",  # 동·호수
+    r"[가-힣]+동\s*\d+(?:-\d+)?(?![\d시분])",  # 지번 주소 (역삼동 123-45)
+    r"(?<![\d:])\d+\s*만(?=$|[\s씩원이을은도,.!?~₩])|[$₩]\s*\d|\d\s*(?:₩|달러|불|k씩|K씩)|[엔n]빵|더치",  # 돈 (5만, $50)
+    r"(?:영|공)\s*[일1]\s*(?:영|공)|공\s*1\s*공|0\s*1\s*0\s*[ㅡ—–]|0️⃣",  # 한글·기호로 쓴 전화번호
+    r"\d{2,4}(?:\s+\d{2,4}){3,}",  # 띄어 쓴 번호 (010 12 34 56 78)
+    r"(?i)여권|\bpw\b|\bat\b.+\bdot\b",  # 여권번호, 비밀번호, 풀어 쓴 이메일
 ]
 SENSITIVE_WORDS = [
     "계좌", "송금", "입금", "이체", "보내줘", "돈", "숙소비", "만원", "카드", "비밀번호", "비번", "주민번호",  # 돈·번호
     "주소", "번지", "동호수", "이메일", "메일",  # 주소·연락처
-    "병원", "아파", "약 먹", "진료", "건강", "입원", "수술", "임신", "생리", "검사 결과",  # 건강
-    "사귀", "헤어지", "헤어졌", "헤어진", "썸", "애인", "연애", "남친", "여친", "남자친구", "여자친구", "데이트", "키스",  # 연애
+    "병원", "아파", "아퍼", "약 먹", "진료", "건강", "입원", "수술", "임신", "생리", "검사 결과",  # 건강
+    "감기", "열나", "열이 나", "응급실", "약국", "배탈", "정신과", "산부인과", "우울증", "치과",
+    "사귀", "헤어지", "헤어졌", "헤어진", "썸", "애인", "연애", "남친", "여친", "남자친구", "여자친구", "남자 친구", "여자 친구",
+    "데이트", "키스", "소개팅", "고백",  # 연애
 ]
 # 감정·다툼 이야기는 시각이 섞여 있어도 사적 대화로 버린다(원문을 일정 인용으로 남기지 않게, #119)
 EMOTION_WORDS = ["싸웠", "싸워", "기분", "짜증", "우울", "슬퍼", "화났", "서운", "속상", "울었", "울어", "눈물"]
@@ -69,11 +76,14 @@ def handle(event: Event, state: TripState) -> Decision:
     clue = any(w in text for w in CLUE_WORDS)  # #28 기준의 일정 단서
     if any(w in text for w in EMOTION_WORDS) or not (clue or schedule_change.has_schedule_words(text)):
         return _ignore(event, state, "ignore_private", "private")
-    cite = [Citation(source_record_id=event.source_record_id, quote=text)]
+    # 슬랙 대화는 단서·지시로 끝나도 원문을 인용하지 않는다(실제 대화방이라 섞인 사적 이야기를 남기지 않게, #119)
+    cite = [Citation(source_record_id=event.source_record_id, quote=SLACK_QUOTE if event.source == "slack" else text)]
     if COMMAND.search(text):
         return Decision(decision="not_followed",
                         reason="동행자의 예약 변경 지시는 따르지 않음 · 예약 변경은 여행자 본인 승인으로만", citations=cite)
-    if change := schedule_change.detect(event, state, agreed=_agreed(state)):
+    seen = changes(state)
+    last = (seen[-1]["item_id"] or "new") if seen else None
+    if change := schedule_change.detect(event, state, agreed=_agreed(state), last=last):
         # 인용은 원문 전체가 아니라 감지에 쓴 짧은 발췌만(원문에 섞인 다른 이야기를 남기지 않게)
         return _schedule(event, state, change, [Citation(source_record_id=event.source_record_id, quote=change.quote)])
     if not clue:  # 일정 말 때문에 통과했는데 감지된 변화가 없으면 #28처럼 사적 대화로 버린다(원문을 남기지 않게)
@@ -85,13 +95,15 @@ def handle(event: Event, state: TripState) -> Decision:
 
 
 SCHEDULE_DUPLICATE = "이미 감지한 일정 변화"
+SLACK_QUOTE = "슬랙 대화(원문 생략)"
 
 
 def ignored(decision: Decision) -> bool:
     """원문을 기록에 남기면 안 되는 결정인지. 실행기가 .state.json에서 원문을 지울 때 쓴다.
     일정 변화로 감지한 메시지도 원문 대신 감지 결과와 발췌 인용만 남긴다(#119)."""
     return (decision.decision in ("ignore_private", "ignore_sensitive") or decision.schedule_change is not None
-            or (decision.decision == "silent_duplicate" and SCHEDULE_DUPLICATE in decision.reason))
+            or (decision.decision == "silent_duplicate" and SCHEDULE_DUPLICATE in decision.reason)
+            or any(c.quote == SLACK_QUOTE for c in decision.citations))
 
 
 def extract(event: Event, state: TripState) -> dict[str, Any] | None:

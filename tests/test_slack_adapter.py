@@ -88,6 +88,16 @@ def test_api_error_does_not_leak_token():
     assert "not_in_channel" in str(err.value) and "xoxb" not in str(err.value)
 
 
+def test_bad_header_value_does_not_leak_token():
+    # 토큰 끝에 줄바꿈이 섞이면 http.client가 토큰이 든 ValueError를 낸다 → 토큰 없는 메시지로 바꾼다
+    def opener(request, timeout):
+        raise ValueError(f"Invalid header value {request.get_header('Authorization')!r}")
+
+    with pytest.raises(RuntimeError) as err:
+        slack.fetch("C1", "xoxb-secret\n", opener=opener)
+    assert "xoxb" not in str(err.value) and err.value.__cause__ is None and err.value.__suppress_context__
+
+
 def test_cli_without_token_refuses(monkeypatch, capsys, tmp_path):
     monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
     monkeypatch.delenv("SLACK_CHANNEL", raising=False)

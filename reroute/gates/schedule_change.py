@@ -22,11 +22,11 @@ from reroute.types import Event, Item, ScheduleChange, TripState
 # ponytail: 예제 대화 수준의 규칙. 표현이 늘면 목록을 늘리고, 못 읽는 말은 단서로 남긴다
 # 묻는 말(…할까·볼까·어때)과 "…할지 생각해 보자"는 제안. "괜찮아 8시로 하자"는 확정이라 괜찮은 넣지 않는다
 PROPOSED = re.compile(r"\?|어때|어떠|[가-힣](?<![니아])까(?:요)?(?=[\s?!.~]|$)|생각해\s*보|고민해\s*보|[가-힣]지\s*(?:생각|고민|얘기)")
-REPORTED = re.compile(r"(?:하|미루|당기|옮기|바꾸|보|만나)재(?=[\s.!~]|$)|자고\s*(?:했|하던|하더)|하자고|보자고|만나자고|자던데|라던데|다던데")  # 남이 한 말 → 제안
-HEDGE = re.compile(r"할\s*듯|할\s*것\s*같|해야\s*할|해야\s*하|해야겠|면\s*좋겠|[가-힣]\s*듯(?=[\s.!~]|$)")  # 추측 → 단서
+REPORTED = re.compile(r"(?:뤘|겼|꿨|됐|했|잡았)대(?=[\s.!~]|$)|(?<=[하루기꾸보나])자(?:는|네|더라|대|던)|자고\s*(?:해\s*볼|말해|얘기해)|자\s*하면|(?:하|미루|당기|옮기|바꾸|보|만나)재(?=[\s.!~]|$)|자고\s*(?:했|하던|하더)|하자고|보자고|만나자고|자던데|라던데|다던데")  # 남이 한 말 → 제안
+HEDGE = re.compile(r"농담|장난|할\s*듯|할\s*것\s*같|해야\s*할|해야\s*하|해야겠|면\s*좋겠|[가-힣]\s*듯(?=[\s.!~]|$)")  # 추측 → 단서
 UNSETTLED = re.compile(r"미확정|확정\s*(?:안|아니|전)|안\s*정했|못\s*정했|미정")  # 확정이라는 말이 있어도 아직 아님
 CONFIRMED = re.compile(r"하자|로 해|로 하|바꾸자|로 바꿔|바꿨|정했|(?<!미)확정|미루자|당기자|옮기자|늦추자|보자|만나자|만나(?=[\s.!~]|$)"
-                       r"|취소됐|취소했"
+                       r"|취소됐|취소했|봐(?=[\s.!~]|$)|(?:보는|하는)\s*걸로|미뤘|옮겼|당겼|로\s*됐"
                        r"|없던\s*(?:일로|걸로|것으로)"
                        # ko-chrono(MIT)의 어간 묶음 방식: 말끝이 바뀌어도("미뤄요"·"옮길게요"·"변경") 잡는다
                        r"|(?:미뤄|옮겨|바꿔|당겨|땡겨|늦춰)(?:요|줘|주세요|주라)?(?=[\s.!~]|$)"
@@ -34,7 +34,7 @@ CONFIRMED = re.compile(r"하자|로 해|로 하|바꾸자|로 바꿔|바꿨|정�
                        r"|(?:연기|변경|조정|취소|캔슬)(?:하자|해요|해|할게요|합시다|하죠|요)?(?=[\s.!~]|$)"
                        r"|(?:늦게|일찍)\s*시작(?:하자|해|합시다)?(?=[\s.!~]|$)"
                        r"|\d\s*시[^\s]*\s*(?:은|는)?\s*(?:말고|대신)")
-CANCEL = re.compile(r"(?:취소|캔슬)(?!선|된\s|\s*수수료|\s*표)|없던\s*(?:일로|걸로|것으로)|못 가겠|못 갈|안 갈래|안 가기로")
+CANCEL = re.compile(r"(?:취소|캔슬)(?!선|된\s|\s*수수료|\s*표|되면|하면|\s*각|될\s*수도|될까)|없던\s*(?:일로|걸로|것으로)|못 가겠|못 갈|안 갈래|안 가기로")
 MOVE = re.compile(r"미루|미뤄|미룰|미룹|당기|당겨|당길|옮기|옮겨|옮길|옮깁|바꾸|바꿔|바꿨|바꿀|변경|늦추|늦춰|연기|조정|땡기|땡겨|앞당")
 MEET = re.compile(r"보자|만나자|만나(?=[\s.!~]|$)|약속 잡|추가")
 LATE_CLUE = re.compile(r"늦을|늦어|늦겠|못 맞출")
@@ -46,15 +46,24 @@ OTHER_BOOKING = re.compile(r"비행기|항공|렌터카|렌트|픽업|숙소|체
 NOT_MEETING = re.compile(r"출발|일어나|자자|잠들|기상|나가자|들어가|퇴근|출근")  # "30분 일찍 출발하자"는 약속 변경 아님
 PAST = re.compile(r"어제|그제|그저께|아까|지난번|지난주")  # 지난 일 이야기는 일정 변화가 아니다
 PAST_AS_REF = re.compile(r"(?:어제|그제|아까|지난번|지난주)\s*(?:말한|정한|얘기한|말했던|정했던)?\s*(?:대로|처럼)")  # "아까 말한 대로"
-NEG_MOVE = re.compile(r"(?:미루|당기|옮기|바꾸|취소하|연기하|변경하)지\s*(?:말|마|않)")
-STAY = re.compile(r"그대로\s*(?:하자|가자|보자)|그대로(?:야|임|이야|예요|에요|래|다)?(?=[\s.!~]|$)")
+NEG_MOVE = re.compile(r"(?:미루|당기|옮기|바꾸|취소하|연기하|변경하|하)지\s*(?:말|마|않)"
+                      r"|(?:안|못)\s*(?:미뤄|미루|미룰|당겨|당기|옮겨|옮기|바꿔|바꾸)")  # "8시로 하지 말자", "8시로 안 미뤄"
+# 바꾸자던 말을 거두는 말: "8시로 미루자는 거 취소"는 약속 취소가 아니다
+WITHDRAW = re.compile(r"(?:자는|자고\s*한|자고\s*했던|자던|는|던|한)\s*(?:거|건|것|얘기|말|안)(?:은|는|도)?\s*"
+                      r"(?:취소|캔슬|없던|철회)")
+STAY = re.compile(r"(?:그대로|원래대로)\s*(?:하자|가자|보자)|원래대로(?=[\s.!~]|$)|그대로(?:야|임|이야|예요|에요|래|다)?(?=[\s.!~]|$)")
 # 취소를 부정하는 말: 취소로 읽지 않고("약속 취소 아냐 9시로 하자" → 9시 변경) 나머지는 그대로 읽는다
-CANCEL_NEGATED = re.compile(r"(?:취소|캔슬)(?:는|를|가|도)?\s*(?:안\s*(?:해|하|됐|돼|할)|하지\s*(?:마|말|않)|아냐|아니|아님|없)")
+CANCEL_NEGATED = re.compile(r"(?:취소|캔슬)(?:는|를|가|도)?\s*(?:안\s*(?:해|하|됐|돼|할)|하지\s*(?:마|말|않)|아냐|아니|아님|없|취소|캔슬|철회|번복)")
 REFERS = {  # 기존 항목을 가리키는 말 → 항목 종류. "저녁 8시"의 저녁은 때를 말하는 것이라 빼고 "저녁 약속"·"저녁 먹고"만
     "appointment": re.compile(r"저녁(?!\s*\d)|약속|밥|식사"),
     "ticket": re.compile(r"박물관|입장|전시"),
 }
-ANCHOR = re.compile(r"\s*(?:끝나고|끝나면|끝난\s*(?:뒤|후|다음)|후에|뒤에|다음에|전에|보고\s*나서)")  # "박물관 끝나고 4시" → 기준점
+UNCANCEL = re.compile(r"(?:취소|캔슬)\s*(?:취소|캔슬)|(?:취소|캔슬)\s*(?:철회|번복)")
+# "8시로 하자", "7시 말고 8시": 지금 시각을 바꾸자는 말
+TIME_TO = re.compile(r"(?:시|분|반|정오|자정|:\d\d)\s*(?:(?:으)?로(?![가-힣])|(?:은|는)?\s*(?:말고|대신))")
+PLACE_AFTER = re.compile(r"\s*(?:앞|입구|근처|옆|건너편|주차장)")
+ANCHOR = re.compile(r"\s*(?:먹고|먹은\s*(?:뒤|후|다음)|끝나고|끝나면|끝난\s*(?:뒤|후|다음)|후에|뒤에|다음에|전에|보고\s*나서)")  # "박물관 끝나고 4시" → 기준점
+_ANCHORED = re.compile(r"(?:\s*(?:약속|밥|식사|입장|전시))?" + ANCHOR.pattern)  # "저녁 약속 끝나고"의 저녁도 기준점
 DAY_WORDS = {"오늘": 0, "내일": 1, "낼": 1, "모레": 2, "내일모레": 2, "낼모레": 2, "글피": 3}
 DAY_RE = re.compile(r"(?:내일|낼)\s*모레|오늘|내일|낼(?=\s)|모레|글피")
 _DAY_WORD = r"(?:(?:내일|낼)\s*모레|오늘|내일|모레|글피|(?:다음\s*주\s*|담주\s*)?[월화수목금토일]요일)"
@@ -72,13 +81,13 @@ MONTH_DAY = re.compile(r"(?:(\d{1,2})\s*월\s*)?(\d{1,2})\s*일(?!요일|\s*(?:�
 # 시각이 둘 이상: "8시나 9시", "7~8시", "9시, 10시 중에", "9시에서 10시 사이"는 고르지 못해 단서로만.
 # "8시 말고 9시"·"8시에서 9시로"는 마지막(고친) 시각
 RANGE = re.compile(r"\d{1,2}\s*(?:시\s*)?[~\-]\s*\d{1,2}\s*시")
-ALTERNATIVE = re.compile(r"^\s*(?:에\s*)?이?나(?:\s|$)|^\s*,|또는|아니면")
+ALTERNATIVE = re.compile(r"^\s*(?:에\s*)?이?나(?:\s|$)|^\s*,|또는|아니면|아님|vs|VS")
 CHOICE = re.compile(r"중에|중\s*(?:하나|아무)|사이")
 # 시각만 있고 가리키는 말이 없을 때, 약속 이야기로 볼 만한 말(없으면 "3시에 낮잠 잘래" 같은 사적 대화)
-MEETISH = re.compile(r"보자|만나|볼까|어때|어떠|하자|로 해|로 하|미루|미뤄|미룰|당기|당겨|당길|옮기|옮겨|옮길|바꾸|바꿔|바꿨|바꿀|약속"
+MEETISH = re.compile(r"보자|봐(?![가-힣])|보는\s*걸로|미뤘|만나|볼까|어때|어떠|하자|로 해|로 하|미루|미뤄|미룰|당기|당겨|당길|옮기|옮겨|옮길|바꾸|바꿔|바꿨|바꿀|약속"
                      r"|늦추|늦춰|연기|변경|조정|땡기|땡겨|말고|대신")
 # "3시간"은 시각 아님. "7:30"도 시각. "7시 10분 전"(18:50)은 _clock_time에서 읽는다
-CLOCK = re.compile(r"(오전|오후|아침|점심|저녁|밤|새벽)?\s*(?:(\d{1,2})\s*시(?!간)\s*(반|(\d{1,2})\s*분)?|(?<![\d:])(\d{1,2}):([0-5]\d)(?![\d:])"
+CLOCK = re.compile(r"(오전|오후|아침|점심|저녁|밤|새벽)?\s*(?:(?<!\d)(\d{1,2})\s*시(?!간)\s*(반|(\d{1,2})\s*분)?|(?<![\d:])(\d{1,2}):([0-5]\d)(?![\d:])"
                    r"|(정오|자정)(?=\s|$|[에으로까지쯤,.!?~]))")
 MINUTES_BEFORE = re.compile(r"\s*전(?:에|으로|까지)?(?![가-힣])")
 # 이동량 + (앞으로·뒤로) + 미루는 말. 날짜 단위(하루·이틀·일주일·3일)도 읽는다(ko-chrono의 방식)
@@ -118,7 +127,7 @@ def _past(text: str) -> bool:
 # 과거형 판단(ko-chrono의 방식): 일정 말 뒤의 절이 ㅆ받침 어미로 끝나면 지난 일("5분 일찍 도착했어").
 # 다만 정한 말("바꿨어"·"취소됐어"), 약속·전한 말("보기로 했어"·"하자고 했어"), "있어·하겠어"는 지난 일이 아니다
 _SENTENCE_END = re.compile(r"[.!?\n…]")
-_DECIDED = re.compile(r"^\s*(?:으로|로)(?![가-힣])|예약|잡았|잡혔|정했|정해졌|확정|바꿨|바꾸었|미뤘|미루었|옮겼|당겼|변경|연기|"
+_DECIDED = re.compile(r"^\s*(?:으로|로)(?![가-힣])|로\s*됐|예약|잡았|잡혔|정했|정해졌|확정|바꿨|바꾸었|미뤘|미루었|옮겼|당겼|변경|연기|"
                       r"취소|캔슬|맞췄")
 _NOT_PAST = re.compile(r"기로\s*(?:했|하였|됐|되었)|(?:다|라|자|냐|래|재|대)고\s*(?:했|그랬|말했|들었)|깜빡|까먹|잊|알았|"
                        r"려고\s*했|어야\s*(?:했|됐)")
@@ -147,7 +156,7 @@ def has_schedule_words(text: str) -> bool:
     refers = any(r.search(text) for r in REFERS.values())
     # "머리 바꿨어"(바꾸다만)·"3시에 낮잠 잘래"(시각만)는 일정 이야기가 아니다
     return bool(SHIFT.search(text) or (CLOCK.search(text) and (refers or MEETISH.search(text)))
-                or (refers and (MOVE.search(text) or CANCEL.search(text))))
+                or (refers and (MOVE.search(text) or CANCEL.search(text) or STAY.search(text))))
 
 
 def relative_shift(text: str) -> int | None:
@@ -162,11 +171,14 @@ def place_key(text: str) -> str | None:
     return hashlib.sha256(place.group(1).replace(" ", "").encode("utf-8")).hexdigest()[:8] if place else None
 
 
-def detect(event: Event, state: TripState, agreed: dict[str, datetime | None] | None = None) -> ScheduleChange | None:
+def detect(event: Event, state: TripState, agreed: dict[str, datetime | None] | None = None,
+           last: str | None = None) -> ScheduleChange | None:
     """일정 변화가 있으면 결과, 없으면 None(기존 #28 처리로 넘어감).
 
     agreed: 대화에서 이미 확정됐지만 아직 반영(#33) 전인 결과 {항목 ID: 바뀐 시각, 취소면 None}.
     "30분 더 늦게"는 그 시각 기준으로 계산하고, 취소된 항목에 대한 말은 단서로만 남긴다.
+    last: 바로 앞에 감지한 변화의 항목 ID(새 일정이면 "new"). 가리키는 말 없는 맞장구("ㅇㅇ 3시로 하자")가
+    앞 대화와 다른 항목을 바꾸지 않게 쓴다.
     """
     original = getattr(event, "text", None) or ""
     text = _digits(original)
@@ -182,7 +194,11 @@ def detect(event: Event, state: TripState, agreed: dict[str, datetime | None] | 
     stay = bool(STAY.search(text))  # "그대로야" → 원래 시각으로 되돌리는 말일 때만 남긴다
     clock, part, unsure = _pick_clock(clock_text, text)
     shift = SHIFT.search(text)
-    cancel = None if neg else CANCEL.search(text)
+    withdraw = WITHDRAW.search(text)
+    if withdraw:  # "8시로 미루자는 거 취소": 앞의 제안을 거두는 말 → 시각·취소로 읽지 않고 단서만
+        clock = shift = None
+    uncancel = CANCEL_NEGATED.search(text)  # 취소된 항목에 "취소하지 말자"는 되돌리는 말
+    cancel = None if neg or withdraw else CANCEL.search(text)
     if cancel and (CANCEL_NEGATED.search(text) or _about_other_booking(text, cancel.start())):
         cancel = None  # "취소 안 해도 돼", "비행기 취소됐어 저녁 약속 9시로"
     action = clock or shift or cancel or MOVE.search(text)
@@ -197,15 +213,34 @@ def detect(event: Event, state: TripState, agreed: dict[str, datetime | None] | 
               else "confirmed" if CONFIRMED.search(text) else "clue")
     if stay and status == "clue":
         status = "confirmed"  # "약속 그대로 7시야": 원래대로 하자는 확정
+    if withdraw or vague_day(text, sent):
+        status = "clue"  # 제안을 거둠, "이번 주말"(토·일), 없는 날짜("6월 31일")
     day = _day(text[:shift.start()] + " " * len(shift.group(0)) + text[shift.end():] if shift else text, sent)
     who = getattr(event, "author", None)
     quote = _excerpt(text, action)
     instead = DAY_INSTEAD.search(text)
-    target, unclear = _target(text, state, sent, _day(instead.group(1), sent) if instead else day)
+    if day is not None and abs((day - sent.date()).days) > 366:
+        day, status = None, "clue"  # "99주 뒤" 같은 먼 날짜는 잘못 읽었을 수 있다
+    target, unclear = _target(text, state, sent, _day(instead.group(1), sent) if instead else day, last)
     if unclear:  # 같은 날 약속이 여러 개이거나 항목 여러 개를 한 번에 말함 → 단서로만, 아무것도 바꾸지 않는다
         return ScheduleChange(change="changed", status="clue", item=unclear, who=who, quote=quote)
-    if target is not None and target.id in agreed and agreed[target.id] is None:
-        status = "clue"  # 이미 취소하기로 한 항목에 대한 말
+    if (status == "confirmed" and target is not None and not _explicit(text, target)
+            and not PLACE.search(text) and not any(w in text for w in PART_OF_DAY)  # "저녁 8시에 보자"는 그 시간대 일정 이야기
+            and not (MOVE.search(text) or TIME_TO.search(text) or shift or LATE_CLUE.search(text) or instead or cancel)):
+        status = "proposed"  # 가리키는 말·바꾸자는 말 없이 시각만("4시에 보자") → 어느 일정인지 확정하지 않는다
+    cancelled = target is not None and target.id in agreed and agreed[target.id] is None
+    if cancelled:
+        status = "clue"  # 이미 취소하기로 한 항목에 대한 말(취소를 되돌리는 말도 사람이 확인)
+    back = cancelled and clock and not cancel and (
+        _clock_time(clock, day or sent.date(), zone, _at(target, zone), part, sent) == _at(target, zone))
+    if target is not None and (((UNCANCEL.search(text) or (cancelled and uncancel)) and not clock and not shift) or back):
+        # "취소 취소", 취소 뒤 "다시 7시로 하자"(원래 시각): 취소를 되돌리는 말 → 단서로 남긴다(사라지지 않게)
+        return ScheduleChange(change="changed", status="clue", item_id=target.id, item=_name(target),
+                              before=_at(target, zone), who=who, quote=quote)
+    if target is not None and stay and not clock and not shift and agreed.get(target.id):
+        # "원래대로 하자": 확정된 변경(8시)을 원래 시각(7시)으로 되돌림
+        before = _at(target, zone)
+        return _change(target, before, before, status, who, quote, sent, text, start=agreed[target.id])
 
     if cancel and target is not None:
         when = _at(target, zone)
@@ -238,12 +273,14 @@ def detect(event: Event, state: TripState, agreed: dict[str, datetime | None] | 
         # 새 일정: 가리키는 항목이 없거나, 옮기자는 말 없이 다른 날짜·다른 장소를 말할 때
         other_day = day is not None and before is not None and day != before.date()
         other_place = place is not None and not _explicit(text, target)
-        if target is None or (not MOVE.search(text) and (other_day or other_place)):
+        if target is None or (not (MOVE.search(text) or instead) and (other_day or other_place)):
             if not (MEET.search(text) or PROPOSED.search(text) or CONFIRMED.search(text) or REPORTED.search(text)):
                 return None
             when = None if unsure else _clock_time(clock, day or sent.date(), zone, None, part, sent)
             if when is not None and when < sent:
                 status = "clue"  # 이미 지난 시각
+            if last == "new" and MOVE.search(text) and not _explicit(text, target):
+                status = "clue"  # 방금 잡은 새 일정을 옮기자는 말("내일 11시로 미루자") → 또 하나의 새 일정이 아니다
             return ScheduleChange(change="new", status=status if when else "clue", item=_label(place), after=when,
                                   who=who, quote=quote)
         if status == "clue" and not (MOVE.search(text) or MEETISH.search(text) or LATE_CLUE.search(text)
@@ -288,10 +325,14 @@ def _change(target: Item, before, after, status, who, quote, sent, text: str = "
                           before=before, after=after, who=who, quote=quote)
 
 
-def _target(text: str, state: TripState, sent: datetime, day) -> tuple[Item | None, str | None]:
+def _target(text: str, state: TripState, sent: datetime, day, last: str | None = None) -> tuple[Item | None, str | None]:
     """(가리키는 기존 항목, 고를 수 없으면 그 이유). 명시한 말이 없으면 그날 약속 하나를 고른다."""
     zone = ZoneInfo(state.tz)
-    kinds = {k for k, words in REFERS.items() for m in words.finditer(text) if not ANCHOR.match(text, m.end())}
+    found = [(k, m) for k, words in REFERS.items() for m in words.finditer(text)]
+    # "약속 끝나고 10시에 보자"·"박물관 앞에서 보자": 기준점·장소로 말한 항목은 바꾸는 대상이 아니다
+    kinds = {k for k, m in found if not (_ANCHORED.match(text, m.end()) or PLACE_AFTER.match(text, m.end()))}
+    if not kinds and found:
+        return None, None
     if len(kinds) > 1:
         return None, "여러 항목(어느 것을 바꾸는지 불분명)"  # "저녁 약속은 8시로 하고 박물관 취소하자"
     kind = next(iter(kinds), None)
@@ -306,6 +347,9 @@ def _target(text: str, state: TripState, sent: datetime, day) -> tuple[Item | No
     if part and (len(cands) > 1 or kind is None):  # "저녁"·"점심"처럼 때를 말했으면 그 시간대 항목만
         timed = [i for i in cands if (t := _at(i, zone)) and part[0] <= t.hour < part[1]]
         cands = timed if kind is None else (timed or cands)  # 가리키는 말 없이 "점심 12시"면 저녁 약속이 아니다
+    if len(cands) == 1 and kind is None and last is not None and last != cands[0].id and not PLACE.search(text):
+        # 가리키는 말이 없는데 앞 대화가 다른 항목 이야기("박물관 3시로" → "ㅇㅇ 3시로 하자") → 단정하지 않는다
+        return None, f"{_name(cands[0])}(앞 대화는 다른 일정)"
     if len(cands) == 1:
         return cands[0], None
     return None, ("약속(여러 개 중 어느 것인지 불분명)" if len(cands) > 1 else None)
@@ -401,6 +445,8 @@ def _clock_rules(m: re.Match, day, zone, reference: datetime | None, part: str |
     part = m.group(1) or part
     if hour > 24 or minute > 59:
         return None
+    if hour == 0:
+        hour, part = 24, None  # "0시"는 오전·오후·저녁과 상관없이 그날 밤이 지난 자정
     small_hours = part == "새벽" or (part == "밤" and 1 <= hour <= 4)  # "밤 1시"·"새벽 1시"는 그날 밤이 지난 새벽
     if hour == 24 or (hour == 12 and part == "밤"):  # 자정은 그날 밤이 지난 다음 날 00:00
         hour, day = 0, day + timedelta(days=1)
@@ -458,18 +504,25 @@ _QUOTE_WORDS = (r"(?:보자|봐|볼|만나|미루|미뤄|미룰|당기|당겨|�
 
 
 def _excerpt(text: str, action: re.Match | None) -> str:
-    """인용으로 남길 짧은 발췌: 시각·이동·취소 말과 그 앞뒤 몇 글자만. 원문 전체는 남기지 않는다."""
+    """인용으로 남길 짧은 발췌. 원문을 잘라 쓰지 않고, 정해진 낱말만 이어 붙인다:
+    가리키는 말(저녁·약속…) + 감지한 시각·이동·취소 말 + 조사 + 바로 뒤의 동사.
+    그래서 사이에 낀 이름·병원·사연("약속 지수랑 9시로", "9시 응급실")은 발췌에 들어갈 수 없다."""
     if action is None:
         return "일정 관련 언급"
-    start, end = action.start(), action.end()
-    for words in REFERS.values():  # 바로 앞의 '저녁 약속' 같은 말은 붙인다
-        for m in words.finditer(text, max(0, start - 8), start):
-            start = min(start, m.start())
-    attached = re.match(r"[^\s.,!?~]*", text[end:]).group(0)
-    nxt = re.match(r"\s+([^\s.,!?~]+)", text[end + len(attached):])
-    keep = nxt and re.match(_QUOTE_WORDS, nxt.group(1))
-    excerpt = (text[start:end] + attached + (nxt.group(0) if keep else "")).strip()
-    return _LONG_NUMBER.sub("…", excerpt)[:40]
+    before = text[max(0, action.start() - 8):action.start()]
+    refers = sorted((m.start(), m.group(0)) for words in REFERS.values() for m in words.finditer(before))
+    rest = text[action.end():]
+    particle = re.match(r"(?:으로|로|에|까지|부터)", rest)
+    after = rest[particle.end():] if particle else rest
+    verb = _VERB.match(after)
+    parts = [w for _, w in refers] + [action.group(0).strip() + (particle.group(0) if particle else "")]
+    if verb:
+        parts.append(verb.group(1))
+    return _LONG_NUMBER.sub("…", " ".join(parts))[:40]
+
+
+# 동사는 어간에 흔한 끝말까지만, 그 뒤에 한글이 이어지면 낱말 일부("할머니"·"해수"·"하자김민수")라 붙이지 않는다
+_VERB = re.compile(r"\s*(" + _QUOTE_WORDS + r"(?:자|요|게|줘|래|까|어|야|도)?)(?![가-힣])")
 
 
 def _at(item: Item, zone) -> datetime | None:
@@ -487,16 +540,31 @@ def _name(item: Item) -> str:
 _STANDALONE_DAY = re.compile(r"(?<![가-힣])(?:(?:내일|낼)\s*모레|오늘|내일|낼|모레|글피)(?=\s|$|[에은는도,.!?~])")
 
 
+def vague_day(text: str, sent: datetime) -> bool:
+    """날짜를 말했는데 하나로 정할 수 없음: "이번 주말"(토·일), 없는 날짜("6월 31일")."""
+    found = _kdt(text, sent)
+    if any(Ambiguity.MULTI_DAY_TIME in r.ambiguities for r in found):
+        return True
+    return bool(MONTH_DAY.search(text) and re.search(r"\d\s*월", text)
+                and not any(r.kind in (Kind.DATE, Kind.DATETIME) for r in found))
+
+
 def _kdt(text: str, sent: datetime) -> list:
     return parse_all(text, now=sent.replace(tzinfo=None))
 
 
 def _day(text: str, sent: datetime):
     """말한 날짜. 여러 번 말하면 마지막("오늘 말고 내일" → 내일). 라이브러리가 못 읽으면 우리 규칙."""
-    dated = [r for r in _kdt(text, sent) if r.kind in (Kind.DATE, Kind.DATETIME) and not r.is_range
+    dated = [r for r in _kdt(text, sent) if r.kind in (Kind.DATE, Kind.DATETIME)
              and r.grain in (Grain.DAY, Grain.HOUR, Grain.MINUTE)]
     if dated:
-        return dated[-1].start.date()
+        r = dated[-1]  # 범위("6월 1일 3시부터 5시까지")는 시작 날짜
+        if Ambiguity.SAME_WEEKDAY in r.ambiguities:
+            return sent.date()  # 월요일에 "월요일 저녁"은 오늘(라이브러리는 다음 주로 읽는다)
+        if Ambiguity.DAY_ATTRIBUTION in r.ambiguities and r.start.hour < 6:
+            # "오늘 자정"·"오늘 밤 1시": 라이브러리는 이미 다음 날로 옮긴다. 날짜는 말한 날, 넘기는 건 시각 계산이 한다
+            return (r.start - timedelta(days=1)).date()
+        return r.start.date()
     # 라이브러리가 문장을 통째로 못 읽은 드문 경우("내일 두시 반에 거기서 봐")만, 독립된 날짜 낱말일 때 우리 규칙.
     # "내일정 확인해줘"·"오늘의집"·"3일 연속"은 날짜가 아니다
     return _day_rules(text, sent) if _STANDALONE_DAY.search(text) else None
@@ -508,7 +576,7 @@ def _clock_time(m: re.Match, day, zone, reference: datetime | None, part: str | 
                 if r.kind in (Kind.TIME, Kind.DATETIME) and r.span[0] <= m.start(2) < r.span[1]), None) \
         if m.group(2) else None
     guessed = {Ambiguity.MERIDIEM, Ambiguity.NOON_OR_MIDNIGHT}
-    if hit is None or (m.group(1) is None and part is not None) or guessed & set(hit.ambiguities):
+    if hit is None or hit.is_range or (m.group(1) is None and part is not None) or guessed & set(hit.ambiguities):
         return _clock_rules(m, day, zone, reference, part, sent)  # 오전·오후·정오/자정 추측은 우리 규칙으로
     start = hit.start  # 범위("3시부터 5시까지")면 시작
     when = datetime(day.year, day.month, day.day, start.hour, start.minute, tzinfo=zone)

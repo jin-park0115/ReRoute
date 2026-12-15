@@ -76,6 +76,8 @@ def _pages(url: str, base: dict, token: str, opener) -> list[dict]:
             raise RuntimeError(f"슬랙 읽기 실패: 연결 안 됨({type(exc).__name__})") from None
         except (json.JSONDecodeError, UnicodeDecodeError):
             raise RuntimeError("슬랙 읽기 실패: 응답이 JSON이 아님") from None
+        except ValueError:  # 토큰에 줄바꿈 등이 섞인 헤더 오류. 원래 메시지에 토큰이 들어 있어 버린다
+            raise RuntimeError("슬랙 읽기 실패: 토큰 형식이 이상함(공백·줄바꿈 확인)") from None
         if not isinstance(data, dict):
             raise RuntimeError("슬랙 읽기 실패: 응답 형식이 다름")  # noqa: TRY004
         if not data.get("ok"):
@@ -226,7 +228,8 @@ def main(argv: list[str] | None = None) -> int:
         from dotenv import load_dotenv  # .env.example대로 .env에 둔 토큰·채널을 읽는다
 
         load_dotenv(ENV_FILE)
-        token, channel = os.environ.get("SLACK_BOT_TOKEN"), os.environ.get("SLACK_CHANNEL")
+        # 끝의 줄바꿈은 지운다(값에 섞이면 헤더 오류 메시지에 토큰이 그대로 찍힌다)
+        token, channel = ((os.environ.get(k) or "").strip() or None for k in ("SLACK_BOT_TOKEN", "SLACK_CHANNEL"))
         if not token or not channel:
             print(".env에 SLACK_BOT_TOKEN과 SLACK_CHANNEL이 필요합니다")
             return 1
