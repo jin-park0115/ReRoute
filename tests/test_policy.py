@@ -196,3 +196,13 @@ def test_preferred_transport_first_among_passed(s1):
     assert top.id == "ALT-LIMO" and top.reason.endswith("추천(선호 이동 수단(리무진))")
     s1.traveler["preferred_transport"] = "public"  # 선호 수단이 조건을 못 넘으면 원래 순서(택시)
     assert _alts(s1)[0].id == "ALT-TAXI"
+
+
+@pytest.mark.parametrize("sid", ["S10", "S11", "E22", "E23"])
+def test_option_scenarios_recommend_expected(sid):
+    from reroute.tools.loader import load_all_scenarios
+    row = next(s for kind in ("dev", "eval") for s in load_all_scenarios(kind) if s["scenario_id"] == sid)
+    state, events = load_scenario_inputs(sid)
+    top = find_alternatives(state, propagate_delay(state, events[0]), {})[0]
+    assert top.passed and top.id == row["expected"]["recommended"]
+    assert f"{top.arrive:%Y-%m-%dT%H:%M}" == row["expected"]["hotel_arrival"][:16]

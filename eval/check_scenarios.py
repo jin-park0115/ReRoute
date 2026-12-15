@@ -93,7 +93,7 @@ def check_scenario(scenario):
         errors.append("state_overrides 객체 필요")
         overrides = {}
     for key in overrides:
-        if not re.fullmatch(r"(traveler|items\.[^.]+)\.[^.]+", key):
+        if not re.fullmatch(r"(traveler|items\.[^.]+)\.[^.]+|alternatives\.[^.]+\.mode", key):  # mode: #109
             errors.append(f"state_overrides 경로 오류 {key}")
 
     event_ids, record_ids = set(), set()
