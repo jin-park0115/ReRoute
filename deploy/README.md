@@ -55,8 +55,9 @@ gitleaks 허용 목록은 `deploy/gitleaks.toml`에 있다. 녹화 캐시(`sampl
 
 Claude는 계정 설정을 대신하지 않는다. 담당자가 직접 한다.
 
-- [ ] OpenAI 대시보드에서 프로젝트 사용량 한도(월 예산·알림) 설정. LLM 비용은 AWS 크레딧과 별개다.
-- [ ] GitHub 저장소 Settings → Code security에서 Secret scanning과 Push protection 켜기(저장소 관리자 권한 필요).
+- [x] OpenAI 대시보드에서 프로젝트 사용량 한도(월 예산·알림) 설정. LLM 비용은 AWS 크레딧과 별개다. (12/15 완료)
+- [x] GitHub 저장소 Settings → Code security에서 Secret scanning 켜기(저장소 관리자 권한 필요). (12/15 완료)
+- [x] 같은 화면의 Push protection 켜기(키가 든 푸시를 미리 막는다). (12/15 완료)
 - [ ] LangSmith 키도 공유 키라 같은 기준으로 관리. 팀원이 바뀌면 재발급.
 - [ ] 심사가 끝나면 OpenAI·LangSmith 키 폐기, 계속 쓰면 재발급해 각자 `.env`만 바꾼다.
 - [ ] 키가 유출됐다고 의심되면: 즉시 폐기 → 재발급 → 사용량 확인. 커밋 기록에서 지워도 이미 복제됐을 수 있으니 폐기가 먼저다.
