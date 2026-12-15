@@ -23,7 +23,7 @@ from reroute.config import resolve_mode
 from reroute.gates import channel_filter
 from reroute.gates.prefilter import gate_in
 from reroute.pipeline.runner import snapshot
-from reroute.tools import policy
+from reroute.tools import policy, schedule
 from reroute.tools.loader import load_scenario_inputs
 from reroute.tools.policy import Reason
 from reroute.types import Decision, Event
@@ -108,14 +108,18 @@ def reset(scenario_id: str = DEFAULT_SCENARIO, demo_key: str | None = None) -> N
     _S.update(s)
 
 
+def _now() -> datetime:
+    """시연 시각에 실제로 기다린 시간을 더한 '지금'. 출발 직전의 늦은 승인·지난 시각 검사에 쓴다."""
+    if "scenario_time" in _S:
+        return _S["scenario_time"] + timedelta(seconds=monotonic() - _S["started"])
+    return datetime.now(UTC)
+
+
 def _user_event(type_: str, **fields) -> Decision:
     """화면의 버튼을 시나리오의 사용자 이벤트(user_approved·user_rejected)와 같은 모양으로 만든다."""
     _S["seq"] += 1
     rid = f"api-{_S['seq']}"
-    # 시연 시각에 실제로 기다린 시간을 더해 출발 직전의 늦은 승인도 검사한다.
-    now = datetime.now(UTC)
-    if "scenario_time" in _S:
-        now = _S["scenario_time"] + timedelta(seconds=monotonic() - _S["started"])
+    now = _now()
     event = Event(event_id=f"API-{_S['seq']}", source="user", source_record_id=rid, type=type_,
                   trip_id=_S["state"].trip_id, tz=_S["state"].tz, occurred_at=now, **fields)
     return _process(_S, event)
@@ -124,7 +128,9 @@ def _user_event(type_: str, **fields) -> Decision:
 def _trip() -> dict:
     s = _S["state"]
     return {"scenario_id": _S["scenario_id"], "mode": _S["mode"], "trip_id": s.trip_id, "tz": s.tz,
-            **snapshot(s), "steps": _S["steps"], "chat": _S["chat"]}
+            **snapshot(s), "steps": _S["steps"], "chat": _S["chat"],
+            # 챗봇이 바꾼 일정 기록, 업체 변경 요청(전부 시연용 모의 발송 — 화면에 그렇게 표시)
+            "schedule_log": getattr(s, "schedule_log", []), "vendor_requests": getattr(s, "vendor_requests", [])}
 
 
 def _answer(d: Decision) -> JSONResponse:
@@ -211,7 +217,7 @@ def post_chat(body: ChatIn, demo_key: str | None = DemoKey) -> JSONResponse:
         _S["mode"] = _mode(demo_key)
         paid = _S["mode"] != "cached"
         # 하루 상한에 닿았으면 AI 대신 규칙으로 해석: 대화는 계속, 유료 호출 0회
-        out = chat.reply(body.text, _S["state"], None if paid and _used_today() >= DAILY_LLM_CALLS else _S["mode"])
+        out = chat.reply(body.text, _S["state"], None if paid and _used_today() >= DAILY_LLM_CALLS else _S["mode"], _now())
         if paid:
             _USED["calls"] += out["llm_calls"]
         _say("user", body.text)
@@ -250,6 +256,18 @@ def post_chat_confirm(body: ConfirmIn, demo_key: str | None = DemoKey) -> JSONRe
                 stale = [r["proposal_id"] for r in policy.recheck_after_options(new) if not r["valid"]]
                 if stale:
                     text += f" 바뀐 설정으로는 대기 중인 제안 {', '.join(stale)}이(가) 조건에 맞지 않아요."
+        elif card["action"]["type"] in ("edit_item", "add_item"):
+            # 그새 상태·시각이 바뀌었을 수 있어 확인 때 다시 검사한다
+            r = (schedule.edit_item(_S["state"], action["item_id"], action["changes"], _now()) if card["action"]["type"] == "edit_item"
+                 else schedule.add_item(_S["state"], action["item"], _now()))
+            if r.ok:
+                _S["state"] = r.state
+            text, status = (f"바꿨어요. {r.message}" if r.ok else r.message), 200 if r.ok else 409
+        elif card["action"]["type"] == "vendor_request":
+            # 실제 발송은 없다(#69는 해커톤 이후): 시연용 모의 발송 기록만 남긴다
+            _S["state"].vendor_requests = [*getattr(_S["state"], "vendor_requests", []), {
+                **action, "simulated": True, "at": _now().isoformat()}]
+            text = "업체 변경 요청을 시연용 모의 발송으로 기록했어요. 실제로는 보내지 않았어요. 예약은 업체 회신 전까지 그대로예요."
         else:
             d = _user_event(card["action"]["type"], **action)
             text, status = d.reason, 409 if d.decision == "hold" else 200
