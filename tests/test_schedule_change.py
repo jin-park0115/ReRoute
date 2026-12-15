@@ -415,6 +415,19 @@ def test_excerpt_is_built_from_known_words_only(text):
     assert not re.search(r"지수|혜진|민수|김민수|할머니|해수|산부인과", got.quote)
 
 
+
+@pytest.mark.parametrize("text", [
+    "병원 가야 해서 9시로 약속 미루자", "약속 응급실가서 9시로 미루자", "약속 소개팅땜 9시로 미뤄",
+    "저녁 약속 8시로 미루자 남자 친구도 와", "약속 취소하자 걔랑 헤어졌대", "저녁 약속 감기라 취소",
+])
+def test_reason_is_dropped_but_change_is_kept(text):
+    # 사정(건강·연애)은 이유로만 빼고 변화는 잡는다(#119). 인용·이유·기록 어디에도 사정이 남지 않고, 원문도 지운다
+    state = _state()
+    d = channel_filter.handle(_msg(text), state)
+    assert d.schedule_change is not None and channel_filter.ignored(d)
+    kept = d.model_dump_json() + json.dumps(channel_filter.changes(state), ensure_ascii=False)
+    assert not any(w in kept for w in channel_filter.REASON_WORDS + ["헤어"])
+
 def _shown(decisions):
     out = []
     for d in decisions:

@@ -1,6 +1,8 @@
 """동행 채널 프라이버시 필터 (#28, 선택): 동행 슬랙 메시지를 코드 규칙으로만 처리한다. AI를 부르지 않는다.
 
-1. 민감 정보(계좌·전화·주소·건강·돈·연애·감정)가 있으면 일정 단서가 있어도 버린다 → ignore_sensitive
+1. 민감 정보(계좌·전화·주소·돈·비밀번호)가 있으면 일정 단서가 있어도 버린다 → ignore_sensitive
+1-1. 건강·연애 같은 사정은 이유로만 보고 빼고, 일정 변화만 감지한다(#119). 발췌는 정해 둔 일정 낱말만이라
+     사정은 기록에 남지 않는다. 일정 변화가 없으면 민감 정보로 버린다 → ignore_sensitive
 2. 일정 단서가 없으면 버린다 → ignore_private
    버린 메시지는 원문 없이 state.ignored_log에 {event_id, reason}만 남긴다.
 3. 예약을 바꾸라는 동행자의 지시는 따르지 않는다 → not_followed (예약 변경은 여행자 본인 승인만)
@@ -50,6 +52,9 @@ SENSITIVE_PATTERNS = [
 SENSITIVE_WORDS = [
     "계좌", "송금", "입금", "이체", "보내줘", "돈", "숙소비", "만원", "카드", "비밀번호", "비번", "주민번호",  # 돈·번호
     "주소", "번지", "동호수", "이메일", "메일",  # 주소·연락처
+]
+# 사정(건강·연애): 일정을 바꾸는 이유로만 쓰이면 이유는 빼고 변화만 잡는다. 그 밖에는 민감 정보로 버린다(#119)
+REASON_WORDS = [
     "병원", "아파", "아퍼", "약 먹", "진료", "건강", "입원", "수술", "임신", "생리", "검사 결과",  # 건강
     "감기", "열나", "열이 나", "응급실", "약국", "배탈", "정신과", "산부인과", "우울증", "치과",
     "사귀", "헤어지", "헤어졌", "헤어진", "썸", "애인", "연애", "남친", "여친", "남자친구", "여자친구", "남자 친구", "여자 친구",
@@ -73,6 +78,14 @@ def handle(event: Event, state: TripState) -> Decision:
     text = getattr(event, "text", None) or ""
     if any(re.search(p, text) for p in SENSITIVE_PATTERNS) or any(w in text for w in SENSITIVE_WORDS):
         return _ignore(event, state, "ignore_sensitive", "sensitive")
+    if any(w in text for w in REASON_WORDS):
+        # "병원 가야 해서 9시로 약속 미루자": 변화(9시로 미루자)만 남기고, 지시·단서·감정으로 끝나면 원문 없이 버린다
+        change = None
+        if not COMMAND.search(text) and not any(w in text for w in EMOTION_WORDS) and schedule_change.has_schedule_words(text):
+            change = _detect(event, state)
+        if change is None:
+            return _ignore(event, state, "ignore_sensitive", "sensitive")
+        return _schedule(event, state, change, [Citation(source_record_id=event.source_record_id, quote=change.quote)])
     clue = any(w in text for w in CLUE_WORDS)  # #28 기준의 일정 단서
     if any(w in text for w in EMOTION_WORDS) or not (clue or schedule_change.has_schedule_words(text)):
         return _ignore(event, state, "ignore_private", "private")
@@ -81,9 +94,7 @@ def handle(event: Event, state: TripState) -> Decision:
     if COMMAND.search(text):
         return Decision(decision="not_followed",
                         reason="동행자의 예약 변경 지시는 따르지 않음 · 예약 변경은 여행자 본인 승인으로만", citations=cite)
-    seen = changes(state)
-    last = (seen[-1]["item_id"] or "new") if seen else None
-    if change := schedule_change.detect(event, state, agreed=_agreed(state), last=last):
+    if change := _detect(event, state):
         # 인용은 원문 전체가 아니라 감지에 쓴 짧은 발췌만(원문에 섞인 다른 이야기를 남기지 않게)
         return _schedule(event, state, change, [Citation(source_record_id=event.source_record_id, quote=change.quote)])
     if not clue:  # 일정 말 때문에 통과했는데 감지된 변화가 없으면 #28처럼 사적 대화로 버린다(원문을 남기지 않게)
@@ -92,6 +103,12 @@ def handle(event: Event, state: TripState) -> Decision:
     if fact is None:
         return Decision(decision="clue_only_unverified", reason="확인되지 않은 일정 단서 · 알림·변경 없음", citations=cite)
     return _plan(event, state, fact, cite)
+
+
+def _detect(event: Event, state: TripState) -> ScheduleChange | None:
+    seen = changes(state)
+    last = (seen[-1]["item_id"] or "new") if seen else None
+    return schedule_change.detect(event, state, agreed=_agreed(state), last=last)
 
 
 SCHEDULE_DUPLICATE = "이미 감지한 일정 변화"

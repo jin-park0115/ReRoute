@@ -99,7 +99,7 @@ CASES = [
     ("민감", "내 번호 010 1234 5678 저녁 9시로 하자", "ignore_sensitive", *NO),
     ("민감", "계좌 110-123-456789로 보내줘", "ignore_sensitive", *NO),
     ("민감", "내일 10시에 서울 강남구 테헤란로 123 김철수네 집에서 보자", "ignore_sensitive", *NO),
-    ("민감", "병원 갔다 와서 저녁 8시에 보자", "ignore_sensitive", *NO),
+    ("사정", "병원 갔다 와서 저녁 8시에 보자", "change_confirmed", "changed", "confirmed", "APT-1", "05-24 20:00"),  # 이유(병원)는 빼고 변화만
     ("민감", "숙소비 5만원 보내줘", "ignore_sensitive", *NO),
 ]
 
@@ -113,11 +113,20 @@ CASES += [
     ("민감", "저녁 9시로 하자 3만 원씩 걷자", "ignore_sensitive", *NO),
     ("민감", "저녁 9시로 하자 50000원 줘", "ignore_sensitive", *NO),
     ("민감", "저녁 9시로 하자 김민지 주민번호 900101-2345678", "ignore_sensitive", *NO),
-    ("민감", "저녁 약속 미루자 엄마 입원하셨어", "ignore_sensitive", *NO),
-    ("민감", "약속 9시로 미루자 민지 남친이 온대", "ignore_sensitive", *NO),
-    ("민감", "약속 취소하자 걔랑 헤어졌대", "ignore_sensitive", *NO),
-    ("민감", "약속 취소하자 민지 임신했대", "ignore_sensitive", *NO),
+    ("사정", "저녁 약속 미루자 엄마 입원하셨어", "ignore_sensitive", *NO),  # 바뀐 변화를 못 읽으면 사정 이야기로 버림
+    ("사정", "약속 9시로 미루자 민지 남친이 온대", "change_confirmed", "changed", "confirmed", "APT-1", "05-24 21:00"),
+    ("사정", "약속 취소하자 걔랑 헤어졌대", "change_confirmed", "cancelled", "confirmed", "APT-1", None),
+    ("사정", "약속 취소하자 민지 임신했대", "change_proposed", "cancelled", "proposed", "APT-1", None),  # "했대": 남이 한 말
     ("민감", "8시에 보자 비밀번호는 1234", "ignore_sensitive", *NO),
+    # 사정(건강·연애)은 이유로만 빼고 변화를 잡는다. 변화가 아니면 민감 정보로 버린다(#119)
+    ("사정", "병원 가야 해서 9시로 약속 미루자", "change_confirmed", "changed", "confirmed", "APT-1", "05-24 21:00"),
+    ("사정", "치과 때문에 약속 30분 늦게 보자", "change_confirmed", "changed", "confirmed", "APT-1", "05-24 19:30"),
+    ("사정", "나 병원 가", "ignore_sensitive", *NO),
+    ("사정", "병원 9시에 예약했어", "ignore_sensitive", *NO),
+    ("사정", "9시에 정신과 상담 있어", "ignore_sensitive", *NO),
+    ("사정", "병원 때문에 숙소 예약 취소해", "ignore_sensitive", *NO),  # 지시는 따르지 않고 원문도 남기지 않음
+    ("사정", "약속 9시로 미루자 병원 가야 해서 짜증나", "ignore_sensitive", *NO),  # 감정이 섞이면 지금처럼 버림
+    ("사정", "저녁 약속 9시로 하자 병원 번호 010-1234-5678", "ignore_sensitive", *NO),  # 번호가 섞이면 통째로
     ("사적", "저녁 8시에 혼자 일기 쓸 거야", "ignore_private", *NO),
     ("사적", "30분 일찍 자자", "ignore_private", *NO),
     # 날짜를 넘는 오전·오후, 새벽, 지난 시각
@@ -321,15 +330,15 @@ CASES += [
     ('먼 날짜', '약속 99주 뒤 8시로 미루자', 'clue_only_unverified', 'changed', 'clue', 'APT-1', '05-24 20:00'),
     ('한 메시지 두 항목', '저녁 약속 9시로 하고 렌터카 반납 8시로 미루자', 'clue_only_unverified', *NO),
     # 민감 정보가 섞이면 일정 말이 있어도 통째로 버린다
-    ('민감 정보', '약속 응급실가서 9시로 미루자', 'ignore_sensitive', *NO),
-    ('민감 정보', '약속 열나서 취소하자', 'ignore_sensitive', *NO),
-    ('민감 정보', '약속 소개팅땜 9시로 미뤄', 'ignore_sensitive', *NO),
+    ("사정", "약속 응급실가서 9시로 미루자", "change_confirmed", "changed", "confirmed", "APT-1", "05-24 21:00"),
+    ("사정", "약속 열나서 취소하자", "change_confirmed", "cancelled", "confirmed", "APT-1", None),
+    ("사정", "약속 소개팅땜 9시로 미뤄", "change_confirmed", "changed", "confirmed", "APT-1", "05-24 21:00"),
     ('민감 정보', '저녁 약속 8시로 미루자 엔빵 2만', 'ignore_sensitive', *NO),
     ('민감 정보', '저녁 약속 8시로 미루자 역삼동 123-45 앞', 'ignore_sensitive', *NO),
     ('민감 정보', '저녁 약속 8시로 미루자 영일공 일이삼사 오육칠팔', 'ignore_sensitive', *NO),
     ('민감 정보', '저녁 약속 8시로 미루자 010 12 34 56 78', 'ignore_sensitive', *NO),
-    ('민감 정보', '저녁 약속 8시로 미루자 남자 친구도 와', 'ignore_sensitive', *NO),
-    ('민감 정보', '저녁 약속 감기라 취소', 'ignore_sensitive', *NO),
+    ("사정", "저녁 약속 8시로 미루자 남자 친구도 와", "change_confirmed", "changed", "confirmed", "APT-1", "05-24 20:00"),
+    ("사정", "저녁 약속 감기라 취소", "change_confirmed", "cancelled", "confirmed", "APT-1", None),
 ]
 
 # 같은 뜻의 변형을 만들 때 쓰는 앞뒤 말(뜻이 바뀌지 않아야 함)
