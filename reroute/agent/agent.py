@@ -35,6 +35,8 @@ Mode = Literal["replay", "live", "cached"]
 
 def make_model(mode: Mode = "replay", ambiguous: bool = False) -> ChatOpenAI:
     name = config.pick_model(ambiguous)
+    if not name and mode == "cached":  # 새 클론엔 .env가 없다: 예제를 녹화한 모델 이름으로 재생
+        name = config.RECORDED_MODEL
     if not name:
         raise RuntimeError(".env에 OPENAI_MODEL이 없습니다")
     if mode == "cached":
@@ -135,7 +137,7 @@ def make_tools(event: Event, state: TripState) -> list[StructuredTool]:
         return search.search_failure_knowledge(query, type)
 
     return [
-        *[_tool(f, tools_read) for f in tools_read.make_read_tools(state)],
+        *[_tool(f, tools_read) for f in tools_read.make_read_tools(state, event.event_id)],
         _tool(propagate_delay, calc),
         _tool(find_alternatives, alternatives),
         _tool(search_failure_knowledge, search),

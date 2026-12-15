@@ -2,7 +2,7 @@
 
 from conftest import S1_SCRIPT, ScriptedModel, _call
 
-from reroute.agent import agent
+from reroute.agent import agent, tools_read
 from reroute.tools.loader import load_scenario, load_trip_state
 
 
@@ -40,3 +40,16 @@ def test_agent_run_calls_read_tools():
               _call("get_trip_state", i="3"), *S1_SCRIPT]
     d = agent.run(event, load_trip_state(), model=ScriptedModel(messages=iter(script)))
     assert d.tool_calls[:3] == ["read_email", "get_user_policy", "get_trip_state"]
+
+
+def test_trip_state_hides_current_event_from_notified():
+    # 관문이 이번 이벤트를 먼저 notified에 적어도, 에이전트에게는 '이미 받은 소식'으로 보이면 안 된다(자기 중복 오판)
+    from reroute.gates.prefilter import gate_in
+    from reroute.tools.loader import load_scenario_inputs
+
+    state, events = load_scenario_inputs("S1")
+    assert gate_in(events[0], state)["pass"]
+    assert any(n["event_id"] == "EVT-101" for n in state.notified)
+    tools = {f.__name__: f for f in tools_read.make_read_tools(state, "EVT-101")}
+    assert all(n["event_id"] != "EVT-101" for n in tools["get_trip_state"]()["notified"])
+    assert any(n["event_id"] == "EVT-101" for n in state.notified)  # 원본은 그대로

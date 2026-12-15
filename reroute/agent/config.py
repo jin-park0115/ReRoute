@@ -18,6 +18,8 @@ RUNS_DIR = Path("runs")
 # 모델: .env에서 받음. 작은/큰 모델을 따로 안 주면 OPENAI_MODEL 하나를 둘 다에 씀
 MODEL_SMALL = os.getenv("OPENAI_MODEL_SMALL") or os.getenv("OPENAI_MODEL")
 MODEL_LARGE = os.getenv("OPENAI_MODEL_LARGE") or os.getenv("OPENAI_MODEL")
+# sample-data/cache 예제를 녹화한 모델. .env 없이 cached로 재생할 때 쓴다(다시 녹화하면 같이 바꾼다)
+RECORDED_MODEL = "gpt-6-luna"
 
 # 이벤트 하나당 상한. 가정값: 실제 S1이 8회(할 일 목록 포함)라 여유를 둠. S1~S5 실측 후 조정
 MAX_LLM_CALLS_PER_EVENT = 12
