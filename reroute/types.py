@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
 DecisionKind = Literal[
     "intervene", "hold", "silent_duplicate", "silent_no_impact",
@@ -47,7 +47,7 @@ class Citation(BaseModel):
     quote: str  # 원문 그대로의 짧은 문구
 
 
-DraftKind = Literal["schedule_diff", "vendor_request", "late_notice", "hotel_notice"]
+DraftKind = Literal["schedule_diff", "vendor_request", "late_notice", "hotel_notice", "flight_change_request"]
 
 
 class Draft(BaseModel):
@@ -84,6 +84,11 @@ class Impact(BaseModel):
     new_times: dict[str, datetime] = {}
 
 
+# B 트랙 새 옵션(#105). trip_state에 넣지 않고 읽을 때 기본값을 쓴다: state가 바뀌면 녹화 응답이 CacheMiss가 된다
+# 사용: state.traveler.get(key, TRAVELER_DEFAULTS[key])
+TRAVELER_DEFAULTS: dict[str, Any] = {"preferred_transport": "any", "notify_by": "app", "allow_flight_change": True}
+
+
 class Alternative(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -93,6 +98,15 @@ class Alternative(BaseModel):
     arrive: datetime
     passed: bool = Field(alias="pass")
     reason: str
+    kind: Literal["ground", "flight"] = "ground"  # flight: A 트랙 대체 항공편(#105)
+
+    @model_serializer(mode="wrap")
+    def _hide_default_kind(self, handler):
+        # 기본값(ground)은 출력에서 뺀다: 도구 결과가 바뀌면 녹화 응답(cached)이 모두 CacheMiss가 된다
+        data = handler(self)
+        if data.get("kind") == "ground":
+            del data["kind"]
+        return data
 
 
 class Decision(BaseModel):

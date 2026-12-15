@@ -9,10 +9,11 @@ from typing import get_args
 
 from pydantic import ValidationError
 
+from reroute.tools.loader import scenario_files
 from reroute.types import DecisionKind, Event, ProposalStatus
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = {"dev": ROOT / "sample-data/events.json", "eval": ROOT / "eval/scenarios_eval.json"}
+FILES = {"dev": ROOT / "sample-data/events.json", "eval": ROOT / "eval/scenarios_eval.json"}  # 기존 고정 세트
 CATEGORIES = ("intervene", "hold", "silent", "resume")
 REQUIRED = {"category", "alert_expected", "decision_per_event", "at_risk",
             "proposal_status_final", "citations_required"}
@@ -192,6 +193,15 @@ def check_scenarios(files=None):
                     counts[name][category] += 1
                 if expected.get("alert_expected") is False:
                     alerts_false[name] += 1
+    if files is None:  # 트랙 파일(#105): 건수·번호 고정 검사 없이 형식과 중복만
+        for name in FILES:
+            for path in scenario_files(name)[1:]:
+                for row in json.loads(path.read_text(encoding="utf-8"))["scenarios"]:
+                    sid = row.get("scenario_id")
+                    if sid in seen:
+                        errors.append(f"scenario_id 중복 {sid}")
+                    seen.add(sid)
+                    errors.extend(f"{path.name}/{sid} {msg}" for msg in check_scenario(row))
     for category in CATEGORIES:
         total = sum(c[category] for c in counts.values())
         if total != 6:

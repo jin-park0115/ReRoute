@@ -9,11 +9,31 @@ from reroute.types import Event, TripState
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "sample-data"
 EVAL = ROOT / "eval" / "scenarios_eval.json"
+# 기존 파일(S1~S7, E01~E17)은 그대로 두고, 새 시나리오는 트랙 폴더의 자기 파일에만 넣는다(#105)
+BASE = {"dev": DATA / "events.json", "eval": EVAL}
+TRACKS = {"dev": DATA / "scenarios", "eval": ROOT / "eval" / "scenarios"}
+
+
+def scenario_files(kind: str) -> list[Path]:
+    """기존 파일 + 트랙 폴더의 *.json(이름순)."""
+    return [BASE[kind], *sorted(TRACKS[kind].glob("*.json"))]
+
+
+def load_all_scenarios(kind: str) -> list[dict]:
+    """kind("dev"|"eval")의 시나리오 전부. 시나리오 파일은 이 함수로만 읽는다. 같은 ID가 두 번이면 에러."""
+    rows, seen = [], {}
+    for path in scenario_files(kind):
+        for row in json.loads(path.read_text(encoding="utf-8"))["scenarios"]:
+            sid = row["scenario_id"]
+            if sid in seen:
+                raise ValueError(f"scenario_id 중복: {sid} ({seen[sid]}, {path.name})")
+            seen[sid] = path.name
+            rows.append(row)
+    return rows
 
 
 def _inputs(scenario_id: str) -> tuple[dict, list]:
-    path = EVAL if scenario_id.startswith("E") else DATA / "events.json"
-    for row in json.loads(path.read_text(encoding="utf-8"))["scenarios"]:
+    for row in load_all_scenarios("eval" if scenario_id.startswith("E") else "dev"):
         if row["scenario_id"] == scenario_id:
             return row.get("state_overrides", {}), row["events"]
     raise ValueError(f"알 수 없는 시나리오: {scenario_id}")

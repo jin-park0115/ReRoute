@@ -19,6 +19,8 @@ from langchain_core.load import dumpd, load
 from langchain_core.messages import AIMessage, AIMessageChunk
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, Generation
 
+from reroute.tools.loader import load_all_scenarios
+
 CACHE_DIR = Path("runs/cache")
 _ROOT = Path(__file__).resolve().parents[2]
 # 저장소에 넣는 검토한 예제 응답. 새 클론(키 없음)에서 runs/cache가 없을 때 cached 모드가 읽는다
@@ -95,15 +97,14 @@ def _secrets() -> list[str]:
     return [v for k, v in pairs if v and len(v) >= 12 and re.search(r"KEY|TOKEN|SECRET|CREDENTIAL", k)]
 
 
-def _answer_strings(events_path: Path) -> list[str]:
+def _answer_strings(scenarios: list[dict]) -> list[str]:
     """평가 정답(expected)의 문장들 중 입력(사건·상태)에 없는 것.
 
     shortcut: 띄어쓰기가 있는 15자 이상 문장만 본다. 결정값·ID·시각처럼 짧은 값은 모델이 정상적으로
     답하는 말이라 막으면 녹화 자체가 안 된다. 짧은 정답 유출이 문제 되면 시나리오별로 따로 검사한다.
     """
-    data = json.loads(events_path.read_text(encoding="utf-8"))
     out = []
-    for sc in data["scenarios"]:
+    for sc in scenarios:
         inputs = json.dumps({k: v for k, v in sc.items() if k != "expected"}, ensure_ascii=False)
         out += [s for s in _strings(sc.get("expected")) if " " in s and len(s) >= 15 and s not in inputs]
     return out
@@ -120,7 +121,7 @@ def _strings(value):
             yield from _strings(v)
 
 
-def export_cache(src: Path = CACHE_DIR, dest: Path = SHIPPED_DIR, events_path: Path = _ROOT / "sample-data" / "events.json") -> list[Path]:
+def export_cache(src: Path = CACHE_DIR, dest: Path = SHIPPED_DIR, events_path: Path | None = None) -> list[Path]:
     """로컬 녹화를 저장소 예제 폴더로 옮긴다. 키·.env 값·평가 정답이 하나라도 있으면 아무것도 옮기지 않는다.
 
     src 폴더 전체를 옮기므로 최종 녹화 전에 runs/cache를 비우고 S1~S5만 돌린다.
@@ -128,7 +129,10 @@ def export_cache(src: Path = CACHE_DIR, dest: Path = SHIPPED_DIR, events_path: P
     files = sorted(Path(src).glob("*.json"))
     if not files:
         raise FileNotFoundError(f"옮길 기록이 없음: {src}")
-    secrets, answers = _secrets(), _answer_strings(events_path)
+    # 기본: 개발·평가 시나리오 전부의 정답(트랙 파일 포함). 녹화 재생은 E 시나리오(E14·E15 등)도 쓴다
+    rows = (json.loads(events_path.read_text(encoding="utf-8"))["scenarios"] if events_path
+            else [*load_all_scenarios("dev"), *load_all_scenarios("eval")])
+    secrets, answers = _secrets(), _answer_strings(rows)
     problems = []
     for f in files:
         text = f.read_text(encoding="utf-8")
