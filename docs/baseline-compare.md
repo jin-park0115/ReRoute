@@ -108,12 +108,14 @@ python -m eval.compare runs/baseline runs/reroute
 
 ## 후속 작업
 
-| 약점 | 고칠 곳(파일) | 관련 이슈 |
-|---|---|---|
-| E04 마감 시각 질문 누락과 계산에 없는 위험 항목 기록 | `reroute/agent/questions.py`, `reroute/agent/agent.py` | #8 |
-| E04 마감 시각 누락 시 질문·보류 지식 | `reroute/knowledge/failures.json` (재녹화와 함께 반영) | #23 |
-| 개발용 메일 본문 누락 | `sample-data/events.json` (재녹화와 함께 반영) | #25 |
-| 결정 인용을 원문과 대조하지 않음 | `reroute/agent/agent.py`, `reroute/gates/citations.py` | #19 |
-| E05 재개 시 사용자 답변 원문 누락 | `reroute/agent/agent.py`, `reroute/agent/tools_read.py` | #8 |
-| E15·E16 업체 회신 인용 누락 | `reroute/tools/followup.py` | #15 |
-| S7 채널 이벤트 처리 미구현으로 비교 누락 | `reroute/gates/channel_filter.py` | #28 |
+위 결과는 2026-12-15 오전 실행 기록 기준이다. 이후 PR #96이 일부를 고쳤다. 고친 효과는 재실행으로 확인한다.
+
+| 약점 | 고칠 곳(파일) | 관련 이슈 | 상태 |
+|---|---|---|---|
+| E04 마감 시각 질문 누락과 계산에 없는 위험 항목 기록 | `reroute/agent/questions.py`, `reroute/agent/agent.py` | #8 | PR #96 반영, 재실행 확인 필요 |
+| 결정 인용을 원문과 대조하지 않음 | `reroute/agent/agent.py`, `reroute/gates/citations.py` | #19 | PR #96 반영, 재실행 확인 필요 |
+| E05 재개 시 사용자 답변 원문 누락 | `reroute/agent/agent.py`, `reroute/agent/tools_read.py` | #8 | PR #96 반영, 재실행 확인 필요 |
+| E04 마감 시각 누락 시 질문·보류 지식 | `reroute/knowledge/failures.json` | #23 | PR #97, 재녹화와 함께 반영 |
+| 개발용 메일 본문 누락 | `sample-data/events.json` | #25 | PR #97, 재녹화와 함께 반영 |
+| E15·E16 업체 회신 인용 누락 | `reroute/tools/followup.py` | #15 | 남음 |
+| S7 채널 이벤트 처리 미구현으로 비교 누락 | `reroute/gates/channel_filter.py` | #28 | 남음(선택) |
