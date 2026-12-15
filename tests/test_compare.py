@@ -22,6 +22,7 @@ def test_compare_cli(tmp_path):
     report = output.read_text(encoding="utf-8")
     assert result.stdout == report
     assert "| eval (17건) · 판단 정확도 | 0/1 | 1/1 |" in report
+    assert "| eval (17건) · 위험 항목 일치 | 1/1 | 1/1 |" in report
     assert "| eval (17건) · 오경고율 | 1/1 | 0/1 |" in report
     assert "| dev (7건) · 판단 정확도 | 0/0 (미측정) | 0/0 (미측정) |" in report
     assert "집계 제외 1건 (이전 실행 1건)" in report and "집계 제외 1건 (cached 1건)" in report

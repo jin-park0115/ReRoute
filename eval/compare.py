@@ -20,7 +20,7 @@ def metric_cells(group):
     metrics = group["metrics"]
     selected = [r for r in group["rows"] if r["run_id"] and "excluded_reason" not in r]
     yield f"실행 {len(selected)}건 · 건너뜀 {count_detail(group['skipped'])} · 집계 제외 {count_detail(group['excluded'])}"
-    for key in ("accuracy", "false_alarm_rate"):
+    for key in ("accuracy", "false_alarm_rate", "at_risk_match"):
         rate = metrics[key]
         yield f"{rate['numerator']}/{rate['denominator']}" + ("" if rate["denominator"] else " (미측정)")
     yield metrics["duplicate"]
@@ -43,7 +43,7 @@ def compare(baseline_dir, reroute_dir):
     scenarios = ["## 시나리오별 결과", "",
                  table_row("시나리오 ID", "정답 결정 순서", "일반 LLM 통과", "ReRoute 통과",
                            "일반 LLM run_id", "ReRoute run_id"), "|---|---|---|---|---|---|"]
-    labels = ("실행 건수", "판단 정확도", "오경고율", "중복 경고 수", "근거 없는 주장 수", "필수 근거 누락")
+    labels = ("실행 건수", "판단 정확도", "오경고율", "위험 항목 일치", "중복 경고 수", "근거 없는 주장 수", "필수 근거 누락")
     for group in ("dev", "eval"):
         left, right = (report[group] for report in reports)
         by_side = []
