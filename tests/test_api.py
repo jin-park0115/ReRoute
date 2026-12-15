@@ -149,3 +149,25 @@ def test_daily_limit_stops_paid_calls(public, monkeypatch):
     r = public.post("/reset", headers={"X-Demo-Key": "demo-pass"})
     assert r.status_code == 429 and api._USED["calls"] == api.DAILY_LLM_CALLS
     assert public.post("/reset").json()["mode"] == "cached"  # 녹화 재생은 상한과 무관하게 계속 된다
+
+
+def test_render_is_public_even_without_flag(public, monkeypatch):
+    monkeypatch.delenv("REROUTE_PUBLIC")
+    monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://example.onrender.com")  # Render가 자동으로 넣는 값
+    assert public.post("/reset").json()["mode"] == "cached"
+
+
+def test_mode_is_checked_per_request(public):
+    """암호로 초기화한 뒤에도 암호 없는 요청은 유료 모드를 이어 쓰지 않는다."""
+    assert public.post("/reset", headers={"X-Demo-Key": "demo-pass"}).json()["mode"] == "replay"
+    assert public.post("/reject", json={"reason": "cost_over"}).json()["trip"]["mode"] == "cached"
+
+
+def test_daily_limit_checked_per_event(public, monkeypatch):
+    from reroute import api
+
+    public.post("/reset", headers={"X-Demo-Key": "demo-pass"})
+    monkeypatch.setitem(api._USED, "calls", api.DAILY_LLM_CALLS)
+    r = public.post("/approve", headers={"X-Demo-Key": "demo-pass"})
+    assert r.status_code == 429 and api._USED["calls"] == api.DAILY_LLM_CALLS
+    assert public.post("/approve").status_code == 200  # 암호 없는 요청은 녹화 재생으로 계속
