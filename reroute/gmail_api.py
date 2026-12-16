@@ -80,10 +80,18 @@ class Inbox:
         if not force and monotonic() - self.checked < 25:
             return
         seen = self.seen.copy()
-        try:
-            mails = gmail.read_gmail("in:inbox newer_than:7d", interactive=False, seen=seen)
-        except (GoogleAuthError, GmailError, HttpLib2Error, OSError, RuntimeError, ValueError, KeyError, TypeError):
-            raise HTTPException(502, "Gmail 연결과 읽기 권한을 확인해 주세요.") from None
+        if os.getenv("GMAIL_PUSH_ENABLED") == "1":
+            mails = []  # 푸시 수신기가 받은 메일을 반영한다.
+        else:
+            try:
+                mails = gmail.read_gmail("in:inbox newer_than:7d", interactive=False, seen=seen)
+            except (GoogleAuthError, GmailError, HttpLib2Error, OSError, RuntimeError, ValueError, KeyError, TypeError):
+                raise HTTPException(502, "Gmail 연결과 읽기 권한을 확인해 주세요.") from None
+        self.receive(mails)
+        self.seen = seen
+        self.checked = monotonic()
+
+    def receive(self, mails: list[gmail.Mail]):
         for mail in sorted((m for m in mails if m.verified and m.received_at.tzinfo),
                            key=lambda m: m.received_at):
             try:
@@ -141,8 +149,6 @@ class Inbox:
                 rid = "timeout-" + self.followup["proposal_id"]
                 self._reply(Event(event_id=rid, source_record_id=rid, source="vendor_reply", type="reply_timeout",
                                   item=self.followup["item"], trip_id=self.state.trip_id, occurred_at=now))
-        self.seen = seen
-        self.checked = monotonic()
 
     def _reply(self, event: Event):
         request = self.followup
@@ -198,6 +204,17 @@ class Inbox:
         self.latest.update(card=None, decision=d.decision, reason=d.reason, selection=card["label"])
 
 
+def receive_push(mails: list[gmail.Mail]):
+    global _inbox, _booking_inbox
+    with _lock:
+        if _inbox is None:
+            _inbox = Inbox()
+        if _booking_inbox is None:
+            _booking_inbox = Inbox(bookings=True)
+        _inbox.receive(mails)
+        _booking_inbox.receive(mails)
+
+
 _inbox: Inbox | None = None
 _booking_inbox: Inbox | None = None
 
@@ -207,6 +224,12 @@ def sync(body: Answer | None = None, x_gmail_key: str | None = Header(None), ref
          bookings: bool = False) -> JSONResponse:
     global _inbox, _booking_inbox
     _authorize(x_gmail_key)
+    if os.getenv("GMAIL_PUSH_ENABLED") == "1" and (refresh or body is not None):
+        from reroute.gmail_push import _sync
+        try:
+            _sync(renew=True)
+        except (GoogleAuthError, GmailError, HttpLib2Error, OSError, RuntimeError, ValueError, KeyError, TypeError):
+            raise HTTPException(502, "Gmail 푸시 연결을 확인해 주세요.") from None
     # Gmail 네트워크 대기는 공개 API의 잠금을 점유하지 않는다.
     with _lock:
         if bookings and _booking_inbox is None:
