@@ -201,3 +201,31 @@ def test_home_booking_then_matching_delay(inbox, monkeypatch):
     assert changed["latest"]["after"].startswith("2027-05-24T20:30")
     assert not changed["latest"]["risks"]
     assert gmail_api._inbox is None
+
+
+def test_public_flight_exposes_only_tagged_test_summary(inbox, monkeypatch):
+    _, messages = inbox
+    monkeypatch.setattr(gmail_api, "_public_flight_inbox", None)
+    monkeypatch.setattr(gmail_api, "_booking_inbox", None)
+    monkeypatch.setenv("GMAIL_PUSH_ENABLED", "1")
+    delay = messages[0]
+    booking = gmail.parse_mail((gmail.EMAILS / "01-ke1207-ticket.eml").read_bytes(), gmail.load_senders())
+    public = TestClient(api.app)
+    gmail_api.receive_push([booking, delay])
+    assert public.get("/gmail/public-flight").json() == {"booking": None, "arrival": None}
+    assert public.post("/gmail/sync").status_code == 403
+
+    def tagged(mail):
+        return mail.model_copy(update={"subject": "[ReRoute 테스트] " + mail.subject,
+                                       "text": "[ReRoute 연동 테스트]\n" + mail.text})
+
+    gmail_api.receive_push([tagged(booking), delay])
+    assert public.get("/gmail/public-flight").json()["arrival"] is None
+    gmail_api.receive_push([tagged(delay)])
+    result = public.get("/gmail/public-flight")
+    data = result.json()
+    assert result.headers["cache-control"] == "no-store"
+    assert set(data) == {"booking", "arrival"}
+    assert set(data["booking"]) == {"flight", "departure_airport", "location", "depart", "arrive"}
+    assert data["booking"]["flight"] == "KE1207"
+    assert data["arrival"].endswith("20:30:00+09:00")

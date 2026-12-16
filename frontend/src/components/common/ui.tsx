@@ -70,12 +70,14 @@ const NAV: [Page, string, LucideIcon][] = [
 ]
 
 /** 하단 고정 CTA + 탭. 본문은 이 높이만큼 아래 여백을 둔다(main의 pb) */
-export function BottomBar({ page, go, cta }: { page: Page; go: (p: Page) => void; cta?: ReactNode }) {
+export function BottomBar({ page, go, cta, showChat = true }: {
+  page: Page; go: (p: Page) => void; cta?: ReactNode; showChat?: boolean
+}) {
   return (
     <footer className="fixed bottom-0 left-1/2 z-20 w-[min(440px,100%)] -translate-x-1/2 bg-white px-[21px] pt-2.5 pb-[max(10px,env(safe-area-inset-bottom))] shadow-[0_-8px_20px_#12333311] max-[370px]:px-3.5">
       {cta}
       <nav className={`mt-2 flex items-end ${cta ? 'h-20' : 'h-[60px]'}`}>
-        {NAV.map(([p, label, Icon]) => (
+        {NAV.filter(([p]) => showChat || p !== 'chat').map(([p, label, Icon]) => (
           <button key={p} type="button" onClick={() => go(p)} aria-current={page === p ? 'page' : undefined}
             className={`min-h-11 flex-1 p-1 text-xs transition-colors duration-200 ${page === p ? 'text-link' : 'text-mute'}`}>
             {p === 'chat' ? (
