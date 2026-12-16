@@ -223,8 +223,9 @@ def _read(mail: gmail.Mail):
     global _reader
     if _reader is None:
         from reroute.agent import agent
+        from reroute.agent.local_mail import observe
         from reroute.agent.mail_read import Reader
-        _reader = Reader(agent.make_model("cached"))
+        _reader = Reader(agent.make_model("cached"), observer=observe)
     return _reader(mail)
 
 

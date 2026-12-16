@@ -10,6 +10,7 @@
 import argparse
 import re
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
@@ -77,8 +78,9 @@ def checked(notice: Notice, mail: Mail) -> dict[str, Value]:
 class Reader:
     """메일 한 통에 모델 한 번. 같은 메일은 기억한 결과를 쓴다(예약 모드가 두 번 물어도 한 번만 부른다)."""
 
-    def __init__(self, model):
+    def __init__(self, model, *, observer: Callable[[Mail, Kind | None], None] | None = None):
         self.structured = model.with_structured_output(Notice, method="function_calling")
+        self.observer = observer
         self.memo: dict[str, tuple[Notice, dict[str, Value]] | None] = {}
 
     def __call__(self, mail: Mail) -> tuple[Notice, dict[str, Value]] | None:
@@ -91,6 +93,9 @@ class Reader:
                 self.memo[mail.record_id] = (notice, checked(notice, mail))
             except (CacheMiss, ValueError):  # 녹화 없음(공개 서버는 키가 없다)·형식 오류
                 self.memo[mail.record_id] = None
+            if self.observer:
+                reading = self.memo[mail.record_id]
+                self.observer(mail, reading[0].kind if reading else None)
         return self.memo[mail.record_id]
 
 

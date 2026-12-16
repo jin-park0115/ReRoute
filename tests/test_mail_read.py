@@ -99,6 +99,7 @@ def test_no_recording_is_held():
             raise CacheMiss("no recording")
     r = mail_read.Reader.__new__(mail_read.Reader)
     r.structured, r.memo = Missing(), {}
+    r.observer = None
     e, why = gmail.to_event(notice(ARROW), load_trip_state(), read=r)
     assert (e.type, why) == ("flight_mail_unread", "항공사 메일 읽기 실패(보류)")
 
