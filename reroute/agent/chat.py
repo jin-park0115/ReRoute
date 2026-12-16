@@ -60,6 +60,7 @@ BOOKING_CARD = (rf"예약\s*준비\s*카드|대체\s*(항공)?편|대체\s*{FLIG
                 rf"(이|그)\s*({FLIGHT}|{EDGE})\s*말고|{FLIGHT}\S*\s*(다시|새로)\s*(예약|끊|잡|구)|"
                 rf"{FLIGHT}\S*\s*(바꾸|바꿀|바꿔|변경|갈아)|다음\s*({FLIGHT}|{EDGE})\S*\s*(있|알아|찾|타|예약)")
 PRICE_QUESTION = r"왜|얼마|어째서|차이"
+UNSURE = r"안\s*(하|해|함|돼|될)|못|없|으면|다면"  # 승인처럼 끝나도 이 말이 있으면 애매하다
 # 대체편을 말해도 이 말이 있으면 카드 조회가 아니라 승인·거절·근거 질문·상태 조회다(상재 리뷰 #146)
 NOT_BOOKING_CARD = r"승인|거절|싫|별로|안\s*할|비싸|수수료|규정|요금|비용|얼마|됐어|됐나|됐니|상태"
 CLOCK = r"(오전|오후)?\s*(\d{1,2})\s*시(?!간)\s*(반|(\d{1,2})\s*분)?"  # '1시간'은 시각이 아니다
@@ -128,7 +129,11 @@ def by_rules(text: str, state: TripState, now: datetime | None = None) -> Intent
     if re.search(r"\?$|나요|까$|되나|돼$|어떡|어떻게 (돼|해|하)|뭐야|얼마|언제|몇", t) and find_sources(t, state):
         return Intent(kind="ask", query=t)
     if re.search(r"해\s*줘|해 주세요|승인|그걸로|좋아|바꿔|할게", t):
-        return Intent(kind="approve", alternative_id=_last_alternative(t, state), item_id=_flight_said(t, state))
+        alt = _last_alternative(t, state)
+        # 부정·조건이 섞이거나 '말고' 뒤에 고른 게 없으면 승인으로 넘기지 않고 되묻는다: 틀려도 실행 쪽으로 틀리지 않게
+        if re.search(UNSURE, t) or ("말고" in t and alt is None):
+            return Intent(kind="unclear")
+        return Intent(kind="approve", alternative_id=alt, item_id=_flight_said(t, state))
     return Intent(kind="unclear")
 
 
@@ -380,6 +385,8 @@ def respond(intent: Intent, state: TripState, now: datetime | None = None,
                 out["reply"] = r.message
             else:
                 out["card"] = {"text": f"{r.message} 이렇게 추가할까요?", "action": {"type": "add_item", "item": item}}
+        case "unclear" if pending:
+            out["reply"] = "제안을 승인할지 거절할지 분명하게 말씀해 주세요. 예: '승인해줘', '거절할게'"
         case "approve" | "reject" if not pending:
             out["reply"] = "지금 승인·거절할 제안이 없어요."
         case "approve" | "reject" if len(pending) > 1:  # 애매하면 실행하지 않고 되묻기

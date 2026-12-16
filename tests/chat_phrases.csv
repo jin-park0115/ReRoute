@@ -1,0 +1,30 @@
+text,state,kind,card
+대체편 승인해줘,taxi,approve,
+대체편 거절할게,taxi,reject,
+다른 편 승인해줘,taxi,approve,
+다른 편 거절할래,taxi,reject,
+대체편 말고 택시로 해줘,taxi,approve,user_approved:PRP-EVT-101
+택시 말고 다른 비행기로 해줘,taxi,booking_card,
+다른 비행기 말고 택시로 해줘,taxi,approve,user_approved:PRP-EVT-101
+리무진 말고 택시로 해줘,taxi,approve,user_approved:PRP-EVT-101
+택시로 해줘,taxi,approve,user_approved:PRP-EVT-101
+그 제안 싫어 너무 비싸,taxi,reject,user_rejected:PRP-EVT-101
+택시 안 할래,taxi,reject,user_rejected:PRP-EVT-101
+항공편 변경 수수료 얼마야?,taxi,ask,
+비행기 변경됐어?,taxi,status,
+다른 편의점 있어?,taxi,ask,
+택시 말고 해줘,taxi,unclear,
+문제 없으면 해줘,taxi,unclear,
+안 해도 되면 해줘,taxi,unclear,
+대체편 승인해줘,flight,approve,user_approved:P-FLT
+대체편 거절할게,flight,reject,user_rejected:P-FLT
+대체편 있어?,flight,booking_card,
+대체편 안할게,flight,reject,user_rejected:P-FLT
+비행기 변경 안할게,flight,reject,user_rejected:P-FLT
+대체편 비싸서 안 할래,flight,reject,user_rejected:P-FLT
+대체편 별로야,flight,reject,user_rejected:P-FLT
+대체편이 왜 더 비싸?,flight,ask,
+대체편은 가격 차이가 커서 거절할게,flight,reject,user_rejected:P-FLT
+대체편은 가격 차이가 커서 안 할게,flight,reject,user_rejected:P-FLT
+대체편 왜 이렇게 비싸 싫어,flight,reject,user_rejected:P-FLT
+대체편 못 타겠으면 해줘,flight,booking_card,

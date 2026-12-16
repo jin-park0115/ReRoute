@@ -1,6 +1,8 @@
 """챗봇 엔진(#33) 1단계: 말 해석 → 코드 실행. conftest의 가짜 모델만 쓴다(유료 호출 0회)."""
 
+import csv
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -417,23 +419,18 @@ def test_flight_approve_without_flight_proposal(s1, text):
     assert out["card"] is None and "대체 항공편 제안이 없어요" in out["reply"]
 
 
-@pytest.mark.parametrize("only,text,action", [  # 상재 #155 재리뷰: 최종 카드의 action·proposal_ref까지
-    ("flight", "대체편 안할게", ("user_rejected", "P-FLT")),
-    ("flight", "비행기 변경 안할게", ("user_rejected", "P-FLT")),
-    ("taxi", "다른 편 승인해줘", None),
-    ("taxi", "다른 편 거절할래", None),
-    ("taxi", "대체편 말고 택시로 해줘", ("user_approved", "PRP-EVT-101")),
-    ("flight", "대체편이 왜 더 비싸?", None),
-    # 상재 #155 3차 리뷰: 명시적 거절은 가격 말보다 먼저
-    ("flight", "대체편은 가격 차이가 커서 거절할게", ("user_rejected", "P-FLT")),
-    ("flight", "대체편은 가격 차이가 커서 안 할게", ("user_rejected", "P-FLT")),
-    ("flight", "대체편 왜 이렇게 비싸, 싫어", ("user_rejected", "P-FLT")),
-])
-def test_flight_words_go_to_right_proposal(s1, only, text, action):
-    state = _with_flight_proposal(s1["state"], taxi_too=False) if only == "flight" else s1["state"]
-    out = chat.reply(text, state, mode=None)
-    card = out["card"] and (out["card"]["action"]["type"], out["card"]["action"]["proposal_ref"])
-    assert card == action, (out["intent"], out["reply"])
+def _phrases():
+    with open(Path(__file__).with_name("chat_phrases.csv"), encoding="utf-8") as f:
+        return [pytest.param(r, id=f"{r['state']}:{r['text']}") for r in csv.DictReader(f)]
+
+
+@pytest.mark.parametrize("row", _phrases())
+def test_chat_phrases(s1, row):
+    """리뷰에서 나온 문장 모음(tests/chat_phrases.csv). 새 문장은 표에 한 줄 추가. card가 비었으면 확인 카드가 없어야 한다."""
+    state = _with_flight_proposal(s1["state"], taxi_too=False) if row["state"] == "flight" else s1["state"]
+    out = chat.reply(row["text"], state, mode=None)
+    card = out["card"] and f"{out['card']['action']['type']}:{out['card']['action']['proposal_ref']}"
+    assert (out["intent"]["kind"], card or "") == (row["kind"], row["card"]), out["reply"]
 
 
 def test_price_reject_reason_is_cost(s1):
