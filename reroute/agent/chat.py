@@ -59,8 +59,10 @@ EDGE = r"편(?!의|지|안|하|리|집|견)"  # '다른 편의점'의 편은 항
 BOOKING_CARD = (rf"예약\s*준비\s*카드|대체\s*(항공)?편|대체\s*{FLIGHT}|다른\s*({FLIGHT}|{EDGE})|딴\s*({FLIGHT}|{EDGE})|"
                 rf"(이|그)\s*({FLIGHT}|{EDGE})\s*말고|{FLIGHT}\S*\s*(다시|새로)\s*(예약|끊|잡|구)|"
                 rf"{FLIGHT}\S*\s*(바꾸|바꿀|바꿔|변경|갈아)|다음\s*({FLIGHT}|{EDGE})\S*\s*(있|알아|찾|타|예약)")
+PRICE_QUESTION = r"왜|얼마|어째서|차이"
+UNSURE = r"안\s*(하|해|함|돼|될)|못|없|으면|다면"  # 승인처럼 끝나도 이 말이 있으면 애매하다
 # 대체편을 말해도 이 말이 있으면 카드 조회가 아니라 승인·거절·근거 질문·상태 조회다(상재 리뷰 #146)
-NOT_BOOKING_CARD = r"승인|거절|싫|수수료|규정|요금|비용|얼마|됐어|됐나|됐니|상태"
+NOT_BOOKING_CARD = r"승인|거절|싫|별로|안\s*할|비싸|수수료|규정|요금|비용|얼마|됐어|됐나|됐니|상태"
 CLOCK = r"(오전|오후)?\s*(\d{1,2})\s*시(?!간)\s*(반|(\d{1,2})\s*분)?"  # '1시간'은 시각이 아니다
 
 
@@ -101,10 +103,11 @@ def by_rules(text: str, state: TripState, now: datetime | None = None) -> Intent
         return Intent(kind="out_of_scope")
     if re.search(r"어떻게 됐|어때|상태|됐어\?|됐나", t):
         return Intent(kind="status", item_id=_item_by_words(t, state))
-    if re.search(r"싫|거절|별로|안 할|비싸", t):
-        reason = ("cost_over" if re.search(r"비싸|비용|돈|예산", t) else "transfer_inconvenient" if re.search(r"환승|갈아", t)
+    # 명시적 거절 말이 먼저. '비싸'만 있으면 '왜 더 비싸?' 같은 값 질문인지 본다(상재 #155 리뷰)
+    if re.search(r"싫|거절|별로|안\s*할", t) or (re.search(r"비싸", t) and not re.search(PRICE_QUESTION, t)):
+        reason = ("cost_over" if re.search(r"비싸|비용|돈|예산|가격", t) else "transfer_inconvenient" if re.search(r"환승|갈아", t)
                   else "time_mismatch" if re.search(r"늦|시간", t) else "custom")
-        return Intent(kind="reject", reason=reason)
+        return Intent(kind="reject", reason=reason, item_id=_flight_said(t, state))
     if "추가" in t:
         title = re.sub(rf"{CLOCK}|오늘|내일|모레|추가.*$|약속|일정", " ", t).split()
         return Intent(kind="add", title=" ".join(title) or None, at=_clock_at(t, _today(state, now)))
@@ -126,7 +129,11 @@ def by_rules(text: str, state: TripState, now: datetime | None = None) -> Intent
     if re.search(r"\?$|나요|까$|되나|돼$|어떡|어떻게 (돼|해|하)|뭐야|얼마|언제|몇", t) and find_sources(t, state):
         return Intent(kind="ask", query=t)
     if re.search(r"해\s*줘|해 주세요|승인|그걸로|좋아|바꿔|할게", t):
-        return Intent(kind="approve", alternative_id=_last_alternative(t, state))
+        alt = _last_alternative(t, state)
+        # 부정·조건이 섞이거나 '말고' 뒤에 고른 게 없으면 승인으로 넘기지 않고 되묻는다: 틀려도 실행 쪽으로 틀리지 않게
+        if re.search(UNSURE, t) or ("말고" in t and alt is None):
+            return Intent(kind="unclear")
+        return Intent(kind="approve", alternative_id=alt, item_id=_flight_said(t, state))
     return Intent(kind="unclear")
 
 
@@ -141,6 +148,14 @@ def _item_by_words(text: str, state: TripState) -> str | None:
     for kind, pattern in words.items():
         if re.search(pattern, text):
             return next((i.id for i in state.items if i.type == kind), None)
+    return None
+
+
+def _flight_said(text: str, state: TripState) -> str | None:
+    """'대체편 승인해줘'처럼 항공편을 말했으면 항공편 일정 id. 승인·거절을 항공편 제안으로 좁힐 때 쓴다."""
+    # '대체편 말고 택시로'는 택시를 말한 것: '말고' 뒤만 본다. '다른 편'도 항공편(편의점은 EDGE가 뺀다)
+    if re.search(rf"(대체|다른|딴)\s*(항공)?{EDGE}|{FLIGHT}", text.split("말고")[-1]):
+        return next((i.id for i in state.items if i.type == "flight"), None)
     return None
 
 
@@ -318,6 +333,13 @@ def respond(intent: Intent, state: TripState, now: datetime | None = None,
     """{reply, card, action}. bookings: 챗봇이 인용해도 되는 예약 메일(가린 글, booking_sources). booking_cards: 지금 유효한 예약 준비 카드(서버가 기록에서 읽어 넘김). card가 있으면 [바꾸기] 뒤에, action만 있으면 바로 실행할 사용자 이벤트."""
     out: dict[str, Any] = {"reply": HELP, "card": None, "action": None}
     pending = [p for p in state.proposals if p.status == "pending_approval"]
+    flight = next((i for i in state.items if i.id == intent.item_id and i.type == "flight"), None)
+    if intent.kind in ("approve", "reject") and flight:  # 항공편을 말했으면 항공편 제안만 본다(택시 제안을 대신 고르지 않게)
+        flights = {a["id"] for a in state.alternatives if a.get("kind") == "flight"}
+        pending = [p for p in pending if p.alternative_id in flights]
+        if not pending:
+            out["reply"] = "지금 승인·거절할 대체 항공편 제안이 없어요."
+            return out
     match intent.kind:
         case "status":
             out["reply"] = status_text(state, intent.item_id)
@@ -363,6 +385,8 @@ def respond(intent: Intent, state: TripState, now: datetime | None = None,
                 out["reply"] = r.message
             else:
                 out["card"] = {"text": f"{r.message} 이렇게 추가할까요?", "action": {"type": "add_item", "item": item}}
+        case "unclear" if pending:
+            out["reply"] = "제안을 승인할지 거절할지 분명하게 말씀해 주세요. 예: '승인해줘', '거절할게'"
         case "approve" | "reject" if not pending:
             out["reply"] = "지금 승인·거절할 제안이 없어요."
         case "approve" | "reject" if len(pending) > 1:  # 애매하면 실행하지 않고 되묻기
