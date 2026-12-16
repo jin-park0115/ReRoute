@@ -264,8 +264,7 @@ def read_folder(folder: Path = EMAILS) -> list[Mail]:
     return [parse_mail(path.read_bytes(), senders) for path in sorted(folder.glob("*.eml"))]
 
 
-def read_gmail(query: str = "newer_than:7d", limit: int = 20, *, interactive: bool = True,
-               seen: set[str] | None = None) -> list[Mail]:
+def gmail_service(*, interactive: bool = False):
     """시연 전용 계정의 메일함을 읽기 전용 권한으로. 처음 한 번 브라우저 로그인, 토큰은 runs/gmail/에만."""
     from google.auth.transport.requests import Request
     from google.oauth2.credentials import Credentials
@@ -286,19 +285,29 @@ def read_gmail(query: str = "newer_than:7d", limit: int = 20, *, interactive: bo
     if interactive:
         TOKEN.parent.mkdir(parents=True, exist_ok=True)
         TOKEN.write_text(creds.to_json(), encoding="utf-8")
-    box = build("gmail", "v1", credentials=creds, cache_discovery=False).users().messages()
+    return build("gmail", "v1", credentials=creds, cache_discovery=False).users()
+
+
+def read_message(box, message_id: str, senders: dict, *, interactive: bool = False) -> Mail:
+    message = box.get(userId="me", id=message_id, format="raw").execute()
+    mail = parse_mail(base64.urlsafe_b64decode(message["raw"]), senders)
+    if not interactive:
+        mail.received_at = datetime.fromtimestamp(int(message["internalDate"]) / 1000, UTC)
+    return mail
+
+
+def read_gmail(query: str = "newer_than:7d", limit: int = 20, *, interactive: bool = True,
+               seen: set[str] | None = None) -> list[Mail]:
+    """검색 결과에서 아직 읽지 않은 메시지를 가져온다."""
+    box = gmail_service(interactive=interactive).messages()
     senders = load_senders()
     ids = box.list(userId="me", q=query, maxResults=limit).execute().get("messages", [])
     mails = []
     for m in ids:
         if seen is not None and m["id"] in seen:
             continue
-        message = box.get(userId="me", id=m["id"], format="raw").execute()
         try:
-            mail = parse_mail(base64.urlsafe_b64decode(message["raw"]), senders)
-            if not interactive:
-                # 회신이 승인보다 늦게 도착했는지는 발신자 Date 대신 수신 시각으로 검사한다.
-                mail.received_at = datetime.fromtimestamp(int(message["internalDate"]) / 1000, UTC)
+            mail = read_message(box, m["id"], senders, interactive=interactive)
             mails.append(mail)
         except (ValueError, TypeError, LookupError, AttributeError, OverflowError):
             if interactive:
