@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict
 
+from reroute.tools.flight_match import matching_flights
 from reroute.types import Event, TripState
 
 Kind = Literal["flight_change", "flight_info", "user", "vendor", "channel"]
@@ -54,17 +55,17 @@ def normalize(raw: dict[str, Any] | Event, state: TripState) -> Normalized:
     if kind in ("flight_change", "flight_info"):
         if not event.sender_verified:
             return result("hold", "미확인 발신자의 항공편 통지")
-        tz = ZoneInfo(event.tz)
-        when = event.before or event.after
-        day = when.astimezone(tz).date() if when else None
-        if not any(_is_flight(i, event.flight, day, tz) for i in state.items):
+        matches = matching_flights(state, event)
+        if not matches:
             return result("unrelated", "등록 항공편과 편명·운항일 불일치")
+        if len(matches) > 1:
+            return result("hold", "항공편 예약이 여러 건이라 운항일과 예약 항목 확인 필요")
         if kind == "flight_info":
             return result("accept")
         if event.before is None or event.after is None:
             return result("hold", "변경 시각 미확정")
         return result("accept", key=ChangeKey(
-            trip_id=event.trip_id, flight=event.flight, flight_date=day,
+            trip_id=event.trip_id, flight=event.flight, flight_date=event.before.astimezone(ZoneInfo(state.tz)).date(),
             before=event.before.astimezone(UTC), after=event.after.astimezone(UTC),
         ))
 
@@ -84,11 +85,3 @@ def _kind(event: Event) -> Kind | None:
     if event.type in _VENDOR_TYPES:
         return "vendor"
     return {"user": "user", "slack": "channel"}.get(event.source)
-
-
-def _is_flight(item: Any, flight: str | None, day: date | None, tz: ZoneInfo) -> bool:
-    if item.type != "flight" or getattr(item, "flight", None) != flight:
-        return False
-    if day is None:
-        return True
-    return datetime.fromisoformat(item.arrive).astimezone(tz).date() == day

@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from reroute.tools import calc
 from reroute.tools.timeutil import add_minutes, as_utc, local_time, parse_aware
-from reroute.types import Event, Item, TripState
+from reroute.types import Item, TripState
 
 EDITABLE = {"appointment"}  # 사용자가 정한 일정. 나머지는 업체 예약
 TIMED = {"appointment", "ticket"}  # 시각이 있어 겹침을 보는 일정
@@ -74,12 +74,8 @@ def _latest_after(state: TripState, flight: Item) -> str:
 
 def _impact(state: TripState):
     """지금 알고 있는 도착 시각으로 다시 계산(propagate_delay 규칙 그대로). 편이 여럿이면 위험을 합친다."""
-    impacts = []
-    for flight in _plan_flights(state):
-        after = _latest_after(state, flight)
-        probe = Event(event_id="schedule-probe", source="user", source_record_id="schedule-probe", trip_id=state.trip_id,
-                      type="flight_arrival_changed", flight=flight.flight, after=after, occurred_at=after)
-        impacts.append(calc.propagate_delay(state, probe))
+    impacts = [calc.impact_for_flight(state, flight, _latest_after(state, flight))
+               for flight in _plan_flights(state)]
     if len(impacts) <= 1:
         return impacts[0] if impacts else None
     merged = impacts[0].model_copy(deep=True)

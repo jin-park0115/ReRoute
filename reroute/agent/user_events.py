@@ -7,6 +7,7 @@ from reroute.pipeline import state as st
 from reroute.tools import calc, followup, policy
 from reroute.tools.alternatives import find_alternatives
 from reroute.tools.flight_booking import booking_card
+from reroute.tools.flight_match import resolve_flight
 from reroute.tools.timeutil import as_utc
 from reroute.types import (
     Alternative,
@@ -133,10 +134,10 @@ def _flight_choice(state: TripState, event: Event, proposal: Proposal) -> Decisi
     options = find_alternatives(state, impact, state.traveler, event=now)
     chosen = next((a for a in options if a.id == proposal.alternative_id and a.passed), None)
     revised = calc.propagate_delay(state, notice.model_copy(update={"after": chosen.airport_arrive})) if chosen else None
-    if not chosen or _flight_terms(state, chosen, revised, notice) != saved["choice"]:
+    flight = resolve_flight(state, notice)
+    if flight is None or not chosen or _flight_terms(state, chosen, revised, notice) != saved["choice"]:
         st.withdraw(state, ref)
         return Decision(decision="hold", reason="항공편 조건이 바뀌어 제안 철회 · 다시 비교 필요")
-    flight = next(i for i in state.items if i.type == "flight" and i.flight == notice.flight)
     if getattr(flight, "vendor_status", "not_requested") not in ("not_requested", "confirmed", "declined", "timeout"):
         return Decision(decision="hold", reason="이미 항공사 확인 대기 중")
     applied, reason = st.approve(state, ref)
