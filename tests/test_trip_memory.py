@@ -264,3 +264,55 @@ def test_created_booking_trip_keeps_taste_but_has_its_own_identity(db):
     assert a.get("/trip").status_code == 410
     a.headers["X-Trip-Id"] = original
     assert trip(a)["traveler"]["max_extra_cost"] == 45000
+
+
+def test_slack_start_is_scoped_to_user_and_trip(db, monkeypatch):
+    monkeypatch.delenv("REROUTE_SLACK_LIVE", raising=False)
+    rows, _ = db
+    a, b, second = start(), start("B"), start()
+    url = "/slack/watch"
+    ready = a.post(url, json={"action": "select", "value": "#제주여행"}).json()["trip"]["slack"]
+    confirm = {"action": "start", "value": ready["ticket"]}
+    for other in (b, second):
+        assert other.post(url, json=confirm).status_code == 412
+        assert other.get(url).json()["channel"] is None
+    try:
+        assert a.post(url, json=confirm).is_success
+        assert a.get(url).json()["active"]
+        assert not b.get(url).json()["active"]
+        assert not second.get(url).json()["active"]
+        assert ready["ticket"] not in str(rows) and "제주여행" not in str(rows)
+        assert a.post("/reset", json={"scenario_id": "S5"}).is_success
+        assert not a.get(url).json()["active"]
+    finally:
+        trip_memory.stop_watches()
+
+
+def test_slack_confirmation_is_bound_to_one_users_trip(db, monkeypatch):
+    from threading import Event
+
+    from reroute.pipeline import slack_source, slack_watch
+
+    rows, _ = db
+    monkeypatch.delenv("REROUTE_SLACK_LIVE", raising=False)
+    a, b, second = start(), start("B"), start()
+    current = next(s for s in trip_memory._active.values() if s["instance_id"] == a.headers["X-Trip-Id"])
+    watch = current["slack_watch"] = slack_watch.Watch()
+    watch.channel = slack_source.Channel("C123", "제주여행")
+    watch.signal = Event()
+    watch.generation = "test"
+    watch.changes = [{"item_id": "APT-1", "item": "저녁", "event_id": "m-1",
+                      "change": "changed", "after": "2027-05-24T20:00:00+09:00", "status": "confirmed"}]
+    watch.proofs = {"m-1": {"source": "C123/m-1", "alias": "동행자A", "quote": "8시",
+                            "at": current["scenario_time"]}}
+    try:
+        card = trip(a)["slack"]["notices"][0]["card"]["card_id"]
+        for other in (second, b):
+            assert other.post("/chat/confirm", json={"card_id": card, "ok": True}).status_code == 404
+            assert not trip(other)["schedule_log"]
+        assert a.post("/chat/confirm", json={"card_id": card, "ok": True}).is_success
+        assert len(trip(a)["schedule_log"]) == 1
+        assert "Slack 20:00 / 앱 20:00" in trip(a)["slack"]["notices"][0]["summary"]
+        assert card not in str(rows) and "C123/m-1" not in str(rows)
+    finally:
+        trip_memory.stop_watches()

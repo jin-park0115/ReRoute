@@ -1,0 +1,124 @@
+import { renderToStaticMarkup } from 'react-dom/server'
+import { afterEach, expect, it, vi } from 'vitest'
+import { SlackPanel } from '../components/chat/SlackPanel'
+import { confirmCard, controlSlack, getSlackWatch, type SlackNotice, type SlackStatus } from './api'
+
+const pending: SlackStatus = {
+  phase: 'ready', active: false, ticket: 'private-ticket', error: null,
+  channel: '제주여행', channel_id: 'C-TRIP-JEJU', live: false, last_ok: null, received: 0,
+}
+const render = (initial: SlackStatus) =>
+  renderToStaticMarkup(<SlackPanel initial={initial} busy={false} onAction={() => {}} onConfirm={() => {}} />)
+
+afterEach(() => vi.unstubAllGlobals())
+
+it('시작 전에 채널과 읽기 범위를 보여 주고 확인값을 노출하지 않는다', () => {
+  const preview = render(pending)
+  expect(preview).toContain('감지 시작')
+  expect(preview).toContain('C-TRIP-JEJU')
+  expect(preview).toContain('실제 Slack은 읽지 않아요')
+  expect(preview).not.toContain('private-ticket')
+  expect(render({ ...pending, live: true })).toContain('최근 24시간')
+})
+
+it('실행 중에는 확인 시각과 중지 버튼이 보이고 다시 시작할 수 없다', () => {
+  const running = render({ ...pending, phase: 'running', active: true, ticket: null,
+    received: 2, last_ok: '2027-05-24T14:00:02+09:00' })
+  expect(running).toContain('중지')
+  expect(running).toContain('새 메시지 2건')
+  expect(running).not.toContain('기록 없음')
+  expect(running).not.toContain('감지 시작')
+})
+
+it('상태 조회는 읽기 전용이고 시작은 확인값을 넣어 따로 요청한다', async () => {
+  const fetcher = vi.fn(async (_path: string, _init: RequestInit) => Response.json(pending))
+  vi.stubGlobal('fetch', fetcher)
+  expect(await getSlackWatch()).toEqual(pending)
+  await controlSlack('start', pending.ticket!)
+  const [get, post] = fetcher.mock.calls
+  expect(get[0]).toMatch(/\/slack\/watch$/)
+  expect(get[1].body).toBeUndefined()
+  expect(post[1].method).toBe('POST')
+  expect(JSON.parse(String(post[1].body))).toEqual({ action: 'start', value: pending.ticket })
+})
+
+it('제안은 승인 버튼 없이 표시하고 합의가 들어오면 앱 시각과 근거를 구분한다', () => {
+  const trip: SlackStatus = { ...pending, phase: 'running', active: true, ticket: null, received: 2 }
+  const notice = {
+    title: '친구와 저녁 약속', change: 'changed' as const, label: '제안', place: '',
+    summary: 'Slack 20:00 / 앱 19:00', evidence: '#제주여행 · 동행자B · 14:02 · “저녁 8시로 하자”',
+  }
+  const proposal = render({ ...trip, notices: [{ ...notice, phase: 'proposed' }] })
+  expect(proposal).toContain('제안')
+  expect(proposal).not.toMatch(/바꾸기|승인/)
+  const confirmed = render({ ...trip, notices: [{ ...notice, label: '명시적 합의', phase: 'confirmed' }] })
+  expect(confirmed).toContain('aria-live="polite"')
+  expect(confirmed).toContain('명시적 합의')
+  expect(confirmed).toContain(notice.summary)
+  expect(confirmed).toContain(notice.evidence)
+  expect(confirmed.match(/<article/g)).toHaveLength(1)
+  const inferred = render({ ...trip, notices: [{ ...notice, label: '동의 미확인', phase: 'inferred' }] })
+  expect(inferred).toContain('동의는 확인되지 않았어요')
+  expect(inferred).not.toMatch(/바꾸기|승인|명시적 합의/)
+})
+
+const agreement: SlackNotice = {
+  title: '친구와 저녁 약속', change: 'changed', label: '명시적 합의', phase: 'confirmed', place: '',
+  summary: 'Slack 20:00 / 앱 19:00', evidence: '#제주여행 · 동행자B · 14:02',
+  card: { card_id: 'SLK-1', impact: '지각 위험이 있어요.' },
+}
+const review = (over: Partial<SlackNotice>) => render({
+  ...pending, active: true, phase: 'running', ticket: null, notices: [{ ...agreement, ...over }],
+})
+
+it('명시적인 합의에만 앱에 반영할 작업과 영향, 거절 버튼을 한 번씩 표시한다', () => {
+  expect(review({})).toContain('지각 위험이 있어요.')
+  expect(review({}).match(/앱 일정 변경/g)).toHaveLength(1)
+  expect(review({})).toContain('거절')
+  expect(review({ change: 'new' })).toContain('앱에 추가')
+  expect(review({ change: 'cancelled' })).toContain('앱에서 약속 취소')
+  for (const phase of ['proposed', 'clue', 'inferred', 'withdrawn', 'conflict'] as const) {
+    expect(review({ phase })).not.toMatch(/앱 일정 변경|거절/)
+  }
+  expect(review({ blocked: '꼭 지킬 일정이에요.' })).not.toContain('앱 일정 변경')
+  expect(review({ resolution: 'applied' })).toContain('앱에 반영했어요')
+  expect(review({ resolution: 'declined' })).toContain('기존 일정 유지')
+  expect(review({ resolution: 'declined' })).not.toContain('앱 일정 변경')
+})
+
+it('일정 변경 명령을 보내지 않고 카드 ID와 사용자 선택만 보낸다', async () => {
+  const fetcher = vi.fn(async (_path: string, _init: RequestInit) => Response.json({ reply: '완료' }))
+  vi.stubGlobal('fetch', fetcher)
+  for (const ok of [true, false]) {
+    await confirmCard('SLK-1', ok)
+    const [path, init] = fetcher.mock.calls.at(-1)!
+    expect(path).toMatch(/\/chat\/confirm$/)
+    expect(JSON.parse(String(init.body))).toEqual({ card_id: 'SLK-1', ok })
+  }
+})
+
+it('새 확인 화면은 지금부터가 기본이고 선택한 과거 대화 수는 따로 표시한다', () => {
+  const preview = render(pending)
+  for (const option of ['지금부터', '최근 24시간', '최근 3일', '최근 7일', '날짜 직접 지정']) {
+    expect(preview).toContain(option)
+  }
+  expect(preview).toMatch(/<input[^>]*checked=""[^>]*value="now"/)
+  const active = render({ ...pending, active: true, phase: 'running', ticket: null, received: 4,
+    history_count: 3, range_label: '최근 7일' })
+  expect(active).toContain('시작 범위 최근 7일')
+  expect(active).toContain('이전 대화 3건')
+  expect(active).toContain('새 메시지 1건')
+})
+
+it('기간과 직접 지정한 시작일은 감지 시작 요청에만 포함한다', async () => {
+  const fetcher = vi.fn(async (_path: string, _init: RequestInit) => Response.json(pending))
+  vi.stubGlobal('fetch', fetcher)
+  for (const choice of ['now', '24h', '3d', '7d', '2027-05-24']) {
+    await controlSlack('start', pending.ticket!, choice)
+    expect(JSON.parse(String(fetcher.mock.calls.at(-1)![1].body))).toEqual({
+      action: 'start', value: pending.ticket, lookback: choice,
+    })
+  }
+  await controlSlack('select', '제주여행', '7d')
+  expect(JSON.parse(String(fetcher.mock.calls.at(-1)![1].body))).toEqual({ action: 'select', value: '제주여행' })
+})

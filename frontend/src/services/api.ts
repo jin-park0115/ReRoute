@@ -110,16 +110,16 @@ const USER_TYPE: Partial<Record<ServerStep['decision'], string>> = { apply_appro
 
 /** 챗봇이 바꾼 서버 상태를 다른 화면도 보게 기록에 합친다(#111). run은 원래 기록.
  *  서버가 다른 여행이거나 화면(pos)보다 뒤처져 있으면 null: 그때는 다른 화면에 반영하지 않는다. */
-export function mergeTrip(run: Run, pos: number, trip: ServerTrip): { run: Run; pos: number } | null {
-  // 선택한 예약에는 예제의 지연·승인 단계가 없다. 예제 제안이 새 일정에 남지 않게 한다.
-  if (trip.scenario_id === 'custom') {
-    const initial = { items: trip.items, proposals: trip.proposals, notified: trip.notified }
-    const record = { scenario_id: 'custom', budget: trip.options?.max_extra_cost ?? null, initial, steps: [] }
+export function mergeTrip(run: Run, pos: number, trip: ServerTrip, serverSchedule = false): { run: Run; pos: number } | null {
+  const edited = new Set(trip.schedule_log.map((l) => l.item_id))
+  const now: ServerTrip = { ...trip, items: trip.items.map((i) => (edited.has(i.id) ? { ...i, chat_edited: true } : i)) }
+  // 선택한 예약과 녹화 파일 없는 Slack 여행은 서버 일정만 사용한다. 이전 예제의 이벤트를 섞지 않는다.
+  if (trip.scenario_id === 'custom' || (serverSchedule && 'slack' in trip && trip.slack)) {
+    const initial = { items: now.items, proposals: trip.proposals, notified: trip.notified }
+    const record = { scenario_id: trip.scenario_id, budget: trip.options?.max_extra_cost ?? null, initial, steps: [] }
     return { run: { ...run, record, log: [] }, pos: 0 }
   }
   if (run.entry.id !== run.record.scenario_id || trip.scenario_id !== run.entry.id) return null
-  const edited = new Set(trip.schedule_log.map((l) => l.item_id))
-  const now: ServerTrip = { ...trip, items: trip.items.map((i) => (edited.has(i.id) ? { ...i, chat_edited: true } : i)) }
   // 적용되지 않은 사용자 행동(hold)은 바뀐 것이 없어 단계로 세지 않는다. 다시 묻는 질문은 남긴다
   const served = trip.steps.filter((s) => !(s.after_event.startsWith('API-') && s.decision === 'hold' && !s.reason.startsWith('질문:')))
   if (!served.length || served.length < pos) return null
@@ -178,7 +178,41 @@ export function mergeTrip(run: Run, pos: number, trip: ServerTrip): { run: Run; 
 }
 
 // ---- 여행 상태와 챗봇(#33·#111) ----
-export interface OnboardingTrip extends ServerTrip { traveler: Traveler; onboarded: boolean }
+export interface SlackNotice {
+  card?: { card_id: string; impact: string }
+  blocked?: string
+  resolution?: 'applied' | 'declined'
+  title: string
+  change: 'new' | 'changed' | 'cancelled' | 'none'
+  phase: 'confirmed' | 'proposed' | 'clue' | 'inferred' | 'withdrawn' | 'conflict'
+  label: string
+  summary: string
+  evidence: string
+  place: string
+}
+
+export interface SlackStatus {
+  notices?: SlackNotice[]
+  phase: 'stopped' | 'ready' | 'running' | 'error' | 'replay'
+  channel: string | null
+  channel_id: string | null
+  live: boolean
+  active: boolean
+  last_ok: string | null
+  ticket: string | null
+  error: string | null
+  received: number
+  history_count?: number
+  range_label?: string | null
+  today?: string
+  timezone?: string
+}
+export type SlackAction = 'select' | 'start' | 'stop' | 'status'
+export const getSlackWatch = () => call<SlackStatus>('/slack/watch')
+export const controlSlack = (action: SlackAction, value = '', lookback?: string) =>
+  chat('/slack/watch', { action, value, lookback: action === 'start' ? lookback : undefined })
+
+export interface OnboardingTrip extends ServerTrip { traveler: Traveler; onboarded: boolean; slack?: SlackStatus }
 let lastOpen = 0
 const opening = new Map<string, Promise<OnboardingTrip>>()
 

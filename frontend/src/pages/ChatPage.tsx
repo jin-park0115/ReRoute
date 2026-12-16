@@ -4,8 +4,8 @@ import { ChatLog, UserBubble } from '../components/chat/ChatLog'
 import { myRoutie, Routie } from '../components/chat/Routie'
 import { airport } from '../components/common/labels'
 import { Badge, BottomBar, type PageProps } from '../components/common/ui'
-import { API_URL, ApiError, confirmCard, getTrip, resetTrip, sendChat, type ChatResult, type OnboardingTrip } from '../services/api'
-import type { ServerTrip } from '../types/records'
+import { API_URL, ApiError, confirmCard, controlSlack, getTrip, resetTrip, sendChat, type ChatResult, type OnboardingTrip } from '../services/api'
+import { SlackPanel } from '../components/chat/SlackPanel'
 
 const QUICK = ['오늘 일정에 변동 있어?', '호텔 체크인 괜찮아?', '렌터카는 어떻게 됐어?']
 
@@ -18,7 +18,7 @@ export function ChatPage({ r, go, askBooking, onConnect, onAdd, onRestart }: Pag
   onAdd: () => void // 예약이 없다고 답함: 직접 추가
   onRestart: (t: OnboardingTrip) => void
 }) {
-  const [trip, setTrip] = useState<ServerTrip | null>(null)
+  const [trip, setTrip] = useState<OnboardingTrip | null>(null)
   const [linked, setLinked] = useState(true)
   const [text, setText] = useState('')
   const [sending, setSending] = useState<string | null>(null) // 보내는 중이거나 보내지 못한 말
@@ -29,7 +29,7 @@ export function ChatPage({ r, go, askBooking, onConnect, onAdd, onRestart }: Pag
   const [replies, setReplies] = useState(0) // 답을 받을 때마다 루티가 한 번 뛴다
   const end = useRef<HTMLDivElement>(null)
 
-  const show = (t: ServerTrip) => {
+  const show = (t: OnboardingTrip) => {
     setTrip(t)
     setLinked(r.sync(t))
   }
@@ -138,6 +138,9 @@ export function ChatPage({ r, go, askBooking, onConnect, onAdd, onRestart }: Pag
               : sending && <button type="button" className="link" disabled={busy} onClick={() => say(sending)}>다시 보내기</button>}
           </div>
         )}
+
+        {trip && <SlackPanel initial={trip.slack} busy={busy} onConfirm={confirm}
+          onAction={(action, value, lookback) => void run(() => controlSlack(action, value, lookback))} />}
 
         {!!trip?.vendor_requests.length && (
           <details className="box">

@@ -13,6 +13,7 @@ from langsmith import tracing_context
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
 from reroute.agent import tools_read
+from reroute.pipeline import slack_watch
 from reroute.tools import policy
 from reroute.types import TripState
 
@@ -144,13 +145,22 @@ def connect(request: Request) -> Store | None:
     return Store(url, key, auth)
 
 
+def stop_watches():
+    for session in _active.values():
+        slack_watch.release(session)
+
+
 def _remember(store: Store, row: TripRow, session: dict) -> None:
     session["revision"] = row.revision
     key = (store.url, store.owner, row.id)
+    previous = _active.get(key)
+    if previous and previous.get("slack_watch") is not session.get("slack_watch"):
+        slack_watch.release(previous)
     _active[key] = session
     _active.move_to_end(key)
     if len(_active) > MAX_ACTIVE:
-        _active.popitem(last=False)
+        _, evicted = _active.popitem(last=False)
+        slack_watch.release(evicted)
 
 
 def start_custom(store: Store, session: dict) -> None:

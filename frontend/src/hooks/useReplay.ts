@@ -65,7 +65,7 @@ export function useReplay(demo: boolean) {
   const run = (served?.entry.id === runId ? served : runs[runId]) as Run | undefined
   const view = useMemo(() => (run && load.status === 'ready' ? deriveView(run, pos, load.index.trip) : null), [run, pos, load])
   const next = run ? nextEvent(run, pos) : undefined
-  const actions = useMemo(() => run?.record.scenario_id === 'custom' ? [] : userActions(runs, runId, pos), [runs, runId, pos, run])
+  const actions = useMemo(() => !run?.record.steps.length ? [] : userActions(runs, runId, pos), [runs, runId, pos, run])
 
   /** 기록의 다음 이벤트를 처리한다. 사용자 행동이면 그 행동이 있는 기록(id)으로 이어 간다 */
   const advance = useCallback((id = runId, from?: Run) => {
@@ -90,7 +90,8 @@ export function useReplay(demo: boolean) {
 
   /** 챗봇이 바꾼 서버 상태를 모든 화면에 반영한다. 못 하면(다른 여행·서버가 화면보다 뒤) false */
   const sync = useCallback((trip: ServerTrip) => {
-    const merged = runs[runId] ? mergeTrip(runs[runId], pos, trip) : null
+    const serverSchedule = !demo && !runs[trip.scenario_id]
+    const merged = runs[runId] ? mergeTrip(runs[runId], pos, trip, serverSchedule) : null
     linked.current = !!merged
     if (trip.instance_id) {
       setPersonalTrip(trip)
@@ -100,7 +101,7 @@ export function useReplay(demo: boolean) {
     setServed(merged.run)
     setPos(merged.pos)
     return true
-  }, [runs, runId, pos])
+  }, [runs, runId, pos, demo])
 
   /** 사용자 행동. 서버가 있으면 승인·거절을 서버가 처리하고, 안 되면(꺼짐·다른 상태·없는 행동) 기록으로 이어 간다 */
   const act = useCallback((a: UserAction) => {
