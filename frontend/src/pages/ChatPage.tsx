@@ -1,12 +1,17 @@
 import { LoaderCircle, RotateCcw, SendHorizontal } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { ChatLog, UserBubble } from '../components/chat/ChatLog'
+import { ROUTIE_SHEETS, Routie, type RoutieSheet } from '../components/chat/Routie'
 import { airport } from '../components/common/labels'
 import { Badge, BottomBar, type PageProps } from '../components/common/ui'
 import { API_URL, ApiError, confirmCard, getTrip, resetTrip, sendChat, type ChatResult } from '../services/api'
 import type { ServerTrip } from '../types/records'
 
 const QUICK = ['오늘 일정에 변동 있어?', '호텔 체크인 괜찮아?', '렌터카는 어떻게 됐어?']
+
+// 캐릭터 시안 비교용: 주소에 ?routie=cloud 처럼 붙이면 바뀐다. 없으면 아기새
+const asked = new URLSearchParams(window.location.search).get('routie')
+const sheet: RoutieSheet = asked && Object.hasOwn(ROUTIE_SHEETS, asked) ? (asked as RoutieSheet) : 'bird'
 
 const reason = (e: unknown) => (e instanceof ApiError && e.status < 500 ? e.message : '서버 응답을 받지 못했어요. 잠시 뒤 다시 시도해 주세요.')
 
@@ -19,6 +24,7 @@ export function ChatPage({ r, go }: PageProps) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [heldAt, setHeldAt] = useState<number | null>(null)
+  const [replies, setReplies] = useState(0) // 답을 받을 때마다 루티가 한 번 뛴다
   const end = useRef<HTMLDivElement>(null)
 
   const show = (t: ServerTrip) => {
@@ -44,6 +50,7 @@ export function ChatPage({ r, go }: PageProps) {
       const res = await request()
       show(res.trip)
       setHeldAt(res.held ? res.trip.chat.length - 1 : null)
+      setReplies((n) => n + 1)
       return true
     } catch (e) {
       setError(reason(e))
@@ -78,18 +85,24 @@ export function ChatPage({ r, go }: PageProps) {
   }
 
   const place = airport(r.view?.flight?.location) || '내'
+  const last = trip?.chat.at(-1)
+  const waiting = !!last?.card && last.role === 'assistant' // 확인 카드에 답을 기다리는 중
   return (
     <>
       <div className="fade-in">
-        <div className="flex items-start justify-between gap-2">
-          <h1>루티 <span className="text-base font-semibold tracking-normal text-sub" lang="en">Routie</span></h1>
+        {/* 대화하는 동안 위에 떠 있는 루티 */}
+        <div className="sticky top-0 z-10 -mx-[21px] flex flex-col items-center bg-gradient-to-b from-white from-75% to-white/0 px-[21px] pt-2 pb-3 max-[370px]:-mx-3.5">
           {trip && (
-            <button type="button" className="link flex flex-none items-center gap-1" disabled={busy} onClick={restart}>
+            <button type="button" className="link absolute top-0 right-[21px] flex items-center gap-1 max-[370px]:right-3.5" disabled={busy} onClick={restart}>
               <RotateCcw size={15} aria-hidden /> 시연 초기화
             </button>
           )}
+          <Routie sheet={sheet} pose={error ? 'failed' : busy ? 'running' : waiting ? 'waiting' : 'idle'} burstKey={replies} />
+          <h1 className="-mt-0.5 rounded-full border border-field bg-white px-3 py-0.5 text-[13px] leading-normal tracking-normal text-primary">
+            <span className="sr-only">루티 </span><span lang="en">Routie</span>
+          </h1>
         </div>
-        <p className="sub">{place} 여행 일정과 연결된 여행 비서예요</p>
+        <p className="sub text-center">{place} 여행 일정과 연결된 여행 비서예요</p>
 
         {!API_URL && <div className="box"><b>지금은 루티와 대화할 수 없어요</b><p className="sub">서버에 연결되어 있지 않아요. 다른 화면은 그대로 볼 수 있어요.</p></div>}
         {trip && !linked && <p className="box text-sm">다른 화면과 서버의 진행 단계가 달라요. 여기서 바꾼 내용은 다른 화면에 반영되지 않아요.</p>}
