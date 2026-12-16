@@ -424,12 +424,20 @@ def test_flight_approve_without_flight_proposal(s1, text):
     ("taxi", "다른 편 거절할래", None),
     ("taxi", "대체편 말고 택시로 해줘", ("user_approved", "PRP-EVT-101")),
     ("flight", "대체편이 왜 더 비싸?", None),
+    # 상재 #155 3차 리뷰: 명시적 거절은 가격 말보다 먼저
+    ("flight", "대체편은 가격 차이가 커서 거절할게", ("user_rejected", "P-FLT")),
+    ("flight", "대체편은 가격 차이가 커서 안 할게", ("user_rejected", "P-FLT")),
+    ("flight", "대체편 왜 이렇게 비싸, 싫어", ("user_rejected", "P-FLT")),
 ])
 def test_flight_words_go_to_right_proposal(s1, only, text, action):
     state = _with_flight_proposal(s1["state"], taxi_too=False) if only == "flight" else s1["state"]
     out = chat.reply(text, state, mode=None)
     card = out["card"] and (out["card"]["action"]["type"], out["card"]["action"]["proposal_ref"])
     assert card == action, (out["intent"], out["reply"])
+
+
+def test_price_reject_reason_is_cost(s1):
+    assert chat.by_rules("대체편은 가격 차이가 커서 거절할게", s1["state"]).reason == "cost_over"
 
 
 def test_flight_approve_picks_flight_proposal(s1):

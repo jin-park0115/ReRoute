@@ -102,9 +102,9 @@ def by_rules(text: str, state: TripState, now: datetime | None = None) -> Intent
         return Intent(kind="out_of_scope")
     if re.search(r"어떻게 됐|어때|상태|됐어\?|됐나", t):
         return Intent(kind="status", item_id=_item_by_words(t, state))
-    # '왜 더 비싸?'처럼 값을 묻는 말은 거절이 아니다(상재 #155 리뷰)
-    if re.search(r"싫|거절|별로|안\s*할|비싸", t) and not re.search(PRICE_QUESTION, t):
-        reason = ("cost_over" if re.search(r"비싸|비용|돈|예산", t) else "transfer_inconvenient" if re.search(r"환승|갈아", t)
+    # 명시적 거절 말이 먼저. '비싸'만 있으면 '왜 더 비싸?' 같은 값 질문인지 본다(상재 #155 리뷰)
+    if re.search(r"싫|거절|별로|안\s*할", t) or (re.search(r"비싸", t) and not re.search(PRICE_QUESTION, t)):
+        reason = ("cost_over" if re.search(r"비싸|비용|돈|예산|가격", t) else "transfer_inconvenient" if re.search(r"환승|갈아", t)
                   else "time_mismatch" if re.search(r"늦|시간", t) else "custom")
         return Intent(kind="reject", reason=reason, item_id=_flight_said(t, state))
     if "추가" in t:
