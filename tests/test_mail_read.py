@@ -141,3 +141,18 @@ def test_shipped_recordings_replay_demo_mails():
         "flight": "KE1207", "departure_airport": "GMP", "location": "CJU",
         "depart": "2027-05-24T16:55:00+09:00", "arrive": "2027-05-24T18:00:00+09:00"}
     assert "QX7R2P" not in mail_read.shown(arrow)  # 예약번호는 모델에 가지 않았다
+
+
+def test_personal_lines_are_not_shown():
+    """예약자·연락처 줄은 빼고, 남은 줄의 전화번호·이메일은 가린다(#158 리뷰)."""
+    text = ("예약자: 홍길동 님\n연락처 010-1234-5678 예약 확인\n"
+            "예약 변경 문의는 help@airline.example 또는 02-123-4567 (운항 관련)\n" + ARROW)
+    seen = mail_read.shown(notice(text))
+    assert "홍길동" not in seen and "1234-5678" not in seen and "help@airline" not in seen and "123-4567" not in seen
+    assert "예약번호: ***" in seen and "제주 도착 예정 18:00 → 20:30" in seen and "예약 변경 문의는 *** 또는 ***" in seen
+
+
+def test_mail_without_flight_or_time_skips_model():
+    """편명·시각이 없는 확인된 발신자 메일(광고 등)은 모델을 부르지 않는다: 녹화 없음 보류가 되지 않는다."""
+    ad = notice("대한항공 마일리지 특가 안내\n5월 출발 제주 노선 할인 예약을 확인하세요.")
+    assert gmail.to_event(ad, load_trip_state(), read=reader()) == (None, "여행 소식 아님")
