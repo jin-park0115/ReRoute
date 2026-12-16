@@ -2,6 +2,7 @@ import { ArrowLeft, Circle, CircleCheck } from 'lucide-react'
 import { useState } from 'react'
 import { airport } from '../components/common/labels'
 import { Badge, BottomBar, Evidence, type PageProps } from '../components/common/ui'
+import { FlightBooking } from '../components/flight/FlightBooking'
 import { FlightChoice } from '../components/flight/FlightChoice'
 import { BudgetCompare } from '../components/alternatives/BudgetCompare'
 import { altArrival, altCost, altName, altTravelMin, hhmm, minutesBetween, ro, won } from '../services/tripView'
@@ -68,6 +69,9 @@ export function AlternativesPage({ r, trip, go, demo }: PageProps) {
                 selected={a.id === selected} recommended={a.id === offer?.recommended}
                 pending={pending} select={() => setSelected(a.id)} />
             ))}
+            {pick?.booking_card && (pending || (offer?.proposal?.status === 'approved' && v.flight?.vendor_status === 'waiting')) && (
+              <FlightBooking key={pick.id} card={pick.booking_card} tz={v.tz} />
+            )}
           </section>
         )}
         {hasFlight && ground.length > 0 && <h2>기존 항공편 유지 후 이동</h2>}

@@ -7,6 +7,7 @@
 
 import json
 import re
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
@@ -16,11 +17,11 @@ from pydantic import BaseModel
 
 from reroute.agent import agent
 from reroute.agent.cache import CacheMiss
-from reroute.tools import policy
-from reroute.tools.timeutil import parse_aware
+from reroute.tools import policy, schedule
+from reroute.tools.timeutil import add_minutes, parse_aware
 from reroute.types import TripState
 
-Kind = Literal["status", "approve", "reject", "answer", "option", "edit", "out_of_scope", "unclear"]
+Kind = Literal["status", "approve", "reject", "answer", "option", "edit", "add", "out_of_scope", "unclear"]
 
 
 class Intent(BaseModel):
@@ -32,11 +33,13 @@ class Intent(BaseModel):
     field: str | None = None           # answer: 질문 항목(예: traveler.checked_bag)
     name: str | None = None            # option: 옵션 이름
     value: Any = None                  # answer·option 값
+    minutes: int | None = None         # edit: 늦추면 +, 당기면 -
+    at: str | None = None              # edit·add: 새 시각(ISO, 여행 시간대)
+    title: str | None = None           # add: 새 일정 이름
 
 
 HELP = "무엇을 도와드릴까요? 예: '렌터카 어떻게 됐어?', '택시로 해줘', '그 제안 싫어, 너무 비싸', '예산 3만 원으로'"
 OUT_OF_SCOPE = "이 여행 일정과 관련된 것만 도와드릴 수 있어요."
-NOT_YET = "일정 수정·추가는 아직 준비 중이에요. 지금은 상태 확인, 제안 승인·거절, 설정 변경을 도와드려요."
 OPTION_LABEL = {"max_extra_cost": "추가 비용 한도", "max_transfers": "환승 횟수 한도"}
 STATUS_KO = {"booked": "예약대로", "at_risk": "영향 있음", "rescheduled": "변경됨", "unresolved": "미해결",
              "cancelled": "취소됨"}
@@ -44,7 +47,39 @@ STATUS_KO = {"booked": "예약대로", "at_risk": "영향 있음", "rescheduled"
 
 # --- 해석 ---
 
-def by_rules(text: str, state: TripState) -> Intent:
+DAYS = {"오늘": 0, "내일": 1, "모레": 2}
+CLOCK = r"(오전|오후)?\s*(\d{1,2})\s*시(?!간)\s*(반|(\d{1,2})\s*분)?"  # '1시간'은 시각이 아니다
+
+
+def _clock_at(text: str, base: datetime) -> str | None:
+    """'내일 오후 3시', '21시 30분' → 여행 시간대 ISO. 날짜 말이 없으면 base의 날짜."""
+    m = re.search(CLOCK, text)
+    if not m:
+        return None
+    hour = int(m[2])
+    if m[1] and hour > 12:  # '오후 13시'처럼 맞지 않는 말은 읽지 않는다
+        return None
+    if m[1]:  # 12시간제: 오전 12시 = 00시, 오후 12시 = 12시
+        hour = hour % 12 + (12 if m[1] == "오후" else 0)
+    minute = 30 if m[3] == "반" else int(m[4] or 0)
+    if hour > 23 or minute > 59:
+        return None
+    day = next((d for w, d in DAYS.items() if w in text), 0)
+    return (base.replace(hour=hour, minute=minute, second=0, microsecond=0) + timedelta(days=day)).isoformat()
+
+
+def _today(state: TripState, now: datetime | None) -> datetime:
+    return (now or datetime.now(UTC)).astimezone(ZoneInfo(state.tz))
+
+
+def _when_base(item_id: str | None, state: TripState, now: datetime | None) -> datetime:
+    """'21시로'처럼 날짜 없는 시각은 그 일정의 날짜, '내일'이 붙으면 오늘(now) 기준."""
+    item = next((i for i in state.items if i.id == item_id), None)
+    at = getattr(item, "at", None) or getattr(item, "pickup_at", None)
+    return parse_aware(at).astimezone(ZoneInfo(state.tz)) if at else _today(state, now)
+
+
+def by_rules(text: str, state: TripState, now: datetime | None = None) -> Intent:
     """녹화 없는 문장의 대체 해석. shortcut: 정해진 표현만 안다, 실제 모델이 있으면 interpret가 AI를 먼저 쓴다."""
     t = text.strip()
     if re.search(r"날씨|맛집|식당|관광지|환율", t):
@@ -55,8 +90,18 @@ def by_rules(text: str, state: TripState) -> Intent:
         reason = ("cost_over" if re.search(r"비싸|비용|돈|예산", t) else "transfer_inconvenient" if re.search(r"환승|갈아", t)
                   else "time_mismatch" if re.search(r"늦|시간", t) else "custom")
         return Intent(kind="reject", reason=reason)
-    if re.search(r"늦춰|당겨|미뤄|추가해", t):
-        return Intent(kind="edit")
+    if "추가" in t:
+        title = re.sub(rf"{CLOCK}|오늘|내일|모레|추가.*$|약속|일정", " ", t).split()
+        return Intent(kind="add", title=" ".join(title) or None, at=_clock_at(t, _today(state, now)))
+    if re.search(r"늦춰|당겨|미뤄|바꿔|옮겨", t) and (re.search(r"\d+\s*(분|시간)", t) or re.search(CLOCK, t)):
+        item = _item_by_words(t, state)
+        # '1시간 30분 늦춰'는 시간과 분을 합친다
+        m = re.search(r"(?:(\d+)\s*시간)?\s*(?:(\d+)\s*분)?\s*(늦춰|미뤄|당겨)", t)
+        if m and (m[1] or m[2]):
+            minutes = (int(m[1] or 0) * 60 + int(m[2] or 0)) * (-1 if m[3] == "당겨" else 1)
+            return Intent(kind="edit", item_id=item, minutes=minutes)
+        base = _today(state, now) if any(w in t for w in DAYS) else _when_base(item, state, now)
+        return Intent(kind="edit", item_id=item, at=_clock_at(t, base))
     if m := re.search(r"예산\D*?(-?\d+)\s*(만)?\s*원", t):
         return Intent(kind="option", name="max_extra_cost", value=int(m[1]) * (10000 if m[2] else 1))
     if m := re.search(r"환승\D*?(\d+)\s*(번|회)", t):
@@ -96,22 +141,23 @@ def _context(state: TripState) -> str:
 PROMPT = ("너는 여행 비서의 말 해석기다. 사용자 말을 Intent 하나로만 바꾼다. 계산·답변·실행은 하지 않는다.\n"
           "status=일정 상태 질문, approve=제안 승인 또는 대안 선택, reject=제안 거절, answer=물어본 질문(asked_questions)의 답, "
           "option=설정 변경(options 중 하나, 금액은 원 단위 정수), edit=일정 수정·추가, out_of_scope=여행 일정과 무관, "
-          "unclear=애매함. id는 주어진 목록에 있는 것만 쓴다.")
+          "add=일정 추가(title·at), unclear=애매함. edit는 item_id와 minutes(늦추면 +, 당기면 -) 또는 at(ISO, 여행 시간대). "
+          "id는 주어진 목록에 있는 것만 쓴다.")
 
 
-def interpret(text: str, state: TripState, mode: str | None) -> tuple[Intent, str, int]:
+def interpret(text: str, state: TripState, mode: str | None, now: datetime | None = None) -> tuple[Intent, str, int]:
     """(해석, 'ai'|'rules', AI 호출 수). mode가 None이면 AI를 부르지 않는다(하루 상한 도달 등)."""
     if mode is None:
-        return by_rules(text, state), "rules", 0
+        return by_rules(text, state, now), "rules", 0
     model = agent.make_model(mode).with_structured_output(Intent)
     try:
-        intent = model.invoke([SystemMessage(PROMPT), HumanMessage(f"여행 정보: {_context(state)}\n사용자: {text}")])
+        intent = model.invoke([SystemMessage(PROMPT), HumanMessage(f"여행 정보: {_context(state)}\n지금(여행 시간대): {_today(state, now).isoformat()}\n사용자: {text}")])
     except CacheMiss:  # 녹화 없는 문장: 유료 호출 없이 규칙으로
-        return by_rules(text, state), "rules", 0
+        return by_rules(text, state, now), "rules", 0
     except OutputParserException:  # 모델 답이 Intent 형식에 안 맞음
         intent = None
     if not isinstance(intent, Intent):
-        return by_rules(text, state), "rules", 1
+        return by_rules(text, state, now), "rules", 1
     return intent, "ai", 1
 
 
@@ -152,7 +198,27 @@ def _won(n: int) -> str:
     return f"{n // 10000}만 원" if n and n % 10000 == 0 else f"{n:,}원"
 
 
-def respond(intent: Intent, state: TripState) -> dict[str, Any]:
+def _vendor_card(state: TripState, intent: Intent, now: datetime | None) -> dict[str, Any] | str:
+    """업체 예약 변경 → 업체에 보낼 문자 초안 카드. 실제 발송은 없다(시연용 모의 발송)."""
+    item = next(i for i in state.items if i.id == intent.item_id)
+    name = getattr(item, "name", item.id)
+    old_at = getattr(item, "pickup_at", None) or getattr(item, "at", None)
+    if old_at and intent.minutes:
+        new = add_minutes(parse_aware(old_at), intent.minutes)
+    elif intent.at:
+        new = parse_aware(intent.at)
+    else:
+        return f"{name}을(를) 언제로 바꿀지 알려 주세요."
+    new = new.astimezone(ZoneInfo(state.tz))
+    if new < _today(state, now):
+        return f"{new:%m/%d %H:%M}은 이미 지난 시각이에요."
+    old = f"{_hm(old_at, state, '%m/%d %H:%M')} → " if old_at else ""
+    draft = f"[{name}] 예약 변경 요청드립니다. {old}{new:%m/%d %H:%M}(으)로 변경 가능할까요? 가능 여부 회신 부탁드립니다."
+    return {"text": f"{name}은(는) 업체 예약이라 업체에 아래 문자를 보낼게요(시연용 모의 발송, 실제로 보내지 않아요).\n\"{draft}\"",
+            "action": {"type": "vendor_request", "item_id": item.id, "text": draft}}
+
+
+def respond(intent: Intent, state: TripState, now: datetime | None = None) -> dict[str, Any]:
     """{reply, card, action}. card가 있으면 [바꾸기] 뒤에, action만 있으면 바로 실행할 사용자 이벤트."""
     out: dict[str, Any] = {"reply": HELP, "card": None, "action": None}
     pending = [p for p in state.proposals if p.status == "pending_approval"]
@@ -161,8 +227,33 @@ def respond(intent: Intent, state: TripState) -> dict[str, Any]:
             out["reply"] = status_text(state, intent.item_id)
         case "out_of_scope":
             out["reply"] = OUT_OF_SCOPE
+        case "edit" if not intent.item_id:
+            out["reply"] = "어떤 일정을 바꿀까요? 일정 이름과 함께 말씀해 주세요. 예: '약속 30분 늦춰줘'"
         case "edit":
-            out["reply"] = NOT_YET
+            changes = {"shift_min": intent.minutes} if intent.minutes else {"at": intent.at} if intent.at else {}
+            r = schedule.edit_item(state, intent.item_id, changes, now or datetime.now(UTC))
+            if r.vendor:
+                card = _vendor_card(state, intent, now)
+                if isinstance(card, str):
+                    out["reply"] = card
+                else:
+                    out["card"] = card
+            elif not r.ok:
+                out["reply"] = r.message
+            else:
+                # 카드에는 미리 본 절대 시각과 그때의 버전을 담는다: 확인 시 '지금 + 분'으로 다시 계산하지 않게
+                seen = next(i for i in state.items if i.id == intent.item_id)
+                shown = next(i for i in r.state.items if i.id == intent.item_id)
+                out["card"] = {"text": f"{r.message} 이렇게 바꿀까요?",
+                               "action": {"type": "edit_item", "item_id": intent.item_id, "changes": {"at": shown.at},
+                                          "revision": seen.revision}}
+        case "add":
+            item = {"name": intent.title, "at": intent.at}
+            r = schedule.add_item(state, item, now or datetime.now(UTC))
+            if not r.ok:
+                out["reply"] = r.message
+            else:
+                out["card"] = {"text": f"{r.message} 이렇게 추가할까요?", "action": {"type": "add_item", "item": item}}
         case "approve" | "reject" if not pending:
             out["reply"] = "지금 승인·거절할 제안이 없어요."
         case "approve" | "reject" if len(pending) > 1:  # 애매하면 실행하지 않고 되묻기
@@ -211,6 +302,7 @@ def option_done_text(name: str, value: Any) -> str:
     return f"{_option_text(name, value)}(으)로 바꿨어요."
 
 
-def reply(text: str, state: TripState, mode: str | None) -> dict[str, Any]:
-    intent, by, calls = interpret(text, state, mode)
-    return {**respond(intent, state), "intent": intent.model_dump(exclude_none=True), "by": by, "llm_calls": calls}
+def reply(text: str, state: TripState, mode: str | None, now: datetime | None = None) -> dict[str, Any]:
+    """now: 여행 시나리오의 지금(지난 시각 검사·'내일' 계산). 없으면 실제 현재 시각."""
+    intent, by, calls = interpret(text, state, mode, now)
+    return {**respond(intent, state, now), "intent": intent.model_dump(exclude_none=True), "by": by, "llm_calls": calls}

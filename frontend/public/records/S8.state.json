@@ -140,7 +140,25 @@
       "unconfirmed": [
        "APT-1",
        "TKT-1"
-      ]
+      ],
+      "booking_card": {
+       "flight": "KE9002",
+       "airline": "예제항공",
+       "origin": "GMP",
+       "destination": "CJU",
+       "depart": "2027-05-24T17:50:00+09:00",
+       "airport_arrive": "2027-05-24T19:05:00+09:00",
+       "passengers": 1,
+       "seat_preference": "창가",
+       "checked_bag": true,
+       "seats_left": 2,
+       "extra_cost": 50000,
+       "search": {
+        "name": "대한항공",
+        "url": "https://www.koreanair.com/contents/booking/book-and-manage"
+       },
+       "demo": true
+      }
      },
      {
       "id": "ALT-TAXI",

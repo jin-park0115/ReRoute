@@ -1,5 +1,7 @@
 """챗봇 엔진(#33) 1단계: 말 해석 → 코드 실행. conftest의 가짜 모델만 쓴다(유료 호출 0회)."""
 
+from datetime import datetime
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -41,6 +43,7 @@ def _ask(state, text):
     ("그 제안 싫어, 너무 비싸", "reject"),
     ("수하물 있어", "answer"),
     ("저녁 약속 30분 늦춰줘", "edit"),
+    ("내일 10시 카페 추가해줘", "add"),
     ("예산 3만 원으로", "option"),
     ("내일 제주 날씨 어때?", "out_of_scope"),
     ("음", "unclear"),
@@ -95,7 +98,7 @@ def test_change_commands_make_cards_only(s1):
 
 def test_bad_or_unsupported_commands_reply_without_card(s1):
     state = s1["state"]
-    for text in ("예산 -3만 원으로", "저녁 약속 30분 늦춰줘", "내일 제주 날씨 어때?", "음", "수하물 있어"):
+    for text in ("예산 -3만 원으로", "내일 제주 날씨 어때?", "음", "수하물 있어"):
         out = _ask(state, text)
         assert out["card"] is None and out["action"] is None and out["reply"]
     assert "관련된 것만" in _ask(state, "내일 제주 날씨 어때?")["reply"]
@@ -199,3 +202,87 @@ def test_card_kept_when_daily_limit_blocks(client, monkeypatch):
     monkeypatch.setenv("REROUTE_MODE", "cached")
     r = client.post("/chat/confirm", json={"card_id": card["card_id"]})
     assert r.status_code == 200 and r.json()["trip"]["proposals"][0]["status"] == "approved"
+
+
+# --- 일정 수정·추가·업체 변경 요청 ---
+
+NOW = datetime.fromisoformat("2027-05-24T15:00:00+09:00")
+
+
+@pytest.mark.parametrize("text,kind,item,minutes,at", [
+    ("약속 30분 늦춰줘", "edit", "APT-1", 30, None),
+    ("저녁 약속 10분 당겨줘", "edit", "APT-1", -10, None),
+    ("약속 21시 30분으로 바꿔줘", "edit", "APT-1", None, "2027-05-24T21:30:00+09:00"),
+    ("렌터카 픽업 내일 10시로 바꿔줘", "edit", "CAR-1", None, "2027-05-25T10:00:00+09:00"),
+    ("약속 1시간 30분 늦춰줘", "edit", "APT-1", 90, None),  # 시간+분 합산(상재 리뷰 ③)
+    ("약속 1시간 당겨줘", "edit", "APT-1", -60, None),
+])
+def test_rules_read_edits(s1, text, kind, item, minutes, at):
+    i = chat.by_rules(text, s1["state"], NOW)
+    assert (i.kind, i.item_id, i.minutes, i.at) == (kind, item, minutes, at)
+
+
+def test_rules_read_add(s1):
+    i = chat.by_rules("내일 오후 3시 카페 약속 추가해줘", s1["state"], NOW)
+    assert (i.kind, i.title, i.at) == ("add", "카페", "2027-05-25T15:00:00+09:00")
+
+
+@pytest.mark.parametrize("text,at", [
+    ("내일 오전 12시 카페 추가해줘", "2027-05-25T00:00:00+09:00"),  # 12시간제(상재 리뷰 ③)
+    ("내일 오후 12시 카페 추가해줘", "2027-05-25T12:00:00+09:00"),
+    ("내일 오전 9시 카페 추가해줘", "2027-05-25T09:00:00+09:00"),
+    ("내일 오후 13시 카페 추가해줘", None),
+])
+def test_rules_read_twelve_hour_clock(s1, text, at):
+    assert chat.by_rules(text, s1["state"], NOW).at == at
+
+
+def test_edit_and_add_make_cards(s1):
+    state = s1["state"]
+    edit = chat.reply("약속 30분 늦춰줘", state, None, NOW)
+    # 미리 본 절대 시각과 그때의 버전을 카드에 담는다
+    assert edit["card"]["action"] == {"type": "edit_item", "item_id": "APT-1",
+                                      "changes": {"at": "2027-05-24T21:15:00+09:00"}, "revision": 1}
+    assert "20:45 → 21:15" in edit["reply"]
+    add = chat.reply("내일 오후 3시 카페 약속 추가해줘", state, None, NOW)
+    assert add["card"]["action"] == {"type": "add_item", "item": {"name": "카페", "at": "2027-05-25T15:00:00+09:00"}}
+    clash = chat.reply("내일 오후 2시 점심 약속 추가해줘", state, None, NOW)  # 입장권 14:00과 겹침
+    assert clash["card"] is None and "겹" in clash["reply"]
+
+
+def test_vendor_booking_gets_simulated_request_card(s1):
+    out = chat.reply("렌터카 픽업 내일 10시로 바꿔줘", s1["state"], None, NOW)
+    action = out["card"]["action"]
+    assert action["type"] == "vendor_request" and action["item_id"] == "CAR-1" and "05/25 10:00" in action["text"]
+    assert "실제로 보내지 않아요" in out["reply"]
+
+
+def test_chat_edit_confirm_applies(client):
+    card = client.post("/chat", json={"text": "약속 30분 늦춰줘"}).json()["card"]
+    r = client.post("/chat/confirm", json={"card_id": card["card_id"]})
+    assert r.status_code == 200
+    apt = next(i for i in r.json()["trip"]["items"] if i["id"] == "APT-1")
+    assert apt["at"] == "2027-05-24T21:15:00+09:00"
+
+
+def test_second_open_card_does_not_apply_on_new_time(client):
+    """두 카드를 열어 두고 첫 카드를 확인하면, 두 번째 카드는 보인 시각과 다르게 저장하지 않는다(상재 리뷰 ①)."""
+    first = client.post("/chat", json={"text": "약속 30분 늦춰줘"}).json()["card"]
+    second = client.post("/chat", json={"text": "약속 15분 늦춰줘"}).json()["card"]
+    assert "20:45 → 21:00" in second["text"]
+    assert client.post("/chat/confirm", json={"card_id": first["card_id"]}).status_code == 200
+    r = client.post("/chat/confirm", json={"card_id": second["card_id"]})
+    assert r.status_code == 409 and "그새 바뀌어서" in r.json()["reply"]
+    trip = r.json()["trip"]
+    assert next(i for i in trip["items"] if i["id"] == "APT-1")["at"] == "2027-05-24T21:15:00+09:00"
+    assert len(trip["schedule_log"]) == 1
+
+
+def test_chat_vendor_request_is_simulated(client):
+    card = client.post("/chat", json={"text": "렌터카 픽업 내일 10시로 바꿔줘"}).json()["card"]
+    r = client.post("/chat/confirm", json={"card_id": card["card_id"]})
+    assert r.status_code == 200 and "실제로는 보내지 않았어요" in r.json()["reply"]
+    (sent,) = r.json()["trip"]["vendor_requests"]
+    assert sent["simulated"] is True and sent["item_id"] == "CAR-1"
+    car = next(i for i in api._S["state"].items if i.id == "CAR-1")
+    assert car.pickup_at == "2027-05-24T19:00:00+09:00"  # 예약 자체는 그대로

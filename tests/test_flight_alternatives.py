@@ -85,6 +85,22 @@ def test_cost_seats_policy_and_order(trip):
     assert all(not a.passed and "변경 비허용" in a.reason for a in flights(disabled).values())
 
 
+def test_party_size_controls_capacity_and_total_cost(trip):
+    pair = flights(compare(trip, passengers=2, max_extra_cost=100000))
+    assert pair["KE9002"].passed and pair["KE9002"].cost == 100000
+    assert "잔여 1석 < 탑승 2명" in pair["RR203"].reason and not pair["RR203"].passed
+    assert not flights(compare(trip, passengers=2, max_extra_cost=99999))["KE9002"].passed
+    assert not flights(compare(trip, passengers=3, max_extra_cost=None))["KE9002"].passed
+
+
+@pytest.mark.parametrize("count", [None, 0, -1, True, 1.5, "2"])
+def test_unknown_party_never_uses_sample_booking(trip, count):
+    choices = compare(trip, passengers=count)
+    assert choices[0].kind == "ground" and choices[0].passed
+    assert not any(a.passed for a in flights(choices).values())
+    assert "인원 확인 필요" in flights(choices)["KE9002"].reason
+
+
 def test_change_fee_budget_and_separate_ground_cost(trip):
     choices = flights(compare(trip, max_extra_cost=50000))
     assert choices["KE9002"].passed and choices["KE9002"].cost == 50000

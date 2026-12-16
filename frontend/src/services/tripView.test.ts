@@ -43,6 +43,11 @@ describe('대체 항공편 재생', () => {
     const after = view('S8', 2)
     expect(after.stage).toBe('approved')
     expect(after.flight?.flight).toBe('KE9002')
+    expect(before.chosen?.booking_card).toMatchObject({
+      flight: 'KE9002', passengers: 1, checked_bag: true, seat_preference: '창가', extra_cost: 50000,
+      airport_arrive: '2027-05-24T19:05:00+09:00', demo: true,
+    })
+    expect(after.chosen?.booking_card).toEqual(before.chosen?.booking_card)
     expect(after.chosen?.depart).toContain('17:50')
     expect(after.arrival).toContain('19:05')
     expect(after.chosen?.arrive).toContain('20:15')
@@ -58,6 +63,7 @@ describe('대체 항공편 재생', () => {
     expect(v.flight?.flight).toBe('KE1207')
     expect(v.arrival).toContain('20:30')
     expect(v.chosen?.id).toBe('ALT-TAXI')
+    expect(v.offer?.alternatives.some((a) => a.booking_card)).toBe(false)
     expect(v.offer?.alternatives.some((a) => a.kind === 'flight')).toBe(false)
     expect(v.offer?.drafts.some((d) => d.text.includes('KE9002'))).toBe(false)
     expect(v.offer?.drafts.some((d) => d.text.includes('택시'))).toBe(true)
