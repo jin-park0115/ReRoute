@@ -15,13 +15,15 @@ from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel
 
-from reroute.agent import agent
+from reroute.agent import agent, tools_read
 from reroute.agent.cache import CacheMiss
+from reroute.gates.citations import verify_citations
+from reroute.knowledge.search import search_failure_knowledge
 from reroute.tools import policy, schedule
 from reroute.tools.timeutil import add_minutes, parse_aware
 from reroute.types import TripState
 
-Kind = Literal["status", "approve", "reject", "answer", "option", "edit", "add", "out_of_scope", "unclear"]
+Kind = Literal["status", "approve", "reject", "answer", "option", "edit", "add", "ask", "out_of_scope", "unclear"]
 
 
 class Intent(BaseModel):
@@ -36,6 +38,7 @@ class Intent(BaseModel):
     minutes: int | None = None         # edit: 늦추면 +, 당기면 -
     at: str | None = None              # edit·add: 새 시각(ISO, 여행 시간대)
     title: str | None = None           # add: 새 일정 이름
+    query: str | None = None           # ask: 검색어(핵심 낱말 몇 개)
 
 
 HELP = "무엇을 도와드릴까요? 예: '렌터카 어떻게 됐어?', '택시로 해줘', '그 제안 싫어, 너무 비싸', '예산 3만 원으로'"
@@ -108,6 +111,8 @@ def by_rules(text: str, state: TripState, now: datetime | None = None) -> Intent
         return Intent(kind="option", name="max_transfers", value=int(m[1]))
     if re.search(r"수하물|짐", t) and re.search(r"있|없", t):
         return Intent(kind="answer", field="traveler.checked_bag", value="없" not in t)
+    if re.search(r"\?$|나요|까$|되나|돼$|어떡|어떻게 (돼|해|하)|뭐야|얼마|언제|몇", t) and find_sources(t, state):
+        return Intent(kind="ask", query=t)
     if re.search(r"해\s*줘|해 주세요|승인|그걸로|좋아|바꿔|할게", t):
         return Intent(kind="approve", alternative_id=_last_alternative(t, state))
     return Intent(kind="unclear")
@@ -141,7 +146,7 @@ def _context(state: TripState) -> str:
 PROMPT = ("너는 여행 비서의 말 해석기다. 사용자 말을 Intent 하나로만 바꾼다. 계산·답변·실행은 하지 않는다.\n"
           "status=일정 상태 질문, approve=제안 승인 또는 대안 선택, reject=제안 거절, answer=물어본 질문(asked_questions)의 답, "
           "option=설정 변경(options 중 하나, 금액은 원 단위 정수), edit=일정 수정·추가, out_of_scope=여행 일정과 무관, "
-          "add=일정 추가(title·at), unclear=애매함. edit는 item_id와 minutes(늦추면 +, 당기면 -) 또는 at(ISO, 여행 시간대). "
+          "add=일정 추가(title·at), ask=규정·예약 원문을 찾아봐야 하는 질문(query=검색어 핵심 낱말 2~4개, 예 '렌터카 마감 인수'), unclear=애매함. edit는 item_id와 minutes(늦추면 +, 당기면 -) 또는 at(ISO, 여행 시간대). "
           "id는 주어진 목록에 있는 것만 쓴다.")
 
 
@@ -194,6 +199,36 @@ def status_text(state: TripState, item_id: str | None) -> str:
     return f"{name}: {STATUS_KO.get(item.status, item.status)}, {_hm(item.pickup_at, state)} 픽업이에요."
 
 
+NOT_FOUND = "여행 자료(실패 사례·받은 메일)에서 근거를 찾지 못했어요. 근거 없이 답하지 않을게요."
+
+
+def _sentences(text: str) -> list[str]:
+    return [s for s in re.split(r"(?<=[.!?])\s+|\n", text) if s.strip()]
+
+
+def _hits(sentence: str, tokens: list[str]) -> int:
+    """'렌터카를'과 '렌터카'처럼 조사가 붙어도 맞게, 낱말이 서로 포함되면 맞은 것으로 본다(knowledge.search와 같은 방식)."""
+    words = re.findall(r"\w{2,}", sentence)
+    return sum(any(t in w or w in t for w in words) for t in tokens)
+
+
+def find_sources(query: str, state: TripState, top_k: int = 2) -> list[dict[str, str]]:
+    """실패 사례 지식 + 이 여행에 들어온 원문 메일에서 근거 문장을 찾는다. 인용 검사(#19)를 통과한 것만 돌려준다.
+    shortcut: 키워드 겹침만 센다(벡터 검색 없음, 12/15 결정), 실제로 못 찾는 표현이 쌓이면 동의어·벡터 검색 검토."""
+    tokens = re.findall(r"\w{2,}", query)
+    found = [{"source_record_id": k["id"], "quote": k["condition"], "label": k["source"]["title"],
+              "_src": {k["id"]: k["condition"]}} for k in search_failure_knowledge(query, top_k=top_k)]
+    mails = tools_read.sources()
+    scored = sorted(((_hits(s, tokens), rid, s) for rid, body in mails.items() for s in _sentences(body)), reverse=True)
+    best = scored[0][0] if scored else 0
+    for score, rid, sentence in scored[:top_k]:
+        if score and score == best:  # 가장 많이 맞은 문장만: 낱말 하나 겹친 엉뚱한 문장을 빼려고
+            sender = tools_read._RECORDS.get(rid, {}).get("sender") or "발신자 미상"
+            found.append({"source_record_id": rid, "quote": sentence.strip(), "label": f"받은 메일, {sender}", "_src": mails})
+    return [{k: v for k, v in c.items() if k != "_src"} for c in found
+            if verify_citations({"citations": [c]}, c["_src"])["ok"]]
+
+
 def _won(n: int) -> str:
     return f"{n // 10000}만 원" if n and n % 10000 == 0 else f"{n:,}원"
 
@@ -227,6 +262,11 @@ def respond(intent: Intent, state: TripState, now: datetime | None = None) -> di
             out["reply"] = status_text(state, intent.item_id)
         case "out_of_scope":
             out["reply"] = OUT_OF_SCOPE
+        case "ask":
+            out["citations"] = find_sources(intent.query or "", state)
+            out["reply"] = ("여행 자료에서 찾은 근거예요. 이 일정에 맞는 판단은 화면의 계산 결과를 따라 주세요.\n"
+                            + "\n".join(f"• \"{c['quote']}\" ({c['label']})" for c in out["citations"])
+                            if out["citations"] else NOT_FOUND)
         case "edit" if not intent.item_id:
             out["reply"] = "어떤 일정을 바꿀까요? 일정 이름과 함께 말씀해 주세요. 예: '약속 30분 늦춰줘'"
         case "edit":

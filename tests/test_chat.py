@@ -286,3 +286,62 @@ def test_chat_vendor_request_is_simulated(client):
     assert sent["simulated"] is True and sent["item_id"] == "CAR-1"
     car = next(i for i in api._S["state"].items if i.id == "CAR-1")
     assert car.pickup_at == "2027-05-24T19:00:00+09:00"  # 예약 자체는 그대로
+
+
+# --- 검색해서 답하기 (지식 목록 + 받은 메일 원문, 벡터 검색 없음) ---
+
+@pytest.mark.parametrize("text,source", [
+    ("렌터카 늦게 도착하면 어떻게 돼?", "FK-RENTAL-CLOSE"),
+    ("렌터카 취소하면 위약금 있어?", "FK-RENTAL-CANCEL"),
+    ("숙소에 늦게 도착하면 어떻게 돼?", "FK-HOTEL-LATE-ARRIVAL"),
+    ("비행기 결항되면 어떻게 해?", "FK-AIR-DELAY-NOTICE"),
+    ("다음 비행기 놓치면 어떡해?", "FK-AIR-CHECKIN"),
+    ("셔틀 몇 시까지 운행해?", "FK-RENTAL-SHUTTLE"),
+    ("차가 없다고 하면 어떻게 돼?", "FK-RENTAL-NOCAR"),
+    ("도착 시각 바뀐 거 맞아?", "msg-ke1207-a1"),  # 받은 메일 원문
+])
+def test_rules_find_sources(s1, text, source):
+    out = _ask(s1["state"], text)
+    assert out["intent"]["kind"] == "ask" and source in [c["source_record_id"] for c in out["citations"]]
+
+
+@pytest.mark.parametrize("text,query,source", [
+    # 규칙(말 그대로 검색)으로는 못 찾거나 엉뚱한 걸 찾는 표현: AI가 검색어로 바꿔 준다
+    ("차 늦게 받으면 어떡해?", "렌터카 마감 차량 인수", "FK-RENTAL-CLOSE"),
+    ("짐 찾는 데 얼마나 걸려?", "위탁 수하물 출구", "FK-AIR-BAGGAGE"),
+    ("호텔 취소하면 환불돼?", "숙박 취소 환급", "FK-HOTEL-CANCEL"),
+    ("따로 산 표 못 타면?", "분리 발권 연결편", "FK-AIR-SEPARATE-TICKET"),
+])
+def test_ai_query_finds_tricky_phrases(s1, monkeypatch, text, query, source):
+    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False: _Fake(Intent(kind="ask", query=query)))
+    out = chat.reply(text, s1["state"], mode="replay")
+    assert out["by"] == "ai" and out["citations"][0]["source_record_id"] == source
+
+
+def test_quotes_are_verbatim_and_listed(s1):
+    out = _ask(s1["state"], "도착 시각 바뀐 거 맞아?")
+    mail = next(c for c in out["citations"] if c["source_record_id"] == "msg-ke1207-a1")
+    assert mail["quote"] == "KE1207편 제주 도착 예정 시각이 18:00에서 20:30으로 변경되었습니다." and mail["quote"] in out["reply"]
+
+
+def test_no_source_no_answer(s1, monkeypatch):
+    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False: _Fake(Intent(kind="ask", query="스노클링 장비")))
+    out = chat.reply("스노클링 장비 빌릴 수 있어?", s1["state"], mode="replay")
+    assert out["citations"] == [] and out["reply"] == chat.NOT_FOUND and out["card"] is None
+
+
+def test_unverified_quote_dropped(s1, monkeypatch):
+    """인용 검사(#19)를 통과하지 못한 문장은 답에 넣지 않는다."""
+    monkeypatch.setattr(chat, "verify_citations", lambda draft, sources: {"ok": False, "missing": []})
+    assert _ask(s1["state"], "렌터카 늦게 도착하면 어떻게 돼?")["intent"]["kind"] == "unclear"
+    out = chat.respond(Intent(kind="ask", query="렌터카 마감"), s1["state"])
+    assert out["citations"] == [] and out["reply"] == chat.NOT_FOUND
+
+
+def test_out_of_scope_still_wins(s1):
+    assert _ask(s1["state"], "제주 맛집 어디야?")["reply"] == chat.OUT_OF_SCOPE
+
+
+def test_chat_log_keeps_citations(client):
+    out = client.post("/chat", json={"text": "렌터카 늦게 도착하면 어떻게 돼?"}).json()
+    assert out["card"] is None and out["trip"]["chat"][-1]["citations"] == out["citations"]
