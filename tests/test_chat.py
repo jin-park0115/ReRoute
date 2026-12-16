@@ -378,6 +378,8 @@ def test_booking_card_reply(s1, cards, shown, words):
     # 상재 리뷰(#146) 1번: 대체편을 말해도 승인·거절·근거 질문·상태 조회는 그대로
     ("대체편 승인해줘", "approve"), ("대체편 거절할게", "reject"), ("항공편 변경 수수료 얼마야?", "ask"),
     ("비행기 변경됐어?", "status"), ("다른 편의점 있어?", "ask"),
+    # 상재 재리뷰(#146) 1번: 기존 거절 표현도 그대로 거절
+    ("대체편 비싸서 안 할래", "reject"), ("비행기 변경 안 할게", "reject"), ("대체편 별로야", "reject"),
 ])
 def test_not_booking_card(s1, text, kind):
     assert chat.by_rules(text, s1["state"]).kind == kind
@@ -392,10 +394,35 @@ def test_malgo_front_is_not_chosen(s1, text, kind, alt):
     assert (intent.kind, intent.alternative_id) == (kind, alt)
 
 
+def _with_flight_proposal(state):
+    """S1 상태에 대체 항공편 제안 하나를 더한 사본(S8 녹화 없이 항공편 제안을 만들려고)."""
+    state = state.model_copy(deep=True)
+    taxi = state.proposals[0]
+    state.alternatives = [*state.alternatives, {"id": "ALT-FLT", "name": "KE9002 대체편", "kind": "flight"}]
+    state.proposals = [taxi, taxi.model_copy(update={"proposal_id": "P-FLT", "alternative_id": "ALT-FLT"})]
+    return state
+
+
 @pytest.mark.parametrize("text,action", [("대체편 승인해줘", "user_approved"), ("대체편 거절할게", "user_rejected")])
 def test_approve_reject_still_make_confirm_card(s1, text, action):
-    out = chat.reply(text, s1["state"], mode=None)
+    out = chat.reply(text, _with_flight_proposal(s1["state"]), mode=None)
     assert out["card"]["action"]["type"] == action and out["card"]["buttons"] == ["바꾸기", "취소"]
+
+
+@pytest.mark.parametrize("text", ["대체편 승인해줘", "대체편 거절할게", "비행기 변경 안 할게"])
+def test_flight_approve_without_flight_proposal(s1, text):
+    """상재 재리뷰(#146) 2번: S1엔 택시 제안뿐. 항공편을 말했으면 택시 카드를 만들지 않고 없다고 안내한다."""
+    out = chat.reply(text, s1["state"], mode=None)
+    assert out["card"] is None and "대체 항공편 제안이 없어요" in out["reply"]
+
+
+def test_flight_approve_picks_flight_proposal(s1):
+    """승인 대기가 여럿이어도 항공편을 말했으면 항공편 제안을 고른다."""
+    state = _with_flight_proposal(s1["state"])
+    out = chat.reply("대체편 승인해줘", state, mode=None)
+    assert out["card"]["action"] == {"type": "user_approved", "proposal_ref": "P-FLT"}
+    out = chat.reply("택시로 해줘", state, mode=None)  # 항공편을 말하지 않으면 예전처럼 되묻는다
+    assert out["card"] is None and "어느 제안" in out["reply"]
 
 
 @pytest.mark.parametrize("text", ["저녁 걸로 갈 수 있어?", "비행기 못 타면 뭐 타고 가?", "이거 말고 다른 시간 거"])
