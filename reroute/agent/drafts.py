@@ -52,32 +52,42 @@ def build_drafts(event: Event, state: TripState, impact: Impact,
         ]
 
     by_type = {i.type: i for i in state.items if i.id in impact.at_risk}
-    car, apt = by_type.get("rental"), by_type.get("appointment")
+    cars = [i for i in state.items if i.type == "rental" and i.id in impact.at_risk]
+    apt = by_type.get("appointment")
     hotel = next((i for i in state.items if i.type == "hotel"), None)
     after = hm(event.after)
     alt_name = _alt_name(state, alternative)
-    car_new = impact.new_times.get(car.id) if car else None
-    car_new_text = hm(car_new) if car_new else f"내일 영업 시작({car.opens}) 이후" if car else ""
+    def pickup_text(car):
+        candidate = impact.new_times.get(car.id)
+        return hm(candidate) if candidate else f"내일 영업 시작({car.opens}) 이후"
 
     # 1) 변경 일정표
     lines = [f"- 항공 {event.flight} 도착: {hm(event.before) + ' → ' if event.before else ''}{after} (항공사 안내)"]
-    if car:
-        lines.append(f"- 렌터카 {car.name} 픽업: {hm(_dt(car.pickup_at))} → {car_new_text} 요청 예정 (업체 확인 전)")
+    for flight in state.items:
+        if flight.type == "flight" and flight.id in impact.at_risk:
+            ready = impact.new_times.get(f"transfer_ready.{flight.id}")
+            if ready:
+                lines.append(f"- {flight.flight} 환승 준비 {hm(ready)} · 출발 {hm(_dt(flight.depart))} 이후라 대체편 확인 필요")
+    for car in cars:
+        lines.append(f"- 렌터카 {car.name} 픽업: {hm(_dt(car.pickup_at))} → {pickup_text(car)} 요청 예정 (업체 확인 전)")
     if alternative:
-        lines.append(f"- 숙소 이동: {'렌터카 → ' if car else ''}{alt_name}, {hm(alternative.arrive)} 도착 예상"
+        lines.append(f"- 숙소 이동: {'렌터카 → ' if cars else ''}{alt_name}, {hm(alternative.arrive)} 도착 예상"
                      f" (약 {alternative.cost:,}원)")
     if apt:
         lines.append(f"- {apt.name} {hm(_dt(apt.at))}: 늦을 가능성 높음")
     drafts = [Draft(kind="schedule_diff", text="[변경 일정표]\n" + "\n".join(lines), citations=[event_cite])]
 
     # 2) 렌터카 픽업 변경 요청 — 업체 회신 전이므로 확정 표현 없이 요청만
-    if car:
-        reservation = _reservation_citation(sources)
+    multiple = sum(i.type == "rental" for i in state.items) > 1
+    for car in cars:
+        # 여러 예약 중 번호를 알 수 없는 건에 다른 업체의 원문을 붙이지 않는다.
+        ref_id = getattr(car, "reservation_id", "") if multiple else None
+        reservation = _reservation_citation(sources, ref_id)
         ref = reservation.quote if reservation else "예약(번호는 원문에서 확인되지 않음, 보내기 전에 확인 필요)"
         text = (f"[{car.name} 픽업 변경 요청]\n안녕하세요. {ref} 건으로 연락드립니다.\n"
                 f"항공편 {event.flight} 도착이 {after}으로 늦어져 {hm(_dt(car.pickup_at))} 픽업이 어렵습니다"
-                f"(영업 마감 {car.closes}).\n픽업을 {car_new_text}로 바꿀 수 있는지 확인 부탁드립니다.")
-        drafts.append(Draft(kind="vendor_request", text=text, needs_vendor_confirmation=True,
+                f"(영업 마감 {car.closes}).\n픽업을 {pickup_text(car)}로 바꿀 수 있는지 확인 부탁드립니다.")
+        drafts.append(Draft(kind="vendor_request", item_id=car.id, text=text, needs_vendor_confirmation=True,
                             citations=[event_cite] + ([reservation] if reservation else [])))
 
     # 3) 약속 지각 안내
@@ -113,10 +123,11 @@ def _event_citation(event: Event, sources: dict[str, str], tz: ZoneInfo) -> Cita
     return Citation(source_record_id=event.source_record_id, quote=body[start:end + len(end_text)])
 
 
-def _reservation_citation(sources: dict[str, str]) -> Citation | None:
-    # shortcut: 예약번호를 '예약 XX-1234' 꼴로만 찾고 업체·지점은 대조하지 않음, 업체가 여럿이면 item별 원문 연결로 바꿀 것
+def _reservation_citation(sources: dict[str, str], ref_id: str | None = None) -> Citation | None:
+    # shortcut: 메일 한 통에 예약번호가 여러 개면 첫 번호만 읽는다. 업체·지점·날짜는 filter_drafts에서 검증한다.
     for record_id, body in sources.items():
-        if m := _RESERVATION.search(body):
+        m = _RESERVATION.search(body)
+        if m and (ref_id is None or m.group(0).removeprefix("예약").strip() == ref_id):
             return Citation(source_record_id=record_id, quote=m.group(0))
     return None
 

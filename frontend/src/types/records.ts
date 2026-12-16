@@ -80,6 +80,23 @@ export interface Impact { at_risk: string[]; calc_steps: string[]; new_times: Re
 /** B 트랙 새 옵션(#105). 기록에 없으면 기본값: preferred_transport 'any', notify_by 'app', allow_flight_change true */
 export interface TravelerOptions { preferred_transport?: string; notify_by?: string; allow_flight_change?: boolean }
 
+/** 예약 준비용 조회 정보. 승인·발권 권한은 없다. */
+export interface FlightBookingCard {
+  flight: string
+  airline: string
+  origin: string
+  destination: string
+  depart: IsoTime
+  airport_arrive: IsoTime
+  passengers: number
+  checked_bag: boolean | null
+  seat_preference: string | null
+  seats_left: number
+  extra_cost: number
+  search: { name: string; url: string } | null
+  demo: boolean
+}
+
 /** kind가 없으면 'ground'(기존 이동 수단). 'flight'는 대체 항공편(#105) */
 export interface Alternative {
   id: string
@@ -95,6 +112,7 @@ export interface Alternative {
   kept?: string[]
   at_risk?: string[]
   unconfirmed?: string[]
+  booking_card?: FlightBookingCard
 }
 
 export interface Draft { kind: DraftKind; text: string; citations: Citation[]; needs_vendor_confirmation: boolean }

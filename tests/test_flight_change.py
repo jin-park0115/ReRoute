@@ -93,6 +93,57 @@ def flight_api(monkeypatch):
     return TestClient(api.app)
 
 
+def test_booking_card_is_read_only_and_matches_display(flight_api):
+    before = flight_api.post("/reset", json={"scenario_id": "S8"}).json()
+    options = before["steps"][0]["shown"]["alternatives"]
+    card, = [a["booking_card"] for a in options if "booking_card" in a]
+    assert (card["flight"], card["origin"], card["destination"]) == ("KE9002", "GMP", "CJU")
+    assert card["depart"] == "2027-05-24T17:50:00+09:00"
+    assert card["airport_arrive"] == "2027-05-24T19:05:00+09:00"
+    assert (card["passengers"], card["checked_bag"], card["seat_preference"]) == (1, True, "창가")
+    assert card["extra_cost"] == 50000 and card["demo"] and card["search"]["url"].startswith("https://www.koreanair.com/")
+    text = {"text": "예약 준비 카드 보여줘"}
+    reply = flight_api.post("/chat", json=text).json()
+    assert reply["booking_card"] == card == reply["trip"]["chat"][-1]["booking_card"]
+    assert reply["card"] is reply["action"] is None and reply["llm_calls"] == 0
+    for key in ("items", "proposals", "steps"):
+        assert reply["trip"][key] == before[key]
+    assert flight_api.post("/approve").status_code == 200
+    assert flight_api.post("/chat", json=text).json()["booking_card"] == card
+
+
+def test_booking_card_hidden_on_rejection_or_reset(flight_api):
+    before = flight_api.post("/reset", json={"scenario_id": "S9"}).json()
+    choices = before["steps"][0]["shown"]["alternatives"]
+    assert all(("booking_card" in a) == (a.get("kind") == "flight" and a["pass"]) for a in choices)
+    assert next(a for a in choices if a.get("flight") == "RR202")["booking_card"]["search"] is None
+    assert flight_api.post("/reject", json={"chosen_instead": "ALT-TAXI"}).status_code == 200
+    text = {"text": "예약준비카드"}
+    assert flight_api.post("/chat", json=text).json()["booking_card"] is None
+    assert flight_api.post("/reset", json={"scenario_id": "S1"}).status_code == 200
+    assert flight_api.post("/chat", json=text).json()["booking_card"] is None
+
+
+@pytest.mark.parametrize(("field", "value"), [("seat_preference", "통로"), ("passengers", 2), ("checked_bag", False)])
+def test_booking_changed_since_preview(field, value):
+    state, answer = proposed()
+    state.traveler[field] = value
+    assert agent.run(answer, state).decision == "hold"
+    assert state.proposals[0].status == "withdrawn" and state.items[0].flight == "KE1207"
+
+
+def test_booking_override_and_no_sample_leak():
+    from reroute.tools.flight_booking import booking_conditions, flight_rows
+    from reroute.tools.loader import _state
+
+    state = _state({"traveler.passengers": 2, "traveler.seat_preference": "통로", "traveler.checked_bag": False})
+    original = next(f for f in flight_rows() if f["flight"] == "KE1207")
+    assert booking_conditions(original, state.trip_id, state.traveler) == {
+        "passengers": 2, "seat_preference": "통로", "checked_bag": False,
+    }
+    assert not any(booking_conditions(original, "OTHER", {}).values())
+
+
 def test_api_approve_flight(flight_api):
     assert flight_api.post("/reset", json={"scenario_id": "S8"}).status_code == 200
     response = flight_api.post("/approve")

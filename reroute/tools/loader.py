@@ -1,6 +1,7 @@
 """개발·평가 데이터에서 실행에 필요한 여행 상태와 이벤트만 읽는다."""
 
 import json
+from copy import deepcopy
 from pathlib import Path
 
 from reroute.tools.timeutil import parse_aware
@@ -51,15 +52,56 @@ def _check_input(value):
             _check_input(child)
 
 
-def _state(overrides: dict) -> TripState:
-    raw = json.loads((DATA / "trip_state.json").read_text(encoding="utf-8"))
+def apply_overrides(state_dict: dict, overrides: dict) -> dict:
+    """비교 모델과 같은 입력을 쓴다. 예약과 이동 구간은 기존 항목을 덮어쓰지 않고 추가한다."""
+    _check_input(overrides)
+    raw = deepcopy(state_dict)
+    for key in ("add_items", "add_legs", "plan"):
+        if key in overrides and not isinstance(overrides[key], list):
+            raise ValueError(f"{key} 목록 필요")
+    for item in overrides.get("add_items", []):
+        if not isinstance(item, dict) or item.get("type") not in ("rental", "flight"):
+            raise ValueError("추가 항목은 항공편이나 렌터카만 지원합니다")
+        required = ({"id", "flight", "arrive", "location", "baggage_min_checked", "baggage_min_none"}
+                    if item["type"] == "flight" else {"id", "name", "pickup_at", "opens", "closes", "duration_min"})
+        if not required.issubset(item):
+            raise ValueError("추가 예약의 시간 계산에 필요한 항목 누락")
+        for field in ("arrive", "depart", "pickup_at"):
+            if field in item:
+                parse_aware(item[field])
+    raw["items"].extend(deepcopy(overrides.get("add_items", [])))
+    raw["legs"].extend(deepcopy(overrides.get("add_legs", [])))
+    if "plan" in overrides:
+        raw["plan"] = list(overrides["plan"])
     items = {item["id"]: item for item in raw["items"]}
+    if len(items) != len(raw["items"]):
+        raise ValueError("중복 예약 항목 ID")
+    if any(item_id not in items for item_id in raw["plan"]):
+        raise ValueError("일정에 없는 예약 항목")
+    seen = set()
+    for leg in raw["legs"]:
+        if not isinstance(leg, dict):
+            raise TypeError("이동 구간 객체 필요")
+        pair = (leg.get("from"), leg.get("to"))
+        if pair in seen or pair[0] not in items or pair[1] not in items or pair[0] == pair[1]:
+            raise ValueError("중복되거나 잘못된 이동 구간")
+        seen.add(pair)
+        minutes = leg.get("travel_min")
+        if minutes is not None and (type(minutes) is not int or minutes < 0):
+            raise ValueError("잘못된 이동 시간")
     alts = {alt["id"]: alt for alt in raw.get("alternatives", [])}
     for path, value in overrides.items():
+        if path in ("add_items", "add_legs", "plan"):
+            continue
         match path.split("."):
             # 새 옵션(TRAVELER_DEFAULTS)은 시나리오가 적은 경우에만 상태에 넣는다(안 적으면 기존 입력 그대로 → 녹화 호환)
-            case ["traveler", field] if field in raw["traveler"] or field in TRAVELER_DEFAULTS:
+            case ["traveler", field] if (field in raw["traveler"] or field in TRAVELER_DEFAULTS
+                                         or field in ("passengers", "seat_preference")):
                 raw["traveler"][field] = value
+            case ["items", item_id, "reservation_id"] if item_id in items and items[item_id]["type"] == "rental":
+                items[item_id]["reservation_id"] = value
+            case ["items", item_id, "depart"] if item_id in items and items[item_id]["type"] == "flight":
+                items[item_id]["depart"] = parse_aware(value).isoformat()
             case ["items", item_id, field] if item_id in items and field not in ("id", "type"):
                 if field not in items[item_id] and field != "open_24h":
                     raise ValueError(f"알 수 없는 항목 필드: {path}")
@@ -70,7 +112,12 @@ def _state(overrides: dict) -> TripState:
             case _:
                 raise ValueError(f"잘못된 상태 경로: {path}")
     _check_input(raw)
-    return TripState.model_validate(raw)
+    return raw
+
+
+def _state(overrides: dict) -> TripState:
+    raw = json.loads((DATA / "trip_state.json").read_text(encoding="utf-8"))
+    return TripState.model_validate(apply_overrides(raw, overrides))
 
 
 def _events(rows: list) -> list[Event]:

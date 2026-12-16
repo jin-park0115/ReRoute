@@ -4,7 +4,6 @@ import argparse
 import json
 import shlex
 import sys
-from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 from time import sleep
@@ -12,7 +11,7 @@ from time import sleep
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
-from reroute.tools.loader import load_all_scenarios, load_trip_state
+from reroute.tools.loader import apply_overrides, load_all_scenarios, load_trip_state
 from reroute.types import Citation, DecisionKind, RunLogLine
 
 PROMPT_VERSION = "baseline-v1"
@@ -62,23 +61,6 @@ def load_scenarios(sets=("dev", "eval"), ids=None) -> list[tuple[str, dict]]:
         scenarios = load_all_scenarios(group)
         selected.extend((group, s) for s in scenarios if ids is None or s["scenario_id"] in ids)
     return selected
-
-
-# #4(PR #63)의 load_scenario_inputs가 머지되면 그걸로 교체
-def apply_overrides(state_dict, overrides) -> dict:
-    state = deepcopy(state_dict)
-    for path, value in overrides.items():
-        *parents, field = path.split(".")
-        node = state
-        for key in parents:
-            if isinstance(node, list):
-                node = next((item for item in node if item["id"] == key), None)
-                if node is None:
-                    raise KeyError(path)
-            else:
-                node = node[key]
-        node[field] = deepcopy(value)
-    return state
 
 
 def build_messages(state: dict, history: list[dict], event: dict) -> list:

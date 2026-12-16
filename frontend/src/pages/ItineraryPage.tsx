@@ -1,4 +1,5 @@
 import { MapPin } from 'lucide-react'
+import { FlightBooking } from '../components/flight/FlightBooking'
 import { airport, iconFor, VENDOR } from '../components/common/labels'
 import { BottomBar, Line, type LineProps, type PageProps } from '../components/common/ui'
 import { altCost, altName, altTravelMin, dayKey, dayLabel, hhmm, minutesBetween, won } from '../services/tripView'
@@ -119,6 +120,10 @@ export function ItineraryPage({ r, trip, go }: PageProps) {
               이동 방법 {status === 'pending_approval' ? '선택' : '비교 보기'} →
             </button>
           </div>
+        )}
+
+        {appliedFlight && c.booking_card && v.flight?.vendor_status === 'waiting' && (
+          <FlightBooking card={c.booking_card} tz={tz} />
         )}
 
         {days.map((d, n) => (
