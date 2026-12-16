@@ -133,12 +133,13 @@ export function useReplay(demo: boolean) {
 
   /** 챗봇 화면을 열 때: 서버의 여행과 대화를 읽는다. 화면을 처음부터 돌렸거나 다른 여행이면 서버도 처음부터 */
   const openChat = useCallback(async () => {
+    if (!demo) return getTrip()
     const id = runs[runId].record.scenario_id
     let trip = restart.current ? null : await getTrip()
     if (trip?.scenario_id !== id) trip = await resetTrip(id)
     restart.current = false
     return trip!
-  }, [runs, runId])
+  }, [demo, runs, runId])
 
   return {
     load, runs, run, runId, pos, view, next, actions, busy, arrival, session,

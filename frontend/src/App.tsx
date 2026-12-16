@@ -18,25 +18,39 @@ import { API_URL, getTrip, type OnboardingTrip } from './services/api'
 import type { Traveler } from './services/onboarding'
 
 // 시연 모드: 주소에 ?demo가 있을 때만 시나리오 전환·기록 정보가 보인다
-const demo = new URLSearchParams(window.location.search).has('demo')
+const params = new URLSearchParams(window.location.search)
+const demo = params.has('demo')
+const view = params.get('view')
+const flightHome = window.location.pathname
+
+function openRoutie() {
+  window.location.assign('?view=routie')
+}
 
 export default function App() {
   const [gmail, setGmail] = useState(false)
-  if (!demo) return <GmailPage bookings home />
+  if (!demo && view !== 'routie' && view !== 'onboarding') {
+    return <GmailPage bookings home onRoutie={openRoutie} onboardingHref="?view=onboarding" />
+  }
   return gmail ? <GmailPage bookings onBack={() => setGmail(false)} />
-    : <ReplayHome onGmail={() => setGmail(true)} />
+    : <ReplayHome onGmail={() => setGmail(true)} startOnboarding={!demo && view === 'onboarding'} />
 }
 
-function ReplayHome({ onGmail }: { onGmail: () => void }) {
+function ReplayHome({ onGmail, startOnboarding }: { onGmail: () => void; startOnboarding: boolean }) {
   const r = useReplay(demo)
-  const [page, setPage] = useState<Page>('home')
+  const entryPage = demo ? 'home' : 'chat'
+  const [page, setPage] = useState<Page>(entryPage)
   const [edits, setEdits] = useState<Record<string, string>>({})
   // 온보딩(#167): 서버가 처음이라고 하면 취향부터 고른다. 값은 고르기 전 설정
-  const [taste, setTaste] = useState<Traveler | 'checking' | null>(API_URL ? 'checking' : null)
+  const [taste, setTaste] = useState<Traveler | 'checking' | null>(startOnboarding ? (API_URL ? 'checking' : {}) : demo && API_URL ? 'checking' : null)
   const [askBooking, setAskBooking] = useState(false)
   const [filling, setFilling] = useState<'connect' | 'add' | null>(null) // 루티 탭 안에서 일정을 채우는 중: 읽을 곳 고르기·직접 추가
   const { toast, node: toastNode } = useToast()
   const go = (p: Page) => {
+    if (!demo && p === 'home') {
+      window.location.assign(flightHome)
+      return
+    }
     setPage(p)
     setFilling(null)
     window.scrollTo(0, 0)
@@ -44,21 +58,30 @@ function ReplayHome({ onGmail }: { onGmail: () => void }) {
 
   // 기록을 바꾸거나 처음부터 재생하면 화면 상태를 비운다(다른 시연의 편집·선택이 섞이지 않게)
   useEffect(() => {
-    setPage('home')
+    setPage(entryPage)
     setEdits({})
-  }, [r.session])
+  }, [entryPage, r.session])
 
   const [resumed, setResumed] = useState<OnboardingTrip | null>(null) // 온보딩을 끝낸 여행을 다시 열었음
 
   // 서버가 자고 있거나 꺼져 있으면 오래 기다리지 않고 온보딩 없이 연다
   useEffect(() => {
     if (!API_URL) return
-    const late = new Promise<null>((done) => { window.setTimeout(() => done(null), 5000) })
-    Promise.race([getTrip(), late]).then((t) => {
-      setTaste(t?.onboarded === false && !t.chat.length ? t.traveler : null)
+    let active = true
+    const tripRequest = startOnboarding ? getTrip() : Promise.race([
+      getTrip(),
+      new Promise<null>((done) => { window.setTimeout(() => done(null), 5000) }),
+    ])
+    tripRequest.then((t) => {
+      if (!active) return
+      if (startOnboarding) setTaste(t?.traveler ?? {})
+      else if (demo) setTaste(t?.onboarded === false && !t.chat.length ? t.traveler : null)
       if (t?.onboarded && !demo) setResumed(t)
-    }, () => setTaste(null))
-  }, [])
+    }, () => {
+      if (active) setTaste(startOnboarding ? {} : null)
+    })
+    return () => { active = false }
+  }, [startOnboarding])
   // 새로고침해도 취향을 반영한 추천을 이어서 보여 준다(안 맞추면 승인할 때 서버가 초기화된다)
   useEffect(() => {
     if (!resumed || !r.run) return
@@ -102,11 +125,13 @@ function ReplayHome({ onGmail }: { onGmail: () => void }) {
   if (taste && trip && v) {
     return (
       <main className="mx-auto min-h-dvh max-w-[440px] bg-white px-[21px] min-[600px]:shadow-[0_0_55px_#173c431a] max-[370px]:px-3.5">
+        {!demo && <a className="link block py-3" href={flightHome}>← 항공편 홈</a>}
         {taste === 'checking' ? <Busy text="여행 준비를 하고 있어요" />
           : <OnboardingPage r={r} base={taste} onDone={(saved) => {
             setTaste(null)
             setAskBooking(saved)
-            go(saved ? 'chat' : 'home')
+            if (!demo) window.history.replaceState(null, '', '?view=routie')
+            go(saved || !demo ? 'chat' : 'home')
           }} />}
       </main>
     )
@@ -114,7 +139,7 @@ function ReplayHome({ onGmail }: { onGmail: () => void }) {
 
   return (
     <main className="mx-auto min-h-dvh max-w-[440px] bg-white px-[21px] pb-[calc(184px+env(safe-area-inset-bottom))] min-[600px]:shadow-[0_0_55px_#173c431a] max-[370px]:px-3.5">
-      {demo && <DemoPanel r={r} />}
+      {demo ? <DemoPanel r={r} /> : <a className="link block py-3" href={flightHome}>← 항공편 홈</a>}
       <button className="link" onClick={onGmail}>Gmail에서 여행 가져오기 →</button>
       {demo && <a className="link inline-block" href="?gmail">Gmail 연착 알림 열기 →</a>}
       <Header trip={`${airport(v?.flight?.location) || '내'} 여행`} onTrip={() => go('itinerary')} onSettings={trip ? () => go('settings') : undefined}
