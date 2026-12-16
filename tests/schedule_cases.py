@@ -151,6 +151,14 @@ CASES += [
     ("항공 단서", "비행기 늦대 저녁 9시로 미루자", "change_confirmed", "changed", "confirmed", "APT-1", "05-24 21:00"),
     ("혼자 약속", "나 내일 10시에 친구랑 같이 만나", "clue_only_unverified", "new", "clue", None, "05-25 10:00"),
     ("혼자 약속", "나 내일 10시에 엄마 만나 다들 알아둬", "clue_only_unverified", "new", "clue", None, "05-25 10:00"),
+    # 단톡방 멤버는 동행자: 사람이 붙은 비행기는 동행자 비행기, 우리·편명·도착 시각이 맞으면 여행자 항공편(#119)
+    ("항공 단서", "지수 비행기 늦는대", None, *NO),
+    ("항공 단서", "걔 비행기 연착이래", None, *NO),
+    ("항공 단서", "민수네 비행기 늦어졌대", None, *NO),
+    ("항공 단서", "우리 비행기 지연됐대", "clue_only_unverified", "changed", "clue", "FLT-1", None),
+    ("항공 단서", "6시 도착 비행기 지연됐대", "clue_only_unverified", "changed", "clue", "FLT-1", None),
+    ("항공 단서", "지수 말로는 우리 비행기 지연이래", "clue_only_unverified", "changed", "clue", "FLT-1", None),
+    ("항공 단서", "제주 가는 비행기 지연됐대", "clue_only_unverified", "changed", "clue", "FLT-1", None),
     ("사적", "저녁 8시에 혼자 일기 쓸 거야", "ignore_private", *NO),
     ("사적", "30분 일찍 자자", "ignore_private", *NO),
     # 날짜를 넘는 오전·오후, 새벽, 지난 시각

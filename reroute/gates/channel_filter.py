@@ -84,6 +84,12 @@ FLIGHT_NEWS = {
 }
 OWN_FLIGHT = re.compile(r"(?<![가-힣])(?:나|난|내|제|저|전)(?:도|는)?\s*(?:탈\s*)?(?:비행기|항공편)")  # 말한 사람 자신의 비행기
 FLIGHT_QUOTE = "항공 소식(원문 생략)"
+# 단톡방 멤버는 동행자다: "지수 비행기", "걔 비행기"처럼 사람이 붙은 비행기는 동행자 비행기(동행자 도착 이야기, #28)
+_FLIGHT_OWNER = re.compile(r"(?<![가-힣])([가-힣]{1,4}?)(?:이|가|의|네|이네)?\s*(?:탈\s*)?(?:비행기|항공편)")
+_NOT_PEOPLE = {"우리", "저희", "제주", "김포", "서울", "부산", "인천", "청주", "대구", "광주", "가는", "오는", "타는",
+               "돌아가는", "돌아오는", "내일", "오늘", "모레", "첫", "막", "마지막", "다음", "이번", "저번", "아침", "저녁",
+               "밤", "오후", "오전", "국내선", "국제선", "대한", "아시아나", "그", "이", "저", "원래", "예약한", "우리가"}
+OURS = re.compile(r"우리|저희")
 DELAY = re.compile(r"(\d+)\s*분\s*(?:정도\s*)?(?:연착|지연|늦)")
 VEHICLES = ("버스", "비행기", "택시", "기차", "배")
 BUFFER_MIN = 30  # 숙소 마감까지 이보다 여유가 적으면 경고
@@ -134,6 +140,8 @@ def _flight_clue(event: Event, state: TripState) -> Decision | None:
     flight = _item(state, "flight")
     if flight is None or not FLIGHT_TALK.search(text) or OWN_FLIGHT.search(text):
         return None
+    if not _our_flight(text, flight, state) and any(_person(m.group(1)) for m in _FLIGHT_OWNER.finditer(text)):
+        return None  # 다른 멤버의 비행기
     if schedule_change.PAST.search(text) and not schedule_change.PAST_AS_REF.search(text):
         return None  # "어제 비행기 연착됐었어": 지난 일
     news = next((label for label, rule in FLIGHT_NEWS.items() if rule.search(text)), None)
@@ -155,6 +163,26 @@ def _flight_clue(event: Event, state: TripState) -> Decision | None:
     return Decision(decision="clue_only_unverified", schedule_change=change,
                     citations=[Citation(source_record_id=event.source_record_id, quote=FLIGHT_QUOTE)],
                     reason=f"항공편 {news} (대화 단서) · {change.item} · 항공사 메일로 확인되면 그때 연쇄 계산, 일정 그대로")
+
+
+def _person(word: str) -> bool:
+    """'지수 비행기'의 지수처럼 사람으로 볼 말. 장소·때 말과 "그러는데 비행기"처럼 말끝(는데·서·고…)은 아니다."""
+    return word not in _NOT_PEOPLE and not re.search(r"(?:는데|데|는|은|면|서|고|게|까|요|도|래|대|니)$", word)
+
+
+def _our_flight(text: str, flight, state: TripState) -> bool:
+    """여행자 항공편이라고 분명한 말: 우리·저희, 편명, 원래 도착 시각("6시 도착 비행기", "18:00")."""
+    code = (getattr(flight, "flight", None) or "").replace(" ", "")
+    if OURS.search(text) or (code and code in text.replace(" ", "")):
+        return True
+    arrive = getattr(flight, "arrive", None)
+    if not arrive:
+        return False
+    at = _time(arrive, state)
+    hour12 = at.hour % 12 or 12
+    exact = "" if at.minute else r"(?!\s*\d)"  # "6시 도착"은 맞고 "6시 30분 도착"은 다른 시각
+    clock = rf"(?<!\d)(?:{at:%H:%M}|{hour12}시(?:\s*{at.minute}분)?{exact})"
+    return bool(re.search(clock + r"\s*(?:에\s*)?(?:도착|착륙|내리는)", text))
 
 
 def _flight_name(flight) -> str:
