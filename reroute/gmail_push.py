@@ -11,6 +11,7 @@ from contextlib import closing
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
+from google.auth.exceptions import GoogleAuthError
 from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2 import id_token
 from googleapiclient.errors import HttpError
@@ -155,7 +156,7 @@ def _verify(auth: str | None):
         raise HTTPException(401, "Missing bearer token")
     try:
         claims = id_token.verify_oauth2_token(auth[7:], GoogleRequest(), os.environ["GMAIL_PUSH_AUDIENCE"])
-    except Exception:
+    except (ValueError, GoogleAuthError):  # 서명·만료·audience 불일치, 공개키 조회 실패
         raise HTTPException(401, "Invalid push token") from None
     if claims.get("email") != os.environ["GMAIL_PUSH_SERVICE_ACCOUNT"] or claims.get("email_verified") is not True:
         raise HTTPException(403, "Unexpected push identity")
