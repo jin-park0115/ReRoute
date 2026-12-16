@@ -625,3 +625,27 @@ def test_code_checks_model_answer(s1, monkeypatch, text, result, want):
     """12/16 Gemma 실측 오류: 부정 뒤 대안만 인정, 조건 붙은 말은 되묻기, 숫자는 규칙이 읽은 값."""
     _local_on(monkeypatch, result)
     assert chat.reply(text, s1["state"], mode="replay")["intent"] == want
+
+
+# --- 진 리뷰(#179): 금지 명령·정정한 값 ---
+
+@pytest.mark.parametrize("text", ["택시로 하지 마", "택시로 바꾸지 마", "택시는 하지 말아 줘"])
+def test_prohibit_is_never_approval(s1, text):
+    """모델이 approve로 읽어도 '하지 마'면 승인 카드를 만들지 않는다. 규칙만 쓸 때도 같다."""
+    assert chat._guard(Intent(kind="approve", alternative_id="ALT-TAXI"), text, s1["state"]).kind != "approve"
+    assert chat.by_rules(text, s1["state"]).kind != "approve"
+
+
+@pytest.mark.parametrize("text,value", [("예산 3만 원 말고 5만 원으로 바꿔줘", 50000), ("예산 5만 원으로 바꿔줘", 50000)])
+def test_corrected_budget_uses_value_after_malgo(s1, text, value):
+    assert chat._guard(Intent(kind="option", name="max_extra_cost", value=50000), text, s1["state"]).value == value
+    assert chat.by_rules(text, s1["state"]).value == value
+
+
+def test_corrected_transfers_uses_value_after_malgo(s1):
+    assert chat.by_rules("환승 2번 말고 1번으로", s1["state"]).value == 1
+
+
+def test_amount_before_budget_word_is_not_option(s1):
+    assert chat.by_rules("택시 4만 원이면 예산 넘어?", s1["state"]).kind != "option"
+

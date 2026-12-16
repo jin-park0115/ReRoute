@@ -60,7 +60,8 @@ BOOKING_CARD = (rf"예약\s*준비\s*카드|대체\s*(항공)?편|대체\s*{FLIG
                 rf"(이|그)\s*({FLIGHT}|{EDGE})\s*말고|{FLIGHT}\S*\s*(다시|새로)\s*(예약|끊|잡|구)|"
                 rf"{FLIGHT}\S*\s*(바꾸|바꿀|바꿔|변경|갈아)|다음\s*({FLIGHT}|{EDGE})\S*\s*(있|알아|찾|타|예약)")
 PRICE_QUESTION = r"왜|얼마|어째서|차이"
-UNSURE = r"안\s*(하|해|함|돼|될)|못|없|(으|다|되|하)면"  # 승인처럼 끝나도 이 말이 있으면 애매하다
+STOP = r"지\s*(마|말)"  # '하지 마', '바꾸지 말아 줘': 금지 명령은 승인이 아니다(진 #179 리뷰)
+UNSURE = rf"안\s*(하|해|함|돼|될)|못|없|(으|다|되|하)면|{STOP}"  # 승인처럼 끝나도 이 말이 있으면 애매하다
 # 대체편을 말해도 이 말이 있으면 카드 조회가 아니라 승인·거절·근거 질문·상태 조회다(상재 리뷰 #146)
 NOT_BOOKING_CARD = r"승인|거절|싫|별로|안\s*할|비싸|수수료|규정|요금|비용|얼마|됐어|됐나|됐니|상태"
 CLOCK = r"(오전|오후)?\s*(\d{1,2})\s*시(?!간)\s*(반|(\d{1,2})\s*분)?"  # '1시간'은 시각이 아니다
@@ -120,9 +121,10 @@ def by_rules(text: str, state: TripState, now: datetime | None = None) -> Intent
             return Intent(kind="edit", item_id=item, minutes=minutes)
         base = _today(state, now) if any(w in t for w in DAYS) else _when_base(item, state, now)
         return Intent(kind="edit", item_id=item, at=_clock_at(t, base))
-    if m := re.search(r"예산\D*?(-?\d+)\s*(만)?\s*원", t):
+    fix = t.split("말고")[-1]  # '3만 원 말고 5만 원으로'는 고친 값(뒤)을 읽는다(진 #179 리뷰)
+    if re.search(r"예산\D*?-?\d+\s*(만)?\s*원", t) and (m := re.search(r"(-?\d+)\s*(만)?\s*원", fix)):
         return Intent(kind="option", name="max_extra_cost", value=int(m[1]) * (10000 if m[2] else 1))
-    if m := re.search(r"환승\D*?(\d+)\s*(번|회)", t):
+    if re.search(r"환승\D*?\d+\s*(번|회)", t) and (m := re.search(r"(\d+)\s*(번|회)", fix)):
         return Intent(kind="option", name="max_transfers", value=int(m[1]))
     if re.search(r"수하물|짐", t) and re.search(r"있|없", t):
         return Intent(kind="answer", field="traveler.checked_bag", value="없" not in t)
@@ -267,7 +269,7 @@ def _ask_text(text: str, state: TripState, now: datetime | None) -> str:
 
 
 COND = r"(으|다|되|하)면"
-NO = r"말고|싫|(?<![가-힣])안\s*[가-힣]|(?<![가-힣])못"  # '제안'·'안내'의 안은 부정이 아니다
+NO = rf"말고|싫|(?<![가-힣])안\s*[가-힣]|(?<![가-힣])못|{STOP}"  # '제안'·'안내'의 안은 부정이 아니다
 
 
 def _guard(intent: Intent, text: str, state: TripState, now: datetime | None = None) -> Intent:
