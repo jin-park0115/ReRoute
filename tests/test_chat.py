@@ -444,7 +444,8 @@ def test_chat_phrases(s1, row):
     """리뷰에서 나온 문장 모음(tests/chat_phrases.csv). 새 문장은 표에 한 줄 추가. card가 비었으면 확인 카드가 없어야 한다."""
     state = _with_flight_proposal(s1["state"], taxi_too=False) if row["state"] == "flight" else s1["state"]
     out = chat.reply(row["text"], state, mode=None)
-    card = out["card"] and f"{out['card']['action']['type']}:{out['card']['action']['proposal_ref']}"
+    action = out["card"] and out["card"]["action"]
+    card = action and f"{action['type']}:{action.get('proposal_ref') or action.get('item_id')}"
     assert (out["intent"]["kind"], card or "") == (row["kind"], row["card"]), out["reply"]
 
 
@@ -546,3 +547,75 @@ def test_option_name_in_field_still_works(s1):
     """실제 모델이 옵션 이름을 field에 넣은 응답(12/16 실측)도 같은 확인 카드가 된다."""
     out = chat.respond(Intent(kind="option", field="max_extra_cost", value=30000), s1["state"])
     assert out["card"]["action"] == {"type": "set_option", "name": "max_extra_cost", "value": 30000}
+
+
+# --- 늦잠·지각 신고(#167): 사람이 늦는 경우를 코드가 계산 ---
+def _at(h, m):
+    from zoneinfo import ZoneInfo
+    return datetime(2027, 5, 24, h, m, tzinfo=ZoneInfo("Asia/Seoul"))
+
+
+def _trip():
+    from reroute.tools.loader import load_trip_state
+    return load_trip_state()
+
+
+@pytest.mark.parametrize(("minutes", "risk", "done"), [(30, [], "19:50"), (60, ["CAR-1"], "20:20"), (150, ["CAR-1", "APT-1"], "21:50")])
+def test_person_delay_numbers(minutes, risk, done):
+    """이슈 기준: 18:30에 30분 → 19:30 + 인수 20분 = 19:50 ≤ 20:00, 1시간 → 20:20 > 20:00."""
+    from reroute.tools import calc
+    impact = calc.person_delay(_trip(), _at(18, 30), minutes)
+    assert impact.at_risk == risk
+    assert f"{impact.new_times['pickup_done.CAR-1']:%H:%M}" == done
+
+
+def test_person_delay_flight_next_is_not_calculated():
+    from reroute.tools import calc
+    impact = calc.person_delay(_trip(), _at(17, 0), 30)  # 다음 일정이 18:00 도착 항공편
+    assert impact.at_risk == [] and impact.calc_steps == [calc.FLIGHT_NEXT]
+
+
+@pytest.mark.parametrize(("text", "minutes"), [("늦잠 자서 1시간 늦어", 60), ("30분 지각할 것 같아", 30), ("한 시간 반 늦을 것 같아", 90),
+                                               ("1시간 30분 늦겠어", 90), ("늦을 것 같아", None)])
+def test_self_delay_rules(text, minutes):
+    assert chat.by_rules(text, _trip()) == Intent(kind="self_delay", minutes=minutes)
+
+
+def test_self_delay_is_not_an_edit():
+    assert chat.by_rules("약속 30분 늦춰줘", _trip()).kind == "edit"
+
+
+def test_self_delay_cards():
+    state = _trip()
+    ok = chat.reply("늦잠 자서 30분 늦어", state, mode=None, now=_at(18, 30))
+    # 렌터카는 괜찮지만 약속까지 이동 시간을 몰라 '괜찮다'고 하지 않는다(희주 #178 리뷰)
+    assert ok["card"] is None and "19:50 ≤ 20:00" in ok["reply"] and ok["llm_calls"] == 0
+    assert "괜찮아요" not in ok["reply"] and "친구와 저녁 약속, 해솔 스테이에 맞는지는 확인이 필요" in ok["reply"]
+    late = chat.reply("늦잠 자서 1시간 늦어", state, mode=None, now=_at(18, 30))
+    assert late["card"]["action"]["type"] == "vendor_request" and late["card"]["action"]["item_id"] == "CAR-1"
+    assert "20:20 > 20:00" in late["card"]["text"]
+    ask = chat.reply("늦을 것 같아", state, mode=None, now=_at(18, 30))
+    assert ask["card"] is None and "몇 분" in ask["reply"]
+    assert state == _trip()  # 신고만으로 일정이 바뀌지 않는다(카드 확인 전)
+
+
+def test_self_delay_late_appointment_gets_edit_card():
+    state = _trip()
+    state.items = [i for i in state.items if i.id != "CAR-1"]  # 렌터카가 없으면 약속이 첫 위험
+    state.plan = [i for i in state.plan if i != "CAR-1"]
+    out = chat.reply("20분 늦어", state, mode=None, now=_at(20, 0))
+    assert out["card"]["action"]["type"] == "edit_item" and out["card"]["action"]["item_id"] == "APT-1"
+
+
+def test_self_delay_known_travel_says_ok():
+    """이동 시간이 모두 알려져 있고 늦지 않을 때만 '괜찮아요'."""
+    state = _trip()
+    for leg in state.legs:
+        leg["travel_min"] = leg["travel_min"] or 10
+    out = chat.reply("늦잠 자서 30분 늦어", state, mode=None, now=_at(18, 30))
+    assert out["card"] is None and "괜찮아요" in out["reply"]
+
+
+def test_self_delay_many_risks_one_card():
+    late = chat.reply("2시간 반 늦을 것 같아", _trip(), mode=None, now=_at(18, 30))
+    assert late["card"]["action"]["item_id"] == "CAR-1" and "다시 계산해 드릴게요" in late["card"]["text"]
