@@ -28,3 +28,6 @@ text,state,kind,card
 대체편은 가격 차이가 커서 안 할게,flight,reject,user_rejected:P-FLT
 대체편 왜 이렇게 비싸 싫어,flight,reject,user_rejected:P-FLT
 대체편 못 타겠으면 해줘,flight,booking_card,
+늦잠 자서 1시간 늦어,taxi,self_delay,
+늦을 것 같아,taxi,self_delay,
+30분 지각할 것 같아,taxi,self_delay,

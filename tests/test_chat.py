@@ -546,3 +546,59 @@ def test_option_name_in_field_still_works(s1):
     """실제 모델이 옵션 이름을 field에 넣은 응답(12/16 실측)도 같은 확인 카드가 된다."""
     out = chat.respond(Intent(kind="option", field="max_extra_cost", value=30000), s1["state"])
     assert out["card"]["action"] == {"type": "set_option", "name": "max_extra_cost", "value": 30000}
+
+
+# --- 늦잠·지각 신고(#167): 사람이 늦는 경우를 코드가 계산 ---
+def _at(h, m):
+    from zoneinfo import ZoneInfo
+    return datetime(2027, 5, 24, h, m, tzinfo=ZoneInfo("Asia/Seoul"))
+
+
+def _trip():
+    from reroute.tools.loader import load_trip_state
+    return load_trip_state()
+
+
+@pytest.mark.parametrize(("minutes", "risk", "done"), [(30, [], "19:50"), (60, ["CAR-1"], "20:20"), (150, ["CAR-1", "APT-1"], "21:50")])
+def test_person_delay_numbers(minutes, risk, done):
+    """이슈 기준: 18:30에 30분 → 19:30 + 인수 20분 = 19:50 ≤ 20:00, 1시간 → 20:20 > 20:00."""
+    from reroute.tools import calc
+    impact = calc.person_delay(_trip(), _at(18, 30), minutes)
+    assert impact.at_risk == risk
+    assert f"{impact.new_times['pickup_done.CAR-1']:%H:%M}" == done
+
+
+def test_person_delay_flight_next_is_not_calculated():
+    from reroute.tools import calc
+    impact = calc.person_delay(_trip(), _at(17, 0), 30)  # 다음 일정이 18:00 도착 항공편
+    assert impact.at_risk == [] and impact.calc_steps == [calc.FLIGHT_NEXT]
+
+
+@pytest.mark.parametrize(("text", "minutes"), [("늦잠 자서 1시간 늦어", 60), ("30분 지각할 것 같아", 30), ("한 시간 반 늦을 것 같아", 90),
+                                               ("1시간 30분 늦겠어", 90), ("늦을 것 같아", None)])
+def test_self_delay_rules(text, minutes):
+    assert chat.by_rules(text, _trip()) == Intent(kind="self_delay", minutes=minutes)
+
+
+def test_self_delay_is_not_an_edit():
+    assert chat.by_rules("약속 30분 늦춰줘", _trip()).kind == "edit"
+
+
+def test_self_delay_cards():
+    state = _trip()
+    ok = chat.reply("늦잠 자서 30분 늦어", state, mode=None, now=_at(18, 30))
+    assert ok["card"] is None and "괜찮아요" in ok["reply"] and "19:50 ≤ 20:00" in ok["reply"] and ok["llm_calls"] == 0
+    late = chat.reply("늦잠 자서 1시간 늦어", state, mode=None, now=_at(18, 30))
+    assert late["card"]["action"]["type"] == "vendor_request" and late["card"]["action"]["item_id"] == "CAR-1"
+    assert "20:20 > 20:00" in late["card"]["text"]
+    ask = chat.reply("늦을 것 같아", state, mode=None, now=_at(18, 30))
+    assert ask["card"] is None and "몇 분" in ask["reply"]
+    assert state == _trip()  # 신고만으로 일정이 바뀌지 않는다(카드 확인 전)
+
+
+def test_self_delay_late_appointment_gets_edit_card():
+    state = _trip()
+    state.items = [i for i in state.items if i.id != "CAR-1"]  # 렌터카가 없으면 약속이 첫 위험
+    state.plan = [i for i in state.plan if i != "CAR-1"]
+    out = chat.reply("20분 늦어", state, mode=None, now=_at(20, 0))
+    assert out["card"]["action"]["type"] == "edit_item" and out["card"]["action"]["item_id"] == "APT-1"
