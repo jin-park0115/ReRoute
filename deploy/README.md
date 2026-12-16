@@ -21,7 +21,7 @@
 ## 서버 배포 순서 (#125, Render)
 
 1. Render 가입 → New → Blueprint → 이 저장소를 고른다. `render.yaml`대로 `reroute-api`(싱가포르, 무료)가 만들어진다.
-2. Render 화면에서 비밀값을 넣는다: `LLM_MODEL`(예: `gpt-…` 또는 `claude-…`), 그 회사 키(`OPENAI_API_KEY` 또는 `ANTHROPIC_API_KEY`), `REROUTE_DEMO_KEY`. 이미 넣은 `OPENAI_MODEL`도 그대로 동작한다. 비워 두면 녹화 재생만 된다. 값은 채팅·이슈에 붙이지 않는다.
+2. Render 화면에서 비밀값을 넣는다: `LLM_MODEL`(예: `gpt-…` 또는 `claude-…`), 그 회사 키(`OPENAI_API_KEY` 또는 `ANTHROPIC_API_KEY`), `REROUTE_DEMO_KEY`. 이미 넣은 `OPENAI_MODEL`도 그대로 동작한다. 팀 구성(12/16)은 애매한 판단만 Claude라 `LLM_MODEL_LARGE=claude-sonnet-5-5`와 `ANTHROPIC_API_KEY`도 넣는다. 녹화를 재생하려면 두 모델 이름이 녹화 때와 같아야 한다. 비워 두면 녹화 재생만 된다. 값은 채팅·이슈에 붙이지 않는다.
 3. 배포가 끝나면 `https://<서비스>.onrender.com/openapi.json`이 열리는지 본다.
 4. Vercel 프로젝트(`reroute-demo`) 환경변수에 `VITE_API_URL=https://<서비스>.onrender.com`을 넣고 다시 배포한다. 비밀값이 아니다(화면 코드에 그대로 보인다).
 5. 화면 주소에 `?demo`를 붙여 시연 패널의 서버 상자에서 [깨우기] → "깨어 있음"을 확인한다.

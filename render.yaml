@@ -20,5 +20,7 @@ services:
         sync: false
       - key: LLM_MODEL          # 예전 이름 OPENAI_MODEL도 동작
         sync: false
+      - key: LLM_MODEL_LARGE    # 애매한 판단 모델(팀 구성: claude-sonnet-5-5). 재생하려면 녹화 때와 같아야 함
+        sync: false
       - key: REROUTE_DEMO_KEY
         sync: false
