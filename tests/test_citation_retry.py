@@ -1,5 +1,6 @@
 """하위 모델의 인용 실패와 상위 모델의 재검증을 예제 원문으로 재현한다."""
 
+import json
 from unittest.mock import Mock, call
 
 import pytest
@@ -7,10 +8,14 @@ import pytest
 from reroute.agent.agent import AgentOutput
 from reroute.gates.citations import (
     CitationDecision,
+    check_model_citations,
     classify_citation_failure,
     filter_drafts,
+    required_source_ids,
     verify_citations,
 )
+from reroute.tools.calc import propagate_delay
+from reroute.tools.loader import load_scenario_inputs
 from reroute.types import Citation, Draft
 
 SOURCES = {"booking": "제주공항점 20시 마감"}
@@ -32,6 +37,7 @@ def test_small_model_has_access_to_the_required_source(citations, action, reason
     report = verify_citations({"citations": citations}, SOURCES)
     result = classify_citation_failure(
         report, origin="small", sources=SOURCES, required_source_ids={"booking"},
+        source_record_ids=[c.source_record_id for c in citations],
     )
     assert result == CitationDecision(action, reason)
 
@@ -115,6 +121,7 @@ def test_fake_model_rechecks_once_and_only_displays_verified_evidence(second_quo
         report = verify_citations({"citations": output.citations}, SOURCES)
         result = classify_citation_failure(
             report, origin=origin, sources=SOURCES, required_source_ids={"booking"},
+            source_record_ids=[c.source_record_id for c in output.citations],
         )
         decisions.append(result)
         if result.action != "retry":
@@ -131,3 +138,155 @@ def test_fake_model_rechecks_once_and_only_displays_verified_evidence(second_quo
     else:
         assert not report["ok"]
         assert not visible
+
+
+@pytest.mark.parametrize(("ids", "origin", "action"), [
+    ({"booking"}, "small", "retry"), ({"notice", "booking"}, "small", "retry"),
+    ({"booking"}, "large", "hold"), ({"booking"}, "code", "hold"),
+])
+def test_correct_notice_does_not_cover_a_required_booking(ids, origin, action):
+    sources = {**SOURCES, "notice": "도착 20:30"}
+    draft = Draft(kind="schedule_diff", text="변경", citations=[cite("도착 20:30", "notice")])
+    _, reports = filter_drafts([draft], sources)
+    assert reports[0]["ok"]
+    result = classify_citation_failure(reports[0], origin=origin, sources=sources, required_source_ids=ids)
+    assert result == CitationDecision(action, "required_not_cited")
+
+
+def test_bare_ok_without_cited_ids_is_not_proof():
+    report = verify_citations({"citations": [cite("20시 마감")]}, SOURCES)
+    result = classify_citation_failure(report, origin="small", sources=SOURCES, required_source_ids={"booking"})
+    assert result == CitationDecision("hold", "invalid_report")
+
+
+@pytest.mark.parametrize("extra", [cite("잘못된 시각", "notice"), cite("21시 마감")])
+def test_verified_booking_survives_an_extra_bad_quote(extra):
+    sources = {**SOURCES, "notice": "도착 20:30"}
+    for group in ([cite("20시 마감"), extra], [extra, cite("20시 마감")]):
+        report = verify_citations({"citations": group}, sources)
+        result = classify_citation_failure(report, origin="small", sources=sources,
+                                           required_source_ids={"booking"},
+                                           source_record_ids=[c.source_record_id for c in group])
+        assert result == CitationDecision("continue", "optional_excluded")
+
+
+def test_wrong_reservation_on_code_draft_never_asks_user():
+    draft = Draft(kind="vendor_request", text="요청", citations=[cite("20시 마감")])
+    allowed, reports = filter_drafts([draft], SOURCES, context=CONTEXT,
+                                     source_contexts={"booking": {**CONTEXT, "branch": "다른 지점"}})
+    assert not allowed
+    result = classify_citation_failure(reports[0], origin="code", sources=SOURCES, required_source_ids={"booking"})
+    assert result == CitationDecision("hold", "context_mismatch")
+
+
+def model_inputs(sid):
+    state, events = load_scenario_inputs(sid)
+    notice = events[0]
+    return {"event": notice, "state": state, "impact": propagate_delay(state, notice), "decision": "intervene",
+            "sources": {notice.source_record_id: notice.body}, "source_contexts": {}}
+
+
+@pytest.mark.parametrize("sid", ["S8", "S9", "S17", "E34"])
+def test_first_notice_needs_no_unseen_future_booking(sid):
+    inputs = model_inputs(sid)
+    notice = inputs["event"]
+    assert required_source_ids(**inputs) == {notice.source_record_id}
+    good = cite(notice.body, notice.source_record_id)
+    check = check_model_citations([good], origin="small", **inputs)
+    assert check.verified == [good] and not check.retry_errors
+    assert json.loads(json.dumps(check.decision.to_dict())) == {"action": "continue", "reason": "verified"}
+    retry = check_model_citations([], origin="small", **inputs)
+    assert retry.decision == CitationDecision("retry", "no_citations")
+    assert retry.retry_errors == [{"source_record_id": notice.source_record_id, "reason": "no_citations"}]
+    assert check_model_citations([], origin="large", **inputs).decision.action == "hold"
+
+
+def two_rentals(sid):
+    inputs = model_inputs(sid)
+    for car in inputs["state"].items:
+        if car.type == "rental":
+            key = "mail-" + car.id
+            inputs["sources"][key] = f"예약 {car.reservation_id} 접수"
+            inputs["source_contexts"][key] = {"trip_id": inputs["state"].trip_id, "item": car.id, "date": "2027-05-24"}
+    return inputs
+
+
+def test_two_risks_require_distinct_sources_and_only_report_missing_booking():
+    inputs = two_rentals("S18")
+    notice = inputs["event"]
+    assert required_source_ids(**inputs) == {notice.source_record_id, "mail-CAR-1", "mail-CAR-2"}
+    first = [cite(notice.body, notice.source_record_id), cite("예약 BR-0524", "mail-CAR-1")]
+    result = check_model_citations(first, origin="small", **inputs)
+    assert result.decision == CitationDecision("retry", "required_not_cited")
+    assert not result.verified
+    assert result.retry_errors == [{"source_record_id": "mail-CAR-2", "reason": "required_not_cited"}]
+    fixed = [*first, cite("예약 HB-2202", "mail-CAR-2")]
+    assert check_model_citations(fixed, origin="large", **inputs).verified == fixed
+
+
+def test_foreign_ids_and_quotes_never_enter_retry_or_log():
+    inputs = two_rentals("S17")
+    notice = inputs["event"]
+    assert required_source_ids(**inputs) == {notice.source_record_id, "mail-CAR-2"}
+    good = [cite(notice.body, notice.source_record_id), cite("접수", "mail-CAR-2")]
+    other = cite("예약 BR-0524", "mail-CAR-1")
+    bad = cite("비밀 문구", "타인ID")
+    check = check_model_citations([*good, other, bad], origin="small", **inputs)
+    assert check.verified == good and check.decision.action == "continue"
+    retry = check_model_citations([good[0], bad], origin="small", **inputs)
+    assert retry.retry_errors == [{"source_record_id": "mail-CAR-2", "reason": "required_not_cited"}]
+    assert retry.decision.to_dict() == {"action": "retry", "reason": "required_not_cited"}
+    for group in ([other, bad], [bad, other]):
+        result = check_model_citations(group, origin="small", **inputs)
+        assert result.decision == CitationDecision("ask", "context_mismatch")
+        assert not result.verified and not result.retry_errors
+
+
+def test_missing_notice_or_ambiguous_booking_cannot_be_repaired_by_model():
+    inputs = two_rentals("S17")
+    inputs["sources"].pop(inputs["event"].source_record_id)
+    assert check_model_citations([], origin="small", **inputs).decision == CitationDecision("ask", "missing_source")
+    inputs["source_contexts"]["duplicate"] = inputs["source_contexts"]["mail-CAR-2"]
+    inputs["sources"]["duplicate"] = inputs["sources"]["mail-CAR-2"]
+    assert required_source_ids(**inputs) is None
+    assert check_model_citations([], origin="small", **inputs).decision == CitationDecision("ask", "context_mismatch")
+
+
+def test_non_intervention_drops_optional_errors_without_retry():
+    inputs = model_inputs("S8")
+    inputs["decision"] = "hold"
+    assert required_source_ids(**inputs) == set()
+    result = check_model_citations([cite("오류")], origin="small", **inputs)
+    assert result.decision.action == "continue" and not result.verified and not result.retry_errors
+
+
+def test_mixed_failures_reveal_only_required_ids_and_fixed_reasons():
+    inputs = two_rentals("S18")
+    notice = inputs["event"]
+    group = [cite("다른 정보", "mail-CAR-1"), cite("   ", notice.source_record_id), cite("원문", "타인ID")]
+    for citations in [group, group[::-1]]:
+        result = check_model_citations(citations, origin="small", **inputs)
+        assert result.decision == CitationDecision("retry", "empty_quote")
+        assert {r["source_record_id"]: r["reason"] for r in result.retry_errors} == {
+            notice.source_record_id: "empty_quote", "mail-CAR-1": "quote_not_found",
+            "mail-CAR-2": "required_not_cited",
+        }
+        assert not result.verified
+        failed = check_model_citations(citations, origin="large", **inputs)
+        assert failed.decision.action == "hold" and not failed.retry_errors and not failed.verified
+
+
+@pytest.mark.parametrize("field", ["trip_id", "date", "item", "reservation_id", "branch"])
+def test_wrong_booking_metadata_is_not_a_required_id_or_a_visible_quote(field):
+    inputs = two_rentals("S17")
+    notice = inputs["event"]
+    car = next(c for c in inputs["state"].items if c.id == "CAR-2")
+    car.branch = "제주점"
+    meta = inputs["source_contexts"]["mail-CAR-2"]
+    meta["branch"] = car.branch
+    meta[field] = "다른 값"
+    assert required_source_ids(**inputs) == {notice.source_record_id}
+    good = cite(notice.body, notice.source_record_id)
+    result = check_model_citations([good, cite("접수", "mail-CAR-2")], origin="small", **inputs)
+    assert result.decision == CitationDecision("continue", "optional_excluded")
+    assert result.verified == [good]
