@@ -345,3 +345,23 @@ def test_out_of_scope_still_wins(s1):
 def test_chat_log_keeps_citations(client):
     out = client.post("/chat", json={"text": "렌터카 늦게 도착하면 어떻게 돼?"}).json()
     assert out["card"] is None and out["trip"]["chat"][-1]["citations"] == out["citations"]
+
+
+
+def test_intent_schema_has_types_for_real_models():
+    """실제 모델의 응답 형식 검사는 타입 없는 칸을 거부한다(가짜 모델 테스트로는 안 드러나던 400)."""
+    props = Intent.model_json_schema()["properties"]
+    untyped = [k for k, v in props.items() if not any(x in v for x in ("type", "anyOf", "$ref", "enum", "allOf"))]
+    assert untyped == []
+
+
+@pytest.mark.parametrize("value", [True, 30000, "taxi", ["APT-1"], None])
+def test_intent_value_keeps_its_kind(value):
+    assert Intent(kind="option", value=value).value == value and type(Intent(kind="option", value=value).value) is type(value)
+
+
+
+def test_option_name_in_field_still_works(s1):
+    """실제 모델이 옵션 이름을 field에 넣은 응답(12/16 실측)도 같은 확인 카드가 된다."""
+    out = chat.respond(Intent(kind="option", field="max_extra_cost", value=30000), s1["state"])
+    assert out["card"]["action"] == {"type": "set_option", "name": "max_extra_cost", "value": 30000}
