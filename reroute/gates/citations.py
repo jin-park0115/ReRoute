@@ -2,7 +2,7 @@
 
 import re
 import unicodedata
-from typing import Any
+from typing import Any, Literal, NamedTuple
 from zoneinfo import ZoneInfo
 
 from reroute.tools.timeutil import parse_aware
@@ -58,6 +58,56 @@ def verify_citations(
             continue
         missing.append({"source_record_id": key, "reason": reason})
     return {"ok": not missing, "missing": missing}
+
+
+class CitationDecision(NamedTuple):
+    """인용 검증 후의 처리 방향. 원문과 식별자는 반환하지 않는다."""
+
+    action: Literal["continue", "retry", "ask", "hold"]
+    reason: str
+
+
+def classify_citation_failure(
+    report: dict[str, Any], *,
+    origin: Literal["small", "large", "code"],
+    sources: dict[str, str],
+    required_source_ids: set[str] | None,
+    required: bool = True,
+) -> CitationDecision:
+    """검증 결과 한 건을 판정한다. retry는 상위 모델 1회 재시도 후보만 뜻한다.
+
+    필수 원문 ID는 모델 인용과 독립적으로 현재 예약에서 정한다. 대상이 모호하면
+    None을 준다. 필수 근거를 이미 확보한 뒤 검사하는 부가 인용만 required=False다.
+    continue여도 검증에 실패한 인용과 초안은 계속 제외한다.
+    """
+    if report.get("ok") is True and report.get("missing") == []:
+        return CitationDecision("continue", "verified")
+    if not required:
+        return CitationDecision("continue", "optional_excluded")
+
+    failures = report.get("missing")
+    if report.get("ok") is not False or not isinstance(failures, list) or not failures:
+        return CitationDecision("hold", "invalid_report")
+    if any(not isinstance(f, dict) or not isinstance(f.get("reason"), str) for f in failures):
+        return CitationDecision("hold", "invalid_report")
+    reasons = {f["reason"] for f in failures}
+    if required_source_ids is None or "context_mismatch" in reasons:
+        return CitationDecision("ask", "context_mismatch")
+    # 다른 예약의 원문이나 공백뿐인 본문으로는 필수 근거를 채울 수 없다.
+    if not required_source_ids or any(
+        not key.strip() or not isinstance(sources.get(key), str) or not _normalize(sources[key])
+        for key in required_source_ids
+    ):
+        return CitationDecision("ask", "missing_source")
+
+    # 한 건에 오류가 여러 개여도 인용 순서에 따라 판정이 바뀌지 않는다.
+    priority = ("missing_source", "no_citations", "empty_quote", "quote_not_found")
+    if not reasons or reasons.difference(priority):
+        return CitationDecision("hold", "invalid_report")
+    reason = next(r for r in priority if r in reasons)
+    if reason == "missing_source":
+        reason = "wrong_source_id"
+    return CitationDecision("retry" if origin == "small" else "hold", reason)
 
 
 def _matches_context(
