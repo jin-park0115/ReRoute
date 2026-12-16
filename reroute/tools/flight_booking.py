@@ -5,6 +5,7 @@ from datetime import date
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from reroute.tools.flight_match import resolve_flight
 from reroute.tools.loader import DATA
 from reroute.tools.timeutil import as_utc, parse_aware
 from reroute.types import Alternative, Event, TripState
@@ -23,14 +24,11 @@ def flight_route(state: TripState, event: Event) -> tuple[list[dict], dict, date
     origin = event.departure_airport
     if not origin or event.type != "flight_arrival_changed" or not event.sender_verified:
         return None
-    booked = next((i for i in state.items if i.type == "flight" and i.status != "cancelled"
-                   and i.flight == event.flight), None)
-    if booked is None or state.trip_id != event.trip_id or event.after is None:
+    booked = resolve_flight(state, event)
+    if booked is None or event.after is None:
         return None
     zone = ZoneInfo(state.tz)
     day = parse_aware(booked.arrive).astimezone(zone).date()
-    if event.before is not None and parse_aware(event.before).astimezone(zone).date() != day:
-        return None
     flights = flight_rows()
     original = [f for f in flights if f["flight"] == booked.flight
                 and (f["from"], f["to"]) == (origin, booked.location)

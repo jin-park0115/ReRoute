@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from reroute.tools.flight_match import resolve_flight
 from reroute.tools.timeutil import add_minutes, as_utc, local_time, parse_aware
 from reroute.types import Event, Impact, Item, TripState
 
@@ -92,11 +93,16 @@ def _calculate(state: TripState, flight: Item, arrival: datetime, bag: bool) -> 
 
 def propagate_delay(state: TripState, event: Event) -> Impact:
     """원본 상태를 보존한다. 수하물 미상일 때는 두 경우의 공통 위험만 확정한다."""
-    flight = next((i for i in state.items if i.type == "flight" and i.status != "cancelled" and i.flight == event.flight), None)
-    if event.trip_id != state.trip_id or flight is None or event.after is None:
+    flight = resolve_flight(state, event)
+    if flight is None or event.after is None:
         return Impact(at_risk=[], calc_steps=["해당 항공편의 변경 시각 없음", "연쇄 계산 보류"])
+    return impact_for_flight(state, flight, event.after)
+
+
+def impact_for_flight(state: TripState, flight: Item, after: str | datetime) -> Impact:
+    """일정에서 이미 고른 예약 항목을 그대로 사용해 환승·인수·지각 위험을 계산한다."""
     zone = ZoneInfo(state.tz)
-    arrival = parse_aware(event.after).astimezone(zone)
+    arrival = parse_aware(after).astimezone(zone)
     # 경유지 도착은 다음 편 탑승 가능 여부만 바꾼다. 최종 도착 지연을 임의로 추정하지 않는다.
     flights = {i.id: i for i in state.items if i.type == "flight" and i.status != "cancelled"}
     transfers = [leg for leg in state.legs if leg["from"] == flight.id and leg["to"] in flights]
