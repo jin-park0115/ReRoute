@@ -118,7 +118,7 @@ export function mergeTrip(run: Run, pos: number, trip: ServerTrip): { run: Run; 
 }
 
 // ---- 여행 상태와 챗봇(#33·#111) ----
-export const getTrip = () => call<ServerTrip>('/trip', undefined, 60000) // 잠든 서버를 깨우는 첫 요청일 수 있다
+export const getTrip = (ms = 60000) => call<ServerTrip>('/trip', undefined, ms) // 잠든 서버를 깨우는 첫 요청일 수 있다
 export const resetTrip = (scenario_id: string) => call<ServerTrip>('/reset', postBody({ scenario_id }), 60000)
 
 /** 화면의 승인·거절을 서버의 지금 상태에 그대로 적용한다(초기화하지 않음: 챗봇이 바꾼 내용과 대화를 지킨다) */

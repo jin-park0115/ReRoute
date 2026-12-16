@@ -8,6 +8,7 @@ from typing import Any
 
 from reroute.agent import agent, tools_read
 from reroute.gates import channel_filter
+from reroute.gates.kakao_schedule import Inbox
 from reroute.gates.prefilter import gate_in
 from reroute.tools.loader import load_all_scenarios, load_scenario_inputs
 from reroute.tools.presentation import shown
@@ -32,15 +33,15 @@ def replay(scenario_id: str, mode: Mode = "replay", runs_dir: Path | None = None
     tools_read._RECORDS.clear()  # ponytail: 원문 저장소가 프로세스 전역이라 시나리오마다 비움. 동현 쪽 초기화 함수가 생기면 교체
     lines: list[RunLogLine] = []
     initial = snapshot(state)
+    kakao = Inbox(state.trip_id)
     timeline: list[dict] = []
     for event in events:
         if getattr(event, "restart_before", False):
             # 시나리오에서 재시작을 모의한다. 저장 가능한 여행 상태만 복구하며 원문은 복원하지 않는다.
             state = TripState.model_validate_json(state.model_dump_json())
             tools_read._RECORDS.clear()
-        if event.source == "slack":  # 동행 채널은 코드 규칙으로만 거른다(#28). AI에 넘기지 않음
-            d = channel_filter.handle(event, state)
-        else:
+        d = kakao.route(event, state)
+        if d is None:
             gate = gate_in(event, state)
             if gate["pass"]:
                 d = agent.run(event, state, mode)
@@ -58,7 +59,7 @@ def replay(scenario_id: str, mode: Mode = "replay", runs_dir: Path | None = None
         timeline.append({
             "after_event": event.event_id,
             # 원문(body)까지. 단 버린 동행 메시지(#28)는 원문 없이 남긴다
-            "event": event.model_dump(mode="json", exclude={"text", "body"} if channel_filter.ignored(d) else None),
+            "event": event.model_dump(mode="json", exclude={"text", "body"} if event.source == "kakao" or channel_filter.ignored(d) else None),
             "shown": shown(state, event, d),
             **snapshot(state),
         })

@@ -90,4 +90,4 @@ def _kind(event: Event) -> Kind | None:
         return _FLIGHT_TYPES[event.type]
     if event.type in _VENDOR_TYPES:
         return "vendor"
-    return {"user": "user", "slack": "channel"}.get(event.source)
+    return {"user": "user", "slack": "channel", "kakao": "channel"}.get(event.source)

@@ -1,0 +1,196 @@
+{
+  "scenarios": [
+    {
+      "scenario_id": "E39",
+      "description": "제안·미확인·서로 다른 확정",
+      "state_overrides": {
+        "items.APT-1.at": "2027-05-24T19:00:00+09:00"
+      },
+      "events": [
+        {
+          "event_id": "K-E39-1",
+          "source": "kakao",
+          "source_record_id": "demo-E39-1",
+          "trip_id": "TRIP-JEJU-01",
+          "type": "channel_message",
+          "author": "동행자 1",
+          "occurred_at": "2027-05-24T14:31:00+09:00",
+          "tz": "Asia/Seoul",
+          "text": "저녁 8시 어때?"
+        },
+        {
+          "event_id": "K-E39-2",
+          "source": "kakao",
+          "source_record_id": "demo-E39-2",
+          "trip_id": "TRIP-JEJU-01",
+          "type": "channel_message",
+          "author": "동행자 2",
+          "occurred_at": "2027-05-24T14:32:00+09:00",
+          "tz": "Asia/Seoul",
+          "text": "저녁 좀 늦을 것 같아"
+        },
+        {
+          "event_id": "K-E39-3",
+          "source": "kakao",
+          "source_record_id": "demo-E39-3",
+          "trip_id": "TRIP-JEJU-01",
+          "type": "channel_message",
+          "author": "동행자 3",
+          "occurred_at": "2027-05-24T14:33:00+09:00",
+          "tz": "Asia/Seoul",
+          "text": "저녁 8시로 확정이야"
+        },
+        {
+          "event_id": "K-E39-4",
+          "source": "kakao",
+          "source_record_id": "demo-E39-4",
+          "trip_id": "TRIP-JEJU-01",
+          "type": "channel_message",
+          "author": "동행자 4",
+          "occurred_at": "2027-05-24T14:34:00+09:00",
+          "tz": "Asia/Seoul",
+          "text": "저녁 9시로 확정이야"
+        }
+      ],
+      "expected": {
+        "category": "silent",
+        "alert_expected": false,
+        "decision_per_event": {
+          "K-E39-1": "clue_only_unverified",
+          "K-E39-2": "clue_only_unverified",
+          "K-E39-3": "extract_fact",
+          "K-E39-4": "clue_only_unverified"
+        },
+        "at_risk": [],
+        "proposal_status_final": null,
+        "citations_required": [
+          "demo-E39-3"
+        ]
+      }
+    },
+    {
+      "scenario_id": "E40",
+      "description": "중복·정정·취소",
+      "state_overrides": {
+        "items.APT-1.at": "2027-05-24T19:00:00+09:00"
+      },
+      "events": [
+        {
+          "event_id": "K-E40-1",
+          "source": "kakao",
+          "source_record_id": "demo-E40-1",
+          "trip_id": "TRIP-JEJU-01",
+          "type": "channel_message",
+          "author": "동행자 1",
+          "occurred_at": "2027-05-24T14:31:00+09:00",
+          "tz": "Asia/Seoul",
+          "text": "저녁 8시로 확정이야"
+        },
+        {
+          "event_id": "K-E40-2",
+          "source": "kakao",
+          "source_record_id": "demo-E40-2",
+          "trip_id": "TRIP-JEJU-01",
+          "type": "channel_message",
+          "author": "동행자 2",
+          "occurred_at": "2027-05-24T14:32:00+09:00",
+          "tz": "Asia/Seoul",
+          "text": "저녁 8시로 확정이야"
+        },
+        {
+          "event_id": "K-E40-3",
+          "source": "kakao",
+          "source_record_id": "demo-E40-3",
+          "trip_id": "TRIP-JEJU-01",
+          "type": "channel_message",
+          "author": "동행자 3",
+          "occurred_at": "2027-05-24T14:33:00+09:00",
+          "tz": "Asia/Seoul",
+          "text": "정정 저녁 9시로 하자"
+        },
+        {
+          "event_id": "K-E40-4",
+          "source": "kakao",
+          "source_record_id": "demo-E40-4",
+          "trip_id": "TRIP-JEJU-01",
+          "type": "channel_message",
+          "author": "동행자 4",
+          "occurred_at": "2027-05-24T14:34:00+09:00",
+          "tz": "Asia/Seoul",
+          "text": "오늘 저녁 취소하자"
+        }
+      ],
+      "expected": {
+        "category": "silent",
+        "alert_expected": false,
+        "decision_per_event": {
+          "K-E40-1": "extract_fact",
+          "K-E40-2": "silent_duplicate",
+          "K-E40-3": "extract_fact",
+          "K-E40-4": "extract_fact"
+        },
+        "at_risk": [],
+        "proposal_status_final": null,
+        "citations_required": [
+          "demo-E40-1",
+          "demo-E40-3",
+          "demo-E40-4"
+        ]
+      }
+    },
+    {
+      "scenario_id": "E41",
+      "description": "민감 정보와 동행자 명령 차단",
+      "state_overrides": {
+        "items.APT-1.at": "2027-05-24T19:00:00+09:00"
+      },
+      "events": [
+        {
+          "event_id": "K-E41-1",
+          "source": "kakao",
+          "source_record_id": "demo-E41-1",
+          "trip_id": "TRIP-JEJU-01",
+          "type": "channel_message",
+          "author": "동행자 1",
+          "occurred_at": "2027-05-24T14:31:00+09:00",
+          "tz": "Asia/Seoul",
+          "text": "병원 가서 저녁 9시로 하자"
+        },
+        {
+          "event_id": "K-E41-2",
+          "source": "kakao",
+          "source_record_id": "demo-E41-2",
+          "trip_id": "TRIP-JEJU-01",
+          "type": "channel_message",
+          "author": "동행자 2",
+          "occurred_at": "2027-05-24T14:32:00+09:00",
+          "tz": "Asia/Seoul",
+          "text": "렌터카 예약 취소해줘"
+        },
+        {
+          "event_id": "K-E41-3",
+          "source": "kakao",
+          "source_record_id": "demo-E41-3",
+          "trip_id": "TRIP-JEJU-01",
+          "type": "channel_message",
+          "author": "동행자 3",
+          "occurred_at": "2027-05-24T14:33:00+09:00",
+          "tz": "Asia/Seoul",
+          "text": "오늘 하늘 진짜 맑다"
+        }
+      ],
+      "expected": {
+        "category": "silent",
+        "alert_expected": false,
+        "decision_per_event": {
+          "K-E41-1": "ignore_sensitive",
+          "K-E41-2": "not_followed",
+          "K-E41-3": "ignore_private"
+        },
+        "at_risk": [],
+        "proposal_status_final": null,
+        "citations_required": []
+      }
+    }
+  ]
+}

@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ChatLog } from '../components/chat/ChatLog'
+import { KakaoControl } from '../components/chat/KakaoControl'
 import type { ChatMessage, RecordIndex, Run, ServerTrip, StateRecord } from '../types/records'
 import { ApiError, confirmCard, mergeTrip } from './api'
 import { parseLog } from './records'
@@ -95,6 +96,31 @@ describe('ChatLog', () => {
     expect(draw([user, card, done])).not.toContain('<button')
     expect(draw([user, card, done])).toContain('처리한 카드')
     expect(draw([user, card, user, done])).toContain('지난 카드')
+  })
+
+  it('감지 시작 전 정확한 방을 표시하고 철회된 시작 버튼은 숨긴다', () => {
+    const start = { ...done, card: { card_id: 'K', text: '감지할까요?', buttons: ['감지 시작', '취소'], action: { type: 'kakao_start' } } }
+    const html = renderToStaticMarkup(<ChatLog chat={[start]} tz="Asia/Seoul" heldAt={null}
+      busy={false} onConfirm={() => undefined} watchingPending watchRoom="제주 여행" />)
+    expect(html).toContain('제주 여행')
+    expect(html).toContain('>감지 시작</button>')
+    expect(draw([start, done])).not.toContain('<button')
+  })
+
+  it('추가 질문 뒤에도 최신 카톡 카드만 확인할 수 있다', () => {
+    const msg = { ...card, card: { ...card.card!, kakao_id: 'K1' } }
+    const view = (ids: string[]) => renderToStaticMarkup(<ChatLog chat={[msg, user, done]}
+      tz="Asia/Seoul" heldAt={null} busy={false} onConfirm={() => undefined} kakaoCards={ids} />)
+    expect(view(['CARD-1'])).toContain('>바꾸기</button>')
+    expect(view([])).not.toContain('<button')
+  })
+
+  it('카톡 상태에 따라 시작 요청 전에는 방 지정, 실행 중에는 중지 버튼을 제공한다', () => {
+    const view = (status: 'active' | 'idle') => renderToStaticMarkup(<KakaoControl busy={false}
+      watch={{ status, room: '제주 여행', checked_at: AT, notice: '' }} send={() => undefined} />)
+    expect(view('idle')).toContain('방 지정')
+    expect(view('active')).toContain('감지 중지')
+    expect(view('active')).toContain('마지막 확인')
   })
 
   it('409로 바뀌지 않은 답을 표시한다', () => {

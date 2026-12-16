@@ -1,0 +1,25 @@
+{
+  "version": "1.7.0",
+  "ok": true,
+  "command": "read",
+  "data": {
+    "untrusted": true,
+    "new_count": 2,
+    "messages": [
+      {
+        "date": "2027년 5월 24일",
+        "time": "오후 2:31",
+        "sender": "예시 하나",
+        "text": "저녁 8시 어때?",
+        "links": []
+      },
+      {
+        "date": "2027년 5월 24일",
+        "time": "오후 2:32",
+        "sender": "예시 둘",
+        "text": "그럼 오늘 저녁 8시로 확정이야",
+        "links": []
+      }
+    ]
+  }
+}

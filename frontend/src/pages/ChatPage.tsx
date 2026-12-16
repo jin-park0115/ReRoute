@@ -1,5 +1,6 @@
 import { LoaderCircle, RotateCcw, SendHorizontal } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { KakaoControl } from '../components/chat/KakaoControl'
 import { ChatLog, UserBubble } from '../components/chat/ChatLog'
 import { airport } from '../components/common/labels'
 import { Badge, BottomBar, type PageProps } from '../components/common/ui'
@@ -35,7 +36,30 @@ export function ChatPage({ r, go }: PageProps) {
   useEffect(open, [open])
   useEffect(() => {
     if (trip?.chat.length || sending || error) end.current?.scrollIntoView({ block: 'end' })
-  }, [trip, sending, error])
+  }, [trip?.chat.length, sending, error])
+  const [delayed, setDelayed] = useState(false)
+  // PC에서 읽는 작업은 서버가 맡는다. 화면은 감지 중에만 서버의 최신 대화를 받는다.
+  const watching = trip?.kakao_watch?.status === 'active'
+  useEffect(() => {
+    if (!watching || busy) return
+    let cancelled = false
+    let timer: number
+    async function refresh() {
+      try {
+        const current = await getTrip(5000)
+        if (cancelled) return
+        setDelayed(false)
+        setTrip(current)
+      } catch {
+        if (!cancelled) setDelayed(true)
+      } finally {
+        if (!cancelled) timer = window.setTimeout(refresh, 3000)
+      }
+    }
+    timer = window.setTimeout(refresh, 3000)
+    return () => { cancelled = true; window.clearTimeout(timer) }
+  }, [watching, busy])
+
 
   async function run(request: () => Promise<ChatResult>) {
     setBusy(true)
@@ -94,9 +118,13 @@ export function ChatPage({ r, go }: PageProps) {
         {!API_URL && <div className="box"><b>지금은 루티와 대화할 수 없어요</b><p className="sub">서버에 연결되어 있지 않아요. 다른 화면은 그대로 볼 수 있어요.</p></div>}
         {trip && !linked && <p className="box text-sm">다른 화면과 서버의 진행 단계가 달라요. 여기서 바꾼 내용은 다른 화면에 반영되지 않아요.</p>}
 
+        {trip?.kakao_watch && /^https?:\/\/(localhost|127\.0\.0\.1)(:|$)/.test(API_URL) && (
+          <KakaoControl watch={trip.kakao_watch} busy={busy} send={say} />
+        )}
+        {delayed && watching && <p role="alert" className="sub">서버에 연결할 수 없어 감지 상태를 확인하고 있어요.</p>}
         <div role="log" aria-live="polite" aria-label="대화">
           {trip && <div className="box mr-8 rounded-tl-md">안녕하세요, 여행 비서 루티예요. 일정이 어떻게 됐는지 묻거나, 바꾸고 싶은 것을 말씀해 주세요. 바꾸기 전에는 꼭 확인을 받을게요.</div>}
-          {trip && <ChatLog chat={trip.chat} tz={trip.tz} heldAt={heldAt} busy={busy} onConfirm={confirm} />}
+          {trip && <ChatLog chat={trip.chat} kakaoCards={trip.kakao_cards} watchRoom={trip.kakao_watch?.room} watchingPending={trip.kakao_watch?.status === 'pending'} tz={trip.tz} heldAt={heldAt} busy={busy} onConfirm={confirm} />}
           {sending && <UserBubble text={sending} />}
           {(busy || (API_URL && !trip && !error)) && (
             <p className="sub mt-4 flex items-center gap-2"><LoaderCircle size={16} className="animate-spin" aria-hidden />

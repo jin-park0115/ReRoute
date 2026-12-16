@@ -115,6 +115,8 @@ def edit_item(state: TripState, item_id: str, changes: dict[str, Any], now: date
         return Result(False, f"{name}은(는) 업체 예약이라 직접 바꾸지 않아요. 업체에 변경 요청을 보낼 수 있어요.", vendor=True)
     if item.id in state.traveler.get("must_keep", []):
         return Result(False, f"{name}은(는) 꼭 지킬 일정이라 바꾸지 않았어요.")
+    if item.status == "cancelled":
+        return Result(False, "이미 취소된 일정이에요.")
     old = _local(item.at, state)
     if "at" in changes:
         new_at = _local(changes["at"], state)
@@ -148,3 +150,17 @@ def add_item(state: TripState, fields: dict[str, Any], now: datetime) -> Result:
     copy.schedule_log = [*getattr(copy, "schedule_log", []), {"item_id": item.id, "before": None, "after": item.at}]
     note, risks = _risk_note(state, copy, item.id)
     return Result(True, f"{item.name}: {_local(item.at, state):%m/%d %H:%M} 추가.{note}", copy, at_risk=risks)
+
+
+def cancel_appointment(state: TripState, item_id: str, revision: int, now: datetime) -> Result:
+    """대화에서 취소된 개인 약속도 사용자가 확인한 버전만 반영한다."""
+    item = next((i for i in state.items if i.id == item_id), None)
+    if (not item or item.type not in EDITABLE or item.id in state.traveler.get("must_keep", [])
+            or item.status == "cancelled" or item.revision != revision or as_utc(item.at) <= as_utc(now)):
+        return Result(False, "취소할 수 없거나 그새 바뀐 일정이에요.")
+    copy = state.model_copy(deep=True)
+    target = next(i for i in copy.items if i.id == item_id)
+    target.status = "cancelled"
+    target.revision += 1
+    copy.schedule_log = [*getattr(copy, "schedule_log", []), {"item_id": item_id, "before": item.at, "after": None}]
+    return Result(True, f"{getattr(item, 'name', item.id)} {_local(item.at, state):%m/%d %H:%M} 취소", copy)

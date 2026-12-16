@@ -33,7 +33,7 @@ export interface RunLogLine {
 /** Event: 입력 데이터라 정해지지 않은 필드도 그대로 들어온다 */
 export interface TripEvent {
   event_id: string
-  source: 'email' | 'sms' | 'user' | 'vendor_reply' | 'slack'
+  source: 'email' | 'sms' | 'user' | 'vendor_reply' | 'slack' | 'kakao'
   source_record_id: string
   sender_verified?: boolean
   trip_id: string
@@ -125,7 +125,7 @@ export interface Snapshot {
 }
 
 /** reroute/api.py의 trip.chat 한 줄과 확인 카드. 카드의 명령은 서버가 실행하므로 화면은 종류만 본다 */
-export interface ChatCard { card_id: string; text: string; buttons: string[]; action: { type: string } }
+export interface ChatCard { kakao_id?: string; card_id: string; text: string; buttons: string[]; action: { type: string } }
 export interface ChatMessage {
   role: 'user' | 'assistant'
   text: string
@@ -137,14 +137,23 @@ export interface ChatMessage {
 
 /** reroute/api.py _trip(): 지금 상태, 처리한 이벤트들, 대화 기록 */
 export interface ServerStep { after_event: string; decision: DecisionKind; reason: string; llm_calls: number; shown: Step['shown'] }
+export interface KakaoWatch {
+  room: string
+  status: 'idle' | 'pending' | 'active' | 'stopped' | 'error'
+  checked_at: IsoTime | null
+  notice: string
+}
+
 export interface ServerTrip extends Snapshot {
+  kakao_watch?: KakaoWatch
+  kakao_cards?: string[]
   scenario_id: string
   mode: Mode
   tz: string
   steps: ServerStep[]
   preferences_log: { proposal_id: string; reason: string; chosen: string | null }[]
   chat: ChatMessage[]
-  schedule_log: { item_id: string; before: IsoTime | null; after: IsoTime }[]
+  schedule_log: { item_id: string; before: IsoTime | null; after: IsoTime | null }[]
   vendor_requests: { item_id: string; text: string; simulated: boolean; at: IsoTime }[]
 }
 

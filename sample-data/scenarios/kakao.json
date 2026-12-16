@@ -1,0 +1,80 @@
+{
+  "scenarios": [
+    {
+      "scenario_id": "S22",
+      "description": "저녁 약속 제안과 확정, 승인 전 앱 시각 유지",
+      "state_overrides": {
+        "items.APT-1.at": "2027-05-24T19:00:00+09:00"
+      },
+      "events": [
+        {
+          "event_id": "K-S22-1",
+          "source": "kakao",
+          "source_record_id": "demo-S22-1",
+          "trip_id": "TRIP-JEJU-01",
+          "type": "channel_message",
+          "author": "동행자 1",
+          "occurred_at": "2027-05-24T14:31:00+09:00",
+          "tz": "Asia/Seoul",
+          "text": "저녁 8시 어때?"
+        },
+        {
+          "event_id": "K-S22-2",
+          "source": "kakao",
+          "source_record_id": "demo-S22-2",
+          "trip_id": "TRIP-JEJU-01",
+          "type": "channel_message",
+          "author": "동행자 2",
+          "occurred_at": "2027-05-24T14:32:00+09:00",
+          "tz": "Asia/Seoul",
+          "text": "그럼 오늘 저녁 8시로 확정이야"
+        }
+      ],
+      "expected": {
+        "category": "silent",
+        "alert_expected": false,
+        "decision_per_event": {
+          "K-S22-1": "clue_only_unverified",
+          "K-S22-2": "extract_fact"
+        },
+        "at_risk": [],
+        "proposal_status_final": null,
+        "citations_required": [
+          "demo-S22-2"
+        ]
+      }
+    },
+    {
+      "scenario_id": "S23",
+      "description": "공항 카페의 새 약속",
+      "state_overrides": {
+        "items.APT-1.at": "2027-05-24T19:00:00+09:00"
+      },
+      "events": [
+        {
+          "event_id": "K-S23-1",
+          "source": "kakao",
+          "source_record_id": "demo-S23-1",
+          "trip_id": "TRIP-JEJU-01",
+          "type": "channel_message",
+          "author": "동행자 1",
+          "occurred_at": "2027-05-24T14:31:00+09:00",
+          "tz": "Asia/Seoul",
+          "text": "내일 오전 10시에 공항 카페에서 보자"
+        }
+      ],
+      "expected": {
+        "category": "silent",
+        "alert_expected": false,
+        "decision_per_event": {
+          "K-S23-1": "extract_fact"
+        },
+        "at_risk": [],
+        "proposal_status_final": null,
+        "citations_required": [
+          "demo-S23-1"
+        ]
+      }
+    }
+  ]
+}

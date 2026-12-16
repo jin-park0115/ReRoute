@@ -4,26 +4,33 @@ import { FlightBooking } from '../flight/FlightBooking'
 
 interface Props {
   chat: ChatMessage[]
+  kakaoCards?: string[]
+  watchRoom?: string
+  watchingPending?: boolean
   tz: string
   heldAt: number | null // 409로 바뀌지 않았다는 답의 위치
   busy: boolean
   onConfirm: (cardId: string, ok: boolean) => void
 }
 
-/** 서버의 대화 기록(trip.chat)을 그대로 그린다. 확인 카드는 마지막 말일 때만 누를 수 있다 */
-export function ChatLog({ chat, tz, heldAt, busy, onConfirm }: Props) {
+/** 서버의 대화 기록(trip.chat)을 그대로 그린다. 카톡 약속은 서버가 유효하다고 표시한 카드만 확인할 수 있다 */
+export function ChatLog({ chat, kakaoCards, watchingPending, watchRoom, tz, heldAt, busy, onConfirm }: Props) {
   return chat.map((m, i) => {
     if (m.role === 'user') return <UserBubble key={i} text={m.text} />
-    const open = !!m.card && i === chat.length - 1
+    const open = m.card?.kakao_id ? kakaoCards?.includes(m.card.card_id)
+      : !!m.card && i === chat.length - 1 && (m.card.action.type !== 'kakao_start' || watchingPending)
     return (
       <div key={i} className="box mr-8 rounded-tl-md">
         {m.card && (
           <div className="mb-2 flex flex-wrap gap-1.5">
-            <Badge tone={open ? 'warn' : 'neutral'}>{open ? '확인 필요' : chat[i + 1].role === 'assistant' ? '처리한 카드' : '지난 카드'}</Badge>
+            <Badge tone={open ? 'warn' : 'neutral'}>{open ? '확인 필요' : chat[i + 1]?.role === 'assistant' ? '처리한 카드' : '지난 카드'}</Badge>
             {m.card.action.type === 'vendor_request' && <Badge tone="neutral">시연용 모의 발송</Badge>}
           </div>
         )}
         {i === heldAt && <div className="mb-2"><Badge>바뀌지 않음</Badge></div>}
+        {open && m.card?.action.type === 'kakao_start' && (
+          <p className="mb-2 break-all font-semibold">감지할 방 · {watchRoom}</p>
+        )}
         <p className="whitespace-pre-line break-words">{m.text}</p>
         {open && (
           <div className="mt-3 flex gap-2">
