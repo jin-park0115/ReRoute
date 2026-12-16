@@ -55,10 +55,12 @@ function DeliveryHistory({ deliveries, followup }: Pick<Inbox, 'deliveries' | 'f
   </>
 }
 
-export function GmailPage({ bookings = false, home = false, onBack }: {
+export function GmailPage({ bookings = false, home = false, onBack, onRoutie, onboardingHref }: {
   bookings?: boolean
   home?: boolean
   onBack?: () => void
+  onRoutie?: () => void
+  onboardingHref?: string
 }) {
   const [key, setKey] = useState('')
   const [connected, setConnected] = useState(false)
@@ -166,6 +168,10 @@ export function GmailPage({ bookings = false, home = false, onBack }: {
     const changed = !!booking && arrival !== booking.arrive
     const destination = airport(booking?.location)
     const go = (next: Page) => {
+      if (next === 'chat' && onRoutie) {
+        onRoutie()
+        return
+      }
       setPage(next)
       window.scrollTo(0, 0)
     }
@@ -177,6 +183,7 @@ export function GmailPage({ bookings = false, home = false, onBack }: {
           <span className="sub">Gmail 테스트 항공편{checked && ` · ${checked} 확인`}</span>
           <button className="link" type="button" disabled={busy || !API_URL} onClick={() => void sync()}>새로고침</button>
         </div>
+        {onboardingHref && <a className="link mb-4 inline-flex min-h-11 items-center" href={onboardingHref}>여행 취향 설정</a>}
         {error && <p role="alert" className="mb-4 text-warn">{error}</p>}
         {!booking || !arrival ? <>
           <h1>{page === 'itinerary' ? '내 일정' : '항공편 일정'}</h1>
@@ -201,7 +208,7 @@ export function GmailPage({ bookings = false, home = false, onBack }: {
               badge={changed ? { text: '시각 변경', tone: 'warn' } : undefined} />
           </section>
         </>}
-        <BottomBar page={page} go={go} showChat={false} />
+        <BottomBar page={page} go={go} showChat={!!onRoutie} />
       </main>
     )
   }
