@@ -1,6 +1,6 @@
 // 서버(#110, Render #125) 연결. 주소는 빌드 환경변수 VITE_API_URL로 받는다. 없거나 꺼져 있으면 화면은 기록 재생만 한다.
 // 시연 암호(X-Demo-Key)는 화면 코드에 넣지 않는다: 화면에서 부르는 서버는 항상 녹화 재생(cached)이다.
-import { authHeaders, personal, remember, scopeFor, type Scope } from './session'
+import { authHeaders, personal, remember, withTripScope, type Scope } from './session'
 import type { OptionName, Traveler } from './onboarding'
 import type { Proposal, Run, RunLogLine, ServerStep, ServerTrip, Step, TripEvent } from '../types/records'
 
@@ -184,16 +184,24 @@ const opening = new Map<string, Promise<OnboardingTrip>>()
 
 async function loadTrip(scenario: string, reset: boolean): Promise<OnboardingTrip> {
   const seq = ++lastOpen
-  const scope = scenario === 'custom' && active?.scenario === 'custom' ? active : await scopeFor(scenario)
+  const open = (scope: Scope) => fetchTrip(scope, reset, seq)
+  // 예약으로 만든 여행은 이 탭에만 보관한다.
+  if (scenario === 'custom' && active?.scenario === 'custom') return open(active)
+  return withTripScope(scenario, open)
+}
+
+async function fetchTrip(scope: Scope, reset: boolean, seq: number): Promise<OnboardingTrip> {
+  const { scenario } = scope
   const create = reset || !scope.id
   const { body } = await send<OnboardingTrip>(create ? '/reset' : '/trip',
     create ? postBody({ scenario_id: scenario }) : undefined, 60000, scope)
   if (!body.instance_id || (scope.id && body.instance_id !== scope.id) || body.scenario_id !== scenario) {
     throw new ApiError(412, '여행 정보를 다시 확인해 주세요.')
   }
+  // 화면을 바꿨더라도 이미 생성한 여행은 다음 탭이 찾을 수 있어야 한다.
+  if (scenario !== 'custom' && !scope.id) remember(scope, body.instance_id)
   if (seq !== lastOpen) throw new ApiError(412, '다른 여행으로 이동했어요.')
   if (scenario !== 'custom') {
-    remember(scope, body.instance_id)
     if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(customKey)
   }
   active = { ...scope, id: body.instance_id }

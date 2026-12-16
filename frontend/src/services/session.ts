@@ -41,9 +41,12 @@ function session() {
 
 const tripKey = (scope: Scope) => [storage, scope.owner, scope.scenario].join('.')
 
-export async function scopeFor(scenario: string): Promise<Scope> {
+/** 로그인 잠금과 분리한다. 뒤 탭은 앞 탭의 생성·저장이 끝난 뒤 여행 ID를 읽는다. */
+export async function withTripScope<T>(scenario: string, open: (scope: Scope) => Promise<T>): Promise<T> {
   const scope = { owner: (await session()).user.id, scenario }
-  return { ...scope, id: localStorage.getItem(tripKey(scope)) ?? undefined }
+  const name = tripKey(scope)
+  const run = () => open({ ...scope, id: localStorage.getItem(name) ?? undefined })
+  return navigator.locks ? navigator.locks.request(name, run) : run()
 }
 
 export function remember(scope: Scope, id: string) {

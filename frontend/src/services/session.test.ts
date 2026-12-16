@@ -46,6 +46,41 @@ describe('개인 여행 세션', () => {
     ])
   })
 
+  it('두 탭이 동시에 처음 열어도 한 여행만 만들고 새로고침 뒤 같은 ID를 쓴다', async () => {
+    // 두 탭은 로그인과 여행 저장소, 이름별 잠금만 공유한다.
+    const queues = new Map<string, Promise<unknown>>()
+    const request = (key: string, fn: () => Promise<unknown>) => {
+      const next = (queues.get(key) ?? Promise.resolve()).then(fn, fn)
+      queues.set(key, next)
+      return next
+    }
+    vi.stubGlobal('navigator', { locks: { request } })
+    const first = await import('./api')
+    vi.resetModules()
+    const second = await import('./api')
+    let created = 0
+    const network = vi.fn(async (url: string, init: RequestInit) => {
+      if (url.endsWith('/signup')) return result(identity('A'))
+      const id = new Headers(init.headers).get('X-Trip-Id')
+      if (url.endsWith('/reset')) {
+        const instance_id = 'trip-' + ++created
+        // 두 탭이 첫 여행을 조회할 때까지 첫 생성 응답을 한 턴 늦춘다.
+        await new Promise<void>((resolve) => setTimeout(resolve, 0))
+        return result({ instance_id, scenario_id: 'S5' })
+      }
+      expect(id).toBe('trip-1')
+      return result({ instance_id: id, scenario_id: 'S5' })
+    })
+    vi.stubGlobal('fetch', network)
+    const trips = await Promise.all([first.getTrip('S5'), second.getTrip('S5')])
+    expect(trips.map((t) => t.instance_id)).toEqual(['trip-1', 'trip-1'])
+    vi.resetModules()
+    expect((await (await import('./api')).getTrip('S5')).instance_id).toBe('trip-1')
+    expect(network.mock.calls.map(([url]) => url)).toEqual([
+      authUrl + '/auth/v1/signup', apiUrl + '/reset', apiUrl + '/trip', apiUrl + '/trip',
+    ])
+  })
+
   it('예약으로 만든 여행은 새 ID를 사용하고 같은 탭에서 다시 열린다', async () => {
     vi.stubGlobal('sessionStorage', {
       getItem: (k: string) => memory.get(k) ?? null,
@@ -75,8 +110,8 @@ describe('개인 여행 세션', () => {
       .mockResolvedValueOnce(result(identity('A', 1)))
       .mockResolvedValueOnce(result({ error: 'expired' }, 401))
     vi.stubGlobal('fetch', network)
-    const { scopeFor, authHeaders } = await import('./session')
-    const scope = await scopeFor('S5')
+    const { withTripScope, authHeaders } = await import('./session')
+    const scope = await withTripScope('S5', async (scope) => scope)
     await expect(authHeaders(scope)).rejects.toThrow()
     expect(network.mock.calls[1][0]).toContain('grant_type=refresh_token')
     expect(network).toHaveBeenCalledTimes(2)
@@ -86,11 +121,11 @@ describe('개인 여행 세션', () => {
     const network = vi.fn().mockResolvedValueOnce(result(identity('A')))
       .mockResolvedValueOnce(result(identity('B')))
     vi.stubGlobal('fetch', network)
-    const { scopeFor, remember, authHeaders } = await import('./session')
-    const a = await scopeFor('S5')
+    const { withTripScope, remember, authHeaders } = await import('./session')
+    const a = await withTripScope('S5', async (scope) => scope)
     remember(a, 'trip-A')
     memory.delete('reroute.session.' + authUrl)
-    const b = await scopeFor('S5')
+    const b = await withTripScope('S5', async (scope) => scope)
     expect(b.id).toBeUndefined()
     await expect(authHeaders(a)).rejects.toThrow()
   })
