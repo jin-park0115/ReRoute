@@ -1,10 +1,10 @@
 import { LoaderCircle, RotateCcw, SendHorizontal } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { ChatLog, UserBubble } from '../components/chat/ChatLog'
+import { myRoutie, Routie } from '../components/chat/Routie'
 import { airport } from '../components/common/labels'
 import { Badge, BottomBar, type PageProps } from '../components/common/ui'
-import { API_URL, ApiError, confirmCard, getTrip, resetTrip, sendChat, type ChatResult } from '../services/api'
-import { personal } from '../services/session'
+import { API_URL, ApiError, confirmCard, getTrip, resetTrip, sendChat, type ChatResult, type OnboardingTrip } from '../services/api'
 import type { ServerTrip } from '../types/records'
 
 const QUICK = ['오늘 일정에 변동 있어?', '호텔 체크인 괜찮아?', '렌터카는 어떻게 됐어?']
@@ -12,7 +12,12 @@ const QUICK = ['오늘 일정에 변동 있어?', '호텔 체크인 괜찮아?',
 const reason = (e: unknown) => (e instanceof ApiError && (e.status < 500 || e.status === 503) ? e.message : '서버 응답을 받지 못했어요. 잠시 뒤 다시 시도해 주세요.')
 
 /** 여행 비서 루티(Routie, #111). 대화 기록은 서버(trip.chat)에만 있어 새로고침해도 그대로 돌아온다 */
-export function ChatPage({ r, go }: PageProps) {
+export function ChatPage({ r, go, askBooking, onConnect, onAdd, onRestart }: PageProps & {
+  askBooking: boolean // 온보딩(#167)을 막 끝냄: 인사 뒤에 예약이 있는지 묻는다
+  onConnect: () => void // 예약이 있다고 답함: 읽어 올 곳 고르기
+  onAdd: () => void // 예약이 없다고 답함: 직접 추가
+  onRestart: (t: OnboardingTrip) => void
+}) {
   const [trip, setTrip] = useState<ServerTrip | null>(null)
   const [linked, setLinked] = useState(true)
   const [text, setText] = useState('')
@@ -20,6 +25,8 @@ export function ChatPage({ r, go }: PageProps) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [heldAt, setHeldAt] = useState<number | null>(null)
+  const [sheet] = useState(myRoutie)
+  const [replies, setReplies] = useState(0) // 답을 받을 때마다 루티가 한 번 뛴다
   const end = useRef<HTMLDivElement>(null)
 
   const show = (t: ServerTrip) => {
@@ -45,6 +52,7 @@ export function ChatPage({ r, go }: PageProps) {
       const res = await request()
       show(res.trip)
       setHeldAt(res.held ? res.trip.chat.length - 1 : null)
+      setReplies((n) => n + 1)
       return true
     } catch (e) {
       setError(reason(e))
@@ -70,33 +78,52 @@ export function ChatPage({ r, go }: PageProps) {
     if (!trip) return
     setBusy(true)
     try {
-      if (!personal) await resetTrip(trip.scenario_id)
-      r.reset()
+      const fresh = await resetTrip(trip.scenario_id === 'custom' ? 'S1' : trip.scenario_id)
+      r.resetAfterChat()
+      onRestart(fresh)
     } catch (e) {
       setError(reason(e))
       setBusy(false)
     }
   }
 
+  const asking = askBooking && !trip?.chat.length // 답 대신 말을 걸면 버튼은 접는다
   const place = airport(r.view?.flight?.location) || '내'
+  const last = trip?.chat.at(-1)
+  const waiting = !!last?.card && last.role === 'assistant' // 확인 카드에 답을 기다리는 중
   return (
     <>
       <div className="fade-in">
-        <div className="flex items-start justify-between gap-2">
-          <h1>루티 <span className="text-base font-semibold tracking-normal text-sub" lang="en">Routie</span></h1>
+        {/* 대화하는 동안 위에 떠 있는 루티 */}
+        <div className="sticky top-0 z-10 -mx-[21px] flex flex-col items-center bg-gradient-to-b from-white from-75% to-white/0 px-[21px] pt-2 pb-3 max-[370px]:-mx-3.5">
           {trip && (
-            <button type="button" className="link flex flex-none items-center gap-1" disabled={busy} onClick={restart}>
+            <button type="button" className="link absolute top-0 right-[21px] flex items-center gap-1 max-[370px]:right-3.5" disabled={busy} onClick={restart}>
               <RotateCcw size={15} aria-hidden /> 시연 초기화
             </button>
           )}
+          <Routie sheet={sheet} pose={error ? 'failed' : busy ? 'running' : waiting ? 'waiting' : 'idle'} burstKey={replies} />
+          <h1 className="-mt-0.5 rounded-full border border-field bg-white px-3 py-0.5 text-[13px] leading-normal tracking-normal text-primary">
+            <span className="sr-only">루티 </span><span lang="en">Routie</span>
+          </h1>
         </div>
-        <p className="sub">{place} 여행 일정과 연결된 여행 비서예요</p>
+        <p className="sub text-center">{place} 여행 일정과 연결된 여행 비서예요</p>
 
         {!API_URL && <div className="box"><b>지금은 루티와 대화할 수 없어요</b><p className="sub">서버에 연결되어 있지 않아요. 다른 화면은 그대로 볼 수 있어요.</p></div>}
         {trip && !linked && <p className="box text-sm">다른 화면과 서버의 진행 단계가 달라요. 여기서 바꾼 내용은 다른 화면에 반영되지 않아요.</p>}
 
         <div role="log" aria-live="polite" aria-label="대화">
           {trip && <div className="box mr-8 rounded-tl-md">안녕하세요, 여행 비서 루티예요. 일정이 어떻게 됐는지 묻거나, 바꾸고 싶은 것을 말씀해 주세요. 바꾸기 전에는 꼭 확인을 받을게요.</div>}
+          {trip && askBooking && (
+            <>
+              <div className="box mr-8 rounded-tl-md">이미 예약된 일정이 있나요?</div>
+              {asking && !sending && (
+                <div role="group" aria-label="이미 예약된 일정이 있나요?" className="mt-3 flex gap-2">
+                  <button type="button" className="min-h-11 flex-1 rounded-xl bg-primary px-3 text-white" onClick={onConnect}>있어요, 불러올게요</button>
+                  <button type="button" className="min-h-11 flex-1 rounded-xl border border-field bg-white px-3" onClick={onAdd}>없어요, 직접 넣을래요</button>
+                </div>
+              )}
+            </>
+          )}
           {trip && <ChatLog chat={trip.chat} tz={trip.tz} heldAt={heldAt} busy={busy} onConfirm={confirm} />}
           {sending && <UserBubble text={sending} />}
           {(busy || (API_URL && !trip && !error)) && (
@@ -121,7 +148,7 @@ export function ChatPage({ r, go }: PageProps) {
             ))}
           </details>
         )}
-        {trip && !busy && (
+        {trip && !busy && !asking && (
           <div className="mt-4 flex flex-wrap gap-2" aria-label="빠른 질문" role="group">
             {QUICK.map((q) => (
               <button key={q} type="button" onClick={() => say(q)} className="min-h-11 rounded-3xl border border-field px-4 text-sm font-normal">{q}</button>

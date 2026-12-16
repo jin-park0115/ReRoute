@@ -216,6 +216,10 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
   // 챗봇으로 시각을 바꾼 일정은 기록의 위험 판단이 옛 시각 기준이라 쓰지 않는다
   const openRisks = offer && impact ? impact.at_risk.filter((id) => !done.has(byId(id)?.status ?? '') && !byId(id)?.chat_edited) : []
 
+  // 지운 약속(#167)의 지각 연락 초안은 보여 주지 않는다
+  const late = impact?.at_risk.filter((id) => byId(id)?.type === 'appointment') ?? []
+  if (offer && late.length && late.every((id) => byId(id)?.status === 'cancelled')) offer.drafts = offer.drafts.filter((d) => d.kind !== 'late_notice')
+
   const sources: TripView['sources'] = {}
   for (const s of steps) sources[s.event.source_record_id] = { label: sourceLabel(s.event), body: s.event.body }
 

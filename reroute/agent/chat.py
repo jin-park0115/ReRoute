@@ -19,11 +19,11 @@ from reroute.agent import agent, tools_read
 from reroute.agent.cache import CacheMiss
 from reroute.gates.citations import verify_citations
 from reroute.knowledge.search import search_failure_knowledge
-from reroute.tools import policy, schedule
+from reroute.tools import calc, policy, resolve, schedule
 from reroute.tools.timeutil import add_minutes, parse_aware
 from reroute.types import TripState
 
-Kind = Literal["status", "approve", "reject", "answer", "option", "edit", "add", "ask", "booking_card", "out_of_scope", "unclear"]
+Kind = Literal["status", "approve", "reject", "answer", "option", "edit", "add", "ask", "booking_card", "self_delay", "out_of_scope", "unclear"]
 
 
 class Intent(BaseModel):
@@ -36,7 +36,7 @@ class Intent(BaseModel):
     name: str | None = None            # option: 옵션 이름
     # answer·option 값. 타입을 꼭 정한다: Any면 스키마에 type이 없어 OpenAI가 400으로 거부(실제 모델에서만 드러남)
     value: bool | int | str | list[str] | None = None
-    minutes: int | None = None         # edit: 늦추면 +, 당기면 -
+    minutes: int | None = None         # edit: 늦추면 +, 당기면 - / self_delay: 사용자가 늦는 분(모르면 None)
     at: str | None = None              # edit·add: 새 시각(ISO, 여행 시간대)
     title: str | None = None           # add: 새 일정 이름
     query: str | None = None           # ask: 검색어(핵심 낱말 몇 개)
@@ -94,6 +94,19 @@ def _when_base(item_id: str | None, state: TripState, now: datetime | None) -> d
     return parse_aware(at).astimezone(ZoneInfo(state.tz)) if at else _today(state, now)
 
 
+SELF_DELAY = r"늦잠|지각|늦어|늦을\s*(것|거)\s*같|늦겠|놓쳤"
+_NUM = {"한": 1, "두": 2, "세": 3, "네": 4}
+
+
+def _minutes(t: str) -> int | None:
+    """'1시간 30분'·'한 시간'·'30분' → 분. 숫자가 없으면 None(몇 분인지 되묻는다)."""
+    h = re.search(r"(\d+|한|두|세|네)\s*시간", t)
+    m = re.search(r"(\d+)\s*분", t)
+    total = (int(h[1]) if h and h[1].isdigit() else _NUM.get(h[1], 0) if h else 0) * 60 + (int(m[1]) if m else 0)
+    total += 30 if re.search(r"시간\s*반", t) else 0
+    return total or None
+
+
 def by_rules(text: str, state: TripState, now: datetime | None = None) -> Intent:
     """녹화 없는 문장의 대체 해석. shortcut: 정해진 표현만 안다, 실제 모델이 있으면 interpret가 AI를 먼저 쓴다."""
     t = text.strip()
@@ -120,6 +133,9 @@ def by_rules(text: str, state: TripState, now: datetime | None = None) -> Intent
             return Intent(kind="edit", item_id=item, minutes=minutes)
         base = _today(state, now) if any(w in t for w in DAYS) else _when_base(item, state, now)
         return Intent(kind="edit", item_id=item, at=_clock_at(t, base))
+    # '늦잠 자서 1시간 늦어': 일정 수정(늦춰줘)·상태 질문 뒤에 본다. 주어가 일정이면('비행기 놓쳤어', '반납 늦어도 돼?') 신고가 아니다(희주 #178 리뷰)
+    if re.search(SELF_DELAY, t) and not re.search(rf"({FLIGHT}|항공|렌터카|반납).*({SELF_DELAY})", t):
+        return Intent(kind="self_delay", minutes=_minutes(t))
     if m := re.search(r"예산\D*?(-?\d+)\s*(만)?\s*원", t):
         return Intent(kind="option", name="max_extra_cost", value=int(m[1]) * (10000 if m[2] else 1))
     if m := re.search(r"환승\D*?(\d+)\s*(번|회)", t):
@@ -180,7 +196,7 @@ def _context(state: TripState) -> str:
 PROMPT = ("너는 여행 비서의 말 해석기다. 사용자 말을 Intent 하나로만 바꾼다. 계산·답변·실행은 하지 않는다.\n"
           "status=일정 상태 질문, approve=제안 승인 또는 대안 선택, reject=제안 거절, answer=물어본 질문(asked_questions)의 답, "
           "option=설정 변경(name=options 중 하나, value=새 값, 금액은 원 단위 정수. field는 쓰지 않는다), edit=일정 수정·추가, out_of_scope=여행 일정과 무관, "
-          "add=일정 추가(title·at), booking_card=다른·대체 항공편을 보거나 비행기를 바꾸거나 다시 예약하려는 말(예: '저녁 비행기로 갈 수 있어?', '비행기 못 타면 뭐 타고 가?', '이거 말고 다른 시간 거'), ask=규정·예약 원문을 찾아봐야 하는 질문(query=검색어 핵심 낱말 2~4개, 예 '렌터카 마감 인수'), unclear=애매함. edit는 item_id와 minutes(늦추면 +, 당기면 -) 또는 at(ISO, 여행 시간대). "
+          "add=일정 추가(title·at), self_delay=사용자 본인이 늦는다는 신고(늦잠·지각, minutes=늦는 분, 모르면 비움. '약속 늦춰줘' 같은 일정 수정은 edit), booking_card=다른·대체 항공편을 보거나 비행기를 바꾸거나 다시 예약하려는 말(예: '저녁 비행기로 갈 수 있어?', '비행기 못 타면 뭐 타고 가?', '이거 말고 다른 시간 거'), ask=규정·예약 원문을 찾아봐야 하는 질문(query=검색어 핵심 낱말 2~4개, 예 '렌터카 마감 인수'), unclear=애매함. edit는 item_id와 minutes(늦추면 +, 당기면 -) 또는 at(ISO, 여행 시간대). "
           "id는 주어진 목록에 있는 것만 쓴다.")
 
 
@@ -308,6 +324,50 @@ def _won(n: int) -> str:
     return f"{n // 10000}만 원" if n and n % 10000 == 0 else f"{n:,}원"
 
 
+def _wanted(state: TripState, intent: Intent) -> datetime | None:
+    """사용자가 말한 새 시각(여행 시간대). 분이면 원래 시각에서, 아니면 말한 시각."""
+    item = next((i for i in state.items if i.id == intent.item_id), None)
+    old_at = item and (getattr(item, "pickup_at", None) or getattr(item, "at", None))
+    new = (add_minutes(parse_aware(old_at), intent.minutes) if old_at and intent.minutes
+           else parse_aware(intent.at) if intent.at else None)
+    return new.astimezone(ZoneInfo(state.tz)) if new else None
+
+
+def _with_options(out: dict[str, Any], state: TripState, intent: Intent, now: datetime | None) -> None:
+    """#170: 말한 변경이 다른 일정과 부딪히면 풀 방법 후보를 붙인다(코드가 만들고 순위를 정한다)."""
+    new = _wanted(state, intent)
+    if new is None:
+        return
+    _, found = resolve.for_change(state, intent.item_id, new, now or datetime.now(UTC))
+    if (more := resolve.text(found)):
+        if out["card"]:
+            out["card"]["text"] += more
+        else:
+            out["reply"] += more
+        out["options"] = [o.as_dict() for o in found]
+
+
+ORDINAL = r"(첫|두|세|1|2|3)\s*(?:번째|번)"
+
+
+def pick_option(text: str, options: list[dict]) -> dict[str, Any] | None:
+    """'첫 번째 걸로'·'2번으로': 직전에 보여 준 후보의 카드. 모델을 부르지 않는다(후보가 없으면 None)."""
+    # 말 전체가 고르는 말일 때만('환승 2번까지' 같은 다른 말을 고르기로 읽지 않게)
+    m = re.fullmatch(ORDINAL + r"\s*(?:안|후보|거|걸)?\s*(?:으로|로)?\s*(?:해\s*줘|할게|해요|요)?\s*[.!]?", text.strip())
+    if not options or not m:
+        return None
+    n = "첫두세".find(m[1]) if m[1] in "첫두세" else int(m[1]) - 1
+    out: dict[str, Any] = {"reply": "", "card": None, "action": None}
+    if n >= len(options):
+        out["reply"] = f"후보는 {len(options)}개예요."
+    elif not options[n]["passed"]:
+        out["reply"] = f"{options[n]['label']}: {options[n]['reason']}"
+    else:
+        out["card"] = dict(options[n]["card"])
+        out["reply"] = out["card"]["text"]
+    return out
+
+
 def _vendor_card(state: TripState, intent: Intent, now: datetime | None) -> dict[str, Any] | str:
     """업체 예약 변경 → 업체에 보낼 문자 초안 카드. 실제 발송은 없다(시연용 모의 발송)."""
     item = next(i for i in state.items if i.id == intent.item_id)
@@ -324,8 +384,41 @@ def _vendor_card(state: TripState, intent: Intent, now: datetime | None) -> dict
         return f"{new:%m/%d %H:%M}은 이미 지난 시각이에요."
     old = f"{_hm(old_at, state, '%m/%d %H:%M')} → " if old_at else ""
     draft = f"[{name}] 예약 변경 요청드립니다. {old}{new:%m/%d %H:%M}(으)로 변경 가능할까요? 가능 여부 회신 부탁드립니다."
-    return {"text": f"{name}은(는) 업체 예약이라 업체에 아래 문자를 보낼게요(시연용 모의 발송, 실제로 보내지 않아요).\n\"{draft}\"",
+    moved = item.model_copy(update={"pickup_at": new.isoformat()} if getattr(item, "pickup_at", None) else {"at": new.isoformat()})
+    warn = schedule.warning_text(schedule.conflicts(state, moved, now or datetime.now(UTC)))  # 늦은 인수 문의는 가능해 카드는 그대로
+    return {"text": f"{name}은(는) 업체 예약이라 업체에 아래 문자를 보낼게요(시연용 모의 발송, 실제로 보내지 않아요).{warn}\n\"{draft}\"",
             "action": {"type": "vendor_request", "item_id": item.id, "text": draft}}
+
+
+def _self_delay(intent: Intent, state: TripState, now: datetime | None, out: dict[str, Any]) -> dict[str, Any]:
+    """사람이 늦는 신고(#167): 코드가 계산하고, 위험한 첫 일정 하나에만 카드(약속은 늦추기, 렌터카는 업체 문의)."""
+    if not intent.minutes or intent.minutes < 0:
+        out["reply"] = "몇 분 정도 늦을까요? 예: '30분 늦어', '1시간 늦어'"
+        return out
+    impact = calc.person_delay(state, now or datetime.now(UTC), intent.minutes)
+    steps = "\n".join(f"• {s}" for s in impact.calc_steps)
+    unsure = [n for i in state.items if (n := getattr(i, "name", None) or i.id)
+              and any(s.startswith(n) and s.endswith(calc.UNKNOWN_TRAVEL) for s in impact.calc_steps)]
+    if calc.FLIGHT_NEXT in impact.calc_steps[:1] or not impact.at_risk:
+        if calc.FLIGHT_NEXT in impact.calc_steps[:1]:
+            out["reply"] = steps
+        elif unsure:  # 이동 시간을 모르면 '괜찮다'고 하지 않는다
+            out["reply"] = f"{intent.minutes}분 늦으면 이동 시간을 몰라 {', '.join(unsure)}에 맞는지는 확인이 필요해요.\n{steps}"
+        else:
+            out["reply"] = f"{intent.minutes}분 늦어도 다음 일정은 괜찮아요.\n{steps}"
+        return out
+    first = next(i for i in state.plan if i in impact.at_risk)
+    names = ", ".join(getattr(i, "name", i.id) for i in state.items if i.id in impact.at_risk)
+    head = f"{intent.minutes}분 늦으면 {names}에 문제가 생겨요.\n{steps}\n"
+    fix = Intent(kind="edit", item_id=first, minutes=intent.minutes)
+    done = respond(fix, state, now)  # 약속은 일정 수정 카드, 업체 예약(렌터카)은 업체 문의 카드로 같은 길을 탄다
+    if len(impact.at_risk) > 1:  # 첫 일정을 고치면 뒤 계산이 바뀐다: 카드는 1장, 나머지는 다시 계산
+        head += "(이걸 바꾼 뒤 다시 계산해 드릴게요)\n"
+    if done["card"]:
+        done["card"]["text"] = head + done["card"]["text"]
+    else:
+        done["reply"] = head + done["reply"]
+    return done
 
 
 def respond(intent: Intent, state: TripState, now: datetime | None = None,
@@ -345,6 +438,8 @@ def respond(intent: Intent, state: TripState, now: datetime | None = None,
             out["reply"] = status_text(state, intent.item_id)
         case "out_of_scope":
             out["reply"] = OUT_OF_SCOPE
+        case "self_delay":
+            return _self_delay(intent, state, now, out)
         case "booking_card":  # 읽기 전용: 실행 카드를 만들지 않는다. 결제·변경은 사용자가 직접
             cards = booking_cards or []
             out["booking_card"] = cards[0] if len(cards) == 1 else None
@@ -369,8 +464,11 @@ def respond(intent: Intent, state: TripState, now: datetime | None = None,
                     out["reply"] = card
                 else:
                     out["card"] = card
+                    _with_options(out, state, intent, now)
             elif not r.ok:
                 out["reply"] = r.message
+                if "겹쳐" in r.message:
+                    _with_options(out, state, intent, now)
             else:
                 # 카드에는 미리 본 절대 시각과 그때의 버전을 담는다: 확인 시 '지금 + 분'으로 다시 계산하지 않게
                 seen = next(i for i in state.items if i.id == intent.item_id)
@@ -378,6 +476,7 @@ def respond(intent: Intent, state: TripState, now: datetime | None = None,
                 out["card"] = {"text": f"{r.message} 이렇게 바꿀까요?",
                                "action": {"type": "edit_item", "item_id": intent.item_id, "changes": {"at": shown.at},
                                           "revision": seen.revision}}
+                _with_options(out, state, intent, now)
         case "add":
             item = {"name": intent.title, "at": intent.at}
             r = schedule.add_item(state, item, now or datetime.now(UTC))
@@ -438,7 +537,11 @@ def option_done_text(name: str, value: Any) -> str:
 
 
 def reply(text: str, state: TripState, mode: str | None, now: datetime | None = None,
-          booking_cards: list[dict] | None = None, bookings: dict | None = None) -> dict[str, Any]:
-    """now: 여행 시나리오의 지금(지난 시각 검사·'내일' 계산). 없으면 실제 현재 시각."""
+          booking_cards: list[dict] | None = None, bookings: dict | None = None,
+          options: list[dict] | None = None) -> dict[str, Any]:
+    """now: 여행 시나리오의 지금(지난 시각 검사·'내일' 계산). 없으면 실제 현재 시각.
+    options: 직전에 보여 준 충돌 해결 후보(#170). '첫 번째 걸로'면 AI 없이 그 카드를 띄운다."""
+    if (picked := pick_option(text, options or [])) is not None:
+        return {**picked, "intent": {"kind": "pick"}, "by": "rules", "llm_calls": 0}
     intent, by, calls = interpret(text, state, mode, now)
     return {**respond(intent, state, now, booking_cards, bookings), "intent": intent.model_dump(exclude_none=True), "by": by, "llm_calls": calls}

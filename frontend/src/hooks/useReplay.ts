@@ -65,7 +65,7 @@ export function useReplay(demo: boolean) {
   const run = (served?.entry.id === runId ? served : runs[runId]) as Run | undefined
   const view = useMemo(() => (run && load.status === 'ready' ? deriveView(run, pos, load.index.trip) : null), [run, pos, load])
   const next = run ? nextEvent(run, pos) : undefined
-  const actions = useMemo(() => userActions(runs, runId, pos), [runs, runId, pos])
+  const actions = useMemo(() => run?.record.scenario_id === 'custom' ? [] : userActions(runs, runId, pos), [runs, runId, pos, run])
 
   /** 기록의 다음 이벤트를 처리한다. 사용자 행동이면 그 행동이 있는 기록(id)으로 이어 간다 */
   const advance = useCallback((id = runId, from?: Run) => {
@@ -139,7 +139,7 @@ export function useReplay(demo: boolean) {
         },
         () => {
           setBusy(null)
-          advance(a.runId)
+          if (a.event.event_id !== 'TASTE-REJECT') advance(a.runId) // 기록에 없는 선택은 기록으로 이어 갈 수 없다
         },
       )
       return
@@ -159,13 +159,15 @@ export function useReplay(demo: boolean) {
   }, [runs, runId, pos, busy, advance, sync, view, personalTrip])
 
   /** 챗봇 화면을 열 때: 서버의 여행과 대화를 읽는다. 화면을 처음부터 돌렸거나 다른 여행이면 서버도 처음부터 */
+  const custom = run?.record.scenario_id === 'custom'
   const openChat = useCallback(async () => {
+    if (!demo || custom) return getTrip()
     const id = runs[runId].record.scenario_id
     let trip = restart.current ? null : await getTrip(id)
     if (trip?.scenario_id !== id) trip = await resetTrip(id)
     restart.current = false
     return trip!
-  }, [runs, runId])
+  }, [demo, custom, runs, runId])
 
   // 기존 시연은 화면에서 소식을 받은 뒤에만 동기화한다. 개인화 모드는 처음 열 때도 복원한다.
   const ready = pos > 0 && runId === runs[runId]?.record.scenario_id
@@ -187,6 +189,7 @@ export function useReplay(demo: boolean) {
     personalTrip, connectionError,
     load, runs, run, runId, pos, view, next, actions, busy, arrival, session,
     retry: fetchAll,
+    resetAfterChat: () => { restart.current = false; start(runId, runs) },
     reset: () => { restart.current = true; start(runId, runs) },
     select: (id: string, at?: number) => { restart.current = !personal; start(id, runs, at) },
     advance, act, openChat, sync,

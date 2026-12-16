@@ -212,3 +212,55 @@ def test_recommendation_recovers_when_budget_becomes_sufficient(db):
     assert not trip(c)["proposals"]
     saved = c.post("/options", json={"max_extra_cost": 50000}).json()
     assert any(p["status"] == "pending_approval" and p["alternative_id"] == "ALT-TAXI" for p in saved["proposals"])
+
+
+def test_onboarding_settings_and_items_are_private(db):
+    a, b = start(), start("B")
+    old = trip(a)["proposals"][0]["proposal_id"]
+    answers = {"decide_style": "pick", "buffer_min": 30, "can_drive": False, "max_extra_cost": 10000}
+    for name, value in answers.items():
+        result = a.post("/options", json={"name": name, "value": value})
+        assert result.is_success and result.json()["traveler"][name] == value
+    current = a.post("/onboarding/done").json()
+    assert current["onboarded"] and current["proposals"][0]["alternative_id"] == "ALT-LIMO"
+    assert a.post("/approve", json={"proposal_id": old}).status_code == 404
+    assert a.post("/items", json={"name": "카페", "at": "2027-05-25T10:00"}).is_success
+    assert any(i["id"] == "USR-1" for i in trip(a)["items"])
+    other = trip(b)
+    assert not other["onboarded"] and other["proposals"][0]["alternative_id"] == "ALT-TAXI"
+    assert not any(i["id"] == "USR-1" for i in other["items"])
+    assert b.delete("/items/USR-1").status_code == 400
+    assert a.post("/options", json={"must_keep": ["USR-1"]}).is_success
+    trip_memory._active.clear()
+    restored = trip(a)
+    assert answers.items() <= restored["traveler"].items()
+    assert restored["steps"][0]["personalized"]["decide_style"] == "pick"
+    assert "USR-1" not in restored["traveler"]["must_keep"]
+
+
+def test_created_booking_trip_keeps_taste_but_has_its_own_identity(db):
+    a, b = start(), start("B")
+    original = a.headers["X-Trip-Id"]
+    assert a.post("/options", json={"max_extra_cost": 45000}).is_success
+    assert a.post("/onboarding/done").is_success
+    assert reject(a, trip(a)["proposals"][0]["proposal_id"]).is_success
+    hotel = next(c for c in a.get("/bookings").json()["cards"] if c["kind"] == "hotel")
+    selection = {"selected": {hotel["id"]: {"deadline": "22:00"}}}
+    result = a.post("/trip", json=selection)
+    assert result.is_success, result.text
+    new = result.json()
+    assert new["scenario_id"] == "custom" and new["instance_id"] != original
+    assert new["onboarded"] and new["traveler"]["max_extra_cost"] == 45000
+    assert not new["preferences_log"] and not new["proposals"] and not new["chat"]
+    assert len(trip(a)["preferences_log"]) == 1
+    a.headers["X-Trip-Id"] = new["instance_id"]
+    assert trip(a)["items"][0]["checkin_until"].endswith("22:00:00+09:00")
+    assert a.post("/options", json={"max_extra_cost": 20000}).is_success
+    assert trip(b)["traveler"]["max_extra_cost"] == 50000
+    b.headers["X-Trip-Id"] = new["instance_id"]
+    assert b.post("/trip", json=selection).status_code == 404
+    assert b.get("/trip").status_code == 404
+    trip_memory._active.clear()
+    assert a.get("/trip").status_code == 410
+    a.headers["X-Trip-Id"] = original
+    assert trip(a)["traveler"]["max_extra_cost"] == 45000

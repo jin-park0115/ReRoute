@@ -4,7 +4,8 @@ import { altArrival, altCost, altName, budgetVariants, deriveView, won, type Tri
 /** 같은 도착 변경에서 예산만 바꾼 기록이 있으면 추천 결과를 나란히 보여 준다. 기록이 없으면 그리지 않는다 */
 export function BudgetCompare({ r, trip }: { r: Replay; trip: Trip }) {
   const variants = budgetVariants(r.runs, r.runId)
-  if (!r.run || !variants.length) return null
+  // 기록은 기본 취향으로 계산한 것이라, 취향으로 다시 계산한 추천과 나란히 두지 않는다(#167)
+  if (!r.run || !variants.length || r.run.record.steps.some((s) => s.personalized)) return null
   const cols = [r.run, ...variants]
     .sort((a, b) => (b.record.budget ?? 0) - (a.record.budget ?? 0))
     .map((run) => ({ budget: run.record.budget ?? 0, v: deriveView(run, 1, trip) }))

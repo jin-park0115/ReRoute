@@ -46,6 +46,30 @@ describe('개인 여행 세션', () => {
     ])
   })
 
+  it('예약으로 만든 여행은 새 ID를 사용하고 같은 탭에서 다시 열린다', async () => {
+    vi.stubGlobal('sessionStorage', {
+      getItem: (k: string) => memory.get(k) ?? null,
+      setItem: (k: string, v: string) => memory.set(k, v),
+      removeItem: (k: string) => memory.delete(k),
+    })
+    const custom = { instance_id: 'new', scenario_id: 'custom' }
+    const network = vi.fn().mockResolvedValueOnce(result(identity('A')))
+      .mockResolvedValueOnce(result({ instance_id: 'old', scenario_id: 'S1' }))
+      .mockResolvedValueOnce(result(custom)).mockResolvedValueOnce(result(custom))
+      .mockResolvedValueOnce(result({ detail: '만료' }, 410))
+    vi.stubGlobal('fetch', network)
+    const api = await import('./api')
+    await api.getTrip()
+    await api.createTrip({ hotel: {} })
+    vi.resetModules()
+    const resumed = await import('./api')
+    expect(await resumed.getTrip()).toEqual(custom)
+    expect(network.mock.calls[2][1].headers['X-Trip-Id']).toBe('old')
+    expect(network.mock.calls[3][1].headers['X-Trip-Id']).toBe('new')
+    await expect(resumed.getTrip()).rejects.toMatchObject({ status: 410 })
+    await expect(resumed.clearMemory()).rejects.toMatchObject({ status: 412 })
+  })
+
   it('갱신 실패는 새 익명 계정을 만들지 않고 중단한다', async () => {
     const network = vi.fn()
       .mockResolvedValueOnce(result(identity('A', 1)))

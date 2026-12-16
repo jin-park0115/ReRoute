@@ -3,14 +3,18 @@ import { useEffect, useState } from 'react'
 import { BookingCard } from '../components/bookings/BookingCard'
 import { BottomBar, Centered, ErrorState, type Page } from '../components/common/ui'
 import { loadBookings } from '../services/records'
-import type { BookingRecord } from '../types/records'
+import { API_URL, createTrip, type OnboardingTrip } from '../services/api'
+import type { BookingRecord, Snapshot } from '../types/records'
 
 /** 예약 확인(#113). 예약 메일에서 읽은 카드를 고른다. 값·분류는 기록(booking_extract) 그대로 보여 준다 */
-export function BookingsPage({ go, toast }: { go: (p: Page) => void; toast: (t: string) => void }) {
+export function BookingsPage({ go, toast, onCreate }: { onCreate: (t: OnboardingTrip) => void; go: (p: Page) => void; toast: (t: string) => void }) {
   const [data, setData] = useState<BookingRecord | 'error' | null>(null)
   const [picked, setPicked] = useState<Record<string, boolean>>({})
   const [edits, setEdits] = useState<Record<string, Record<string, string>>>({})
   const [attempt, setAttempt] = useState(0)
+  const [created, setCreated] = useState<(Snapshot & { tz: string }) | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
 
   useEffect(() => {
     let live = true
@@ -24,6 +28,16 @@ export function BookingsPage({ go, toast }: { go: (p: Page) => void; toast: (t: 
 
   if (data === 'error') return <ErrorState onRetry={() => { setData(null); setAttempt(attempt + 1) }} />
   if (!data) return <Centered><LoaderCircle size={36} className="animate-spin text-primary" aria-hidden /></Centered>
+  if (created) return <>
+    <h1>선택한 예약으로 여행을 만들었어요</h1>
+    <p className="sub">여행 일정표 · {created.tz}</p>
+    <section className="box">{created.items.map((item) => <div key={item.id} className="border-b border-line py-3">
+      <b>{item.name ?? item.flight ?? item.id}</b>
+      <p className="sub">{item.at ?? item.pickup_at ?? item.arrive ?? item.checkin_until ?? '시각 미정'}</p>
+    </div>)}</section>
+    <button className="link" onClick={() => setCreated(null)}>예약 선택으로 돌아가기</button>
+    <BottomBar page="bookings" go={go} />
+  </>
 
   const card = (c: BookingRecord['cards'][number]) => (
     <BookingCard key={c.id} card={c} checked={!!picked[c.id]} onCheck={(on) => setPicked({ ...picked, [c.id]: on })}
@@ -34,10 +48,24 @@ export function BookingsPage({ go, toast }: { go: (p: Page) => void; toast: (t: 
   const excluded = data.cards.filter((c) => c.status === 'excluded')
   const count = data.cards.filter((c) => picked[c.id]).length
 
-  const make = () => {
-    // ponytail: 서버(#110 POST /trip) 전이라 고른 카드로 여행을 만들지 않고 미리 만든 시연 여행으로 이어 간다
-    toast(`예약 ${count}건으로 여행을 만들었어요`)
-    go('itinerary')
+  const make = async () => {
+    if (!API_URL) {
+      toast('서버가 없어 미리 만든 시연 일정을 열어요.')
+      go('itinerary')
+      return
+    }
+    setBusy(true)
+    setError('')
+    try {
+      const selected = Object.fromEntries(data.cards.filter((c) => picked[c.id]).map((c) => [c.id, edits[c.id] ?? {}]))
+      const trip = await createTrip(selected)
+      setCreated(trip)
+      onCreate(trip)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '여행을 만들지 못했어요.')
+    } finally {
+      setBusy(false)
+    }
   }
 
   return (
@@ -59,10 +87,11 @@ export function BookingsPage({ go, toast }: { go: (p: Page) => void; toast: (t: 
 
       <BottomBar page="bookings" go={go} cta={
         <>
-          <button type="button" className="primary" disabled={count === 0} onClick={make}>
-            {count ? `예약 ${count}건으로 여행 만들기　→` : '가져올 예약을 골라 주세요'}
+          <button type="button" className="primary" disabled={count === 0 || busy} onClick={make}>
+            {busy ? '여행 만드는 중' : count ? `예약 ${count}건으로 여행 만들기　→` : '가져올 예약을 골라 주세요'}
           </button>
-          <p className="sub text-center">시연에서는 미리 만든 여행으로 이어져요.</p>
+          {error && <p role="alert" className="sub">{error}</p>}
+          {!API_URL && <p className="sub text-center">서버 미연결 시 미리 만든 시연 여행을 열어요.</p>}
         </>
       } />
     </>

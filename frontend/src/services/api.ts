@@ -1,7 +1,8 @@
 // 서버(#110, Render #125) 연결. 주소는 빌드 환경변수 VITE_API_URL로 받는다. 없거나 꺼져 있으면 화면은 기록 재생만 한다.
 // 시연 암호(X-Demo-Key)는 화면 코드에 넣지 않는다: 화면에서 부르는 서버는 항상 녹화 재생(cached)이다.
 import { authHeaders, personal, remember, scopeFor, type Scope } from './session'
-import type { Proposal, UserOptions, Run, RunLogLine, ServerStep, ServerTrip, Step, TripEvent } from '../types/records'
+import type { OptionName, Traveler } from './onboarding'
+import type { Proposal, Run, RunLogLine, ServerStep, ServerTrip, Step, TripEvent } from '../types/records'
 
 export const API_URL = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '')
 
@@ -10,7 +11,10 @@ export class ApiError extends Error {
   constructor(readonly status: number, message: string) { super(message) }
 }
 
-let active: Scope | undefined
+// 이 탭에서 만든 예약 여행만 이어 연다. 원문·일정·토큰은 보관하지 않는다.
+const customKey = 'reroute.active.custom.' + API_URL
+let active: Scope | undefined = personal && typeof sessionStorage !== 'undefined'
+  ? JSON.parse(sessionStorage.getItem(customKey) ?? 'null') ?? undefined : undefined
 
 /** held: 409(적용 안 됨). 본문 형식이 같아 그대로 쓴다 */
 async function send<T>(path: string, init?: RequestInit, ms = 15000, scope = active): Promise<{ held: boolean; body: T }> {
@@ -23,13 +27,33 @@ async function send<T>(path: string, init?: RequestInit, ms = 15000, scope = act
     ...init, headers: { ...headers, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(ms),
   })
   if (!res.ok && res.status !== 409) {
-    const detail = await res.json().then((b) => b.detail, () => null)
+    if (res.status === 410 && scope?.scenario === 'custom' && scope === active) {
+      sessionStorage.removeItem(customKey)
+      active = undefined
+    }
+    const detail = await res.json().then((b) => b.detail ?? b.error, () => null)
     throw new ApiError(res.status, typeof detail === 'string' ? detail : `${path}: ${res.status}`)
   }
   return { held: res.status === 409, body: (await res.json()) as T }
 }
 const call = async <T,>(path: string, init?: RequestInit, ms?: number) => (await send<T>(path, init, ms)).body
 const postBody = (body: object): RequestInit => ({ method: 'POST', body: JSON.stringify(body) })
+
+/** 고른 예약 카드로 새 여행(#166). selected: 카드 ID → 고친 값 */
+export async function createTrip(selected: Record<string, Record<string, string>>): Promise<OnboardingTrip> {
+  if (!API_URL) throw new Error('여행 생성 서버가 연결되지 않았어요.')
+  const scope = active
+  const trip = await call<OnboardingTrip>('/trip', postBody({ selected }))
+  if (personal) {
+    if (!scope || scope !== active || !trip.instance_id || trip.scenario_id !== 'custom') {
+      throw new ApiError(412, '새 여행 정보를 다시 확인해 주세요.')
+    }
+    ++lastOpen
+    active = { owner: scope.owner, scenario: 'custom', id: trip.instance_id }
+    sessionStorage.setItem(customKey, JSON.stringify(active))
+  }
+  return trip
+}
 
 /** 서버가 깨어 있는지. 무료 요금제는 잠들어 있으면 첫 요청이 수십 초 걸린다 */
 export async function ping(ms = 5000): Promise<boolean> {
@@ -87,6 +111,12 @@ const USER_TYPE: Partial<Record<ServerStep['decision'], string>> = { apply_appro
 /** 챗봇이 바꾼 서버 상태를 다른 화면도 보게 기록에 합친다(#111). run은 원래 기록.
  *  서버가 다른 여행이거나 화면(pos)보다 뒤처져 있으면 null: 그때는 다른 화면에 반영하지 않는다. */
 export function mergeTrip(run: Run, pos: number, trip: ServerTrip): { run: Run; pos: number } | null {
+  // 선택한 예약에는 예제의 지연·승인 단계가 없다. 예제 제안이 새 일정에 남지 않게 한다.
+  if (trip.scenario_id === 'custom') {
+    const initial = { items: trip.items, proposals: trip.proposals, notified: trip.notified }
+    const record = { scenario_id: 'custom', budget: trip.options?.max_extra_cost ?? null, initial, steps: [] }
+    return { run: { ...run, record, log: [] }, pos: 0 }
+  }
   if (run.entry.id !== run.record.scenario_id || trip.scenario_id !== run.entry.id) return null
   const edited = new Set(trip.schedule_log.map((l) => l.item_id))
   const now: ServerTrip = { ...trip, items: trip.items.map((i) => (edited.has(i.id) ? { ...i, chat_edited: true } : i)) }
@@ -113,8 +143,8 @@ export function mergeTrip(run: Run, pos: number, trip: ServerTrip): { run: Run; 
         const proposals = rec.proposals.map(bindProposal)
         const previous = log.findIndex((row) => row.event_id === s.after_event)
         if (previous >= 0) log[previous] = { ...log[previous], reason: s.reason, decision: s.decision, llm_calls: s.llm_calls }
-        steps.push({ ...rec, shown: s.shown, proposals })
-      } else steps.push(rec)
+        steps.push({ ...rec, shown: s.shown, proposals, personalized: s.personalized })
+      } else steps.push(s.personalized ? { ...rec, shown: s.shown, personalized: s.personalized } : rec)
       continue
     }
     const type = USER_TYPE[s.decision] ?? 'user_answer'
@@ -133,31 +163,39 @@ export function mergeTrip(run: Run, pos: number, trip: ServerTrip): { run: Run; 
   const mine = now.items.filter((i) => i.chat_edited)
   const rest = follows ? run.record.steps.slice(served.length) : []
   const upcoming = rest.map((s) => {
-    if (!trip.instance_id) return s
+    if (!trip.instance_id) {
+      const proposals = s.proposals.map((p) => ({ ...p, alternative_id:
+        now.proposals.find((q) => q.proposal_id === p.proposal_id)?.alternative_id ?? p.alternative_id }))
+      return { ...s, proposals }
+    }
     return { ...s, proposals: s.proposals.map(bindProposal) }
   })
   steps.push(...upcoming.map((s) => ({ ...s, items: [...s.items.map((i) => mine.find((m) => m.id === i.id) ?? i), ...mine.filter((m) => !s.items.some((i) => i.id === m.id))] })))
   const entry = trip.options && run.entry.options
     ? { ...run.entry, options: { ...run.entry.options, ...trip.options } } : run.entry
-  const budget = trip.options?.max_extra_cost ?? run.record.budget
+  const budget = trip.options?.max_extra_cost ?? served.find((s) => s.personalized)?.personalized?.budget ?? run.record.budget
   return { run: { ...run, entry, record: { ...run.record, steps, budget }, log }, pos: served.length }
 }
 
 // ---- 여행 상태와 챗봇(#33·#111) ----
+export interface OnboardingTrip extends ServerTrip { traveler: Traveler; onboarded: boolean }
 let lastOpen = 0
-const opening = new Map<string, Promise<ServerTrip>>()
+const opening = new Map<string, Promise<OnboardingTrip>>()
 
-async function loadTrip(scenario: string, reset: boolean): Promise<ServerTrip> {
+async function loadTrip(scenario: string, reset: boolean): Promise<OnboardingTrip> {
   const seq = ++lastOpen
-  const scope = await scopeFor(scenario)
+  const scope = scenario === 'custom' && active?.scenario === 'custom' ? active : await scopeFor(scenario)
   const create = reset || !scope.id
-  const { body } = await send<ServerTrip>(create ? '/reset' : '/trip',
+  const { body } = await send<OnboardingTrip>(create ? '/reset' : '/trip',
     create ? postBody({ scenario_id: scenario }) : undefined, 60000, scope)
   if (!body.instance_id || (scope.id && body.instance_id !== scope.id) || body.scenario_id !== scenario) {
     throw new ApiError(412, '여행 정보를 다시 확인해 주세요.')
   }
   if (seq !== lastOpen) throw new ApiError(412, '다른 여행으로 이동했어요.')
-  remember(scope, body.instance_id)
+  if (scenario !== 'custom') {
+    remember(scope, body.instance_id)
+    if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(customKey)
+  }
   active = { ...scope, id: body.instance_id }
   return body
 }
@@ -169,11 +207,11 @@ function openTrip(scenario: string, reset: boolean) {
 }
 
 export const getTrip = (scenario = active?.scenario ?? 'S1') =>
-  personal ? openTrip(scenario, false) : call<ServerTrip>('/trip', undefined, 60000)
+  personal ? openTrip(scenario, false) : call<OnboardingTrip>('/trip', undefined, 60000)
 export const resetTrip = (scenario_id: string) =>
-  personal ? openTrip(scenario_id, true) : call<ServerTrip>('/reset', postBody({ scenario_id }), 60000)
-export const saveOptions = (options: UserOptions) => call<ServerTrip>('/options', postBody(options))
-export const clearMemory = () => call<ServerTrip>('/memory', { method: 'DELETE' })
+  personal ? openTrip(scenario_id, true) : call<OnboardingTrip>('/reset', postBody({ scenario_id }), 60000)
+export const saveOptions = (options: Traveler) => call<OnboardingTrip>('/options', postBody(options))
+export const clearMemory = () => call<OnboardingTrip>('/memory', { method: 'DELETE' })
 
 /** 화면의 승인·거절을 서버의 지금 상태에 그대로 적용한다(초기화하지 않음: 챗봇이 바꾼 내용과 대화를 지킨다) */
 export async function actOnServer(event: TripEvent): Promise<ServerTrip> {
@@ -181,7 +219,15 @@ export async function actOnServer(event: TripEvent): Promise<ServerTrip> {
   return (await call<{ trip: ServerTrip }>(path, postBody(payload))).trip
 }
 
-export interface ChatResult { reply: string; trip: ServerTrip; held: boolean }
+export const setOption = async (name: OptionName, value: unknown) =>
+  (await call<{ traveler: Traveler }>('/options', postBody({ name, value }))).traveler
+export const finishOnboarding = () => call<OnboardingTrip>('/onboarding/done', postBody({}))
+/** 직접 추가(#167). at은 여행지 시각(2027-05-25T10:00) */
+export const addItem = (name: string, at: string) => call<{ message: string; trip: OnboardingTrip }>('/items', postBody({ name, at }))
+
+export const deleteItem = (id: string) => call<{ message: string; trip: OnboardingTrip }>(`/items/${encodeURIComponent(id)}`, { method: 'DELETE' })
+
+export interface ChatResult { reply: string; trip: OnboardingTrip; held: boolean }
 /** 409(바뀌지 않음)도 이유가 reply에 담겨 온다. held로 구분한다 */
 async function chat(path: string, body: object): Promise<ChatResult> {
   const res = await send<Omit<ChatResult, 'held'>>(path, postBody(body))

@@ -25,6 +25,8 @@ from reroute.types import Decision, Event, TripState
 
 router = APIRouter(prefix="/gmail")
 _lock = threading.Lock()
+_PUBLIC_SUBJECT = "[ReRoute 테스트]"
+_PUBLIC_BODY = "[ReRoute 연동 테스트]"
 
 
 def _now():
@@ -60,9 +62,10 @@ def _summary(state: TripState, event: Event, d: Decision) -> dict:
 class Inbox:
     """한 시연 계정, 한 여행. 최신 소식만 표시하고 이전 버튼은 무효화한다."""
 
-    def __init__(self, *, bookings: bool = False):
+    def __init__(self, *, bookings: bool = False, public_test_only: bool = False):
         self.state = load_trip_state()
         self.bookings = bookings
+        self.public_test_only = public_test_only
         self.booking: dict | None = None
         if bookings:
             self.state.items = []
@@ -84,7 +87,11 @@ class Inbox:
             mails = []  # 푸시 수신기가 받은 메일을 반영한다.
         else:
             try:
-                mails = gmail.read_gmail("in:inbox newer_than:7d", interactive=False, seen=seen)
+                query = "in:inbox newer_than:7d"
+                if self.public_test_only:
+                    query += ' subject:"ReRoute 테스트"'
+                    self.checked = monotonic()
+                mails = gmail.read_gmail(query, interactive=False, seen=seen)
             except (GoogleAuthError, GmailError, HttpLib2Error, OSError, RuntimeError, ValueError, KeyError, TypeError):
                 raise HTTPException(502, "Gmail 연결과 읽기 권한을 확인해 주세요.") from None
         self.receive(mails)
@@ -92,11 +99,15 @@ class Inbox:
         self.checked = monotonic()
 
     def receive(self, mails: list[gmail.Mail]):
+        if self.public_test_only:
+            mails = [mail for mail in mails if not mail.item and mail.subject.startswith(_PUBLIC_SUBJECT)
+                     and mail.text.lstrip().startswith(_PUBLIC_BODY)]
+        reader = None if self.public_test_only else _read
         for mail in sorted((m for m in mails if m.verified and m.received_at.tzinfo),
                            key=lambda m: m.received_at):
             try:
                 if self.bookings:
-                    booking = gmail.flight_booking(mail, self.state.tz)
+                    booking = gmail.flight_booking(mail, self.state.tz, read=reader)
                     if booking:
                         if self.booking is None:
                             template = next(i for i in load_trip_state().items if i.type == "flight")
@@ -108,7 +119,7 @@ class Inbox:
                         continue
                 if mail.item:
                     mail = mail.model_copy(update={"text": gmail.reply_text(mail.text)})
-                event, _ = gmail.to_event(mail, self.state)
+                event, _ = gmail.to_event(mail, self.state, read=reader)
             except (ValueError, OverflowError):
                 continue
             if not event:
@@ -204,19 +215,57 @@ class Inbox:
         self.latest.update(card=None, decision=d.decision, reason=d.reason, selection=card["label"])
 
 
+_reader = None
+
+
+def _read(mail: gmail.Mail):
+    """규칙이 못 읽은 확인된 메일만 모델로(#157). 공개 서버는 녹화만 재생하고, 녹화에 없으면 보류된다."""
+    global _reader
+    if _reader is None:
+        from reroute.agent import agent
+        from reroute.agent.local_mail import observe
+        from reroute.agent.mail_read import Reader
+        _reader = Reader(agent.make_model("cached"), observer=observe)
+    return _reader(mail)
+
+
 def receive_push(mails: list[gmail.Mail]):
-    global _inbox, _booking_inbox
+    global _inbox, _booking_inbox, _public_flight_inbox
     with _lock:
         if _inbox is None:
             _inbox = Inbox()
         if _booking_inbox is None:
             _booking_inbox = Inbox(bookings=True)
+        if _public_flight_inbox is None:
+            _public_flight_inbox = Inbox(bookings=True, public_test_only=True)
         _inbox.receive(mails)
         _booking_inbox.receive(mails)
+        _public_flight_inbox.receive(mails)
 
 
 _inbox: Inbox | None = None
 _booking_inbox: Inbox | None = None
+_public_flight_inbox: Inbox | None = None
+
+
+@router.get("/public-flight")
+def public_flight() -> JSONResponse:
+    """명시적으로 표시된 테스트 메일에서 읽은 항공편만 공개한다."""
+    global _public_flight_inbox
+    with _lock:
+        if _public_flight_inbox is None:
+            _public_flight_inbox = Inbox(bookings=True, public_test_only=True)
+        inbox = _public_flight_inbox
+        inbox.sync()
+        booking = inbox.booking
+        return JSONResponse(
+            {
+                "booking": {k: booking[k] for k in ("flight", "departure_airport", "location", "depart", "arrive")}
+                if booking else None,
+                "arrival": inbox.latest["after"] if inbox.latest else None,
+            },
+            headers={"Cache-Control": "no-store"},
+        )
 
 
 @router.post("/sync")

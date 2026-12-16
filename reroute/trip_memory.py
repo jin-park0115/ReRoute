@@ -40,12 +40,17 @@ class Memory(BaseModel):
     @classmethod
     def capture(cls, state: TripState) -> "Memory":
         return cls(
-            options={k: state.traveler[k] for k in policy.OPTION_NAMES if k in state.traveler},
+            options={k: state.traveler[k] for k in (*policy.OPTION_NAMES, "decide_style", "buffer_min", "can_drive")
+                     if k in state.traveler},
             rejections=[{k: row[k] for k in Rejection.model_fields} for row in state.preferences_log],
             cleared=getattr(state, "cleared_preference_ids", []),
         )
 
     def restore(self, state: TripState) -> None:
+        # 직접 추가한 일정은 서버 재시작 후 사라진다. 같은 번호의 새 일정에 제한을 옮기지 않는다.
+        if isinstance(self.options.get("must_keep"), list):
+            self.options["must_keep"] = [i for i in self.options["must_keep"]
+                                         if not isinstance(i, str) or not i.startswith("USR-")]
         # 저장소에서 읽은 값도 사용자 입력과 똑같이 검사한다. 횟수는 행 순서로 다시 센다.
         for name, value in self.options.items():
             if policy._check_option(state, name, value):
@@ -139,8 +144,24 @@ def connect(request: Request) -> Store | None:
     return Store(url, key, auth)
 
 
+def _remember(store: Store, row: TripRow, session: dict) -> None:
+    session["revision"] = row.revision
+    key = (store.url, store.owner, row.id)
+    _active[key] = session
+    _active.move_to_end(key)
+    if len(_active) > MAX_ACTIVE:
+        _active.popitem(last=False)
+
+
+def start_custom(store: Store, session: dict) -> None:
+    """새 예약 여행은 예제와 별도 ID를 쓴다. 선택한 메일과 일정 자체는 메모리에만 둔다."""
+    row = store.create("custom", Memory.capture(session["state"]))
+    session.update(instance_id=str(row.id), records={})
+    _remember(store, row, session)
+
+
 @contextmanager
-def journey(store: Store, request: Request, reset_id: str | None, initialize):
+def journey(store: Store, request: Request, reset_id: str | None = None, initialize=None):
     """시나리오가 같아도 개별 여행은 다르다. 저장 성공 뒤에만 메모리 사본을 교체한다."""
     raw = request.headers.get("X-Trip-Id")
     if raw is None and reset_id is not None:
@@ -165,7 +186,9 @@ def journey(store: Store, request: Request, reset_id: str | None, initialize):
     try:
         with tracing_context(enabled=False):
             if "state" not in session:
-                if reset_id is None and request.method != "GET":
+                if row and row.scenario_id == "custom":
+                    raise HTTPException(410, "예약으로 만든 여행이 만료됐어요. 예약을 다시 선택해 주세요.")
+                if initialize is None or (reset_id is None and request.method != "GET"):
                     raise HTTPException(412, "여행을 다시 열고 최신 제안을 확인해 주세요.")
                 initialize(session, row.scenario_id if row else reset_id, row.memory if row else Memory())
                 if not row:
@@ -176,11 +199,6 @@ def journey(store: Store, request: Request, reset_id: str | None, initialize):
             after = Memory.capture(session["state"])
             if after != before:
                 row = store.save(row, after)
-            session["revision"] = row.revision
-            key = (store.url, store.owner, row.id)
-            _active[key] = session
-            _active.move_to_end(key)
-            if len(_active) > MAX_ACTIVE:
-                _active.popitem(last=False)
+            _remember(store, row, session)
     finally:
         tools_read._RECORDS = previous

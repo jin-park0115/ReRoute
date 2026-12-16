@@ -122,3 +122,47 @@ def test_ambiguous_flights_keep_risk(s1):
     s1.items.insert(0, type(s1.items[0]).model_validate(_busan_flight()))
     s1.plan = ["FLT-2", *s1.plan]
     assert {"CAR-1", "APT-1"} <= set(schedule._impact(s1).at_risk)
+
+
+# ── #164 숙소 체크인 마감·렌터카 영업 종료 충돌 ──
+
+def test_late_appointment_warns_hotel_deadline(s1):
+    """22:30~23:30 약속은 해솔 스테이 체크인 마감 23:00보다 30분 늦게 끝난다: 바꾸되 경고."""
+    r = schedule.edit_item(s1, "APT-1", {"at": "2027-05-24T22:30:00+09:00"}, NOW)
+    assert r.ok and "해솔 스테이 체크인 마감(23:00)보다 30분 늦게 끝나요" in r.message
+    assert [(c.kind, c.other_id, c.over_min, c.blocking) for c in r.conflicts] == [("hotel_deadline", "HTL-1", 30, False)]
+
+
+def test_known_travel_time_is_added(s1):
+    next(leg for leg in s1.legs if leg["from"] == "APT-1")["travel_min"] = 30
+    r = schedule.edit_item(s1, "APT-1", {"at": "2027-05-24T22:00:00+09:00"}, NOW)  # 23:00 끝 + 30분 = 23:30
+    assert r.ok and [(c.kind, c.over_min) for c in r.conflicts] == [("hotel_deadline", 30)]
+    assert "해솔 스테이까지 30분" in r.message
+    ok = schedule.edit_item(s1, "APT-1", {"at": "2027-05-24T21:00:00+09:00"}, NOW)  # 22:00 + 30분 = 22:30
+    assert ok.conflicts == [] and "체크인" not in ok.message
+
+
+def test_unknown_travel_is_recorded_not_guessed(s1):
+    """이동 시간이 없으면 추측하지 않고 기록만(문장에는 안 넣음)."""
+    r = schedule.edit_item(s1, "APT-1", {"at": "2027-05-24T20:00:00+09:00"}, NOW)
+    assert r.ok and [c.kind for c in r.conflicts] == ["travel_unknown"] and "체크인" not in r.message
+
+
+def test_appointment_after_checkin_next_day_has_no_hotel_conflict(s1):
+    r = schedule.add_item(s1, {"name": "카페", "at": "2027-05-25T10:00:00+09:00"}, NOW)
+    assert r.ok and r.conflicts == []
+
+
+@pytest.mark.parametrize("pickup,kinds", [
+    ("2027-05-24T20:30:00+09:00", [("rental_closes", 50)]),  # 20:30 + 인수 20분 = 20:50 > 20:00
+    ("2027-05-24T19:30:00+09:00", []),                       # 19:50 ≤ 20:00
+    ("2027-05-25T07:30:00+09:00", [("rental_opens", 30)]),
+])
+def test_rental_hours(s1, pickup, kinds):
+    car = next(i for i in s1.items if i.id == "CAR-1").model_copy(update={"pickup_at": pickup})
+    assert [(c.kind, c.over_min) for c in schedule.conflicts(s1, car, NOW)] == kinds
+
+
+def test_overlap_still_blocks_with_same_message(s1):
+    r = schedule.edit_item(s1, "APT-1", {"at": "2027-05-25T13:30:00+09:00"}, NOW)
+    assert not r.ok and r.message == "제주 박물관 입장권(05/25 14:00)과 시간이 겹쳐서 바꾸지 않았어요."

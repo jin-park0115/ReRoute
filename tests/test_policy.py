@@ -130,6 +130,7 @@ def s1():
     ("checked_bag", None, "몰라"), ("heavy_luggage", False, "아니오"), ("allow_flight_change", False, 0),
     ("must_keep", ["APT-1"], ["NOPE-1"]), ("must_keep", [], "APT-1"),
     ("preferred_transport", "limousine", "bike"), ("notify_by", "app", "email"),
+    ("decide_style", "pick", "auto"), ("buffer_min", 30, 10), ("buffer_min", 0, False), ("can_drive", False, 0),
 ])
 def test_option_values(s1, name, good, bad):
     new, error = set_user_option(s1, name, good)
