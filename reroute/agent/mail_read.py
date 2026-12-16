@@ -4,7 +4,8 @@
 코드는 인용이 모델에 보여 준 글에 있고 값이 인용 안에 있을 때만 받는다. 받은 값은 규칙과 같은 변환
 (`gmail.to_event`의 날짜 순서·출발 변경 보류, `flight_booking`의 시각 검사)을 거친다.
 
-모델에는 편명·시각·운항 말이 있는 줄만 보내고 예약번호는 가린다.
+모델에는 편명·시각·운항 말이 있는 줄만 보내고 예약번호·전화·이메일은 가리며 예약자·연락처 줄은 뺀다.
+편명도 시각도 없는 메일(광고 등)은 모델을 부르지 않고 '여행 소식 아님'으로 둔다.
 """
 
 import argparse
@@ -51,13 +52,24 @@ _KEEP = re.compile(r"\d{1,2}:\d{2}|[A-Z0-9]{2}\d{3,4}|\d{1,2}월|\d{4}[-./]|결�
                    r"예약|e-?티켓|arriv|depart|cancel|delay|resched|flight|\b[A-Z][a-z]{2}\.? \d{1,2}\b", re.IGNORECASE)
 _REF = re.compile(r"((?:예약|예매|발권)\s*번호|booking\s*(?:ref\w*|number|code)|PNR|confirmation\s*(?:no\.?|number|code)|"
                   r"e-?ticket\s*(?:no\.?|number)|항공권\s*번호)(\s*[:：#]?\s*)[A-Z0-9-]{4,}", re.IGNORECASE)
+# 개인 정보: 예약자·연락처 줄은 통째로 빼고, 남은 줄의 전화번호·이메일은 가린다
+_PERSON = re.compile(r"예약자|탑승자|승객\s*(?:이름|명)|성명|연락처|전화|휴대폰|passenger\s*name|contact|phone|mobile",
+                     re.IGNORECASE)
+_PHONE = re.compile(r"(?<!\d)(?:\+?82[- ]?)?0?1\d[- .]?\d{3,4}[- .]?\d{4}(?!\d)|(?<!\d)0\d{1,2}-\d{3,4}-\d{4}(?!\d)")
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+# 편명이나 시각이 하나도 없으면 항공편 소식이 아니다(광고·안내): 모델을 부르지 않는다
+_SIGNAL = re.compile(r"(?<![A-Z0-9])(?:[A-Z]{2}|[A-Z]\d|\d[A-Z])\d{3,4}(?!\d)|\d{1,2}:\d{2}|\d{1,2}\s*시")
+
+
+def _mask(line: str) -> str:
+    return _EMAIL.sub("***", _PHONE.sub("***", _REF.sub(r"\1\2***", line)))
 
 
 def shown(mail: Mail) -> str:
-    """모델이 보는 글: 제목 + 편명·시각·운항 말이 있는 줄만, 예약번호는 가림. 인용 대조도 이 글로 한다."""
+    """모델이 보는 글: 제목 + 편명·시각·운항 말이 있는 줄만, 개인 정보는 빼거나 가림. 인용 대조도 이 글로 한다."""
     lines = [line.lstrip("> ").strip() for line in mail.text.splitlines()]
-    kept = [_REF.sub(r"\1\2***", line) for line in lines if line and _KEEP.search(line)]
-    return _REF.sub(r"\1\2***", f"제목: {mail.subject}") + "\n\n" + "\n".join(kept)
+    kept = [_mask(line) for line in lines if line and _KEEP.search(line) and not _PERSON.search(line)]
+    return _mask(f"제목: {mail.subject}") + "\n\n" + "\n".join(kept)
 
 
 def checked(notice: Notice, mail: Mail) -> dict[str, Value]:
@@ -85,6 +97,8 @@ class Reader:
         """(모델이 읽은 것, 원문과 맞은 값). 녹화에 없거나 읽기에 실패하면 None(호출한 쪽이 보류)."""
         from reroute.agent.cache import CacheMiss
 
+        if mail.record_id not in self.memo and not _SIGNAL.search(shown(mail)):
+            self.memo[mail.record_id] = (Notice(kind="unrelated"), {})  # 편명·시각 없음: 모델 안 부름
         if mail.record_id not in self.memo:
             try:
                 notice = Notice.model_validate(self.structured.invoke([SystemMessage(SYSTEM), HumanMessage(shown(mail))]))
