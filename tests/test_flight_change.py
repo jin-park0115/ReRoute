@@ -144,6 +144,17 @@ def test_booking_override_and_no_sample_leak():
     assert not any(booking_conditions(original, "OTHER", {}).values())
 
 
+def test_approval_only_changes_the_booked_day():
+    state, answer = proposed()
+    current = state.items[0]
+    previous = current.model_copy(update={"id": "PREV", "arrive": "2027-05-23T18:00:00+09:00"})
+    state.items.insert(0, previous)
+    original = previous.model_dump()
+    assert agent.run(answer, state).decision == "apply_approved"
+    assert current.flight == "KE9002" and current.vendor_status == "waiting"
+    assert previous.model_dump() == original
+
+
 def test_api_approve_flight(flight_api):
     assert flight_api.post("/reset", json={"scenario_id": "S8"}).status_code == 200
     response = flight_api.post("/approve")
