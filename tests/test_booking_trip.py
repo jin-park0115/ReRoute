@@ -1,0 +1,48 @@
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from reroute.agent.booking_extract import Card
+from reroute.api import app
+from reroute.tools.booking_trip import build_trip
+from reroute.tools.loader import ROOT, load_trip_state
+
+
+def cards():
+    raw = json.loads((ROOT / "frontend/public/records/bookings.json").read_text(encoding="utf-8"))
+    return [Card.model_validate(c) for c in raw["cards"]]
+
+
+def test_selected_cards_build_independent_trip():
+    source = cards()
+    template = load_trip_state()
+    selected = {c.id: {} for c in source if c.status == "sure"}
+    trip = build_trip(template, source, selected)
+    assert trip.trip_id != template.trip_id
+    assert len(trip.items) == len(selected)
+    assert {i.type for i in trip.items} == {"flight", "rental", "hotel", "ticket"}
+    assert {i.id for i in trip.items} >= {"FLT-1", "CAR-1", "HTL-1"}
+    assert template.items[0].arrive == "2027-05-24T18:00:00+09:00"
+    assert not trip.proposals and not trip.notified
+
+
+def test_edits_and_exclusions():
+    source = cards()
+    hotel = next(c for c in source if c.kind == "hotel")
+    trip = build_trip(load_trip_state(), source, {hotel.id: {"deadline": "22:00"}})
+    assert trip.items[0].checkin_until == "2027-05-24T22:00:00+09:00"
+    assert trip.plan == ["HTL-1"]
+    for selection in ({}, {"unknown": {}}, {hotel.id: {"deadline": "25:00"}}, {hotel.id: {"unknown": "x"}}):
+        with pytest.raises(ValueError):
+            build_trip(load_trip_state(), source, selection)
+
+
+def test_create_trip_api_validates_selection():
+    client = TestClient(app)
+    assert client.get("/bookings").status_code == 200
+    assert client.post("/trip", json={"selected": {"unknown": {}}}).status_code == 422
+    hotel = next(c for c in cards() if c.kind == "hotel")
+    response = client.post("/trip", json={"selected": {hotel.id: {}}})
+    assert response.status_code == 200
+    assert [i["id"] for i in response.json()["items"]] == ["HTL-1"]
