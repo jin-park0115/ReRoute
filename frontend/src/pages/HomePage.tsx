@@ -8,7 +8,7 @@ const HEAD: Record<TripView['stage'], (v: TripView, trip: Trip) => [string, stri
   normal: (v) => ['오늘 일정은\n예정대로예요', v.impact ? '다시 계산해 보니 오늘 일정을 모두 지킬 수 있어요.' : '변경 소식이 오면 영향을 바로 확인해 드릴게요.'],
   question: () => ['확인할 정보가\n하나 있어요', '답에 따라 오늘 일정에 미치는 영향이 달라져요.'],
   intervene: (v) => [
-    `오늘 일정 ${v.openRisks.length}건을\n조정해야 해요`,
+    v.openRisks.length ? `오늘 일정 ${v.openRisks.length}건을\n조정해야 해요` : '이동 방법을\n확인해 주세요',
     v.impact?.at_risk.some((id) => v.items.find((i) => i.id === id)?.type === 'hotel')
       ? '숙소 체크인 마감도 지키기 어려워요.' : '숙소 체크인은 시간 안에 가능해요.',
   ],
@@ -36,7 +36,9 @@ function itemLine(i: Item, v: TripView, trip: Trip, base: string): LineProps | n
   }
   if (i.type === 'appointment' && i.at) {
     const detail = `${i.location ?? '장소 미정'}${risk && t.airport_exit ? ` · 공항 출발은 ${hhmm(t.airport_exit, v.tz)}` : ''}`
-    return { icon, time: hhmm(i.at, v.tz), title: i.name, detail, badge: risk ? { text: '지각 예상', tone: 'warn' } : undefined }
+    const late = i.chat_edited && v.impact?.at_risk.includes(i.id) // 옛 시각 기준 위험: 새 시각의 판단은 챗봇 답에만 있다
+    return { icon, time: when(i.at, v.tz, base || i.at), title: i.name, detail: late ? '지각 여부는 챗봇에서 확인해 주세요' : detail,
+      badge: risk ? { text: '지각 예상', tone: 'warn' } : i.chat_edited ? { text: '챗봇에서 변경', tone: 'neutral' } : undefined }
   }
   if (i.type === 'hotel' && i.checkin_until) {
     const late = v.offer && v.impact?.at_risk.includes(i.id)

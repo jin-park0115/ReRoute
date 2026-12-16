@@ -1,11 +1,11 @@
 // 목업의 공통 조각: 머리말, 일정 줄, 배지, 하단 고정 영역, 알림, 상태 화면
-import { CalendarDays, CornerUpRight, House, Inbox, LoaderCircle, Mail, MessageSquare, RefreshCw, SlidersHorizontal, type LucideIcon } from 'lucide-react'
+import { CalendarDays, CornerUpRight, Headset, House, Inbox, LoaderCircle, Mail, RefreshCw, SlidersHorizontal, type LucideIcon } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Replay } from '../../hooks/useReplay'
 import type { Trip, TripView } from '../../services/tripView'
 import type { Citation } from '../../types/records'
 
-export type Page = 'home' | 'itinerary' | 'messages' | 'alternatives' | 'settings' | 'bookings'
+export type Page = 'home' | 'itinerary' | 'messages' | 'alternatives' | 'settings' | 'bookings' | 'chat'
 export type Tone = 'warn' | 'ok' | 'neutral'
 
 export function Header({ trip, onTrip, onSettings, onBookings }: {
@@ -63,8 +63,8 @@ export function Line({ icon: Icon, time, title, detail, badge, muted }: LineProp
   )
 }
 
-const NAV: [Exclude<Page, 'alternatives' | 'settings' | 'bookings'>, string, LucideIcon][] = [
-  ['home', '오늘', House], ['itinerary', '내 일정', CalendarDays], ['messages', '연락 초안', MessageSquare],
+const NAV: [Page, string, LucideIcon][] = [
+  ['home', '오늘', House], ['chat', '챗봇', Headset], ['itinerary', '내 일정', CalendarDays],
 ]
 
 /** 하단 고정 CTA + 탭. 본문은 이 높이만큼 아래 여백을 둔다(main의 pb) */
@@ -72,11 +72,17 @@ export function BottomBar({ page, go, cta }: { page: Page; go: (p: Page) => void
   return (
     <footer className="fixed bottom-0 left-1/2 z-20 w-[min(440px,100%)] -translate-x-1/2 bg-white px-[21px] pt-2.5 pb-[max(10px,env(safe-area-inset-bottom))] shadow-[0_-8px_20px_#12333311] max-[370px]:px-3.5">
       {cta}
-      <nav className="mt-2.5 flex">
+      <nav className={`mt-2 flex items-end ${cta ? 'h-20' : 'h-[60px]'}`}>
         {NAV.map(([p, label, Icon]) => (
           <button key={p} type="button" onClick={() => go(p)} aria-current={page === p ? 'page' : undefined}
             className={`min-h-11 flex-1 p-1 text-xs transition-colors duration-200 ${page === p ? 'text-link' : 'text-mute'}`}>
-            <Icon size={22} strokeWidth={1.8} className="mx-auto mb-[3px] block" aria-hidden />{label}
+            {p === 'chat' ? (
+              // 가운데 챗봇만 바 위로 솟은 둥근 버튼
+              <span className={`mx-auto mb-0.5 grid size-[58px] place-items-center rounded-full border-4 border-white text-white shadow-[0_3px_10px_#12333340] ${page === p ? 'bg-ink' : 'bg-primary'}`}>
+                <Icon size={26} strokeWidth={2} aria-hidden />
+              </span>
+            ) : <Icon size={22} strokeWidth={1.8} className="mx-auto mb-[3px] block" aria-hidden />}
+            {label}
           </button>
         ))}
       </nav>
@@ -95,7 +101,7 @@ export function useToast() {
   useEffect(() => () => window.clearTimeout(timer.current), [])
   const node = (
     <div role="status" aria-live="polite"
-      className={`fixed bottom-[155px] left-1/2 z-30 w-max max-w-[90%] -translate-x-1/2 rounded-[14px] bg-toast px-4 py-3 text-white transition-opacity duration-200 ${text ? 'opacity-100' : 'pointer-events-none opacity-0'}`}>
+      className={`fixed bottom-[175px] left-1/2 z-30 w-max max-w-[90%] -translate-x-1/2 rounded-[14px] bg-toast px-4 py-3 text-white transition-opacity duration-200 ${text ? 'opacity-100' : 'pointer-events-none opacity-0'}`}>
       {text}
     </div>
   )

@@ -58,7 +58,7 @@ export function ItineraryPage({ r, trip, go }: PageProps) {
     } else if (i.type === 'appointment' && i.at) {
       rows.push({ key: i.id, at: i.at, icon, time: hhmm(i.at, tz), title: i.name,
         detail: risk ? '새 시간 정하기 · 약속 상대에게 연락' : i.location ?? '장소 미정',
-        badge: risk ? { text: '연락 필요', tone: 'warn' } : undefined })
+        badge: risk ? { text: '연락 필요', tone: 'warn' } : i.chat_edited ? { text: '챗봇에서 변경', tone: 'neutral' } : undefined })
     } else if (i.type === 'hotel' && i.checkin_until) {
       const late = offer && v.impact?.at_risk.includes(i.id)
       if (appliedFlight && c.kept?.some((id) => v.items.find((item) => item.id === id)?.type === 'rental')) {

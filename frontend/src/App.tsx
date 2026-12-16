@@ -5,6 +5,7 @@ import { BottomBar, Busy, EmptyState, ErrorState, Header, useToast, type Page } 
 import { useReplay } from './hooks/useReplay'
 import { AlternativesPage } from './pages/AlternativesPage'
 import { BookingsPage } from './pages/BookingsPage'
+import { ChatPage } from './pages/ChatPage'
 import { GmailPage } from './pages/GmailPage'
 import { HomePage } from './pages/HomePage'
 import { ItineraryPage } from './pages/ItineraryPage'
@@ -59,13 +60,14 @@ function ReplayHome({ onGmail }: { onGmail: () => void }) {
     body = page === 'itinerary' ? <ItineraryPage {...props} />
       : page === 'messages' ? <MessagesPage {...props} toast={toast} edits={edits} setEdits={setEdits} />
         : page === 'alternatives' ? <AlternativesPage key={r.session} {...props} />
+          : page === 'chat' ? <ChatPage key={r.session} {...props} />
           : page === 'settings' ? <SettingsPage key={r.session} {...props} toast={toast} />
           : <HomePage {...props} />
   }
   const bare = page !== 'bookings' && (!v || !trip || r.busy) // 페이지가 그리지 않을 때도 탭은 남긴다
 
   return (
-    <main className="mx-auto min-h-dvh max-w-[440px] bg-white px-[21px] pb-[calc(164px+env(safe-area-inset-bottom))] min-[600px]:shadow-[0_0_55px_#173c431a] max-[370px]:px-3.5">
+    <main className="mx-auto min-h-dvh max-w-[440px] bg-white px-[21px] pb-[calc(184px+env(safe-area-inset-bottom))] min-[600px]:shadow-[0_0_55px_#173c431a] max-[370px]:px-3.5">
       {demo && <DemoPanel r={r} />}
       <button className="link" onClick={onGmail}>Gmail에서 여행 가져오기 →</button>
       {demo && <a className="link inline-block" href="?gmail">Gmail 연착 알림 열기 →</a>}
