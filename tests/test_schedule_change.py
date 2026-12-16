@@ -688,3 +688,31 @@ def test_whole_group_cancel_for_sickness_is_still_a_cancel():
 
 def test_leaving_early_for_a_personal_errand_is_not_about_our_plan():
     assert _talk([("B", "나 오늘 6시에 미용실 가야돼서 먼저 들어갈게")])[0][0] == "ignore_private"
+
+
+# 부정하는 말은 그 변화를 제안·확정하지 않는다(단서이거나 무시). 위험: 부정을 못 읽으면 "취소 안 함"이 취소가 된다
+NEGATED = [
+    "저녁 약속 안 미뤄", "저녁 약속 안미뤄", "저녁 약속 안 미룰래", "저녁 약속 안 미루기로 했어", "저녁 약속 미루기로 안 했어",
+    "저녁 약속 안 미뤄도 돼", "저녁 약속 미루지 말자", "저녁 약속 미루진 말자", "저녁 약속 미루지 마", "저녁 약속 미루지 않을래",
+    "저녁 약속 못 미뤄", "저녁 약속 못 당겨", "렌터카 반납 안 늦춰", "저녁 약속 8시로 안 바꿔", "저녁 약속 8시로 못 바꿔",
+    "저녁 약속 8시로 안 바꿀 거야", "저녁 약속 8시로 바꾸진 않을 듯", "저녁 약속 8시로 하지 말자", "저녁 약속 8시 아니야",
+    "저녁 약속 8시 아님", "저녁약속 취소 안함 걍 가려고", "저녁 약속 취소 안 함", "저녁 약속 취소 안해", "저녁 약속 취소 안할래",
+    "저녁 약속 취소 안 하기로 했어", "저녁 약속 취소는 안 해", "저녁 약속 취소 없어", "저녁 약속 취소 아님",
+    "저녁 약속 취소 아니야", "저녁 약속 취소하려다 말았어", "저녁 약속 취소할까 했는데 그냥 가자", "저녁 약속 취소 무르자",
+    "저녁 약속 취소하지 마", "저녁 약속 취소 못 해", "저녁 약속 변경 없음", "저녁 약속 변동 없음", "저녁 약속 바뀐 거 없어",
+    "저녁 약속 연기 안 됨", "박물관 입장 안 미뤄", "박물관 취소 안 해", "우리 비행기 결항 아님", "우리 비행기 지연 없대",
+    "우리 비행기 안 늦어", "나 안 늦어", "저녁 약속 안 늦을 듯", "ㄴㄴ 안 미뤄", "저녁 약속 8시로 미루자는 거 취소",
+    "저녁 약속 9시로 미루는 건 안 돼",
+]
+
+
+@pytest.mark.parametrize("text", NEGATED)
+def test_negated_talk_never_proposes_or_confirms(text):
+    sc = channel_filter.handle(_msg(text), _state()).schedule_change
+    assert sc is None or sc.status == "clue"
+
+
+def test_double_negation_means_a_change():
+    # "안 미룰 수가 없어" = 미뤄야 한다 → 무시하지 않고 단서로
+    sc = channel_filter.handle(_msg("저녁 약속 안 미룰 수가 없어"), _state()).schedule_change
+    assert sc is not None and sc.status == "clue" and sc.item_id == "APT-1"
