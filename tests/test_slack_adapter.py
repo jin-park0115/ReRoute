@@ -300,8 +300,12 @@ def test_changes_are_kept_per_channel(monkeypatch, tmp_path, capsys):
 def test_trip_end_is_the_latest_schedule_time():
     state = load_trip_state()
     assert slack.trip_end(state).isoformat() == "2027-05-25T14:00:00+09:00"  # 박물관 입장
-    channel_filter.changes(state).append({"after": "2027-05-26T10:00:00+09:00"})  # 감지한 바뀐 시각이 더 늦으면 그 시각
+    channel_filter.changes(state).append({"after": "2027-06-30T10:00:00+09:00", "status": "clue"})  # 단서는 늘리지 않음
+    assert slack.trip_end(state).isoformat() == "2027-05-25T14:00:00+09:00"
+    channel_filter.changes(state).append({"after": "2027-05-26T10:00:00+09:00", "status": "confirmed"})  # 확정은 그 시각
     assert slack.trip_end(state).isoformat() == "2027-05-26T10:00:00+09:00"
+    channel_filter.changes(state).append({"after": "2027-06-30T10:00:00+09:00", "status": "confirmed"})  # 최대 하루
+    assert slack.trip_end(state).isoformat() == "2027-05-26T14:00:00+09:00"
 
 
 def test_forget_changes_removes_only_this_trip(tmp_path):
@@ -331,11 +335,12 @@ def test_changes_are_dropped_after_the_trip_ends(monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("SLACK_BOT_TOKEN", "x")
     monkeypatch.setenv("SLACK_CHANNEL", "C1")
     monkeypatch.setattr(slack, "commit_cursor", lambda *a, **k: None)
-    monkeypatch.setattr(slack, "read_new", lambda channel, token, state: ([], None))
+    msg = [{"ts": "1811134800.000000", "user": "U-A", "text": "저녁 9시로 하자"}]
+    monkeypatch.setattr(slack, "read_new", lambda channel, token, state: (slack.to_events(msg, channel, state), None))
     monkeypatch.setattr(slack, "trip_end", lambda state: datetime(2020, 1, 1, tzinfo=UTC))  # 이미 끝난 여행
     assert slack.main(["--slack"]) == 0
     assert "감지 목록 1건을 지웠습니다" in capsys.readouterr().out
-    assert json.loads(path.read_text(encoding="utf-8")) == {f"{trip}/C1": []}
+    assert json.loads(path.read_text(encoding="utf-8")) == {}  # 이번에 읽은 메시지의 감지도 다시 저장하지 않는다
 
 
 def test_forget_flag_clears_saved_changes(monkeypatch, tmp_path, capsys):

@@ -428,6 +428,8 @@ def test_excerpt_is_built_from_known_words_only(text):
     ("저녁 약속 8시로 미루자 남자 친구도 와", "개인 사정으로"),
     ("약속 취소하자 걔랑 헤어졌대", "개인 사정으로"),
     ("카페 가서 8시에 보자", None),  # 이유를 말하지 않았으면 남기지 않는다
+    ("아프리카 식당 가느라 저녁 약속 9시로 미루자", "개인 사정으로"),  # 아프리카는 아픈 게 아님
+    ("비행기 늦대 저녁 9시로 미루자", "늦어져서"),
     ("비 오니까 저녁 약속 취소하자", "날씨 때문에"),
     ("차 막혀서 8시로 미루자", "늦어져서"),
     ("동생 생일이라서 약속 9시로 미루자", "개인 사정으로"),  # 큰 주제가 아닌 이유는 무슨 일인지 남기지 않는다
@@ -455,6 +457,8 @@ def test_reason_is_kept_only_as_fixed_words(text, why):
     (["저녁 약속 감기라 취소", "다 나았어", "다 나았어"], ("ignore_private", None, None)),  # 한 번만 알린다
     (["다 나았어"], ("ignore_private", None, None)),  # 아파서 바뀐 일정이 없으면 사적 대화
     (["회사 가야 해서 9시로 미루자", "다 나았어"], ("ignore_private", None, None)),
+    (["나 아파서 저녁 약속 9시로 미루자", "날씨 좋아졌다"], ("ignore_private", None, None)),  # 몸 이야기만
+    (["나 아파서 저녁 약속 9시로 미루자", "와이파이 회복됐다", "몸 괜찮아졌어"], ("clue_only_unverified", "APT-1", "나아져서")),
 ])
 def test_recovery_after_sick_change_is_a_clue(texts, last):
     state = _state()
@@ -474,7 +478,8 @@ def test_flight_news_from_chat_is_only_a_clue_and_yields_to_airline_notice():
     assert channel_filter.handle(_msg("비행기 연착이래", 1), state).decision == "silent_duplicate"
     state = _state()
     state.notified.append({"key": {"after": "2027-05-24T20:30:00+09:00"}, "occurred_at": "2027-05-24T13:00:00+09:00"})
-    assert channel_filter.handle(_msg("비행기 지연됐대", 0), state).decision == "silent_duplicate"
+    d = channel_filter.handle(_msg("지수가 그러는데 비행기 지연된대, 지수 요즘 회사 그만두고 싶대", 0), state)
+    assert d.decision == "silent_duplicate" and channel_filter.ignored(d)  # 조용히 넘겨도 원문은 지운다
 
 def _shown(decisions):
     out = []

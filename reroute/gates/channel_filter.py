@@ -75,13 +75,14 @@ COMMAND_SUGGEST = re.compile(r"(?:렌터카|숙소|호텔|항공|비행기)(?:(?
                              r"(?:바꾸자|변경하자|취소하자|옮기자|당기자|미루자|바꿀까|취소할까)")
 SHARED_PLAN = re.compile(r"약속|저녁|밥|식사|박물관|입장|전시")  # 함께 정하는 일정 이야기가 섞이면 일정 변화 감지에 맡긴다
 # 항공편은 항공사 메일(공식 이벤트)이 기준이다. 대화의 항공 소식은 "바뀔 수도 있다"는 단서로만 남긴다(#119)
-FLIGHT_TALK = re.compile(r"비행기|항공편|항공기|[A-Z]{2}\s?\d{3,4}(?!\d)")
+FLIGHT_TALK = re.compile(r"비행기|항공편|항공기|(?<![A-Za-z])[A-Z]{2}\s?\d{3,4}(?!\d)")  # "KTX 123"의 TX 123은 아님
 FLIGHT_NEWS = {
     "결항 가능성": re.compile(r"결항|(?:비행기|항공편|편)\s*(?:이\s*)?취소"),
-    "지연 가능성": re.compile(r"지연|연착|딜레이|늦어|늦는|늦게|늦을|늦대|늦는대"),
-    "시각 변경 가능성": re.compile(r"바뀌|바꿨|변경|당겨|앞당|일찍|시간\s*(?:이\s*)?달라"),
+    # "비행기 늦게 타면 안 돼"·"일찍 보자"는 소식이 아니다: 지연·변경이 일어났다는 말만
+    "지연 가능성": re.compile(r"지연|연착|딜레이|늦어졌|늦어진|늦어질|늦는대|늦대|늦게\s*(?:뜬|뜨|출발|도착)"),
+    "시각 변경 가능성": re.compile(r"바뀌었|바뀐대|바뀔|바꼈|바꿨대|변경됐|변경되|당겨졌|앞당겨졌|시간\s*(?:이\s*)?달라"),
 }
-OWN_FLIGHT = re.compile(r"(?:^|\s)(?:나|난|내|제|저)\s*(?:탈\s*)?(?:비행기|항공편)")  # 말한 사람 자신의 비행기
+OWN_FLIGHT = re.compile(r"(?<![가-힣])(?:나|난|내|제|저|전)(?:도|는)?\s*(?:탈\s*)?(?:비행기|항공편)")  # 말한 사람 자신의 비행기
 FLIGHT_QUOTE = "항공 소식(원문 생략)"
 DELAY = re.compile(r"(\d+)\s*분\s*(?:정도\s*)?(?:연착|지연|늦)")
 VEHICLES = ("버스", "비행기", "택시", "기차", "배")
@@ -140,10 +141,12 @@ def _flight_clue(event: Event, state: TripState) -> Decision | None:
         return None
     if any((r.get("key") or {}).get("after") for r in state.notified):
         # 항공편은 항공사 공지(#12 연쇄 계산)가 우선이다. 이미 받은 뒤의 대화 소식은 조용히 넘긴다
-        return Decision(decision="silent_duplicate", reason=f"항공편 {news} · 이미 항공사 공지로 받은 변경")
+        return Decision(decision="silent_duplicate", reason=f"항공편 {news} · 이미 항공사 공지로 받은 변경",
+                        citations=[Citation(source_record_id=event.source_record_id, quote=FLIGHT_QUOTE)])
     seen = changes(state)
     if any(c.get("item_id") == flight.id and c.get("why") == news for c in seen):
-        return Decision(decision="silent_duplicate", reason=f"항공편 {news} · {SCHEDULE_DUPLICATE}")
+        return Decision(decision="silent_duplicate", reason=f"항공편 {news} · {SCHEDULE_DUPLICATE}",
+                        citations=[Citation(source_record_id=event.source_record_id, quote=FLIGHT_QUOTE)])
     arrive = getattr(flight, "arrive", None)
     change = ScheduleChange(change="changed", status="clue", item_id=flight.id, item=_flight_name(flight),
                             before=_time(arrive, state) if arrive else None, who=getattr(event, "author", None),
@@ -188,7 +191,10 @@ def _detect(event: Event, state: TripState) -> ScheduleChange | None:
 
 
 # 아파서 바뀐 일정 뒤에 오는 "다 나았어"·"몸 괜찮아졌어"는 일정이 되돌아갈 수 있다는 단서(#119)
-RECOVERED = re.compile(r"괜찮아졌|괜찮아짐|나았|나아졌|좋아졌|회복|멀쩡해|열\s*(?:이\s*)?(?:내렸|떨어졌)|살아났")
+# 몸 이야기일 때만: "날씨 좋아졌다"·"와이파이 회복됐다"는 아니다
+RECOVERED = re.compile(r"(?<![가-힣])다\s*나았|(?<![가-힣])나았(?:어|다|대|음|네)|나아졌|"
+                       r"(?:몸|컨디션|감기|몸살|배|머리|목|허리|다리)\s*(?:이|가|은|는|도)?\s*(?:좀\s*|다\s*|많이\s*)?"
+                       r"(?:괜찮아졌|좋아졌|회복|나았|나아졌|멀쩡)|열\s*(?:이\s*)?(?:내렸|떨어졌)|(?<![가-힣])안\s*아파")
 RECOVERED_QUOTE = "몸이 나았다는 말(원문 생략)"
 
 
@@ -215,7 +221,7 @@ def ignored(decision: Decision) -> bool:
     일정 변화로 감지한 메시지도 원문 대신 감지 결과와 발췌 인용만 남긴다(#119)."""
     return (decision.decision in ("ignore_private", "ignore_sensitive") or decision.schedule_change is not None
             or (decision.decision == "silent_duplicate" and SCHEDULE_DUPLICATE in decision.reason)
-            or any(c.quote == SLACK_QUOTE for c in decision.citations))
+            or any(c.quote in (SLACK_QUOTE, FLIGHT_QUOTE, RECOVERED_QUOTE) for c in decision.citations))
 
 
 def extract(event: Event, state: TripState) -> dict[str, Any] | None:

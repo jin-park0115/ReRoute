@@ -101,7 +101,8 @@ MAX_SHIFT_DAYS = 7  # 날짜 이동은 일주일까지
 # 말한 사람 혼자의 약속("나 7시에 친구 만나", "저 내일 회식 있어요")과 함께 정하는 약속("우리 7시에 보자")
 PERSONAL = re.compile(r"(?:^|\s)(?:나|난|내가|저|전|제가)\s.*(?:친구|동생|언니|오빠|누나|형|엄마|아빠|부모님|가족|선배|후배|"
                       r"동기|회사\s*사람|거래처|손님|회식|모임|동창|약속\s*있)")
-TOGETHER = re.compile(r"우리|같이|다들|보자|만나자|볼래|만날래|볼까|만날까|모이자|가자")
+TOGETHER = re.compile(r"우리|같이|보자|만나자|볼래|만날래|볼까|만날까|모이자|가자")
+_WITH_THEM = re.compile(r"(?:랑|이랑|하고|와|과)\s*같이")  # "친구랑 같이 만나"의 같이는 그 사람과 함께
 PLACE = re.compile(r"([가-힣A-Za-z]{1,15}(?:\s[가-힣A-Za-z]{1,15})?)\s*에서\s*(?:보자|만나)")
 # 새 일정 이름으로 남기는 일반 장소 말. 그 밖의 말(사람 이름·동네·건물 이름)은 남기지 않는다
 VENUES = ("공항", "카페", "식당", "역", "터미널", "로비", "정류장", "광장", "해변", "시장", "항구", "입구", "주차장", "편의점")
@@ -164,7 +165,8 @@ def has_schedule_words(text: str) -> bool:
 
 
 # 사유는 원문을 잘라 쓰지 않고 정해 둔 말로만 남긴다(#119). 어디가 어떻게 아픈지는 "아파서"로만
-_SICK = re.compile(r"아파|아퍼|아프|아팠|감기|몸살|열(?:이)?\s*나|배탈|다쳤|다쳐|입원|수술|진료|약\s*먹|임신|생리|우울|검사\s*결과|응급실")
+_SICK = re.compile(r"아파(?!트)|아퍼|아프(?!리카)|아팠|감기|몸살|(?<![가-힣])열(?:이)?\s*나(?![가-힣]?\?)|배탈|다쳤|다쳐|입원|수술|"
+                   r"진료|약\s*먹|임신|생리|우울증|검사\s*결과|응급실")
 _CLINICS = ("병원", "치과", "약국", "한의원", "정신과", "산부인과", "피부과", "안과", "이비인후과", "응급실")
 _ERRANDS = ("회사", "학교", "학원", "집", "공항", "은행", "마트", "시장", "우체국", "주민센터", "구청", "도서관",
             "미용실", "헬스장", "알바", "출장", "면접", "회의")
@@ -175,7 +177,7 @@ _REASON_PLACE = re.compile("(" + "|".join(sorted(_CLINICS + _ERRANDS, key=len, r
 
 # 큰 주제(날씨·늦어짐)는 그 말로 남긴다
 _WEATHER = re.compile(r"(?<![가-힣])비\s*(?:가\s*)?(?:오|와|온|올|많이)|(?<![가-힣])눈\s*(?:이\s*)?(?:오|와|온|올)|태풍|폭우|폭설|날씨|미세\s*먼지|우천")
-_DELAYED = re.compile(r"차\s*(?:가\s*)?막|길\s*(?:이\s*)?막|막혀|연착|지연|늦어(?:서|져|(?![가-힣?]))|늦으니까|늦을\s*것\s*같|늦게\s*끝나")
+_DELAYED = re.compile(r"차\s*(?:가\s*)?막|길\s*(?:이\s*)?막|막혀|연착|지연|늦어(?:서|져|(?![가-힣?]))|늦는대|늦대|늦으니까|늦을\s*것\s*같|늦게\s*끝나")
 # 연애 이야기, 그리고 큰 주제가 아닌 이유는 무슨 일인지 남기지 않고 "개인 사정으로"만
 _PRIVATE = re.compile(r"사귀|헤어|썸(?![가-힣])|애인|연애|남친|여친|남자\s*친구|여자\s*친구|데이트|키스|소개팅|고백")
 _CAUSE = re.compile(r"때문에|땜에|땜(?![가-힣])|(?<!로\s)(?<!로)해서|돼서|라서|느라|(?<!괜찮으)(?<!좋으)니까|바람에|가지고|생겨서|생겼|있어서|없어서|바빠|바쁘|급한\s*일|볼일|사정|많아서|힘들어서|못\s*가|못\s*갈")
@@ -325,7 +327,7 @@ def detect(event: Event, state: TripState, agreed: dict[str, datetime | None] | 
                 status = "clue"  # 이미 지난 시각
             if last == "new" and MOVE.search(text) and not _explicit(text, target):
                 status = "clue"  # 방금 잡은 새 일정을 옮기자는 말("내일 11시로 미루자") → 또 하나의 새 일정이 아니다
-            if PERSONAL.search(text) and not TOGETHER.search(text):
+            if PERSONAL.search(text) and not TOGETHER.search(_WITH_THEM.sub(" ", text)):
                 status = "clue"  # "나 7시에 친구 만나": 말한 사람 혼자의 약속 → 우리 일정으로 확정하지 않는다
             return ScheduleChange(change="new", status=status if when else "clue", item=_label(place), after=when,
                                   who=who, quote=quote)
@@ -466,6 +468,9 @@ def _pick_clock(text: str, whole: str):
     return last, part, unsure
 
 
+_CLAUSE_END = re.compile(r"(?:대|래|서|고|니까|는데|던데)(?=[\s,.!~])|[,.!?~]")
+
+
 def _about_other_booking(text: str, pos: int) -> bool:
     """시각·취소 말 바로 앞의 주어가 다른 예약(비행기·숙소…)이면 True. "비행기 늦어서 저녁 약속 9시로"는 저녁 약속."""
     before = text[:pos]
@@ -473,6 +478,8 @@ def _about_other_booking(text: str, pos: int) -> bool:
     ours = max((m.end() for r in REFERS.values() for m in r.finditer(before)), default=-1)
     if other < 0 and ours < 0:  # 앞에 주어가 없으면 문장 전체로
         return bool(OTHER_BOOKING.search(text)) and not any(r.search(text) for r in REFERS.values())
+    if other > ours and _CLAUSE_END.search(text[other:pos]) and (MOVE.search(text[pos:]) or any(r.search(text[pos:]) for r in REFERS.values())):
+        return False  # "비행기 늦대 저녁 9시로 미루자": 다른 예약 이야기는 이유이고, 뒤 문장이 우리 일정을 옮긴다
     return other > ours
 
 

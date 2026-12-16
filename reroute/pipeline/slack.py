@@ -199,10 +199,14 @@ KEEP_AFTER_TRIP = timedelta(days=1)  # 여행 마지막 일정 다음 날까지�
 
 
 def trip_end(state: TripState) -> datetime | None:
-    """여행의 마지막 시각: 일정 항목과 감지한 바뀐 시각 중 가장 늦은 것."""
+    """여행의 마지막 시각: 일정 항목 중 가장 늦은 것. 확정된 변경이 더 늦으면 그 시각(최대 하루까지)."""
     span = channel_filter.trip_span(state)
     times = [span[1]] if span else []
-    times += [parse_aware(c["after"]) for c in channel_filter.changes(state) if c.get("after")]
+    # 잘못 읽은 단서 하나로 보관 기간이 길어지지 않게 확정된 변경만, 그것도 최대 하루까지
+    moved = [parse_aware(c["after"]) for c in channel_filter.changes(state)
+             if c.get("after") and c.get("status") == "confirmed"]
+    if span and moved:
+        times.append(min(max(moved), span[1] + KEEP_AFTER_TRIP))
     return max(times) if times else None
 
 
@@ -253,6 +257,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"감지 목록 {forget_changes(state.trip_id)}건을 지웠습니다")
         return 0
     next_ts = channel = None
+    ended = False
     if args.slack:
         from dotenv import load_dotenv  # .env.example대로 .env에 둔 토큰·채널을 읽는다
 
@@ -267,8 +272,9 @@ def main(argv: list[str] | None = None) -> int:
         saved = load_changes()
         channel_filter.changes(state).extend(saved.get(key, []))
         end = trip_end(state)
-        if end is not None and datetime.now(UTC) >= end + KEEP_AFTER_TRIP:
-            # 여행이 끝났으면 감지 목록(사유 포함)을 더 두지 않는다
+        ended = end is not None and datetime.now(UTC) >= end + KEEP_AFTER_TRIP
+        if ended:
+            # 여행이 끝났으면 감지 목록(사유 포함)을 더 두지 않는다. 이번에 읽은 메시지의 감지도 저장하지 않는다
             print(f"여행이 끝나 감지 목록 {forget_changes(state.trip_id)}건을 지웠습니다")
             saved = load_changes()
             channel_filter.changes(state).clear()
@@ -278,9 +284,10 @@ def main(argv: list[str] | None = None) -> int:
     for row in summarize(events, state):
         print(json.dumps(row, ensure_ascii=False))
     if channel:
-        saved[key] = channel_filter.changes(state)
-        CHANGES.parent.mkdir(parents=True, exist_ok=True)
-        CHANGES.write_text(json.dumps(saved, ensure_ascii=False, indent=1), encoding="utf-8")
+        if not ended:
+            saved[key] = channel_filter.changes(state)
+            CHANGES.parent.mkdir(parents=True, exist_ok=True)
+            CHANGES.write_text(json.dumps(saved, ensure_ascii=False, indent=1), encoding="utf-8")
         commit_cursor(channel, next_ts)
     return 0
 
