@@ -32,7 +32,8 @@ def _kiwi():
             except ImportError:  # 설치 안 됨 → 정규식 규칙
                 _KIWI = None
             else:
-                _KIWI = Kiwi()
+                # 여러 낱말 사전(외국 인명·작품명 같은 고유명사 25만 개)만 끈다: 메모리 +550MB → +350MB. 일정 대화 분석은 같다
+                _KIWI = Kiwi(num_workers=-1, load_multi_dict=False)
     return _KIWI
 
 
