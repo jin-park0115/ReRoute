@@ -728,3 +728,23 @@ def test_local_edit_answer_becomes_self_delay(s1, monkeypatch):
     _local_on(monkeypatch, Intent(kind="edit", item_id="APT-1", minutes=60))
     assert chat.reply("늦잠 자서 1시간 늦어", s1["state"], mode="replay")["intent"] == {"kind": "self_delay", "minutes": 60}
 
+
+@pytest.mark.parametrize("text,result", [  # 진 #179 재리뷰: 금지 명령은 수정·추가·옵션도 카드를 만들지 않는다
+    ("약속 30분 당기지 마", Intent(kind="edit", item_id="APT-1", minutes=-30)),
+    ("내일 오후 3시 카페 추가하지 마", Intent(kind="add", title="카페", at="2027-05-25T15:00:00+09:00")),
+    ("예산 3만 원으로 바꾸지 마", Intent(kind="option", name="max_extra_cost", value=30000)),
+    ("그 제안 거절하지 마", Intent(kind="reject", reason="custom")),
+])
+def test_prohibit_never_makes_change_card(s1, monkeypatch, text, result):
+    _local_on(monkeypatch, result)
+    out = chat.reply(text, s1["state"], mode="replay")
+    assert out["intent"]["kind"] == "unclear" and out["card"] is None
+    rules = chat.reply(text, s1["state"], mode=None)
+    assert rules["card"] is None and rules["action"] is None
+
+
+def test_ji_malgo_is_choice_not_prohibit(s1):
+    """'타지 말고'는 금지가 아니라 다른 걸 고르는 말."""
+    out = chat.reply("택시 타지 말고 리무진으로 해줘", s1["state"], mode=None)
+    assert out["intent"] == {"kind": "approve", "alternative_id": "ALT-LIMO"}
+

@@ -60,7 +60,7 @@ BOOKING_CARD = (rf"예약\s*준비\s*카드|대체\s*(항공)?편|대체\s*{FLIG
                 rf"(이|그)\s*({FLIGHT}|{EDGE})\s*말고|{FLIGHT}\S*\s*(다시|새로)\s*(예약|끊|잡|구)|"
                 rf"{FLIGHT}\S*\s*(바꾸|바꿀|바꿔|변경|갈아)|다음\s*({FLIGHT}|{EDGE})\S*\s*(있|알아|찾|타|예약)")
 PRICE_QUESTION = r"왜|얼마|어째서|차이"
-STOP = r"지\s*(마|말)"  # '하지 마', '바꾸지 말아 줘': 금지 명령은 승인이 아니다(진 #179 리뷰)
+STOP = r"지\s*(마|말(?!고))"  # 금지 명령(하지 마·바꾸지 말아)은 바꾸는 말이 아니다. '타지 말고 리무진'의 말고는 고르는 말(진 #179 리뷰)
 UNSURE = rf"안\s*(하|해|함|돼|될)|못|없|(으|다|되|하)면|{STOP}"  # 승인처럼 끝나도 이 말이 있으면 애매하다
 # 대체편을 말해도 이 말이 있으면 카드 조회가 아니라 승인·거절·근거 질문·상태 조회다(상재 리뷰 #146)
 NOT_BOOKING_CARD = r"승인|거절|싫|별로|안\s*할|비싸|수수료|규정|요금|비용|얼마|됐어|됐나|됐니|상태"
@@ -117,6 +117,8 @@ def by_rules(text: str, state: TripState, now: datetime | None = None) -> Intent
         return Intent(kind="out_of_scope")
     if re.search(r"어떻게 됐|어때|상태|됐어\?|됐나", t):
         return Intent(kind="status", item_id=_item_by_words(t, state))
+    if re.search(STOP, t):  # '당기지 마', '추가하지 마', '거절하지 마': 바꾸는 명령을 하지 말라는 말(진 #179 리뷰)
+        return Intent(kind="unclear")
     # 명시적 거절 말이 먼저. '비싸'만 있으면 '왜 더 비싸?' 같은 값 질문인지 본다(상재 #155 리뷰)
     if re.search(r"싫|거절|별로|안\s*할", t) or (re.search(r"비싸", t) and not re.search(PRICE_QUESTION, t)):
         reason = ("cost_over" if re.search(r"비싸|비용|돈|예산|가격", t) else "transfer_inconvenient" if re.search(r"환승|갈아", t)
@@ -300,6 +302,8 @@ def _guard(intent: Intent, text: str, state: TripState, now: datetime | None = N
         if re.search(COND, text) or (neg and not alt):
             return Intent(kind="unclear")  # 조건·부정이 붙었는데 그 뒤에 고른 대안이 없다
         return intent.model_copy(update={"alternative_id": alt or intent.alternative_id})
+    if intent.kind in ("reject", "edit", "add", "option") and re.search(STOP, text):
+        return Intent(kind="unclear")  # 금지 명령은 무엇을 바꾸든 카드를 만들지 않는다(진 #179 리뷰)
     if intent.kind in ("reject", "edit", "option") and re.search(COND, text):
         return Intent(kind="unclear")  # '비싸지 않으면', '시간 되면'
     if intent.kind in ("edit", "option"):  # 분·금액·횟수는 규칙이 말에서 읽은 값이 있으면 그것
