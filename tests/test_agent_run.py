@@ -60,7 +60,7 @@ def test_wrong_quote_retries_once_on_large_model():
     assert d.decision == "intervene" and d.proposal.alternative_id == "ALT-TAXI"
     assert "근거 인용 재시도 1회(msg-ke1207-a1(quote_not_found))" in d.reason
     assert d.llm_calls == 6  # 하위 3회 + 상위 3회
-    assert [c.quote for c in d.citations][0] == RIGHT[0]["quote"]
+    assert d.citations[0].quote == RIGHT[0]["quote"]
 
 
 def test_large_model_failing_again_is_held():
