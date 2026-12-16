@@ -17,12 +17,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from reroute import gmail_push
 from reroute.agent import agent, chat, tools_read
 from reroute.config import resolve_mode
 from reroute.gates import channel_filter
 from reroute.gates.prefilter import gate_in
 from reroute.gmail_api import router as gmail_router
-from reroute import gmail_push
 from reroute.pipeline.gmail_flow import agent_lock as _LOCK
 from reroute.pipeline.runner import snapshot
 from reroute.tools import policy, schedule
