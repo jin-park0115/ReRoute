@@ -22,8 +22,8 @@ def run_demo(out: Path, *, mode: str | None = None, publish: bool = False) -> No
     mode = mode or ("scripted" if publish else "policy_demo")
     if mode not in ("policy_demo", "scripted", "replay"):
         raise ModeError("지원하지 않는 개인화 시연 모드")
-    if mode == "replay" and resolve_mode(mode).mode != "replay":
-        raise ModeError("실제 모델 비교에는 OPENAI_API_KEY가 필요합니다.")
+    if mode == "replay" and (choice := resolve_mode(mode)).mode != "replay":
+        raise ModeError(f"실제 모델 비교에는 쓰는 모델의 키가 필요합니다. {choice.note}")
     if publish and not config.langsmith_enabled():
         raise ModeError("LangSmith 전송에는 LANGSMITH_TRACING=true와 LANGSMITH_API_KEY가 필요합니다.")
     project = os.getenv("LANGSMITH_PROJECT") or config.LANGSMITH_PROJECT
