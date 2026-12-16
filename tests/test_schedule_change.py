@@ -146,9 +146,30 @@ def test_two_appointments_same_day_are_not_guessed():
 
 
 # 외부 리뷰에서 나온 경우들
-@pytest.mark.parametrize("text", ["비행기 9시로 바꿨대", "렌터카 픽업 8시로 하자", "숙소 체크인 10시로 하자"])
-def test_other_bookings_are_not_the_dinner_appointment(text):
-    assert schedule_change.detect(_msg(text), _state()) is None
+@pytest.mark.parametrize(("text", "item_id"), [("비행기 9시로 바꿨대", "FLT-1"), ("렌터카 픽업 8시로 하자", "CAR-1"),
+                                             ("숙소 체크인 10시로 하자", "HTL-1"), ("민수네 비행기 늦어졌대", None)])
+def test_bookings_are_their_own_items_not_the_dinner_appointment(text, item_id):
+    got = schedule_change.detect(_msg(text), _state())
+    assert (got and got.item_id) == item_id
+
+
+@pytest.mark.parametrize(("text", "item_id", "item", "after"), [
+    ("렌터카 내일 오전 11시로 반납하기로 함", "CAR-1", "바른렌터카 제주공항점 반납", "2027-05-25T11:00:00+09:00"),  # 받는 시각과 다른 시각
+    ("비행기 내일 저녁 6시 20분으로 바뀜 항공사 문자왔어", "FLT-1", "항공편 KE1207", "2027-05-25T18:20:00+09:00"),
+    ("비행기 늦어서 저녁 약속 9시로 미루자", "APT-1", "친구와 저녁 약속", "2027-05-24T21:00:00+09:00"),  # 비행기는 이유
+    ("비행기 취소됐어 저녁 약속 9시로 미루자", "APT-1", "친구와 저녁 약속", "2027-05-24T21:00:00+09:00"),
+])
+def test_booking_changes_point_at_the_right_item(text, item_id, item, after):
+    got = schedule_change.detect(_msg(text), _state())
+    assert (got.item_id, got.item, got.after.isoformat()) == (item_id, item, after)
+
+
+def test_airline_mail_wins_over_chat():
+    state = _state()
+    flight = next(i for i in state.items if i.id == "FLT-1")
+    flight.revision, flight.arrive = 2, "2027-05-24T20:30:00+09:00"  # 항공사 메일(#142)로 이미 바뀜
+    assert schedule_change.detect(_msg("비행기 9시로 바꿨대"), state).why == schedule_change.MAIL_FIRST
+    assert schedule_change.detect(_msg("비행기 8시 반으로 바뀌었대"), state) is None  # 메일과 같으면 새 변화 없음
 
 
 def test_rental_change_request_is_not_followed():
@@ -237,7 +258,7 @@ def test_several_times_in_one_message(text, status, after):
 
 
 @pytest.mark.parametrize("text", [
-    "비행기 9시로 바꿨대, 저녁 약속은 그대로", "저녁 먹고 숙소 체크인 10시로 바꾸자", "카페 마감 10시로 바꿨대",
+    "카페 마감 10시로 바꿨대", "회사 단톡에서 내일 2시 회의 취소됐다네 ㅋㅋ",
     "기차 9시로 바꿨어", "공연 8시로 미뤄졌대", "택시 9시로 부르자",
     "저녁 약속 취소 안 해도 돼", "약속 취소는 하지 말자", "저녁 약속 취소 안 됐어 8시 그대로야",
 ])

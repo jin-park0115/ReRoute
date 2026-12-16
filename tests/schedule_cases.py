@@ -67,15 +67,15 @@ CASES = [
     ("변화 없음", "어제 8시에 본 식당 좋더라", None, *NO),
     ("변화 없음", "2시간 뒤에 보자", None, *NO),
     # 다른 예약 이야기(약속 변경 아님)
-    ("항공 단서", "비행기 9시로 바꿨대", "clue_only_unverified", "changed", "clue", "FLT-1", None),  # 항공편은 메일 기준, 대화는 단서만
-    ("다른 예약", "렌터카 픽업 8시로 하자", None, *NO),
-    ("다른 예약", "숙소 체크인 10시로 하자", None, *NO),
+    ("항공 단서", "비행기 9시로 바꿨대", "change_confirmed", "changed", "confirmed", "FLT-1", "05-24 21:00"),  # 내용이 정해진 결과면 확정(항공사 메일이 있으면 메일 우선)
+    ("예약", "렌터카 픽업 8시로 하자", "change_proposed", "changed", "proposed", "CAR-1", "05-24 20:00"),  # 우리 예약도 일정
+    ("예약", "숙소 체크인 10시로 하자", "change_proposed", "changed", "proposed", "HTL-1", "05-24 22:00"),
     ("다른 예약", "기차 9시로 바꿨어", None, *NO),
     ("다른 예약", "택시 9시로 부르자", None, *NO),
     ("다른 예약", "공연 8시로 미뤄졌대", None, *NO),
     ("다른 예약", "카페 마감 10시로 바꿨대", None, *NO),
-    ("항공 단서", "비행기 9시로 바꿨대, 저녁 약속은 그대로", "clue_only_unverified", "changed", "clue", "FLT-1", None),
-    ("다른 예약", "저녁 먹고 숙소 체크인 10시로 바꾸자", None, *NO),
+    ("항공 단서", "비행기 9시로 바꿨대, 저녁 약속은 그대로", "clue_only_unverified", "changed", "clue", None, None),  # 두 항목 이야기
+    ("예약", "저녁 먹고 숙소 체크인 10시로 바꾸자", "change_proposed", "changed", "proposed", "HTL-1", "05-24 22:00"),  # 저녁은 기준점
     ("다른 예약", "렌터카 8시로 바꿔줘", "not_followed", *NO),
     ("다른 예약", "비행기 늦어서 저녁 약속 9시로 미루자", "change_proposed", "changed", "proposed", "APT-1", "05-24 21:00"),
     # 지연 알림은 #28 지연 계산이 맡는다
@@ -391,7 +391,7 @@ CASES += [
     ('숫자 앞 숫자', '약속 2008시로 미루자', 'clue_only_unverified', 'changed', 'clue', 'APT-1', None),
     ('먼 날짜', '약속 99주 뒤 8시로 미루자', 'clue_only_unverified', 'changed', 'clue', 'APT-1', '05-24 20:00'),
     # 다른 예약이 섞여 감지는 못 하지만, 저녁 약속 시간 이야기는 안전장치가 단서로 남긴다(일정 그대로)
-    ('한 메시지 두 항목', '저녁 약속 9시로 하고 렌터카 반납 8시로 미루자', 'clue_only_unverified', 'changed', 'clue', 'APT-1', None),
+    ('한 메시지 두 항목', '저녁 약속 9시로 하고 렌터카 반납 8시로 미루자', 'clue_only_unverified', 'changed', 'clue', None, None),
     # 민감 정보가 섞이면 일정 말이 있어도 통째로 버린다
     ("사정", "약속 응급실가서 9시로 미루자", "change_proposed", "changed", "proposed", "APT-1", "05-24 21:00"),
     ("사정", "약속 열나서 취소하자", "change_proposed", "cancelled", "proposed", "APT-1", None),
