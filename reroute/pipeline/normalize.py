@@ -35,6 +35,10 @@ class Normalized(BaseModel):
     key: ChangeKey | None = None
 
 
+MAIL_HOLD = {"flight_cancelled": "항공편 결항 · 직접 확인 필요",
+             "flight_change_unclear": "출발 변경일 수 있음 · 직접 확인 필요"}
+
+
 def normalize(raw: dict[str, Any] | Event, state: TripState) -> Normalized:
     event = Event.model_validate(raw)
     for name in ("occurred_at", "before", "after"):
@@ -49,6 +53,8 @@ def normalize(raw: dict[str, Any] | Event, state: TripState) -> Normalized:
 
     if event.trip_id != state.trip_id:
         return result("unrelated", "다른 여행")
+    if event.type in MAIL_HOLD:  # 메일 어댑터(#112): 계산하지 않고 사람에게 확인을 맡긴다
+        return result("hold", MAIL_HOLD[event.type] if event.sender_verified else "미확인 발신자의 항공편 통지")
     if kind is None:
         return result("hold", f"알 수 없는 이벤트 유형: {event.source}/{event.type}")
 

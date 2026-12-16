@@ -169,3 +169,80 @@ def test_relative_senders_path_is_from_repo_root(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path.parent)  # 저장소 밖에서 실행해도
     monkeypatch.setenv("GMAIL_SENDERS_FILE", "senders.json")
     assert "a@b.example" in gmail.load_senders()
+
+
+def _notice(text, received, verified=True):
+    """시연 계정의 항공사 공지(확인된 발신자). 받은 시각은 한국 시간."""
+    return gmail.Mail(record_id="mail-notice", sender="대한항공" if verified else "미확인 발신자", verified=verified,
+                      subject="[운항 정보] 안내", text=text, received_at=datetime.fromisoformat(received + "+09:00"))
+
+
+@pytest.mark.parametrize(("text", "received"), [
+    ("KE1207편 제주 도착 예정 시각이 18:00에서 20:30으로 변경되었습니다.", "2027-05-23T22:00"),  # 전날 밤, 날짜 없음
+    ("KE1207편 도착 시각 변경 안내\n변경 전 18:00\n변경 후 20:30", "2027-05-24T08:00"),  # 줄이 나뉜 표
+    ("5월 24일 KE1207편 제주 도착이 오후 6:00에서 오후 8:30으로 변경되었습니다.", "2027-05-24T08:00"),
+    ("Flight KE1207 arrival changed from 6:00 PM to 8:30 PM on May 24.", "2027-05-24T08:00"),
+])
+def test_notice_formats_reach_the_agent(text, received):
+    state = load_trip_state()
+    e, _ = gmail.to_event(_notice(text, received), state)
+    assert (e.type, e.before.isoformat(), e.after.isoformat()) == (
+        "flight_arrival_changed", "2027-05-24T18:00:00+09:00", "2027-05-24T20:30:00+09:00")
+    assert gate_in(e, state)["pass"]
+
+
+def test_dateless_notice_uses_registered_date_only_when_original_time_matches():
+    """원래 시각이 등록 도착 시각(18:00)과 다르면 출발 변경일 수 있어 등록 날짜를 쓰지 않는다."""
+    e, _ = gmail.to_event(_notice("KE1207편 시각이 16:55에서 19:25로 변경되었습니다.", "2027-05-23T22:00"), load_trip_state())
+    assert e.before.date().isoformat() == "2027-05-23"
+    # 운항일이 지난 뒤 받은 날짜 없는 공지는 다른 날 같은 편명일 수 있어 등록 날짜로 맞추지 않는다
+    e, _ = gmail.to_event(_notice("KE1207편 도착 시각이 18:00에서 20:30으로 변경되었습니다.", "2027-05-25T09:00"), load_trip_state())
+    assert e.before.date().isoformat() == "2027-05-25"
+
+
+@pytest.mark.parametrize(("verified", "reason"), [(True, "항공편 결항 · 직접 확인 필요"), (False, "미확인 발신자의 항공편 통지")])
+def test_cancellation_is_held_not_dropped(verified, reason):
+    state = load_trip_state()
+    e, _ = gmail.to_event(_notice("KE1207편이 기상 악화로 결항되었습니다.", "2027-05-24T08:00", verified), state)
+    assert (e.type, e.flight) == ("flight_cancelled", "KE1207")
+    assert gate_in(e, state) == {"pass": False, "decision": "hold", "reason": reason}
+
+
+# 희주 님 #142 리뷰의 경계 예문
+@pytest.mark.parametrize("text", [
+    "KE1207편 운항 시각 변경\n변경 전 출발 16:55 도착 18:00\n변경 후 출발 19:25 도착 20:30",  # 표: 도착 시각을 읽는다
+    "KE1207편 도착 시각이 18:00에서 20:30으로 변경되었습니다.\n본 메일은 2027년 5월 20일 기준 정보입니다.",  # 꼬리 날짜
+    "예약번호 1234567\nKE1207편\n변경 전 18:00\n변경 후 20:30",  # 숫자 예약번호는 편명이 아니다
+])
+def test_review_edge_notices_still_read(text):
+    state = load_trip_state()
+    e, _ = gmail.to_event(_notice(text, "2027-05-23T22:00"), state)
+    assert (e.type, e.flight, e.before.isoformat(), e.after.isoformat()) == (
+        "flight_arrival_changed", "KE1207", "2027-05-24T18:00:00+09:00", "2027-05-24T20:30:00+09:00")
+    assert gate_in(e, state)["pass"]
+
+
+def test_departure_change_is_held_not_read_as_arrival():
+    state = load_trip_state()
+    e, _ = gmail.to_event(_notice("5월 24일 KE1207편 출발 시각이 16:55에서 19:25로 변경되었습니다.", "2027-05-24T08:00"), state)
+    assert e.type == "flight_change_unclear"
+    assert gate_in(e, state) == {"pass": False, "decision": "hold", "reason": "출발 변경일 수 있음 · 직접 확인 필요"}
+
+
+def test_follow_up_notice_from_previous_change_is_read():
+    """연속 공지: 앞서 받은 20:30에서 21:10으로 다시 바뀌면 받는다."""
+    state = load_trip_state()
+    first, _ = gmail.to_event(_notice("KE1207편 도착 시각이 18:00에서 20:30으로 변경되었습니다.", "2027-05-24T08:00"), state)
+    assert gate_in(first, state)["pass"]
+    m = _notice("KE1207편 도착 시각이 20:30에서 21:10으로 변경되었습니다.", "2027-05-24T09:00")
+    second, _ = gmail.to_event(m.model_copy(update={"record_id": "mail-notice-2"}), state)
+    assert (second.type, second.after.isoformat()) == ("flight_arrival_changed", "2027-05-24T21:10:00+09:00")
+
+
+@pytest.mark.parametrize("text", [
+    "[예약 확정] KE1207편 결항 시 환불 규정은 홈페이지를 참고하세요.",
+    "KE1207편은 결항 없이 정상 운항합니다.",
+])
+def test_not_cancellations(text):
+    e, _ = gmail.to_event(_notice(text, "2027-05-24T08:00"), load_trip_state())
+    assert e is None
