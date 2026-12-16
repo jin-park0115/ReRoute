@@ -34,7 +34,8 @@ class Intent(BaseModel):
     reason: policy.Reason | None = None  # reject: 거절 사유
     field: str | None = None           # answer: 질문 항목(예: traveler.checked_bag)
     name: str | None = None            # option: 옵션 이름
-    value: Any = None                  # answer·option 값
+    # answer·option 값. 타입을 꼭 정한다: Any면 스키마에 type이 없어 OpenAI가 400으로 거부(실제 모델에서만 드러남)
+    value: bool | int | str | list[str] | None = None
     minutes: int | None = None         # edit: 늦추면 +, 당기면 -
     at: str | None = None              # edit·add: 새 시각(ISO, 여행 시간대)
     title: str | None = None           # add: 새 일정 이름
@@ -163,7 +164,7 @@ def _context(state: TripState) -> str:
 
 PROMPT = ("너는 여행 비서의 말 해석기다. 사용자 말을 Intent 하나로만 바꾼다. 계산·답변·실행은 하지 않는다.\n"
           "status=일정 상태 질문, approve=제안 승인 또는 대안 선택, reject=제안 거절, answer=물어본 질문(asked_questions)의 답, "
-          "option=설정 변경(options 중 하나, 금액은 원 단위 정수), edit=일정 수정·추가, out_of_scope=여행 일정과 무관, "
+          "option=설정 변경(name=options 중 하나, value=새 값, 금액은 원 단위 정수. field는 쓰지 않는다), edit=일정 수정·추가, out_of_scope=여행 일정과 무관, "
           "add=일정 추가(title·at), booking_card=다른·대체 항공편을 보거나 비행기를 바꾸거나 다시 예약하려는 말(예: '저녁 비행기로 갈 수 있어?', '비행기 못 타면 뭐 타고 가?', '이거 말고 다른 시간 거'), ask=규정·예약 원문을 찾아봐야 하는 질문(query=검색어 핵심 낱말 2~4개, 예 '렌터카 마감 인수'), unclear=애매함. edit는 item_id와 minutes(늦추면 +, 당기면 -) 또는 at(ISO, 여행 시간대). "
           "id는 주어진 목록에 있는 것만 쓴다.")
 
@@ -346,6 +347,8 @@ def respond(intent: Intent, state: TripState, now: datetime | None = None,
                 out["reply"] = "답을 반영해 다시 확인할게요."
                 out["action"] = {"type": "user_answer", "field": intent.field, "value": intent.value}
         case "option":
+            if not intent.name and intent.field in policy.OPTION_NAMES:  # 실제 모델이 옵션 이름을 field에 넣는 경우(12/16 실측)
+                intent = intent.model_copy(update={"name": intent.field, "field": None})
             _, error = policy.set_user_option(state, intent.name or "", intent.value)  # 사본에만, 검사용
             if error:
                 out["reply"] = error

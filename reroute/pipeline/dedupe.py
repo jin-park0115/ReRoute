@@ -5,6 +5,7 @@ import json
 from datetime import UTC, datetime
 
 from reroute.pipeline.normalize import ChangeKey, Normalized
+from reroute.tools.flight_match import matching_flights
 from reroute.types import TripState
 
 
@@ -26,7 +27,7 @@ def dedupe(n: Normalized, state: TripState) -> str | None:
         prev = [r for r in state.notified if r.get("key") and _group(ChangeKey.model_validate(r["key"])) == _group(k)]
         if prev and e.occurred_at < datetime.fromisoformat(prev[-1]["occurred_at"]):
             return "정정 이후 늦게 온 과거 소식, 최신 상태 유지"
-        flight = next(i for i in state.items if i.type == "flight" and getattr(i, "flight", None) == k.flight)
+        (flight,) = matching_flights(state, e)  # normalize가 한 건으로 확인한 예약
         current = (ChangeKey.model_validate(prev[-1]["key"]).after if prev
                    else datetime.fromisoformat(flight.arrive).astimezone(UTC))
         if k.after == current:
