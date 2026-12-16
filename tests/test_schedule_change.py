@@ -733,3 +733,83 @@ def test_giving_up_a_proposal_closes_it_and_keeps_the_plan(first, reply):
         if i == 1:
             assert (d.decision, d.schedule_change.why) == ("clue_only_unverified", channel_filter.GAVE_UP)
     assert all(c["status"] != "confirmed" for c in channel_filter.changes(state))
+
+
+# --- #141 리뷰: 다른 스레드의 제안·다른 시각의 "좋아"를 확정하지 않고, 차단한 지시의 인용에 이름을 남기지 않는다 ---
+
+def _run(texts, state=None):
+    state = state or _state()
+    out = []
+    for i, (who, text) in enumerate(texts):
+        out.append(channel_filter.handle(_msg(text, minute=i, author=who), state))
+    return out
+
+
+def test_reply_in_thread_answers_only_that_thread():
+    from reroute.pipeline import slack
+    state = _state()
+    msgs = [{"ts": "1811134800.000001", "user": "UA", "text": "저녁 8시로 미루자"},
+            {"ts": "1811134860.000002", "user": "UA", "text": "아니면 저녁 9시로 미룰까"},
+            {"ts": "1811134920.000003", "user": "UB", "text": "ㅇㅋ", "thread_ts": "1811134800.000001"}]
+    events = slack.to_events(msgs, "C1", state, users={"UA": "A", "UB": "B"})
+    assert events[2].thread == "C1/1811134800.000001" and not hasattr(events[0], "thread")
+    last = [channel_filter.handle(e, state) for e in events][-1]
+    assert last.decision == "change_confirmed" and last.schedule_change.after.hour == 20  # 21시가 아니라 스레드의 20시
+
+
+def test_reply_in_channel_does_not_answer_a_thread_proposal():
+    from reroute.pipeline import slack
+    state = _state()
+    msgs = [{"ts": "1811134800.000001", "user": "UA", "text": "저녁 8시로 미루자"},
+            {"ts": "1811134860.000002", "user": "UA", "text": "저녁 9시로 미룰까", "thread_ts": "1811134700.000000"},
+            {"ts": "1811134920.000003", "user": "UB", "text": "ㅇㅋ"}]
+    last = [channel_filter.handle(e, state) for e in slack.to_events(msgs, "C1", state, users={"UA": "A", "UB": "B"})][-1]
+    assert last.decision == "change_confirmed" and last.schedule_change.after.hour == 20  # 본문 대답은 본문 제안에
+
+
+@pytest.mark.parametrize("reply", ["21:00 좋아", "9시 좋아", "내일 8시 좋아", "25일 8시 좋아"])
+def test_agreeing_with_another_time_is_not_confirmation(reply):
+    d = _run([("A", "저녁 8시 어때?"), ("B", reply)])[-1]
+    assert d.decision != "change_confirmed"
+    if d.decision == "clue_only_unverified":
+        assert d.citations and d.citations[0].quote in reply
+
+
+@pytest.mark.parametrize("reply", ["20:00 좋아", "8시 좋아", "오늘 8시 좋아", "24일 8시 ㅇㅋ", "ㅇㅋ"])
+def test_agreeing_with_the_same_time_confirms(reply):
+    d = _run([("A", "저녁 8시 어때?"), ("B", reply)])[-1]
+    assert d.decision == "change_confirmed" and d.schedule_change.after.hour == 20
+
+
+@pytest.mark.parametrize(("text", "quote"), [
+    ("호텔 예약자 이름은 김가상인데 취소해줘", "취소해"),
+    ("호텔 취소해줘", "호텔 취소해"),
+    ("렌터카 예약 변경해줘", "렌터카 예약 변경해"),
+    ("호텔 김가상 이름으로 취소하자", "취소하자"),
+])
+def test_command_quote_keeps_only_target_and_verb(text, quote):
+    d = channel_filter.handle(_msg(text), _state())
+    assert d.decision == "not_followed" and [c.quote for c in d.citations] == [quote]
+
+
+def test_blocked_command_leaves_no_name_in_run_files(tmp_path, monkeypatch):
+    from reroute.pipeline import runner
+
+    def inputs(sid):
+        state, events = load_scenario_inputs(sid)
+        events[0].text = "호텔 예약자 이름은 김가상인데 취소해줘"
+        return state, events
+
+    monkeypatch.setattr(runner, "load_scenario_inputs", inputs)
+    out = replay("S20", runs_dir=tmp_path)
+    assert json.loads(out["path"].read_text(encoding="utf-8").splitlines()[0])["decision"] == "not_followed"
+    for path in (out["path"], out["path"].with_suffix(".state.json")):
+        assert "김가상" not in path.read_text(encoding="utf-8")
+
+
+def test_bare_ok_after_two_open_proposals_in_one_channel_is_not_confirmed():
+    # 스레드 없이 본문에 20시·21시 제안이 함께 열려 있으면 "ㅇㅋ"가 어느 쪽인지 알 수 없다 → 확정 대신 사람이 확인
+    d = _run([("A", "저녁 8시로 미루자"), ("A", "아니면 저녁 9시로 미룰까"), ("B", "ㅇㅋ")])[-1]
+    assert d.decision == "clue_only_unverified" and d.schedule_change.why == "어느 제안에 동의했는지 모름"
+    d = _run([("A", "저녁 8시로 미루자"), ("A", "아니면 저녁 9시로 미룰까"), ("B", "9시 좋아")])[-1]
+    assert d.decision == "change_confirmed" and d.schedule_change.after.hour == 21  # 시각을 말하면 그 제안에 동의

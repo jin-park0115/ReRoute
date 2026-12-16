@@ -118,6 +118,8 @@ def to_events(messages: list[dict], channel: str, state: TripState, users: dict[
             trip_id=state.trip_id, type="channel_message", tz=state.tz,
             occurred_at=datetime.fromtimestamp(_stamp(m), UTC).astimezone(ZoneInfo(state.tz)),
             channel=channel, author=alias, text=plain(m["text"]),
+            # 스레드 답글이면 원글(source_record_id 형식). 대답("ㅇㅋ")은 같은 대화의 제안에만 잇는다
+            **({"thread": f"{channel}/{m['thread_ts']}"} if m.get("thread_ts") not in (None, m["ts"]) else {}),
         ))
     return events
 
