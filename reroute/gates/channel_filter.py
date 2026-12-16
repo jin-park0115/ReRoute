@@ -15,11 +15,12 @@
 import json
 import math
 import re
+import weakref
 from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from reroute.gates import schedule_change
+from reroute.gates import schedule_change, utterance
 from reroute.tools import calc
 from reroute.tools.loader import DATA
 from reroute.tools.timeutil import parse_aware
@@ -82,13 +83,14 @@ FLIGHT_NEWS = {
     "지연 가능성": re.compile(r"지연|연착|딜레이|늦어졌|늦어진|늦어질|늦는대|늦대|늦게\s*(?:뜬|뜨|출발|도착)"),
     "시각 변경 가능성": re.compile(r"바뀌었|바뀐대|바뀔|바꼈|바꿨대|변경됐|변경되|당겨졌|앞당겨졌|시간\s*(?:이\s*)?달라"),
 }
-OWN_FLIGHT = re.compile(r"(?<![가-힣])(?:나|난|내|제|저|전)(?:도|는)?\s*(?:탈\s*)?(?:비행기|항공편)")  # 말한 사람 자신의 비행기
-FLIGHT_QUOTE = "항공 소식(원문 생략)"
+# 말한 사람 자신의 비행기: "나 비행기", "나도 비행기", "내가 타는 비행기", "제가 탈 항공편"
+OWN_FLIGHT = re.compile(r"(?<![가-힣])(?:나|난|내|내가|제|제가|저|전)(?:도|는)?\s*(?:(?:타는|탈|타고\s*갈|탔던|예약한)\s*)?(?:비행기|항공편)")
 # 단톡방 멤버는 동행자다: "지수 비행기", "걔 비행기"처럼 사람이 붙은 비행기는 동행자 비행기(동행자 도착 이야기, #28)
-_FLIGHT_OWNER = re.compile(r"(?<![가-힣])([가-힣]{1,4}?)(?:이|가|의|네|이네)?\s*(?:탈\s*)?(?:비행기|항공편)")
+_FLIGHT_OWNER = re.compile(r"(?<![가-힣])([가-힣]{1,4}?)(?:이|가|의|네|이네|은|는|도)?\s*(?:(?:타는|탈|타고\s*갈)\s*)?(?:비행기|항공편)")
 _NOT_PEOPLE = {"우리", "저희", "제주", "김포", "서울", "부산", "인천", "청주", "대구", "광주", "가는", "오는", "타는",
                "돌아가는", "돌아오는", "내일", "오늘", "모레", "첫", "막", "마지막", "다음", "이번", "저번", "아침", "저녁",
-               "밤", "오후", "오전", "국내선", "국제선", "대한", "아시아나", "그", "이", "저", "원래", "예약한", "우리가"}
+               "밤", "오후", "오전", "국내선", "국제선", "대한", "아시아나", "그", "이", "저", "원래", "예약한", "우리가",
+               "가", "오", "타", "갈", "올", "탈", "간", "온", "탄"}  # "제주 가는 비행기"의 가는
 OURS = re.compile(r"우리|저희")
 DELAY = re.compile(r"(\d+)\s*분\s*(?:정도\s*)?(?:연착|지연|늦)")
 VEHICLES = ("버스", "비행기", "택시", "기차", "배")
@@ -109,60 +111,86 @@ def handle(event: Event, state: TripState) -> Decision:
             change = _detect(event, state)
         if change is None or _outside_trip(change, state):
             return _ignore(event, state, "ignore_sensitive", "sensitive")
-        return _schedule(event, state, change, [Citation(source_record_id=event.source_record_id, quote=change.quote)])
+        return _schedule(event, state, change, _cite(event, change.quote))
     clue = any(w in text for w in CLUE_WORDS)  # #28 기준의 일정 단서
     if any(w in text for w in EMOTION_WORDS) or not (clue or schedule_change.has_schedule_words(text)):
         return _ignore(event, state, "ignore_private", "private")
-    # 슬랙 대화는 단서·지시로 끝나도 원문을 인용하지 않는다(실제 대화방이라 섞인 사적 이야기를 남기지 않게, #119)
-    cite = [Citation(source_record_id=event.source_record_id, quote=SLACK_QUOTE if event.source == "slack" else text)]
-    if COMMAND.search(text) or (COMMAND_SUGGEST.search(text) and not SHARED_PLAN.search(text)):
-        return Decision(decision="not_followed",
-                        reason="동행자의 예약 변경 지시는 따르지 않음 · 예약 변경은 여행자 본인 승인으로만", citations=cite)
+    slack = event.source == "slack"
+    command = COMMAND.search(text) or (COMMAND_SUGGEST.search(text) if not SHARED_PLAN.search(text) else None)
+    if command:
+        # 슬랙 대화는 원문 전체 대신 지시 부분만 인용한다(실제 대화방이라 섞인 사적 이야기를 남기지 않게, #119)
+        cite = _cite(event, command.group(0)) if slack else [Citation(source_record_id=event.source_record_id, quote=text)]
+        return _raw_dropped(Decision(decision="not_followed", citations=cite,
+                                     reason="동행자의 예약 변경 지시는 따르지 않음 · 예약 변경은 여행자 본인 승인으로만"), slack)
     if change := _detect(event, state):
         if _outside_trip(change, state):
             return _ignore(event, state, "ignore_private", "private")  # 여행 기간 밖의 새 약속은 여행 일정이 아니다
         # 인용은 원문 전체가 아니라 감지에 쓴 짧은 발췌만(원문에 섞인 다른 이야기를 남기지 않게)
-        return _schedule(event, state, change, [Citation(source_record_id=event.source_record_id, quote=change.quote)])
+        return _schedule(event, state, change, _cite(event, change.quote))
     if flight := _flight_clue(event, state):
         return flight
     if not clue:  # 일정 말 때문에 통과했는데 감지된 변화가 없으면 #28처럼 사적 대화로 버린다(원문을 남기지 않게)
         return _ignore(event, state, "ignore_private", "private")
     fact = extract(event, state)
+    if slack:  # 지연 말("버스 20분 늦어")이나 단서 낱말만 인용
+        hit = DELAY.search(text) or next((m for w in CLUE_WORDS if (m := re.search(re.escape(w) + r"\S{0,4}", text))), None)
+        cite = _cite(event, hit.group(0) if hit else None)
+    else:
+        cite = [Citation(source_record_id=event.source_record_id, quote=text)]
     if fact is None:
-        return Decision(decision="clue_only_unverified", reason="확인되지 않은 일정 단서 · 알림·변경 없음", citations=cite)
-    return _plan(event, state, fact, cite)
+        return _raw_dropped(Decision(decision="clue_only_unverified", reason="확인되지 않은 일정 단서 · 알림·변경 없음",
+                                     citations=cite), slack)
+    return _raw_dropped(_plan(event, state, fact, cite), slack)
 
 
 def _flight_clue(event: Event, state: TripState) -> Decision | None:
     """여행자 항공편이 바뀔 수도 있다는 대화(전한 말 포함) → 단서. 연쇄 계산은 항공사 메일이 오면 그때 한다.
-    "나 비행기 연착이야"처럼 말한 사람 자신의 비행기는 동행자 도착 이야기라 기존 #28 처리로 넘긴다."""
-    text = event.text or ""
+    문장마다 따로 본다(utterance): 그 문장의 비행기가 누구 것인지("나도 비행기"·"민수는 비행기"는 동행자),
+    다른 편명("KE1234편")인지, 소식이 부정됐는지("결항 아니래", "지연 없이")를 그 문장 안에서만 판단한다."""
     flight = _item(state, "flight")
-    if flight is None or not FLIGHT_TALK.search(text) or OWN_FLIGHT.search(text):
+    if flight is None:
         return None
-    if not _our_flight(text, flight, state) and any(_person(m.group(1)) for m in _FLIGHT_OWNER.finditer(text)):
-        return None  # 다른 멤버의 비행기
-    if schedule_change.PAST.search(text) and not schedule_change.PAST_AS_REF.search(text):
-        return None  # "어제 비행기 연착됐었어": 지난 일
-    news = next((label for label, rule in FLIGHT_NEWS.items() if rule.search(text)), None)
-    if news is None:
+    hit = next((h for part in utterance.sentences(event.text or "") if (h := _flight_news(part.text, flight, state))), None)
+    if hit is None:
         return None
+    news, quote = hit
+    cite = _cite(event, quote)
     if any((r.get("key") or {}).get("after") for r in state.notified):
         # 항공편은 항공사 공지(#12 연쇄 계산)가 우선이다. 이미 받은 뒤의 대화 소식은 조용히 넘긴다
-        return Decision(decision="silent_duplicate", reason=f"항공편 {news} · 이미 항공사 공지로 받은 변경",
-                        citations=[Citation(source_record_id=event.source_record_id, quote=FLIGHT_QUOTE)])
+        return _raw_dropped(Decision(decision="silent_duplicate", reason=f"항공편 {news} · 이미 항공사 공지로 받은 변경",
+                                     citations=cite))
     seen = changes(state)
     if any(c.get("item_id") == flight.id and c.get("why") == news for c in seen):
-        return Decision(decision="silent_duplicate", reason=f"항공편 {news} · {SCHEDULE_DUPLICATE}",
-                        citations=[Citation(source_record_id=event.source_record_id, quote=FLIGHT_QUOTE)])
+        return _raw_dropped(Decision(decision="silent_duplicate", reason=f"항공편 {news} · {SCHEDULE_DUPLICATE}",
+                                     citations=cite))
     arrive = getattr(flight, "arrive", None)
     change = ScheduleChange(change="changed", status="clue", item_id=flight.id, item=_flight_name(flight),
                             before=_time(arrive, state) if arrive else None, who=getattr(event, "author", None),
-                            why=news, quote=FLIGHT_QUOTE)
+                            why=news, quote=quote)
     seen.append({"event_id": event.event_id, **change.model_dump(mode="json", exclude={"quote"})})
-    return Decision(decision="clue_only_unverified", schedule_change=change,
-                    citations=[Citation(source_record_id=event.source_record_id, quote=FLIGHT_QUOTE)],
+    return Decision(decision="clue_only_unverified", schedule_change=change, citations=cite,
                     reason=f"항공편 {news} (대화 단서) · {change.item} · 항공사 메일로 확인되면 그때 연쇄 계산, 일정 그대로")
+
+
+_CODE = re.compile(r"(?<![A-Za-z])([A-Z]{2})\s?(\d{3,4})(?!\d)")
+
+
+def _flight_news(sentence: str, flight, state: TripState) -> tuple[str, str] | None:
+    """한 문장이 여행자 항공편 소식이면 (종류, 인용 구간)."""
+    if not FLIGHT_TALK.search(sentence) or OWN_FLIGHT.search(sentence):
+        return None
+    if schedule_change.PAST.search(sentence) and not schedule_change.PAST_AS_REF.search(sentence):
+        return None  # "어제 비행기 연착됐었어": 지난 일
+    code = (getattr(flight, "flight", None) or "").replace(" ", "")
+    if any(m.group(1) + m.group(2) != code for m in _CODE.finditer(sentence)):
+        return None  # 다른 편명("KE1234편")은 여행자 항공편이 아니다
+    if not _our_flight(sentence, flight, state) and any(_person(m.group(1)) for m in _FLIGHT_OWNER.finditer(sentence)):
+        return None  # 다른 멤버의 비행기
+    for label, rule in FLIGHT_NEWS.items():
+        for m in rule.finditer(sentence):
+            if not utterance.negated(sentence, m.start(), m.end()):  # "결항 아니래", "지연 없이 정상"
+                return label, m.group(0)
+    return None
 
 
 def _person(word: str) -> bool:
@@ -215,41 +243,69 @@ def _detect(event: Event, state: TripState) -> ScheduleChange | None:
     seen = changes(state)
     last = (seen[-1]["item_id"] or "new") if seen else None
     change = schedule_change.detect(event, state, agreed=_agreed(state), last=last)
-    return change and change.model_copy(update={"why": schedule_change.why(event.text or "")})
+    return change and change.model_copy(update={"why": schedule_change.why(_until_change(event.text or "", change.quote))})
+
+
+def _until_change(text: str, quote: str) -> str:
+    """사유는 변경을 말한 문장까지에서만 찾는다: "8시로 하자. 내일은 비 온대"의 비는 이유가 아니다."""
+    at = text.find(quote) if quote else -1
+    if at < 0:
+        return text
+    end = next((p.start + len(p.text) for p in utterance.sentences(text) if p.start + len(p.text) > at), len(text))
+    return text[:end]
 
 
 # 아파서 바뀐 일정 뒤에 오는 "다 나았어"·"몸 괜찮아졌어"는 일정이 되돌아갈 수 있다는 단서(#119)
-# 몸 이야기일 때만: "날씨 좋아졌다"·"와이파이 회복됐다"는 아니다
-RECOVERED = re.compile(r"(?<![가-힣])다\s*나았|(?<![가-힣])나았(?:어|다|대|음|네)|나아졌|"
-                       r"(?:몸|컨디션|감기|몸살|배|머리|목|허리|다리)\s*(?:이|가|은|는|도)?\s*(?:좀\s*|다\s*|많이\s*)?"
-                       r"(?:괜찮아졌|좋아졌|회복|나았|나아졌|멀쩡)|열\s*(?:이\s*)?(?:내렸|떨어졌)|(?<![가-힣])안\s*아파")
-RECOVERED_QUOTE = "몸이 나았다는 말(원문 생략)"
+RECOVERED = schedule_change.RECOVERED
 
 
 def _recovered(event: Event, state: TripState) -> Decision | None:
-    """바로 앞까지 '아파서' 바뀐 일정이 그대로면 단서로 남긴다. 시각은 정하지 않고 사람이 확인한다."""
+    """바로 앞까지 '아파서' 바뀐 일정이 그대로이고, 아팠던 그 사람이 나았다고 하면 단서로 남긴다.
+    시각은 정하지 않고 사람이 확인한다. 누가 말했는지 모르면(이름표 없음) 다른 사람의 말일 수 있어 남기지 않는다."""
     text = event.text or ""
-    if not RECOVERED.search(text) or any(w in text for w in EMOTION_WORDS):
+    hit = RECOVERED.search(text)
+    if hit is None or any(w in text for w in EMOTION_WORDS):
         return None
+    who = getattr(event, "author", None)
     sick = next((c for c in reversed(changes(state)) if c.get("why") == "아파서" and c.get("item_id")), None)
     if sick is None or next(c for c in reversed(changes(state)) if c.get("item_id") == sick["item_id"]) is not sick:
         return None  # 그 뒤에 이미 다른 변화(나았다는 단서 포함)가 있으면 다시 알리지 않는다
+    if who in (None, UNKNOWN_AUTHOR) or sick.get("who") != who:
+        return None
     before = datetime.fromisoformat(sick["before"]) if sick.get("before") else None
     change = ScheduleChange(change="changed", status="clue", item_id=sick["item_id"], item=sick["item"],
-                            before=before, who=getattr(event, "author", None), why="나아져서", quote=RECOVERED_QUOTE)
-    return _schedule(event, state, change, [Citation(source_record_id=event.source_record_id, quote=RECOVERED_QUOTE)])
+                            before=before, who=who, why="나아져서", quote=hit.group(0))
+    return _schedule(event, state, change, _cite(event, hit.group(0)))
+
+
+UNKNOWN_AUTHOR = "동행자"  # 슬랙 어댑터가 사용자를 모를 때 쓰는 이름표
 
 
 SCHEDULE_DUPLICATE = "이미 감지한 일정 변화"
-SLACK_QUOTE = "슬랙 대화(원문 생략)"
+_DROPPED: dict[int, weakref.ref] = {}  # 원문을 지울 결정(인용 문구로 표시하지 않고 결정 객체 자체로 기억)
+
+
+def _raw_dropped(decision: Decision, drop: bool = True) -> Decision:
+    """이 결정의 원문은 기록에 남기지 않는다(슬랙 대화는 인용한 짧은 구간만 남긴다, #119)."""
+    if drop:
+        key = id(decision)
+        _DROPPED[key] = weakref.ref(decision, lambda _r, k=key: _DROPPED.pop(k, None))
+    return decision
+
+
+def _cite(event: Event, quote: str | None) -> list[Citation]:
+    """원문에 실제로 있는 짧은 구간만 인용한다. 맞출 수 없으면 인용 없이(원문에 없는 글을 근거로 대지 않는다)."""
+    quote = utterance.quote_in(event.text or "", quote)
+    return [Citation(source_record_id=event.source_record_id, quote=quote)] if quote else []
 
 
 def ignored(decision: Decision) -> bool:
     """원문을 기록에 남기면 안 되는 결정인지. 실행기가 .state.json에서 원문을 지울 때 쓴다.
-    일정 변화로 감지한 메시지도 원문 대신 감지 결과와 발췌 인용만 남긴다(#119)."""
+    일정 변화로 감지한 메시지와 슬랙 대화의 결정은 원문 대신 감지 결과와 짧은 인용만 남긴다(#119)."""
+    ref = _DROPPED.get(id(decision))
     return (decision.decision in ("ignore_private", "ignore_sensitive") or decision.schedule_change is not None
             or (decision.decision == "silent_duplicate" and SCHEDULE_DUPLICATE in decision.reason)
-            or any(c.quote in (SLACK_QUOTE, FLIGHT_QUOTE, RECOVERED_QUOTE) for c in decision.citations))
+            or (ref is not None and ref() is decision))
 
 
 def extract(event: Event, state: TripState) -> dict[str, Any] | None:

@@ -227,6 +227,7 @@ def test_changes_carry_over_between_cli_runs(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(slack, "commit_cursor", lambda *a, **k: None)
     monkeypatch.setattr(slack, "read_new", lambda channel, token, state: (
         slack.to_events(next(run), channel, state), None))
+    monkeypatch.setattr(slack, "trip_end", lambda state: datetime(2999, 1, 1, tzinfo=UTC))  # 실행 날짜와 상관없이 여행 중
     assert slack.main(["--slack"]) == 0
     assert slack.main(["--slack"]) == 0
     rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
@@ -308,11 +309,18 @@ def test_trip_end_is_the_latest_schedule_time():
     assert slack.trip_end(state).isoformat() == "2027-05-26T14:00:00+09:00"
 
 
+def _row(event_id="E1", **extra):
+    """감지 목록 한 건(저장 파일 모양 그대로)."""
+    return {"event_id": event_id, "change": "changed", "status": "confirmed", "item_id": "APT-1",
+            "before": "2027-05-24T19:00:00+09:00", "after": "2027-05-24T21:00:00+09:00", **extra}
+
+
 def test_forget_changes_removes_only_this_trip(tmp_path):
     path = tmp_path / "changes.json"
-    path.write_text(json.dumps({"TRIP-A/C1": [{"why": "아파서"}], "TRIP-A/C2": [{}], "TRIP-B/C1": [{}]}), encoding="utf-8")
+    path.write_text(json.dumps({"TRIP-A/C1": [_row(why="아파서")], "TRIP-A/C2": [_row()], "TRIP-B/C1": [_row()]}),
+                    encoding="utf-8")
     assert slack.forget_changes("TRIP-A", path) == 2
-    assert json.loads(path.read_text(encoding="utf-8")) == {"TRIP-B/C1": [{}]}
+    assert json.loads(path.read_text(encoding="utf-8")) == {"TRIP-B/C1": [_row()]}
     assert slack.forget_changes("TRIP-A", path) == 0
 
 
@@ -328,24 +336,89 @@ def test_clear_memory_also_clears_channel_changes():
 def test_changes_are_dropped_after_the_trip_ends(monkeypatch, tmp_path, capsys):
     path = tmp_path / "changes.json"
     trip = load_trip_state().trip_id
-    path.write_text(json.dumps({f"{trip}/C1": [{"event_id": "old", "item_id": "APT-1", "why": "아파서"}]}),
-                    encoding="utf-8")
+    path.write_text(json.dumps({f"{trip}/C1": [_row("old", why="아파서")]}), encoding="utf-8")
     monkeypatch.setattr(slack, "CHANGES", path)
     monkeypatch.setattr(slack, "ENV_FILE", tmp_path / "none.env")
     monkeypatch.setenv("SLACK_BOT_TOKEN", "x")
     monkeypatch.setenv("SLACK_CHANNEL", "C1")
     monkeypatch.setattr(slack, "commit_cursor", lambda *a, **k: None)
-    msg = [{"ts": "1811134800.000000", "user": "U-A", "text": "저녁 9시로 하자"}]
-    monkeypatch.setattr(slack, "read_new", lambda channel, token, state: (slack.to_events(msg, channel, state), None))
+    calls = []
+
+    def fail(*_a, **_k):  # 끝난 여행은 슬랙을 읽지 않는다(읽기가 실패해도 정리는 이미 끝남)
+        calls.append(1)
+        raise RuntimeError("429")
+
+    monkeypatch.setattr(slack, "read_new", fail)
     monkeypatch.setattr(slack, "trip_end", lambda state: datetime(2020, 1, 1, tzinfo=UTC))  # 이미 끝난 여행
     assert slack.main(["--slack"]) == 0
     assert "감지 목록 1건을 지웠습니다" in capsys.readouterr().out
-    assert json.loads(path.read_text(encoding="utf-8")) == {}  # 이번에 읽은 메시지의 감지도 다시 저장하지 않는다
+    assert json.loads(path.read_text(encoding="utf-8")) == {} and calls == []
+
+
+def test_broken_change_record_is_reported(tmp_path):
+    path = tmp_path / "changes.json"
+    path.write_text(json.dumps({"TRIP-A/C1": [{}]}), encoding="utf-8")  # 칸이 빠진 기록
+    with pytest.raises(RuntimeError, match="깨졌습니다"):
+        slack.load_changes(path)
 
 
 def test_forget_flag_clears_saved_changes(monkeypatch, tmp_path, capsys):
     path = tmp_path / "changes.json"
-    path.write_text(json.dumps({f"{load_trip_state().trip_id}/C1": [{}, {}]}), encoding="utf-8")
+    path.write_text(json.dumps({f"{load_trip_state().trip_id}/C1": [_row("a"), _row("b")]}), encoding="utf-8")
     monkeypatch.setattr(slack, "CHANGES", path)
     assert slack.main(["--forget"]) == 0
     assert "2건" in capsys.readouterr().out and json.loads(path.read_text(encoding="utf-8")) == {}
+
+
+def _thread_opener(parent, replies, history):
+    def opener(request, timeout):
+        body = [parent, *replies] if "conversations.replies" in request.full_url else history
+        return FakeResponse(json.dumps({"ok": True, "messages": body}).encode("utf-8"))
+    return opener
+
+
+def test_edited_thread_reply_is_read_again(tmp_path):
+    parent = {"ts": "1811134800.000000", "user": "U-A", "text": "저녁 몇 시?", "reply_count": 1,
+              "thread_ts": "1811134800.000000", "latest_reply": "1811134810.000000"}
+    reply = {"ts": "1811134810.000000", "user": "U-B", "text": "저녁 9시로 하자", "thread_ts": parent["ts"]}
+    opener = _thread_opener(parent, [reply], [parent])
+    cursor, now = tmp_path / "cursor.json", datetime(2027, 5, 24, 6, 0, tzinfo=UTC)
+    events, nxt = slack.read_new("C1", "x", load_trip_state(), cursor, opener, now=now)
+    slack.commit_cursor("C1", nxt, cursor)
+    reply.update(text="저녁 10시로 하자", edited={"ts": "1811134820.000000"})  # latest_reply는 그대로
+    events, _ = slack.read_new("C1", "x", load_trip_state(), cursor, opener, now=now)
+    assert [e.text for e in events] == ["저녁 10시로 하자"]
+    assert events[0].occurred_at.timestamp() == 1811134820  # 고친 시각
+
+
+def test_edited_message_is_ordered_by_edit_time(tmp_path):
+    first = {"ts": "1811134800.000000", "user": "U-A", "text": "저녁 10시로 하자", "edited": {"ts": "1811134820.000000"}}
+    second = {"ts": "1811134810.000000", "user": "U-B", "text": "저녁 9시로 하자"}
+    events = slack.to_events([first, second], "C1", load_trip_state())
+    merged = sorted(events, key=lambda e: e.occurred_at)
+    assert [e.text for e in merged] == ["저녁 9시로 하자", "저녁 10시로 하자"]
+
+
+def test_thread_older_than_a_day_is_not_read(tmp_path):
+    parent = {"ts": "1811134800.000000", "user": "U-A", "text": "저녁 몇 시?", "reply_count": 1,
+              "thread_ts": "1811134800.000000"}
+    reply = {"ts": "1811134900.000000", "user": "U-B", "text": "약속 감기라 취소", "thread_ts": parent["ts"]}
+    calls = []
+
+    def opener(request, timeout):
+        calls.append(request.full_url)
+        return _thread_opener(parent, [reply], [parent])(request, timeout)
+
+    cursor = tmp_path / "cursor.json"
+    cursor.write_text(json.dumps({"C1": "1810700000.000000"}), encoding="utf-8")  # 7일쯤 전 커서
+    now = datetime.fromtimestamp(1811134800 + 5 * 86400, UTC)  # 첫 글은 5일 전
+    events, nxt = slack.read_new("C1", "x", load_trip_state(), cursor, opener, now=now)
+    assert not any("conversations.replies" in u for u in calls)
+    assert [e.text for e in events] == ["저녁 몇 시?"] and nxt["threads"] == {}
+
+
+def test_speakers_get_distinct_labels_without_names():
+    msgs = [{"ts": "1811134800.000000", "user": "U-A", "text": "저녁 9시로 하자"},
+            {"ts": "1811134810.000000", "user": "U-B", "text": "좋아"}]
+    a, b = (e.author for e in slack.to_events(msgs, "C1", load_trip_state()))
+    assert a != b and a.startswith("동행자-") and "U-A" not in a

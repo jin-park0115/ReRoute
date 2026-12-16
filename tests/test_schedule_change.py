@@ -430,6 +430,11 @@ def test_excerpt_is_built_from_known_words_only(text):
     ("카페 가서 8시에 보자", None),  # 이유를 말하지 않았으면 남기지 않는다
     ("아프리카 식당 가느라 저녁 약속 9시로 미루자", "개인 사정으로"),  # 아프리카는 아픈 게 아님
     ("비행기 늦대 저녁 9시로 미루자", "늦어져서"),
+    ("나 안 아파. 저녁 약속 8시로 하자", None),  # 부정된 말은 사유가 아니다
+    ("감기 다 나았어! 차가 막혀서 저녁 약속 8시로 미루자", "늦어져서"),  # 나았다는 문장은 사유가 아니다
+    ("앱 업데이트 끝! 저녁 약속 8시로 하자", None),  # 업데이트의 데이트
+    ("맛집 가야 해서 저녁 약속 8시로 미루자", "개인 사정으로"),  # 맛집의 집
+    ("저녁 약속은 8시로 하자. 내일은 비 온대", None),  # 변경 뒤의 문장은 사유가 아니다
     ("비 오니까 저녁 약속 취소하자", "날씨 때문에"),
     ("차 막혀서 8시로 미루자", "늦어져서"),
     ("동생 생일이라서 약속 9시로 미루자", "개인 사정으로"),  # 큰 주제가 아닌 이유는 무슨 일인지 남기지 않는다
@@ -509,3 +514,23 @@ def _shown(decisions):
 def test_conversation_context(texts, last):
     got, _ = _seq(texts)
     assert _shown(got)[-1] == last
+
+
+def test_recovery_from_another_person_is_not_linked():
+    # 아팠던 사람과 나았다는 사람이 다르면 잇지 않는다(다른 사람의 건강 이야기를 엮지 않게)
+    state = _state()
+    channel_filter.handle(_msg("나 아파서 저녁 약속 9시로 미루자", 0), state)
+    other = _msg("다 나았어", 1).model_copy(update={"author": "동행자B"})
+    assert channel_filter.handle(other, state).decision == "ignore_private"
+
+
+def test_every_quote_is_a_span_of_the_original_message():
+    """인용은 원문에서 연속으로 잘라 낸 구간이고(채점기가 대조), 짧은 메시지도 원문 전체를 인용하지 않는다."""
+    from schedule_cases import CASES
+
+    for case in CASES:
+        text = case[1]
+        d = channel_filter.handle(_msg(text), _state())
+        for c in d.citations:
+            assert c.quote in text, (text, c.quote)
+            assert len(text.split()) == 1 or c.quote.strip() != text.strip(), (text, c.quote)

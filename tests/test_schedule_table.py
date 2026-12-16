@@ -6,7 +6,7 @@ import json
 import pytest
 from schedule_cases import CASES, HARMLESS_PREFIX, HARMLESS_SUFFIX
 
-from reroute.gates import channel_filter, schedule_change
+from reroute.gates import channel_filter, schedule_change, utterance
 from reroute.tools.loader import load_trip_state
 from reroute.types import Event
 
@@ -92,8 +92,9 @@ def test_sensitive_prefix_always_wins(text):
     assert d.decision == "ignore_sensitive" and d.citations == []
 
 
-@pytest.mark.parametrize("text", SAMPLE)
+@pytest.mark.parametrize("text", [t for t in SAMPLE if len(utterance.sentences(t)) == 1])
 def test_past_talk_is_never_a_change(text):
+    # 한 문장만: "어제"는 그 문장에만 걸린다("어제 버스 늦었어. 8시로 미루자"의 둘째 문장은 지금 일)
     d, _ = _run("어제 " + text)
     assert not d.decision.startswith("change_") and d.schedule_change is None
 
