@@ -265,6 +265,37 @@ def detect(event: Event, state: TripState, agreed: dict[str, datetime | None] | 
 
 
 UNREAD = "읽지 못한 일정 이야기"
+SIT_OUT = "일부 인원만 빠짐"
+# 말한 사람만 빠지는 말: 모두의 일정(저녁 약속)은 그대로 두고 그 사람만 숙소에 남는다. 이유(몸이 안 좋아서)는 남기지 않는다
+_SIT_OUT = re.compile(
+    r"빠질게|빠질래|빠져야\s*(?:할|겠)|빠질\s*(?:듯|것\s*같)|불참|"
+    r"(?:숙소|방|호텔)(?:에|에서)\s*(?:좀\s*)?(?:있을게|있을래|있을\s*(?:듯|것\s*같)|쉴게|쉴래|쉬고\s*있을게|자고\s*있을게|누워\s*있을게)|"
+    r"먼저\s*(?:숙소\s*)?(?:들어갈게|들어갈래|갈게|가\s*있을게)|"
+    r"(?:너네|너희|니네|다들)\s*(?:들)?끼리\s*(?:가|다녀와|갔다\s*와|먹어|먹고\s*와|놀아|즐겨)|"
+    r"(?:^|\s)(?:나|난|나는|저|전|저는)\s+(?:\S+\s+){0,3}?(?:못|안)\s*(?:갈게|갈래|갈\s*(?:듯|것\s*같)|가겠)")
+
+
+def sit_out(event: Event, state: TripState, last_item: str | None = None) -> ScheduleChange | None:
+    """말한 사람만 빠지는 말("나 몸이 안 좋아서 숙소에 있을게", "너네끼리 다녀와") → 일정은 그대로 두는 단서.
+    모두의 일정을 바꾸자는 말("몸이 안 좋아서 저녁 약속 취소하자")은 detect가 먼저 읽는다(여기 오지 않는다).
+    어느 일정인지: 가리키는 말이 있으면 그 항목, 없으면 방금 이야기하던 항목(last_item), 그것도 없으면 None."""
+    text = getattr(event, "text", None) or ""
+    hit = _SIT_OUT.search(text)
+    if hit is None or _past(text):
+        return None
+    zone = ZoneInfo(state.tz)
+    live = [i for i in state.items if i.status != "cancelled"]
+    item = None
+    for kind, words in REFERS.items():
+        if words.search(text) and len(cands := [i for i in live if i.type == kind]) == 1:
+            item = cands[0]
+            break
+    if item is None and last_item:
+        item = next((i for i in live if i.id == last_item), None)
+    if item is None:
+        return None  # 어느 일정에서 빠지는지 모르면("미용실 가야 돼서 먼저 들어갈게") 개인 이야기로 둔다
+    return ScheduleChange(change="changed", status="clue", item_id=item.id, item=_name(item), before=_at(item, zone),
+                          who=getattr(event, "author", None), why=SIT_OUT, quote=hit.group(0).strip())
 
 
 def unread_mention(event: Event, state: TripState) -> ScheduleChange | None:

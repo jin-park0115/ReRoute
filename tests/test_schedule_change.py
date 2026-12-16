@@ -548,3 +548,70 @@ def test_unread_talk_about_our_item_is_kept_as_a_clue(text):
 def test_safety_net_does_not_keep_private_or_settled_talk(text):
     d = channel_filter.handle(_msg(text), _state())
     assert not (d.schedule_change and d.schedule_change.why == schedule_change.UNREAD)
+
+
+def _talk(lines, gap_min=1):
+    """(말한 사람, 메시지)를 차례로 넣고 각 결과를 (decision, 시각, 사유)로."""
+    state, out = _state(), []
+    for i, (who, text) in enumerate(lines):
+        at = f"2027-05-24T{14 + i * gap_min // 60:02d}:{i * gap_min % 60:02d}:00+09:00"
+        d = channel_filter.handle(_msg(text).model_copy(update={"event_id": f"t{i}", "author": who, "occurred_at": at}), state)
+        sc = d.schedule_change
+        out.append((d.decision, sc.after.strftime("%H:%M") if sc and sc.after else None, sc.why if sc else None))
+        assert all(c.quote in text for c in d.citations)
+    return out
+
+
+@pytest.mark.parametrize("reply", ["ㅇㅋ", "좋아", "그래", "콜", "8시 괜찮아", "ㅇㅇ 8시 좋아"])
+def test_agreement_after_a_proposal_confirms_it(reply):
+    assert _talk([("A", "저녁 약속 8시로 미룰까?"), ("B", reply)])[1][:2] == ("change_confirmed", "20:00")
+
+
+@pytest.mark.parametrize("lines", [
+    [("A", "저녁 약속 8시로 미룰까?"), ("A", "ㅇㅋ")],          # 제안한 사람 자신의 ㅇㅋ
+    [("A", "ㅇㅋ")],                                             # 열린 제안 없음
+    [("A", "저녁 약속 8시로 미룰까?"), ("B", "9시 좋아")],        # 다른 시각에 대한 말
+])
+def test_reply_without_an_open_proposal_from_someone_else_confirms_nothing(lines):
+    assert _talk(lines)[-1][0] != "change_confirmed"
+
+
+def test_old_proposal_is_not_reopened_by_a_late_reply():
+    assert _talk([("A", "저녁 약속 8시로 미룰까?"), ("B", "ㅇㅋ")], gap_min=45)[1][0] == "ignore_private"
+
+
+@pytest.mark.parametrize("reply", ["난 반대", "안 좋아", "싫어", "그건 좀"])
+def test_disagreement_keeps_the_schedule_and_flags_it(reply):
+    assert _talk([("A", "저녁 약속 8시로 미룰까?"), ("B", reply)])[1] == ("clue_only_unverified", "20:00", "제안에 반대 의견")
+
+
+def test_reversal_after_confirmation_goes_back_to_the_original_time():
+    out = _talk([("A", "저녁 약속 8시로 하자"), ("B", "아 잠깐 나 안 될 듯"), ("A", "그럼 그냥 원래대로 하자")])
+    assert out == [("change_confirmed", "20:00", None), ("clue_only_unverified", "20:00", "확정 뒤 반대 의견"),
+                   ("change_confirmed", "19:00", "앞서 정한 변경을 되돌림")]
+
+
+@pytest.mark.parametrize("text", ["나 몸이 안 좋아서 숙소에 있을게", "나 좀 아파서 저녁은 빠질게 너네끼리 먹고 와", "난 먼저 들어갈게",
+                                  "다들끼리 다녀와 난 방에서 쉴게"])
+def test_one_person_staying_behind_keeps_the_group_plan(text):
+    # 한두 명만 빠지면 모두의 일정(저녁 약속)은 그대로, 빠진다는 것만 단서로. 이유(몸이 안 좋아서)는 남기지 않는다
+    out = _talk([("A", "저녁 약속 8시로 하자"), ("B", text)])
+    assert out[1] == ("clue_only_unverified", None, schedule_change.SIT_OUT)
+    d = channel_filter.handle(_msg(text), _state())
+    assert not any(w in (d.reason or "") + "".join(c.quote for c in d.citations) for w in ("아파", "몸이", "안 좋"))
+
+
+def test_staying_behind_points_at_the_item_being_discussed():
+    state = _state()
+    channel_filter.handle(_msg("박물관 3시로 하자").model_copy(update={"event_id": "a", "author": "A"}), state)
+    d = channel_filter.handle(_msg("난 숙소에 있을게").model_copy(update={"event_id": "b", "author": "B",
+                                                                     "occurred_at": "2027-05-24T14:05:00+09:00"}), state)
+    assert d.schedule_change.item_id == "TKT-1"
+
+
+def test_whole_group_cancel_for_sickness_is_still_a_cancel():
+    assert _talk([("B", "나 아파서 저녁 약속 취소하자")])[0][0] == "change_confirmed"
+
+
+def test_leaving_early_for_a_personal_errand_is_not_about_our_plan():
+    assert _talk([("B", "나 오늘 6시에 미용실 가야돼서 먼저 들어갈게")])[0][0] == "ignore_private"
