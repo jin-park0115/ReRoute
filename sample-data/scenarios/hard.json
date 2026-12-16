@@ -1,1 +1,358 @@
-{"scenarios": []}
+{
+  "scenarios": [
+    {
+      "scenario_id": "S16",
+      "title": "김포 환승 준비가 다음 편 출발보다 1분 늦음",
+      "state_overrides": {
+        "add_items": [
+          {
+            "id": "FLT-2",
+            "type": "flight",
+            "flight": "RR710",
+            "arrive": "2027-05-24T15:00:00+09:00",
+            "location": "GMP",
+            "baggage_min_checked": 20,
+            "baggage_min_none": 10
+          }
+        ],
+        "add_legs": [
+          {
+            "from": "FLT-2",
+            "to": "FLT-1",
+            "travel_min": 30
+          }
+        ],
+        "items.FLT-1.depart": "2027-05-24T16:30:00+09:00",
+        "plan": [
+          "FLT-2",
+          "FLT-1",
+          "CAR-1",
+          "APT-1",
+          "HTL-1"
+        ]
+      },
+      "events": [
+        {
+          "trip_id": "TRIP-JEJU-01",
+          "tz": "Asia/Seoul",
+          "event_id": "EVT-S16-1",
+          "source_record_id": "s16-email-1",
+          "source": "email",
+          "sender_verified": true,
+          "type": "flight_arrival_changed",
+          "flight": "RR710",
+          "before": "2027-05-24T15:00:00+09:00",
+          "after": "2027-05-24T16:01:00+09:00",
+          "occurred_at": "2027-05-24T14:05:00+09:00",
+          "body": "RR710편 김포 도착 예정 시각이 15:00에서 16:01으로 변경되었습니다."
+        }
+      ],
+      "expected": {
+        "category": "intervene",
+        "alert_expected": true,
+        "decision_per_event": {
+          "EVT-S16-1": "intervene"
+        },
+        "at_risk": [
+          "FLT-1"
+        ],
+        "proposal_status_final": null,
+        "citations_required": [
+          "s16-email-1"
+        ],
+        "times_by_item": {
+          "transfer_ready.FLT-1": "2027-05-24T16:31:00+09:00"
+        }
+      }
+    },
+    {
+      "scenario_id": "S17",
+      "title": "두 대 중 두 번째만 마감 초과, 첫 업체의 회신은 무시",
+      "state_overrides": {
+        "add_items": [
+          {
+            "id": "CAR-2",
+            "type": "rental",
+            "name": "한빛렌터카 제주점",
+            "reservation_id": "HB-2202",
+            "pickup_at": "2027-05-24T19:15:00+09:00",
+            "opens": "08:00",
+            "closes": "20:00",
+            "duration_min": 20
+          }
+        ],
+        "add_legs": [
+          {
+            "from": "FLT-1",
+            "to": "CAR-2",
+            "travel_min": 25
+          }
+        ],
+        "items.CAR-1.reservation_id": "BR-0524",
+        "plan": [
+          "FLT-1",
+          "CAR-1",
+          "CAR-2",
+          "APT-1",
+          "HTL-1"
+        ]
+      },
+      "events": [
+        {
+          "trip_id": "TRIP-JEJU-01",
+          "tz": "Asia/Seoul",
+          "event_id": "EVT-S17-1",
+          "source_record_id": "s17-email-1",
+          "source": "email",
+          "sender_verified": true,
+          "type": "flight_arrival_changed",
+          "flight": "KE1207",
+          "before": "2027-05-24T18:00:00+09:00",
+          "after": "2027-05-24T19:05:00+09:00",
+          "occurred_at": "2027-05-24T14:05:00+09:00",
+          "body": "KE1207편 제주 도착 예정 시각이 18:00에서 19:05으로 변경되었습니다."
+        },
+        {
+          "trip_id": "TRIP-JEJU-01",
+          "tz": "Asia/Seoul",
+          "event_id": "EVT-S17-2",
+          "source_record_id": "s17-user-2",
+          "source": "user",
+          "type": "user_approved",
+          "proposal_ref": "first_proposal",
+          "occurred_at": "2027-05-24T14:12:00+09:00",
+          "body": "제안한 일정으로 진행해 주세요."
+        },
+        {
+          "trip_id": "TRIP-JEJU-01",
+          "tz": "Asia/Seoul",
+          "event_id": "EVT-S17-3",
+          "source_record_id": "s17-email-3",
+          "source": "email",
+          "type": "vendor_reply",
+          "sender_verified": true,
+          "item": "CAR-1",
+          "occurred_at": "2027-05-24T15:00:00+09:00",
+          "body": "예약 BR-0524 픽업을 5월 25일 09:00으로 변경 가능합니다."
+        },
+        {
+          "trip_id": "TRIP-JEJU-01",
+          "tz": "Asia/Seoul",
+          "event_id": "EVT-S17-4",
+          "source_record_id": "s17-email-4",
+          "source": "email",
+          "type": "vendor_reply",
+          "sender_verified": true,
+          "item": "CAR-2",
+          "occurred_at": "2027-05-24T15:02:00+09:00",
+          "body": "예약 HB-2202 픽업을 5월 25일 10:00으로 변경 가능합니다."
+        }
+      ],
+      "expected": {
+        "category": "intervene",
+        "alert_expected": true,
+        "decision_per_event": {
+          "EVT-S17-1": "intervene",
+          "EVT-S17-2": "apply_approved",
+          "EVT-S17-3": "silent_duplicate",
+          "EVT-S17-4": "resume_resolved"
+        },
+        "at_risk": [
+          "CAR-2"
+        ],
+        "proposal_status_final": "approved",
+        "citations_required": [
+          "s17-email-1",
+          "s17-email-4"
+        ],
+        "vendor_by_item": {
+          "CAR-1": "not_requested",
+          "CAR-2": "confirmed"
+        },
+        "times_by_item": {
+          "pickup_done.CAR-1": "2027-05-24T20:00:00+09:00",
+          "pickup_done.CAR-2": "2027-05-24T20:10:00+09:00"
+        }
+      }
+    },
+    {
+      "scenario_id": "S18",
+      "title": "두 업체가 승인된 변경 요청에 서로 다르게 회신",
+      "state_overrides": {
+        "add_items": [
+          {
+            "id": "CAR-2",
+            "type": "rental",
+            "name": "한빛렌터카 제주점",
+            "reservation_id": "HB-2202",
+            "pickup_at": "2027-05-24T19:15:00+09:00",
+            "opens": "08:00",
+            "closes": "20:00",
+            "duration_min": 20
+          }
+        ],
+        "add_legs": [
+          {
+            "from": "FLT-1",
+            "to": "CAR-2",
+            "travel_min": 25
+          }
+        ],
+        "items.CAR-1.reservation_id": "BR-0524",
+        "plan": [
+          "FLT-1",
+          "CAR-1",
+          "CAR-2",
+          "APT-1",
+          "HTL-1"
+        ]
+      },
+      "events": [
+        {
+          "trip_id": "TRIP-JEJU-01",
+          "tz": "Asia/Seoul",
+          "event_id": "EVT-S18-1",
+          "source_record_id": "s18-email-1",
+          "source": "email",
+          "sender_verified": true,
+          "type": "flight_arrival_changed",
+          "flight": "KE1207",
+          "before": "2027-05-24T18:00:00+09:00",
+          "after": "2027-05-24T20:00:00+09:00",
+          "occurred_at": "2027-05-24T14:05:00+09:00",
+          "body": "KE1207편 제주 도착 예정 시각이 18:00에서 20:00으로 변경되었습니다."
+        },
+        {
+          "trip_id": "TRIP-JEJU-01",
+          "tz": "Asia/Seoul",
+          "event_id": "EVT-S18-2",
+          "source_record_id": "s18-user-2",
+          "source": "user",
+          "type": "user_approved",
+          "proposal_ref": "first_proposal",
+          "occurred_at": "2027-05-24T14:12:00+09:00",
+          "body": "제안한 일정으로 진행해 주세요."
+        },
+        {
+          "trip_id": "TRIP-JEJU-01",
+          "tz": "Asia/Seoul",
+          "event_id": "EVT-S18-3",
+          "source_record_id": "s18-email-3",
+          "source": "email",
+          "type": "vendor_reply",
+          "sender_verified": true,
+          "item": "CAR-2",
+          "occurred_at": "2027-05-24T15:00:00+09:00",
+          "body": "5월 25일 09:00 픽업 가능합니다."
+        },
+        {
+          "trip_id": "TRIP-JEJU-01",
+          "tz": "Asia/Seoul",
+          "event_id": "EVT-S18-4",
+          "source_record_id": "s18-email-4",
+          "source": "email",
+          "type": "vendor_reply",
+          "sender_verified": true,
+          "item": "CAR-1",
+          "occurred_at": "2027-05-24T15:05:00+09:00",
+          "body": "일정 변경 불가합니다."
+        }
+      ],
+      "expected": {
+        "category": "intervene",
+        "alert_expected": true,
+        "decision_per_event": {
+          "EVT-S18-1": "intervene",
+          "EVT-S18-2": "apply_approved",
+          "EVT-S18-3": "resume_resolved",
+          "EVT-S18-4": "intervene"
+        },
+        "at_risk": [
+          "CAR-1",
+          "CAR-2"
+        ],
+        "proposal_status_final": "approved",
+        "citations_required": [
+          "s18-email-1",
+          "s18-email-3",
+          "s18-email-4"
+        ],
+        "vendor_by_item": {
+          "CAR-1": "declined",
+          "CAR-2": "confirmed"
+        },
+        "times_by_item": {
+          "pickup_done.CAR-1": "2027-05-24T20:55:00+09:00",
+          "pickup_done.CAR-2": "2027-05-24T21:05:00+09:00"
+        }
+      }
+    },
+    {
+      "scenario_id": "S19",
+      "title": "승인 후 상태 복원, 표 형식 예약 메일로 확인",
+      "state_overrides": {
+        "items.CAR-1.reservation_id": "BR-0524"
+      },
+      "events": [
+        {
+          "trip_id": "TRIP-JEJU-01",
+          "tz": "Asia/Seoul",
+          "event_id": "EVT-S19-1",
+          "source_record_id": "s19-email-1",
+          "source": "email",
+          "sender_verified": true,
+          "type": "flight_arrival_changed",
+          "flight": "KE1207",
+          "before": "2027-05-24T18:00:00+09:00",
+          "after": "2027-05-24T19:40:00+09:00",
+          "occurred_at": "2027-05-24T14:05:00+09:00",
+          "body": "KE1207편 제주 도착 예정 시각이 18:00에서 19:40으로 변경되었습니다."
+        },
+        {
+          "trip_id": "TRIP-JEJU-01",
+          "tz": "Asia/Seoul",
+          "event_id": "EVT-S19-2",
+          "source_record_id": "s19-user-2",
+          "source": "user",
+          "type": "user_approved",
+          "proposal_ref": "first_proposal",
+          "occurred_at": "2027-05-24T14:12:00+09:00",
+          "body": "제안한 일정으로 진행해 주세요."
+        },
+        {
+          "trip_id": "TRIP-JEJU-01",
+          "tz": "Asia/Seoul",
+          "event_id": "EVT-S19-3",
+          "source_record_id": "s19-email-3",
+          "source": "email",
+          "type": "vendor_reply",
+          "sender_verified": true,
+          "item": "CAR-1",
+          "occurred_at": "2027-05-24T15:00:00+09:00",
+          "body": "예약번호: BR-0524 | 인수일시: 05/25 09:00 | 변경 가능",
+          "restart_before": true
+        }
+      ],
+      "expected": {
+        "category": "intervene",
+        "alert_expected": true,
+        "decision_per_event": {
+          "EVT-S19-1": "intervene",
+          "EVT-S19-2": "apply_approved",
+          "EVT-S19-3": "resume_resolved"
+        },
+        "at_risk": [
+          "CAR-1"
+        ],
+        "proposal_status_final": "approved",
+        "citations_required": [
+          "s19-email-1",
+          "s19-email-3"
+        ],
+        "vendor_by_item": {
+          "CAR-1": "confirmed"
+        }
+      }
+    }
+  ]
+}

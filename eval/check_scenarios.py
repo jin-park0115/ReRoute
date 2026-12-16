@@ -9,7 +9,7 @@ from typing import get_args
 
 from pydantic import ValidationError
 
-from reroute.tools.loader import scenario_files
+from reroute.tools.loader import apply_overrides, load_trip_state, scenario_files
 from reroute.types import DecisionKind, Event, ProposalStatus
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -92,7 +92,15 @@ def check_scenario(scenario):
     if not isinstance(overrides, dict):
         errors.append("state_overrides 객체 필요")
         overrides = {}
+    extra = {"add_items", "add_legs", "plan"}
+    if extra.intersection(overrides):
+        try:
+            apply_overrides(load_trip_state().model_dump(mode="json"), overrides)
+        except (ValueError, KeyError, TypeError) as exc:
+            errors.append(f"추가 일정 오류 {exc}")
     for key in overrides:
+        if key in extra:
+            continue
         if not re.fullmatch(r"(traveler|items\.[^.]+)\.[^.]+|alternatives\.[^.]+\.mode", key):  # mode: #109
             errors.append(f"state_overrides 경로 오류 {key}")
 

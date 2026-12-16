@@ -17,7 +17,9 @@ def client():
 def test_trip_has_pending_proposal(client):
     trip = client.get("/trip").json()
     assert trip["scenario_id"] == "S1" and trip["trip_id"] == "TRIP-JEJU-01"
-    assert trip["proposals"] == [{"proposal_id": "PRP-EVT-101", "alternative_id": "ALT-TAXI", "status": "pending_approval"}]
+    assert trip["proposals"] == [{"proposal_id": "PRP-EVT-101", "alternative_id": "ALT-TAXI",
+                                  "status": "pending_approval", "source_event_id": "EVT-101",
+                                  "rental_item_ids": ["CAR-1"]}]
     step = trip["steps"][0]
     assert (step["after_event"], step["decision"]) == ("EVT-101", "intervene")
     taxi = next(a for a in step["shown"]["alternatives"] if a["id"] == "ALT-TAXI")

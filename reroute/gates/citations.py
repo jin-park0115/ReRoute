@@ -76,9 +76,10 @@ def _matches_context(
     return all(value and actual.get(name) == value for name, value in context.items())
 
 
-def rental_context(state: TripState, impact: Impact) -> dict[str, str]:
+def rental_context(state: TripState, impact: Impact, item_id: str | None = None) -> dict[str, str]:
     """예약번호가 없는 여행에서는 다른 메일의 예약번호를 가져오지 않는다."""
-    car = next((i for i in state.items if i.type == "rental" and i.id in impact.at_risk), None)
+    car = next((i for i in state.items if i.type == "rental" and i.id in impact.at_risk
+                and (item_id is None or item_id == i.id)), None)
     if car is None:
         return {"trip_id": state.trip_id, "item": ""}
     context = {

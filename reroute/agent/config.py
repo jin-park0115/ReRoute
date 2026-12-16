@@ -8,6 +8,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from langchain_core.tracers.base import BaseTracer
 
+from reroute.tools.calc import pickup_done
 from reroute.tools.timeutil import as_utc, local_time, parse_aware
 
 load_dotenv()
@@ -35,11 +36,12 @@ def _deadline_gaps(state, impact) -> dict[str, int]:
     """항목별 (마감 - 예상 시각) 분. 수하물 미상이면 new_times 키가 갈라져 비어 있고, 그건 ①이 잡는다."""
     nt, gaps = impact.new_times, {}
     for item in state.items:
-        if item.type == "rental" and "pickup_done" in nt and getattr(item, "closes", None) \
+        done = pickup_done(impact, item.id)
+        if item.type == "rental" and done is not None and getattr(item, "closes", None) \
                 and not getattr(item, "open_24h", False):
-            day = parse_aware(item.pickup_at).astimezone(nt["pickup_done"].tzinfo).date()
+            day = parse_aware(item.pickup_at).astimezone(done.tzinfo).date()
             deadline = local_time(day, item.closes, state.tz)
-            gaps[item.id] = int((as_utc(deadline) - as_utc(nt["pickup_done"])).total_seconds() // 60)
+            gaps[item.id] = int((as_utc(deadline) - as_utc(done)).total_seconds() // 60)
         elif item.type == "appointment" and "airport_exit" in nt:
             gaps[item.id] = int((as_utc(parse_aware(item.at)) - as_utc(nt["airport_exit"])).total_seconds() // 60)
         elif item.type == "hotel" and "taxi_hotel_arrival" in nt and getattr(item, "checkin_until", None):
