@@ -1,7 +1,7 @@
 // 서버(#110, Render #125) 연결. 주소는 빌드 환경변수 VITE_API_URL로 받는다. 없거나 꺼져 있으면 화면은 기록 재생만 한다.
 // 시연 암호(X-Demo-Key)는 화면 코드에 넣지 않는다: 화면에서 부르는 서버는 항상 녹화 재생(cached)이다.
 import type { OptionName, Traveler } from './onboarding'
-import type { Proposal, Run, RunLogLine, ServerStep, ServerTrip, Step, TripEvent } from '../types/records'
+import type { Proposal, Run, RunLogLine, ServerStep, ServerTrip, Snapshot, Step, TripEvent } from '../types/records'
 
 export const API_URL = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '')
 
@@ -23,6 +23,12 @@ async function send<T>(path: string, init?: RequestInit, ms = 15000): Promise<{ 
 }
 const call = async <T,>(path: string, init?: RequestInit, ms?: number) => (await send<T>(path, init, ms)).body
 const postBody = (body: object): RequestInit => ({ method: 'POST', body: JSON.stringify(body) })
+
+/** 고른 예약 카드로 새 여행(#166). selected: 카드 ID → 고친 값 */
+export async function createTrip(selected: Record<string, Record<string, string>>): Promise<Snapshot & { tz: string }> {
+  if (!API_URL) throw new Error('여행 생성 서버가 연결되지 않았어요.')
+  return call<Snapshot & { tz: string }>('/trip', postBody({ selected }))
+}
 
 /** 서버가 깨어 있는지. 무료 요금제는 잠들어 있으면 첫 요청이 수십 초 걸린다 */
 export async function ping(ms = 5000): Promise<boolean> {

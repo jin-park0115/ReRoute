@@ -32,7 +32,8 @@ from reroute.pipeline.gmail_flow import agent_lock as _LOCK
 from reroute.pipeline.runner import snapshot
 from reroute.tools import calc, policy, schedule
 from reroute.tools.alternatives import find_alternatives
-from reroute.tools.loader import ROOT, load_scenario_inputs
+from reroute.tools.booking_trip import build_trip
+from reroute.tools.loader import ROOT, load_scenario_inputs, load_trip_state
 from reroute.tools.policy import Reason
 from reroute.tools.presentation import active_booking_cards, shown
 from reroute.types import Decision, Event
@@ -416,12 +417,41 @@ def post_onboarding_done(demo_key: str | None = DemoKey) -> dict:
         return _trip()
 
 
-def _todo(issue: str):
-    def handler():
-        raise HTTPException(501, f"아직 없음: {issue}")
-    return handler
+@app.get("/bookings")
+def get_bookings() -> dict:
+    """예약 확인 화면(#166)의 카드. 공개 데모는 예제 메일의 분류 기록(bookings.json) 그대로."""
+    path = ROOT / "frontend" / "public" / "records" / "bookings.json"
+    if not path.exists():
+        raise HTTPException(404, "예약 카드 기록이 없어요.")
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
-# shortcut: 자리만. 구현되면 아래 줄을 실제 처리로 바꾼다
-app.get("/bookings")(_todo("#113 D 트랙"))
-app.post("/trip")(_todo("#113 D 트랙"))
+class CreateTripIn(BaseModel):
+    selected: dict[str, dict[str, str]]  # 고른 카드 ID → 사용자가 고친 값(칸 이름 → 글자)
+
+
+@app.post("/trip")
+def create_trip(body: CreateTripIn, demo_key: str | None = DemoKey) -> dict:
+    """고른 예약 카드로 새 여행을 연다(#166). 실제 예약은 바꾸지 않고, 모델 호출 0회."""
+    from reroute.agent.booking_extract import Card
+
+    cards, mails, booking_trip = _booking_records()
+    with _LOCK:
+        template = load_trip_state()
+        if _S:  # 온보딩에서 고른 취향은 새 여행에도 이어 간다
+            template.traveler = dict(_S["state"].traveler)
+        try:
+            state = build_trip(template, [Card.model_validate(c) for c in cards], body.selected)
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from e
+        times = [datetime.fromisoformat(t) for i in state.items for k in ("arrive", "pickup_at", "at", "checkin_until")
+                 if isinstance(t := getattr(i, k, None), str)]
+        picked = [c for c in cards if c["id"] in body.selected]
+        s = {"scenario_id": "custom", "mode": _mode(demo_key), "state": state, "steps": [], "seq": 0, "events": {},
+             "onboarded": _S.get("onboarded", False), "chat": [], "cards": {}, "chat_options": [],
+             "bookings": chat.booking_sources(picked, mails, booking_trip, booking_trip),  # 고른 예약 메일만 근거로
+             "scenario_time": min(times, default=datetime.now(UTC)), "started": monotonic()}
+        tools_read._RECORDS.clear()
+        _S.clear()
+        _S.update(s)
+        return _trip()
