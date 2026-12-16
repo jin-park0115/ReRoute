@@ -179,6 +179,16 @@ CASES += [
     ("말한 사람", "민수는 비행기 연착이래", "clue_only_unverified", *NO),
     ("말한 사람", "지수 KE1234편 결항이래", "clue_only_unverified", *NO),  # 다른 편명
     ("읽을 수 없는 시각", "저녁 약속 8시 70분 전으로 하자", "clue_only_unverified", "changed", "clue", "APT-1", None),
+    # 부정한 부분만 건너뛰고 뒤를 읽는다(#119): "-고"가 아니어도
+    ("부정", "저녁 약속 안 미뤄도 돼 9시로 하자", "change_confirmed", "changed", "confirmed", "APT-1", "05-24 21:00"),
+    ("부정", "저녁 약속 한 시간 안 미뤄도 돼 9시로 하자", "change_confirmed", "changed", "confirmed", "APT-1", "05-24 21:00"),
+    ("부정", "저녁 약속 미루지 말자", "ignore_private", *NO),
+    # 아직 못 정했다는 말
+    ("미확정", "저녁 약속 9시로 확정은 아직이야", "clue_only_unverified", "changed", "clue", "APT-1", "05-24 21:00"),
+    ("미확정", "저녁 약속 9시 확정 ㄴㄴ", "clue_only_unverified", "changed", "clue", "APT-1", "05-24 21:00"),
+    ("미확정", "저녁 약속 9시로 할지 고민 중", "clue_only_unverified", "changed", "clue", "APT-1", "05-24 21:00"),
+    # 안전장치: 우리 일정을 가리키는 말 + 시각인데 규칙이 못 읽으면 버리지 않고 단서(일정 그대로)
+    ("미확정", "저녁 약속 9시 얘기는 나중에", "clue_only_unverified", "changed", "clue", "APT-1", "05-24 21:00"),
     ("사적", "저녁 8시에 혼자 일기 쓸 거야", "ignore_private", *NO),
     ("사적", "30분 일찍 자자", "ignore_private", *NO),
     # 날짜를 넘는 오전·오후, 새벽, 지난 시각
@@ -380,7 +390,8 @@ CASES += [
     ('숫자 앞 숫자', '약속 111시로 미루자', 'clue_only_unverified', 'changed', 'clue', 'APT-1', None),
     ('숫자 앞 숫자', '약속 2008시로 미루자', 'clue_only_unverified', 'changed', 'clue', 'APT-1', None),
     ('먼 날짜', '약속 99주 뒤 8시로 미루자', 'clue_only_unverified', 'changed', 'clue', 'APT-1', '05-24 20:00'),
-    ('한 메시지 두 항목', '저녁 약속 9시로 하고 렌터카 반납 8시로 미루자', 'clue_only_unverified', *NO),
+    # 다른 예약이 섞여 감지는 못 하지만, 저녁 약속 시간 이야기는 안전장치가 단서로 남긴다(일정 그대로)
+    ('한 메시지 두 항목', '저녁 약속 9시로 하고 렌터카 반납 8시로 미루자', 'clue_only_unverified', 'changed', 'clue', 'APT-1', None),
     # 민감 정보가 섞이면 일정 말이 있어도 통째로 버린다
     ("사정", "약속 응급실가서 9시로 미루자", "change_confirmed", "changed", "confirmed", "APT-1", "05-24 21:00"),
     ("사정", "약속 열나서 취소하자", "change_confirmed", "cancelled", "confirmed", "APT-1", None),

@@ -534,3 +534,17 @@ def test_every_quote_is_a_span_of_the_original_message():
         for c in d.citations:
             assert c.quote in text, (text, c.quote)
             assert len(text.split()) == 1 or c.quote.strip() != text.strip(), (text, c.quote)
+
+
+@pytest.mark.parametrize("text", ["저녁 약속 9시 얘기 아직 정리 안 됨 ㅎ", "박물관 3시 그거 어케 됨"])
+def test_unread_talk_about_our_item_is_kept_as_a_clue(text):
+    # 규칙이 못 읽는 말투라도 우리 일정 + 시각이면 버리지 않고 단서로(일정 그대로, 원문 저장 안 함)
+    d = channel_filter.handle(_msg(text), _state())
+    assert d.decision in ("clue_only_unverified", "change_proposed") and d.schedule_change is not None
+    assert channel_filter.ignored(d) and all(c.quote in text for c in d.citations)
+
+
+@pytest.mark.parametrize("text", ["3시에 낮잠 잘래", "어제 저녁 약속 9시에 했어", "약속 8시로 못 미뤄", "나 9시에 친구 약속 있어"])
+def test_safety_net_does_not_keep_private_or_settled_talk(text):
+    d = channel_filter.handle(_msg(text), _state())
+    assert not (d.schedule_change and d.schedule_change.why == schedule_change.UNREAD)

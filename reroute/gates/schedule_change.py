@@ -24,7 +24,8 @@ from reroute.types import Event, Item, ScheduleChange, TripState
 PROPOSED = re.compile(r"\?|어때|어떠|[가-힣](?<![니아])까(?:요)?(?=[\s?!.~]|$)|생각해\s*보|고민해\s*보|[가-힣]지\s*(?:생각|고민|얘기)")
 REPORTED = re.compile(r"(?:뤘|겼|꿨|됐|했|잡았)대(?=[\s.!~]|$)|(?<=[하루기꾸보나])자(?:는|네|더라|대|던)|자고\s*(?:해\s*볼|말해|얘기해)|자\s*하면|(?:하|미루|당기|옮기|바꾸|보|만나)재(?=[\s.!~]|$)|자고\s*(?:했|하던|하더)|하자고|보자고|만나자고|자던데|라던데|다던데")  # 남이 한 말 → 제안
 HEDGE = re.compile(r"농담|장난|할\s*듯|할\s*것\s*같|해야\s*할|해야\s*하|해야겠|면\s*좋겠|[가-힣]\s*듯(?=[\s.!~]|$)")  # 추측 → 단서
-UNSETTLED = re.compile(r"미확정|확정\s*(?:안|아니|전)|안\s*정했|못\s*정했|미정")  # 확정이라는 말이 있어도 아직 아님
+UNSETTLED = re.compile(r"미확정|확정\s*(?:안|아니|전)|안\s*정했|못\s*정했|미정|보류|"
+                       r"(?:확정|결정)\s*(?:은|는)?\s*아직|고민\s*(?:중|좀)|ㄴㄴ|(?<![가-힣])아직\s*(?:몰라|모름|미정)")  # 확정이라는 말이 있어도 아직 아님
 CONFIRMED = re.compile(r"하자|로 해|로 하|바꾸자|로 바꿔|바꿨|정했|(?<!미)확정|미루자|당기자|옮기자|늦추자|보자|만나자|만나(?=[\s.!~]|$)"
                        r"|취소됐|취소했|봐(?=[\s.!~]|$)|(?:보는|하는)\s*걸로|미뤘|옮겼|당겼|로\s*됐"
                        r"|없던\s*(?:일로|걸로|것으로)"
@@ -263,6 +264,31 @@ def detect(event: Event, state: TripState, agreed: dict[str, datetime | None] | 
     return change.model_copy(update={"quote": utterance.quote_in(original, change.quote) or ""})
 
 
+UNREAD = "읽지 못한 일정 이야기"
+
+
+def unread_mention(event: Event, state: TripState) -> ScheduleChange | None:
+    """우리 일정을 가리키는 말(저녁 약속·박물관…)과 시각·이동이 같은 문장에 있는데 감지 규칙이 못 읽었을 때의 단서.
+    규칙이 처음 보는 말투를 놓쳐도 시간 이야기가 조용히 사라지지 않게 한다. 일정은 바꾸지 않고 사람이 확인한다.
+    지난 일·혼자의 일은 단서로도 남기지 않는다."""
+    zone = ZoneInfo(state.tz)
+    for part in utterance.sentences(getattr(event, "text", None) or ""):
+        text = _digits(part.text)
+        if _past(text) or _personal(text) or NEG_MOVE.search(text) or not (CLOCK.search(text) or SHIFT.search(text)):
+            continue  # 지난 일, 혼자의 일, "8시로 못 미뤄"처럼 바꾸지 않는다고 분명히 한 말은 단서도 아니다
+        for kind, words in REFERS.items():
+            ref = next((m for m in words.finditer(text) if not _ANCHORED.match(text, m.end())), None)
+            if ref is None or (kind == "appointment" and not re.search(r"약속|밥|식사", text)):
+                continue  # "저녁 8시"의 저녁은 때를 말할 뿐: 약속·밥·식사를 함께 말할 때만
+            live = [i for i in state.items if i.type == kind and i.status != "cancelled"]
+            item = live[0] if len(live) == 1 else None
+            return ScheduleChange(change="changed", status="clue", item_id=item.id if item else None,
+                                  item=_name(item) if item else "일정(어느 것인지 불분명)",
+                                  before=_at(item, zone) if item else None, who=getattr(event, "author", None),
+                                  why=UNREAD, quote=ref.group(0))
+    return None
+
+
 def _acts(text: str) -> bool:
     """시각·이동·취소·옮기는 말이 있는 문장인지(없으면 가리키는 말만 있는 맥락 문장)."""
     text = _digits(text)
@@ -288,8 +314,9 @@ def _one(event: Event, original: str, state: TripState, agreed: dict[str, dateti
     agreed = agreed or {}
     clock_text = text
     if neg := NEG_MOVE.search(text):
-        # "8시로 미루지 말고 9시로 하자" → 뒤 시각만 읽는다. 뒤에 시각이 없으면("미루지 말자") 변화 없음
-        if not (text[neg.end():].lstrip().startswith("고") and CLOCK.search(text, neg.end())):
+        # 부정한 부분만 건너뛰고 뒤를 읽는다: "미루지 말고 9시로 하자", "안 미뤄도 돼 9시로 하자" → 9시.
+        # 뒤에 시각·이동이 없으면("미루지 말자", "안 미뤄") 변화 없음
+        if not (CLOCK.search(text, neg.end()) or SHIFT.search(text, neg.end())):
             return None
         clock_text = text[neg.end():]
     stay = bool(STAY.search(text))  # "그대로야" → 원래 시각으로 되돌리는 말일 때만 남긴다

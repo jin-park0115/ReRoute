@@ -129,6 +129,9 @@ def handle(event: Event, state: TripState) -> Decision:
         return _schedule(event, state, change, _cite(event, change.quote))
     if flight := _flight_clue(event, state):
         return flight
+    if unread := schedule_change.unread_mention(event, state):
+        # 우리 일정을 가리키는 말과 시각이 있는데 규칙이 못 읽음 → 버리지 않고 사람이 볼 단서로(일정은 그대로)
+        return _schedule(event, state, unread, _cite(event, unread.quote))
     if not clue:  # 일정 말 때문에 통과했는데 감지된 변화가 없으면 #28처럼 사적 대화로 버린다(원문을 남기지 않게)
         return _ignore(event, state, "ignore_private", "private")
     fact = extract(event, state)
@@ -425,6 +428,9 @@ def _schedule(event: Event, state: TripState, change: ScheduleChange, cite: list
                  **({"rel": rel} if rel is not None else {}), **({"place": place} if place else {})})
 
     when = " → ".join(_hm_day(t) for t in (change.before, change.after) if t) or "시각 미상"
+    if change.why == schedule_change.UNREAD:
+        return Decision(decision="clue_only_unverified", citations=cite, schedule_change=change,
+                        reason=f"{change.item}에 대한 시간 이야기 · {schedule_change.UNREAD}(규칙이 못 읽음) · 알림만, 일정 그대로")
     head = f"{CHANGE_LABEL.get(change.change, '일정')} 감지 · {change.item} {when}" + _why(change)
     if change.status == "confirmed":
         return Decision(decision="change_confirmed", citations=cite, schedule_change=change,
