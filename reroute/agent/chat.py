@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import HumanMessage, SystemMessage
-from pydantic import BaseModel
+from pydantic import BaseModel, create_model
 
 from reroute.agent import agent, tools_read
 from reroute.agent.cache import CacheMiss
@@ -60,7 +60,7 @@ BOOKING_CARD = (rf"예약\s*준비\s*카드|대체\s*(항공)?편|대체\s*{FLIG
                 rf"(이|그)\s*({FLIGHT}|{EDGE})\s*말고|{FLIGHT}\S*\s*(다시|새로)\s*(예약|끊|잡|구)|"
                 rf"{FLIGHT}\S*\s*(바꾸|바꿀|바꿔|변경|갈아)|다음\s*({FLIGHT}|{EDGE})\S*\s*(있|알아|찾|타|예약)")
 PRICE_QUESTION = r"왜|얼마|어째서|차이"
-UNSURE = r"안\s*(하|해|함|돼|될)|못|없|으면|다면"  # 승인처럼 끝나도 이 말이 있으면 애매하다
+UNSURE = r"안\s*(하|해|함|돼|될)|못|없|(으|다|되|하)면"  # 승인처럼 끝나도 이 말이 있으면 애매하다
 # 대체편을 말해도 이 말이 있으면 카드 조회가 아니라 승인·거절·근거 질문·상태 조회다(상재 리뷰 #146)
 NOT_BOOKING_CARD = r"승인|거절|싫|별로|안\s*할|비싸|수수료|규정|요금|비용|얼마|됐어|됐나|됐니|상태"
 CLOCK = r"(오전|오후)?\s*(\d{1,2})\s*시(?!간)\s*(반|(\d{1,2})\s*분)?"  # '1시간'은 시각이 아니다
@@ -184,20 +184,131 @@ PROMPT = ("너는 여행 비서의 말 해석기다. 사용자 말을 Intent 하
           "id는 주어진 목록에 있는 것만 쓴다.")
 
 
+# 작은 로컬 모델(Gemma 4B)용 덧붙임. 판단 순서·헷갈리는 예시가 없으면 승인을 설정 변경으로 읽었다(12/16 채점 8/21 → 20/21)
+LOCAL_PROMPT = PROMPT + """
+판단 순서(위에서 먼저 맞는 것):
+1. 대안 이름(alternatives의 name)을 고르거나 타겠다는 말 → approve, alternative_id=그 대안 id. '말고'·'싫고' 앞에 나온 대안은 고른 것이 아니다.
+2. 지금 제안을 하지 않겠다·싫다·비싸다 → reject.
+3. 다른 항공편·비행기를 보려는 말 → booking_card.
+4. 일정이 지금 어떤지 묻는 말 → status, item_id=그 일정 id.
+5. 일정 시각을 늦추거나 당기는 말 → edit. 새 일정을 넣는 말 → add.
+6. option은 '앞으로의 기준'(예산 한도, 환승 횟수, 알림 방식)을 바꾸는 말일 때만. 이번에 무엇을 탈지는 option이 아니다.
+7. 여행 일정과 무관(맛집 추천, 날씨 잡담) → out_of_scope. 규정·원문을 찾아야 하는 질문 → ask.
+해당 kind에 필요한 칸만 채우고 나머지 칸은 모두 null로 둔다.
+예시:
+'리무진으로 갈게' → {"kind":"approve","alternative_id":"(리무진 id)"}
+'그 제안 안 할래' → {"kind":"reject"}
+'호텔 체크인 괜찮아?' → {"kind":"status","item_id":"(숙소 id)"}
+'알림은 문자로 받을래' → {"kind":"option","name":"notify_by","value":"sms"}
+'약속 30분 당겨줘' → {"kind":"edit","item_id":"(약속 id)","minutes":-30}
+'영화 추천해줘' → {"kind":"out_of_scope"}
+'리무진 말고 시내버스로 해줘' → {"kind":"approve","alternative_id":"(시내버스 id)"}  ('말고' 뒤가 고른 것)
+'리무진 말고 해줘' → {"kind":"unclear"}  (무엇을 고를지 없음)
+'괜찮으면 진행해줘' → {"kind":"unclear"}  (조건이 붙은 승인은 되묻는다)
+'대체편은 왜 늦게 도착해?' → {"kind":"ask"}  (이유를 묻는 말은 카드가 아니다)
+'대체편 마음에 안 들어' → {"kind":"reject"}"""
+# 해석 종류마다 코드가 읽는 칸. 작은 모델은 상관없는 칸도 채우므로 나머지는 버린다
+KEEP = {"status": {"item_id"}, "approve": {"alternative_id"}, "reject": {"reason"}, "answer": {"field", "value"},
+        "option": {"name", "value"}, "edit": {"item_id", "minutes", "at"}, "add": {"title", "at"}, "ask": {"query"}}
+
+
+def _local_schema(state: TripState) -> type[BaseModel]:
+    """id·옵션 이름을 지금 여행에 있는 값으로만 고르게 한 응답 형식(작은 모델이 없는 id를 지어내지 못하게)."""
+    def one_of(values):
+        return (Literal[tuple(values)] | None, None) if values else (None, None)
+    fields = {k: (f.annotation, f.default) for k, f in Intent.model_fields.items()}
+    fields["kind"] = (Intent.model_fields["kind"].annotation, ...)
+    fields |= {"item_id": one_of(i.id for i in state.items), "alternative_id": one_of(a["id"] for a in state.alternatives),
+               "name": one_of(policy.OPTION_NAMES)}
+    return create_model("Intent", **fields)
+
+
+def _complete(intent: Intent, state: TripState) -> bool:
+    """코드가 실행할 수 있을 만큼 칸이 찼는지. 아니면 상위 모델에 넘긴다."""
+    match intent.kind:
+        case "unclear":
+            return False
+        case "approve":
+            return bool(intent.alternative_id or any(p.status == "pending_approval" for p in state.proposals))
+        case "option":
+            return intent.name is not None and intent.value is not None
+        case "edit":
+            return bool(intent.item_id and (intent.minutes or intent.at))
+        case "add":
+            return bool(intent.title and intent.at)
+    return True
+
+
+def by_local(text: str, state: TripState, now: datetime | None = None) -> Intent | None:
+    """로컬 모델 해석. 꺼짐·시간 초과·형식 실패·칸 부족이면 None(상위 모델로)."""
+    model = agent.local_model()
+    if model is None:
+        return None
+    try:
+        raw = model.with_structured_output(_local_schema(state), method="json_schema").invoke(
+            [SystemMessage(LOCAL_PROMPT), HumanMessage(_ask_text(text, state, now))])
+    except Exception:  # noqa: BLE001 — 로컬 모델은 선택 사항: 어떤 실패든 상위 모델이 대신한다
+        return None
+    data = {k: v for k, v in raw.model_dump(exclude_none=True).items() if k == "kind" or k in KEEP.get(raw.kind, ())}
+    if isinstance(v := data.get("value"), str) and v.lower() in ("true", "false"):
+        data["value"] = v.lower() == "true"
+    elif isinstance(v, str) and v.lstrip("-").isdigit():  # '50000'처럼 글자로 준 숫자
+        data["value"] = int(v)
+    if raw.kind in ("approve", "reject"):  # 항공편 제안인지는 코드가 말에서 정한다(모델의 item_id는 안 믿음)
+        data["item_id"] = _flight_said(text, state)
+    if raw.kind == "ask":
+        data.setdefault("query", text)
+    intent = Intent(**data)
+    return intent if _complete(intent, state) else None
+
+
+def _ask_text(text: str, state: TripState, now: datetime | None) -> str:
+    return f"여행 정보: {_context(state)}\n지금(여행 시간대): {_today(state, now).isoformat()}\n사용자: {text}"
+
+
+COND = r"(으|다|되|하)면"
+NO = r"말고|싫|(?<![가-힣])안\s*[가-힣]|(?<![가-힣])못"  # '제안'·'안내'의 안은 부정이 아니다
+
+
+def _guard(intent: Intent, text: str, state: TripState, now: datetime | None = None) -> Intent:
+    """모델 답을 코드가 한 번 더 본다: 틀려도 실행 쪽으로 틀리지 않게, 숫자는 코드가 읽은 값으로(12/16 실측 오류들)."""
+    neg = [m.end() for m in re.finditer(NO, text)]
+    alt = _last_alternative(text[neg[-1]:], state) if neg else None  # 부정어 뒤에 나온 대안만 고른 것
+    if intent.kind == "booking_card" and alt and "말고" in text:  # '다른 비행기 말고 택시로'는 택시 승인
+        intent = Intent(kind="approve")
+    if intent.kind == "approve":
+        if re.search(COND, text) or (neg and not alt):
+            return Intent(kind="unclear")  # 조건·부정이 붙었는데 그 뒤에 고른 대안이 없다
+        return intent.model_copy(update={"alternative_id": alt or intent.alternative_id})
+    if intent.kind in ("reject", "edit", "option") and re.search(COND, text):
+        return Intent(kind="unclear")  # '비싸지 않으면', '시간 되면'
+    if intent.kind in ("edit", "option"):  # 분·금액·횟수는 규칙이 말에서 읽은 값이 있으면 그것
+        ruled = by_rules(text, state, now)
+        if ruled.kind == intent.kind:
+            return intent.model_copy(update={k: v for k, v in ruled.model_dump(include={"minutes", "at", "name", "value"}).items()
+                                             if v is not None})
+    return intent
+
+
 def interpret(text: str, state: TripState, mode: str | None, now: datetime | None = None) -> tuple[Intent, str, int]:
-    """(해석, 'ai'|'rules', AI 호출 수). mode가 None이면 AI를 부르지 않는다(하루 상한 도달 등)."""
+    """(해석, 'local'|'ai'|'rules', 유료 AI 호출 수). mode가 None이면 AI를 부르지 않는다(하루 상한 도달 등).
+
+    로컬 모델(LOCAL_MODEL)이 켜져 있으면 먼저 쓰고, 못 하면 상위 모델에 넘긴다. 꺼져 있으면 예전처럼 작은 모델.
+    """
     if mode is None or _is_booking_card(text, state):  # 정해진 말은 AI를 부르지 않는다(읽기만 하는 명령)
         return by_rules(text, state, now), "rules", 0
-    model = agent.make_model(mode).with_structured_output(Intent)
+    if intent := by_local(text, state, now):
+        return _guard(intent, text, state, now), "local", 0
+    model = agent.make_model(mode, ambiguous=agent.local_model() is not None).with_structured_output(Intent)
     try:
-        intent = model.invoke([SystemMessage(PROMPT), HumanMessage(f"여행 정보: {_context(state)}\n지금(여행 시간대): {_today(state, now).isoformat()}\n사용자: {text}")])
+        intent = model.invoke([SystemMessage(PROMPT), HumanMessage(_ask_text(text, state, now))])
     except CacheMiss:  # 녹화 없는 문장: 유료 호출 없이 규칙으로
         return by_rules(text, state, now), "rules", 0
     except OutputParserException:  # 모델 답이 Intent 형식에 안 맞음
         intent = None
     if not isinstance(intent, Intent):
         return by_rules(text, state, now), "rules", 1
-    return intent, "ai", 1
+    return _guard(intent, text, state, now), "ai", 1
 
 
 # --- 답과 확인 카드 (코드) ---

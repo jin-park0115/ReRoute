@@ -36,3 +36,4 @@ S1_SCRIPT = [  # 계산 도구 2개를 부르고 택시 대안으로 개입
 @pytest.fixture(autouse=True)
 def fake_model(monkeypatch):
     monkeypatch.setattr(agent, "make_model", lambda mode="replay", ambiguous=False: ScriptedModel(messages=iter(list(S1_SCRIPT))))
+    monkeypatch.setattr(agent, "local_model", lambda: None)  # .env에 LOCAL_MODEL이 있어도 로컬 모델(Ollama)을 부르지 않는다
