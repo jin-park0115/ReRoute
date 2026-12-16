@@ -29,11 +29,27 @@ function openRoutie() {
 
 export default function App() {
   const [gmail, setGmail] = useState(false)
-  if (!demo && view !== 'routie' && view !== 'onboarding') {
-    return <GmailPage bookings home onRoutie={openRoutie} onboardingHref="?view=onboarding" />
-  }
+  if (!demo && view !== 'routie' && view !== 'onboarding') return <FirstScreen />
   return gmail ? <GmailPage bookings onBack={() => setGmail(false)} />
     : <ReplayHome onGmail={() => setGmail(true)} startOnboarding={!demo && view === 'onboarding'} />
+}
+
+/** 첫 화면: 서버가 아직 온보딩 전이라고 하면 취향 설정(#167)부터, 아니면 Gmail 항공편 홈.
+ *  서버가 자고 있거나 꺼져 있으면 오래 기다리지 않고(5초) 항공편 홈을 연다 */
+function FirstScreen() {
+  const [checked, setChecked] = useState(!API_URL)
+  useEffect(() => {
+    if (!API_URL) return
+    let active = true
+    Promise.race([getTrip(), new Promise<null>((done) => { window.setTimeout(() => done(null), 5000) })]).then((t) => {
+      if (!active) return
+      if (t?.onboarded === false && !t.chat.length) window.location.replace('?view=onboarding')
+      else setChecked(true)
+    }, () => { if (active) setChecked(true) })
+    return () => { active = false }
+  }, [])
+  if (!checked) return <main className="mx-auto min-h-dvh max-w-[440px] bg-white px-[21px]"><Busy text="여행 준비를 하고 있어요" /></main>
+  return <GmailPage bookings home onRoutie={openRoutie} onboardingHref="?view=onboarding" />
 }
 
 function ReplayHome({ onGmail, startOnboarding }: { onGmail: () => void; startOnboarding: boolean }) {
