@@ -387,3 +387,42 @@ def test_vague_words_go_to_ai(s1, monkeypatch, text):
     monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False: calls.append(1) or _Fake(Intent(kind="booking_card")))
     out = chat.reply(text, s1["state"], mode="replay", booking_cards=[{"flight": "KE9002"}])
     assert calls and out["by"] == "ai" and out["booking_card"] == {"flight": "KE9002"}
+
+
+# --- 예약 메일 원문 (희주 확인 조건: 확실·발신자 확인·이 여행만, 개인 정보 가림, 일정 정보 한 줄) ---
+
+def test_mask_hides_private_info():
+    text = "탑승객: 홍길동\n연락처 안내\n고객센터 064-000-0000\nhelp@rent.example 로 문의\n카드 1234-5678-9012-3456\n승인번호 12345678\n픽업: 5월 24일 19:00"
+    out = chat.mask(text)
+    for secret in ("홍길동", "064-000-0000", "help@rent.example", "1234-5678", "12345678"):
+        assert secret not in out
+    assert "픽업: 5월 24일 19:00" in out
+
+
+def _mail(rid, verified=True):
+    from reroute.pipeline.gmail import Mail
+    return Mail(record_id=rid, sender="업체", verified=verified, subject="예약", text="영업시간: 08:00~20:00",
+                received_at=datetime.fromisoformat("2027-05-01T10:00:00+09:00"))
+
+
+def test_only_sure_verified_mails_of_this_trip():
+    cards = [{"id": "m1", "status": "sure", "title": "A"}, {"id": "m2", "status": "check", "title": "B"},
+             {"id": "m3", "status": "sure", "title": "C"}]
+    mails = [_mail("m1"), _mail("m2"), _mail("m3", verified=False)]
+    assert list(chat.booking_sources(cards, mails, "TRIP-1", "TRIP-1")) == ["m1"]
+    assert chat.booking_sources(cards, mails, "TRIP-2", "TRIP-1") == {}
+
+
+def test_rental_hours_quoted_from_my_booking_mail(client):
+    out = client.post("/chat", json={"text": "렌터카 몇 시까지 해?"}).json()
+    mine = [c for c in out["citations"] if c["label"].endswith("예약 메일")]
+    assert mine and mine[0] == out["citations"][0]  # 내 예약 메일이 먼저
+    assert {c["source_record_id"] for c in mine} == {mine[0]["source_record_id"]}  # 메일 한 통에서 한 줄만
+    assert mine[0]["quote"] in ("영업시간: 08:00~20:00 (마감 이후 픽업 불가)", "픽업: 5월 24일 19:00")
+
+
+@pytest.mark.parametrize("query", ["탑승객 이름", "예약자 연락처", "고객센터 전화번호", "예약번호 확인"])
+def test_private_lines_never_quoted(s1, query):
+    out = chat.respond(Intent(kind="ask", query=query), s1["state"], bookings=s1["bookings"])
+    quotes = " ".join(c["quote"] for c in out["citations"])
+    assert "홍길동" not in quotes and "064-" not in quotes and "가림" not in quotes
