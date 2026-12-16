@@ -2,9 +2,10 @@ import { ArrowLeft } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { BottomBar, Busy, ErrorState, type PageProps } from '../components/common/ui'
 import { Choice, Field, Toggle } from '../components/settings/controls'
-import { API_URL, finishOnboarding, setOption, type OnboardingTrip } from '../services/api'
+import { API_URL, clearMemory, finishOnboarding, saveOptions, setOption, type OnboardingTrip } from '../services/api'
 import { changedOptions, type Traveler } from '../services/onboarding'
 import { altArrival, altCost, altName, deriveView, optionVariants, ro, sameOptions, won, type Trip } from '../services/tripView'
+import { personal } from '../services/session'
 import type { Run, UserOptions } from '../types/records'
 
 const TRANSPORT = [
@@ -24,7 +25,7 @@ const BUDGET_CHIPS = [10000, 30000, 50000]
 
 /** 그 기록의 첫 소식 처리 직후 추천과 제외된 대안. 값은 기록 그대로 */
 function outcome(run: Run, trip: Trip) {
-  const v = deriveView(run, 1, trip)
+  const v = deriveView(run, Math.min(1, run.record.steps.length), trip)
   const alts = v.offer?.alternatives ?? []
   return { tz: v.tz, rec: alts.find((a) => a.id === v.offer?.recommended), excluded: alts.filter((a) => !a.pass) }
 }
@@ -44,7 +45,7 @@ type Props = PageProps & { toast: (t: string) => void }
 
 /** 설정(#109). 서버를 쓰면 온보딩에서 고른 취향을 읽고 저장한다(#167). 안 쓰면 같은 옵션으로 미리 돌린 기록으로 미리 보기만 한다 */
 export function SettingsPage(props: Props) {
-  const live = !!API_URL && !props.demo
+  const live = personal || (!!API_URL && !props.demo)
   const [server, setServer] = useState<OnboardingTrip | null | 'loading' | 'failed'>(live ? 'loading' : null)
   // 서버가 늦거나 실패해도 기록으로 열지 않는다: 거기서 바꾸면 다음에 서버가 초기화되어 취향·넣은 일정이 지워진다
   const load = () => {
@@ -64,6 +65,7 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
     ? { ...recorded, decide_style: 'compare', buffer_min: 0, can_drive: true, ...server.traveler } : recorded
   const [draft, setDraft] = useState<Draft | undefined>(current)
   const [saving, setSaving] = useState<'saving' | 'failed' | null>(null)
+  const [askClear, setAskClear] = useState(false)
   if (!current || !draft) {
     return (
       <>
@@ -89,13 +91,20 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
   }
 
   /** 저장하면 승인 전인 추천을 서버가 다시 계산한다. 여행을 초기화하지 않아 대화와 넣은 일정은 남는다 */
-  const save = async () => {
+  const save = async (clear = false) => {
     setSaving('saving')
     try {
-      for (const [name, value] of edits) await setOption(name, value)
-      const t = await finishOnboarding()
+      let t: OnboardingTrip
+      if (clear) t = await clearMemory()
+      else if (personal) t = await saveOptions(Object.fromEntries(edits))
+      else {
+        for (const [name, value] of edits) await setOption(name, value)
+        t = await finishOnboarding()
+      }
+      setAskClear(false)
       const { label, name } = nowText(t, trip)
-      toast(r.sync(t) ? `저장했어요 · ${label}: ${name}` : '저장했어요 · 지금 보는 화면의 추천은 그대로예요')
+      const synced = r.sync(t)
+      toast(clear ? '이번 여행의 선호 기억을 지웠어요.' : synced ? `저장했어요 · ${label}: ${name}` : '저장했어요 · 지금 보는 화면의 추천은 그대로예요')
       onSaved(t)
       setSaving(null)
     } catch {
@@ -109,6 +118,18 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
         <ArrowLeft size={18} aria-hidden /> 오늘로
       </button>
       <h1>여행 설정</h1>
+      {server?.instance_id && (
+        <section className="box">
+          <h2>이번 여행의 선호 기억</h2>
+          <p className="sub">거절 기록 {server.preferences_log.length}건 · 같은 이유로 두 번 거절하면 선택한 대안을 먼저 추천해요.</p>
+          {askClear ? <>
+            <p className="mt-3 text-sm">거절 기록만 지울까요? 예산과 환승 설정, 승인한 일정은 유지돼요.</p>
+            <button className="link mr-5" disabled={saving === 'saving'} onClick={() => save(true)}>기억 지우기</button>
+            <button className="link" disabled={saving === 'saving'} onClick={() => setAskClear(false)}>취소</button>
+          </> : !!server.preferences_log.length &&
+            <button className="link mt-2" disabled={saving === 'saving'} onClick={() => setAskClear(true)}>선호 기억 삭제</button>}
+        </section>
+      )}
       {!server && <p className="sub">바꾸기 전에 추천이 어떻게 달라지는지 먼저 보여 드려요.</p>}
       {now && (
         <div className="mt-3 rounded-[18px] bg-chosen-bg p-4">
@@ -205,7 +226,7 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
       <BottomBar page="settings" go={go} cta={server ? (
         <>
           {saving === 'failed' && <p role="alert" className="mb-2 text-center text-sm text-warn">저장하지 못했어요. 다시 눌러 주세요.</p>}
-          <button type="button" className="primary" disabled={!changed || saving === 'saving'} onClick={save}>
+          <button type="button" className="primary" disabled={!changed || saving === 'saving'} onClick={() => save()}>
             {saving === 'saving' ? '저장하고 있어요' : changed ? '저장하기' : '저장된 설정이에요'}
           </button>
         </>

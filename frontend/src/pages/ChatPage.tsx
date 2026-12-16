@@ -9,7 +9,7 @@ import type { ServerTrip } from '../types/records'
 
 const QUICK = ['오늘 일정에 변동 있어?', '호텔 체크인 괜찮아?', '렌터카는 어떻게 됐어?']
 
-const reason = (e: unknown) => (e instanceof ApiError && e.status < 500 ? e.message : '서버 응답을 받지 못했어요. 잠시 뒤 다시 시도해 주세요.')
+const reason = (e: unknown) => (e instanceof ApiError && (e.status < 500 || e.status === 503) ? e.message : '서버 응답을 받지 못했어요. 잠시 뒤 다시 시도해 주세요.')
 
 /** 여행 비서 루티(Routie, #111). 대화 기록은 서버(trip.chat)에만 있어 새로고침해도 그대로 돌아온다 */
 export function ChatPage({ r, go, askBooking, onConnect, onAdd, onRestart }: PageProps & {
@@ -78,8 +78,8 @@ export function ChatPage({ r, go, askBooking, onConnect, onAdd, onRestart }: Pag
     if (!trip) return
     setBusy(true)
     try {
-      const fresh = await resetTrip(trip.scenario_id)
-      r.reset()
+      const fresh = await resetTrip(trip.scenario_id === 'custom' ? 'S1' : trip.scenario_id)
+      r.resetAfterChat()
       onRestart(fresh)
     } catch (e) {
       setError(reason(e))

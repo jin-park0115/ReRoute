@@ -179,6 +179,7 @@ python scripts/export_demo.py
 | 진 | 공통 타입, 이벤트 처리, 중복 차단, 상태 전환, 실행기, 통합과 재현 검증 |
 | 희주 | 실패 사례와 검색 도구, 평가 시나리오, 자동 채점, 동현과 모델 비교 실험 |
 
+- [사용자별 여행과 선호 기억](docs/manual/trip-memory.md)에서 Supabase 연결, 저장 범위, 복원과 삭제 방법을 확인할 수 있습니다.
 - [팀 기획안](docs/plan.html)에서 여행 흐름과 대안 비교를 볼 수 있습니다. 저장소를 내려받은 뒤 브라우저에서 열어 보세요.
 - 할 일과 작업 순서는 [GitHub Issues](https://github.com/jin-park0115/ReRoute/issues)가 기준입니다. 함수 형식은 `reroute/types.py`와 `tests/test_contract.py`에 있습니다.
 - [2026 LangChain Personal Agent Hackathon](https://aifactory.space/ko/competitions/9326) 참가 프로젝트입니다.

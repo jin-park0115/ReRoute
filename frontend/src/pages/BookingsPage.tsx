@@ -3,11 +3,11 @@ import { useEffect, useState } from 'react'
 import { BookingCard } from '../components/bookings/BookingCard'
 import { BottomBar, Centered, ErrorState, type Page } from '../components/common/ui'
 import { loadBookings } from '../services/records'
-import { API_URL, createTrip } from '../services/api'
+import { API_URL, createTrip, type OnboardingTrip } from '../services/api'
 import type { BookingRecord, Snapshot } from '../types/records'
 
 /** 예약 확인(#113). 예약 메일에서 읽은 카드를 고른다. 값·분류는 기록(booking_extract) 그대로 보여 준다 */
-export function BookingsPage({ go, toast }: { go: (p: Page) => void; toast: (t: string) => void }) {
+export function BookingsPage({ go, toast, onCreate }: { onCreate: (t: OnboardingTrip) => void; go: (p: Page) => void; toast: (t: string) => void }) {
   const [data, setData] = useState<BookingRecord | 'error' | null>(null)
   const [picked, setPicked] = useState<Record<string, boolean>>({})
   const [edits, setEdits] = useState<Record<string, Record<string, string>>>({})
@@ -58,7 +58,9 @@ export function BookingsPage({ go, toast }: { go: (p: Page) => void; toast: (t: 
     setError('')
     try {
       const selected = Object.fromEntries(data.cards.filter((c) => picked[c.id]).map((c) => [c.id, edits[c.id] ?? {}]))
-      setCreated(await createTrip(selected))
+      const trip = await createTrip(selected)
+      setCreated(trip)
+      onCreate(trip)
     } catch (e) {
       setError(e instanceof Error ? e.message : '여행을 만들지 못했어요.')
     } finally {

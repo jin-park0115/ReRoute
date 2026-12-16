@@ -38,6 +38,14 @@ const viewOf = (trip: ServerTrip) => {
 }
 
 describe('mergeTrip: 챗봇이 바꾼 것을 다른 화면에', () => {
+  it('예약으로 새 여행을 만들면 예제의 제안이나 다음 소식을 이어 쓰지 않는다', () => {
+    const items = first.items.filter((i) => i.id === 'HTL-1')
+    const trip = server({ instance_id: 'new', scenario_id: 'custom', items, proposals: [], notified: [], steps: [] })
+    const m = mergeTrip(s1, 1, trip)!
+    expect(m.run.record.steps).toEqual([])
+    expect(viewOf(trip)).toMatchObject({ items, offer: null, stage: 'normal' })
+  })
+
   it('바꾼 약속 시각을 보여 주고 옛 시각 기준 위험은 세지 않는다', () => {
     const v = viewOf(server({ items: moved, schedule_log: [late] }))
     expect(v.items.find((i) => i.id === 'APT-1')).toMatchObject({ at: late.after, chat_edited: true })
@@ -140,5 +148,22 @@ describe('서버 응답', () => {
     expect(await confirmCard('CARD-1', true)).toMatchObject({ held: true, reply: '이미 지난 시각이에요.' })
     answer(404, { detail: '없거나 이미 처리한 카드' })
     await expect(confirmCard('CARD-1', true)).rejects.toEqual(new ApiError(404, '없거나 이미 처리한 카드'))
+  })
+})
+
+
+describe('사용자 여행 기록', () => {
+  it('저장한 예산과 서버가 다시 계산한 제안으로 택시 기록을 교체한다', () => {
+    const proposal = { ...first.proposals[0], proposal_id: 'PRP-instance', source_event_id: first.after_event, alternative_id: 'ALT-LIMO' }
+    const latest = server({
+      instance_id: 'private-trip', options: { max_extra_cost: 45000, max_transfers: 0 },
+      proposals: [proposal],
+    })
+    const v = viewOf(latest)
+    expect(v.offer?.proposal?.proposal_id).toBe('PRP-instance')
+    expect(v.chosen?.id).toBe('ALT-LIMO')
+    expect(v.budget).toBe(45000)
+    expect(v.maxTransfers).toBe(0)
+    expect(first.proposals[0].alternative_id).toBe('ALT-TAXI')
   })
 })

@@ -1,6 +1,7 @@
 // 기록 재생 상태: 어떤 기록의 몇 번째 이벤트까지 처리했는지. 화면 데이터는 tripView가 만든다.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { actOnServer, API_URL, getTrip, mergeTrip, processOnServer, resetTrip } from '../services/api'
+import { personal } from '../services/session'
 import { loadAll } from '../services/records'
 import { deriveView, nextEvent, userActions, type UserAction } from '../services/tripView'
 import type { RecordIndex, Run, RunLogLine, ServerTrip, TripEvent } from '../types/records'
@@ -28,6 +29,8 @@ export function useReplay(demo: boolean) {
   const [served, setServed] = useState<Run | null>(null) // 서버가 처리한 단계로 바꾼 기록(#125). 기록을 바꾸면 비운다
   const linked = useRef(false) // 화면이 서버의 지금 상태(챗봇이 바꾼 것 포함)를 보여 주는 중
   const restart = useRef(false) // 화면만 처음부터 돌려서, 챗봇을 열 때 서버도 초기화해야 함
+  const [connectionError, setConnectionError] = useState('')
+  const [personalTrip, setPersonalTrip] = useState<ServerTrip | null>(null)
   const timer = useRef<number>(undefined)
 
   const start = useCallback((id: string, runs: Record<string, Run>, at?: number) => {
@@ -35,6 +38,8 @@ export function useReplay(demo: boolean) {
     setBusy(null)
     setArrival(null)
     setServed(null)
+    setPersonalTrip(null)
+    setConnectionError('')
     linked.current = false
     setRunId(id)
     setPos(Math.min(at ?? (demo ? 0 : 1), runs[id]?.record.steps.length ?? 0))
@@ -60,7 +65,7 @@ export function useReplay(demo: boolean) {
   const run = (served?.entry.id === runId ? served : runs[runId]) as Run | undefined
   const view = useMemo(() => (run && load.status === 'ready' ? deriveView(run, pos, load.index.trip) : null), [run, pos, load])
   const next = run ? nextEvent(run, pos) : undefined
-  const actions = useMemo(() => userActions(runs, runId, pos), [runs, runId, pos])
+  const actions = useMemo(() => run?.record.scenario_id === 'custom' ? [] : userActions(runs, runId, pos), [runs, runId, pos, run])
 
   /** 기록의 다음 이벤트를 처리한다. 사용자 행동이면 그 행동이 있는 기록(id)으로 이어 간다 */
   const advance = useCallback((id = runId, from?: Run) => {
@@ -87,6 +92,10 @@ export function useReplay(demo: boolean) {
   const sync = useCallback((trip: ServerTrip) => {
     const merged = runs[runId] ? mergeTrip(runs[runId], pos, trip) : null
     linked.current = !!merged
+    if (trip.instance_id) {
+      setPersonalTrip(trip)
+      setConnectionError('')
+    }
     if (!merged) return false
     setServed(merged.run)
     setPos(merged.pos)
@@ -95,6 +104,24 @@ export function useReplay(demo: boolean) {
 
   /** 사용자 행동. 서버가 있으면 승인·거절을 서버가 처리하고, 안 되면(꺼짐·다른 상태·없는 행동) 기록으로 이어 간다 */
   const act = useCallback((a: UserAction) => {
+    if (personal && (a.event.type === 'user_approved' || a.event.type === 'user_rejected')) {
+      const proposal = view?.offer?.proposal
+      if (busy) return
+      if (!proposal || !personalTrip || !linked.current) {
+        setConnectionError('여행을 다시 열고 최신 제안을 확인해 주세요.')
+        return
+      }
+      setBusy('rechecking')
+      setConnectionError('')
+      actOnServer({ ...a.event, proposal_ref: proposal.proposal_id }).then((trip) => {
+        if (!sync(trip)) throw new Error()
+        const step = trip.steps.at(-1)!
+        if (step.decision === 'hold') setConnectionError(step.reason)
+        else setArrival((x) => ({ event: a.event, n: (x?.n ?? 0) + 1, by: 'server' }))
+      }).catch(() => setConnectionError('처리 결과를 확인하지 못했어요. 여행을 다시 열어 확인해 주세요.'))
+        .finally(() => setBusy(null))
+      return
+    }
     const target = runs[a.runId]
     if (!API_URL || !target || busy || (a.event.type !== 'user_approved' && a.event.type !== 'user_rejected')) return advance(a.runId)
     setBusy('rechecking')
@@ -129,23 +156,42 @@ export function useReplay(demo: boolean) {
         advance(a.runId)
       },
     )
-  }, [runs, runId, pos, busy, advance, sync])
+  }, [runs, runId, pos, busy, advance, sync, view, personalTrip])
 
   /** 챗봇 화면을 열 때: 서버의 여행과 대화를 읽는다. 화면을 처음부터 돌렸거나 다른 여행이면 서버도 처음부터 */
+  const custom = run?.record.scenario_id === 'custom'
   const openChat = useCallback(async () => {
-    if (!demo) return getTrip()
+    if (!demo || custom) return getTrip()
     const id = runs[runId].record.scenario_id
-    let trip = restart.current ? null : await getTrip()
+    let trip = restart.current ? null : await getTrip(id)
     if (trip?.scenario_id !== id) trip = await resetTrip(id)
     restart.current = false
     return trip!
-  }, [demo, runs, runId])
+  }, [demo, custom, runs, runId])
+
+  // 기존 시연은 화면에서 소식을 받은 뒤에만 동기화한다. 개인화 모드는 처음 열 때도 복원한다.
+  const ready = pos > 0 && runId === runs[runId]?.record.scenario_id
+  useEffect(() => {
+    if (!personal || !ready) return
+    let live = true
+    openChat().then((trip) => {
+      if (!live) return
+      sync(trip)
+      setConnectionError('')
+    }, () => {
+      if (live) setConnectionError('저장된 여행을 불러오지 못했어요. 아래는 예제 기록이에요.')
+    })
+    return () => { live = false }
+  // 같은 여행에서 한 단계 진행할 때마다 서버를 초기화하지 않는다.
+  }, [session, ready, runId, openChat])
 
   return {
+    personalTrip, connectionError,
     load, runs, run, runId, pos, view, next, actions, busy, arrival, session,
     retry: fetchAll,
+    resetAfterChat: () => { restart.current = false; start(runId, runs) },
     reset: () => { restart.current = true; start(runId, runs) },
-    select: (id: string, at?: number) => { restart.current = true; start(id, runs, at) },
+    select: (id: string, at?: number) => { restart.current = !personal; start(id, runs, at) },
     advance, act, openChat, sync,
   }
 }

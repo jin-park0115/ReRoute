@@ -1,0 +1,204 @@
+"""#162. 사용자 토큰으로만 Supabase Auth와 PostgREST를 호출한다."""
+
+import os
+from collections import OrderedDict
+from contextlib import contextmanager
+from copy import deepcopy
+from typing import Annotated
+from uuid import UUID
+
+import httpx
+from fastapi import HTTPException, Request
+from langsmith import tracing_context
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
+
+from reroute.agent import tools_read
+from reroute.tools import policy
+from reroute.types import TripState
+
+# 여행 도중에만 쓰는 원문·카드·대화. API의 agent_lock 안에서만 다룬다.
+_active: OrderedDict[tuple[str, UUID, UUID], dict] = OrderedDict()
+MAX_ACTIVE = 64
+_ERROR = "여행 기억을 읽거나 저장하지 못했어요. 연결을 확인한 뒤 다시 열어 주세요."
+ProposalKey = Annotated[str, Field(pattern=r"^PRP-[a-f0-9]{32}$")]
+
+
+class Rejection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    proposal_id: ProposalKey
+    reason: policy.Reason
+    chosen: str | None
+    at: AwareDatetime
+
+
+class Memory(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    options: dict = {}
+    rejections: list[Rejection] = []
+    cleared: list[ProposalKey] = []
+
+    @classmethod
+    def capture(cls, state: TripState) -> "Memory":
+        return cls(
+            options={k: state.traveler[k] for k in (*policy.OPTION_NAMES, "decide_style", "buffer_min", "can_drive")
+                     if k in state.traveler},
+            rejections=[{k: row[k] for k in Rejection.model_fields} for row in state.preferences_log],
+            cleared=getattr(state, "cleared_preference_ids", []),
+        )
+
+    def restore(self, state: TripState) -> None:
+        # 직접 추가한 일정은 서버 재시작 후 사라진다. 같은 번호의 새 일정에 제한을 옮기지 않는다.
+        if isinstance(self.options.get("must_keep"), list):
+            self.options["must_keep"] = [i for i in self.options["must_keep"]
+                                         if not isinstance(i, str) or not i.startswith("USR-")]
+        # 저장소에서 읽은 값도 사용자 입력과 똑같이 검사한다. 횟수는 행 순서로 다시 센다.
+        for name, value in self.options.items():
+            if policy._check_option(state, name, value):
+                raise HTTPException(503, _ERROR)
+        state.traveler.update(self.options)
+        if self.cleared:
+            state.cleared_preference_ids = self.cleared.copy()
+        seen = set(self.cleared)
+        counts: dict[str, int] = {}
+        valid = {a["id"] for a in state.alternatives}
+        for row in self.rejections:
+            if row.proposal_id in seen:
+                continue
+            if row.chosen is not None and row.chosen not in valid:
+                raise HTTPException(503, _ERROR)
+            seen.add(row.proposal_id)
+            counts[row.reason] = counts.get(row.reason, 0) + 1
+            state.preferences_log.append({**row.model_dump(), "at": row.at.isoformat(), "count": counts[row.reason]})
+
+
+class TripRow(BaseModel):
+    id: UUID
+    user_id: UUID
+    scenario_id: str
+    revision: int
+    memory: Memory
+
+
+class Store:
+    def __init__(self, url: str, key: str, authorization: str):
+        self.url = url
+        self.headers = {"apikey": key, "Authorization": authorization}
+        data = self._request("GET", "/auth/v1/user")
+        try:
+            self.owner = UUID(data["id"])
+        except (KeyError, ValueError, TypeError, AttributeError):
+            raise HTTPException(401, "사용자를 확인할 수 없어요.") from None
+
+    def _request(self, method, path, **kwargs):
+        try:
+            res = httpx.request(method, self.url + path, headers={**self.headers, "Prefer": "return=representation"},
+                                timeout=8, follow_redirects=False, **kwargs)
+            if res.status_code in (401, 403):
+                raise HTTPException(401, "인증이 만료됐어요. 다시 연결해 주세요.")
+            if not res.is_success:
+                raise HTTPException(503, _ERROR)
+            return res.json()
+        except (httpx.HTTPError, ValueError):
+            raise HTTPException(503, _ERROR) from None
+
+    def _row(self, method, trip_id=None, revision=None, **kwargs) -> TripRow:
+        params = {}
+        if trip_id is not None:
+            params = {"id": f"eq.{trip_id}", "user_id": f"eq.{self.owner}"}
+        if revision is not None:
+            params["revision"] = f"eq.{revision}"
+        rows = self._request(method, "/rest/v1/trip_memory", params=params, **kwargs)
+        if rows == [] and method == "GET":
+            raise HTTPException(404, "이 여행을 찾을 수 없어요.")
+        if rows == [] and method == "PATCH":
+            raise HTTPException(412, "다른 화면에서 기억이 바뀌었어요. 여행을 다시 열어 주세요.")
+        try:
+            row = TripRow.model_validate(rows[0])
+        except (ValidationError, TypeError, IndexError, KeyError):
+            raise HTTPException(503, _ERROR) from None
+        if row.user_id != self.owner or (trip_id and row.id != trip_id):
+            raise HTTPException(404, "이 여행을 찾을 수 없어요.")
+        return row
+
+    def load(self, trip_id: UUID) -> TripRow:
+        return self._row("GET", trip_id)
+
+    def create(self, scenario_id: str, memory: Memory) -> TripRow:
+        return self._row("POST", json={"scenario_id": scenario_id, "memory": memory.model_dump(mode="json")})
+
+    def save(self, row: TripRow, memory: Memory) -> TripRow:
+        return self._row("PATCH", row.id, row.revision,
+                         json={"revision": row.revision + 1, "memory": memory.model_dump(mode="json")})
+
+
+def connect(request: Request) -> Store | None:
+    url = os.getenv("SUPABASE_URL", "").rstrip("/")
+    key = os.getenv("SUPABASE_PUBLISHABLE_KEY", "")
+    auth = request.headers.get("Authorization", "")
+    if not url and not key and not auth and "x-trip-id" not in request.headers:
+        return None  # 키 없는 기존 로컬 시연
+    if not url.startswith("https://") or not key.startswith("sb_publishable_"):
+        raise HTTPException(503, "개인화 저장소 설정을 확인해 주세요.")
+    if not auth.startswith("Bearer ") or not auth[7:].strip() or not auth.isascii():
+        raise HTTPException(401, "로그인이 필요해요.")
+    return Store(url, key, auth)
+
+
+def _remember(store: Store, row: TripRow, session: dict) -> None:
+    session["revision"] = row.revision
+    key = (store.url, store.owner, row.id)
+    _active[key] = session
+    _active.move_to_end(key)
+    if len(_active) > MAX_ACTIVE:
+        _active.popitem(last=False)
+
+
+def start_custom(store: Store, session: dict) -> None:
+    """새 예약 여행은 예제와 별도 ID를 쓴다. 선택한 메일과 일정 자체는 메모리에만 둔다."""
+    row = store.create("custom", Memory.capture(session["state"]))
+    session.update(instance_id=str(row.id), records={})
+    _remember(store, row, session)
+
+
+@contextmanager
+def journey(store: Store, request: Request, reset_id: str | None = None, initialize=None):
+    """시나리오가 같아도 개별 여행은 다르다. 저장 성공 뒤에만 메모리 사본을 교체한다."""
+    raw = request.headers.get("X-Trip-Id")
+    if raw is None and reset_id is not None:
+        row = None
+        current = None
+    else:
+        try:
+            trip_id = UUID(raw or "")
+        except ValueError:
+            raise HTTPException(400, "여행 ID가 필요해요.") from None
+        row = store.load(trip_id)
+        if reset_id is not None and reset_id != row.scenario_id:
+            raise HTTPException(400, "다른 시나리오는 새 여행으로 시작해 주세요.")
+        current = _active.get((store.url, store.owner, row.id))
+        if current and current["revision"] != row.revision:
+            current = None
+
+    session = deepcopy(current) if current and reset_id is None else {"records": {}}
+    # Gmail과 같은 잠금 안에서만 원문을 교체하고, 예외 경로에서도 반드시 되돌린다.
+    previous = tools_read._RECORDS
+    tools_read._RECORDS = session["records"]
+    try:
+        with tracing_context(enabled=False):
+            if "state" not in session:
+                if row and row.scenario_id == "custom":
+                    raise HTTPException(410, "예약으로 만든 여행이 만료됐어요. 예약을 다시 선택해 주세요.")
+                if initialize is None or (reset_id is None and request.method != "GET"):
+                    raise HTTPException(412, "여행을 다시 열고 최신 제안을 확인해 주세요.")
+                initialize(session, row.scenario_id if row else reset_id, row.memory if row else Memory())
+                if not row:
+                    row = store.create(reset_id, Memory.capture(session["state"]))
+                session["instance_id"] = str(row.id)
+            before = Memory.capture(session["state"])
+            yield session
+            after = Memory.capture(session["state"])
+            if after != before:
+                row = store.save(row, after)
+            _remember(store, row, session)
+    finally:
+        tools_read._RECORDS = previous

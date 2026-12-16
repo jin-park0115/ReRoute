@@ -118,7 +118,7 @@ function ReplayHome({ onGmail, startOnboarding }: { onGmail: () => void; startOn
   const v = r.view
   const trip = r.load.status === 'ready' ? r.load.index.trip : null
   let body
-  if (page === 'bookings') body = <BookingsPage go={go} toast={toast} /> // 여행 기록과 따로 읽는다
+  if (page === 'bookings') body = <BookingsPage go={go} toast={toast} onCreate={r.sync} /> // 여행 기록과 따로 읽는다
   else if (r.load.status === 'loading') body = <Busy text="여행 정보를 불러오고 있어요" />
   else if (r.load.status === 'error') body = <ErrorState onRetry={r.retry} />
   else if (!v || !trip) body = <EmptyState />
@@ -160,6 +160,7 @@ function ReplayHome({ onGmail, startOnboarding }: { onGmail: () => void; startOn
       {demo && <a className="link inline-block" href="?gmail">Gmail 연착 알림 열기 →</a>}
       <Header trip={`${airport(v?.flight?.location) || '내'} 여행`} onTrip={() => go('itinerary')} onSettings={trip ? () => go('settings') : undefined}
         onBookings={() => go('bookings')} />
+      {r.connectionError && <p role="alert" className="box text-warn">{r.connectionError}</p>}
       {body}
       {bare && <BottomBar page={page} go={go} />}
       {toastNode}

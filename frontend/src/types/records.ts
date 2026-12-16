@@ -75,7 +75,7 @@ export interface Item {
   chat_edited?: boolean // 화면에서만 붙인다: 시각을 바꾸거나 추가하거나 지운 일정(ServerTrip.schedule_log)
 }
 
-export interface Proposal { proposal_id: string; alternative_id: string; status: ProposalStatus }
+export interface Proposal { source_event_id?: string; proposal_id: string; alternative_id: string; status: ProposalStatus }
 
 export interface Impact { at_risk: string[]; calc_steps: string[]; new_times: Record<string, IsoTime> }
 
@@ -139,6 +139,8 @@ export interface ChatMessage {
 /** reroute/api.py _trip(): 지금 상태, 처리한 이벤트들, 대화 기록 */
 export interface ServerStep { personalized?: Step['personalized']; after_event: string; decision: DecisionKind; reason: string; llm_calls: number; shown: Step['shown'] }
 export interface ServerTrip extends Snapshot {
+  instance_id?: string
+  options?: Partial<UserOptions>
   scenario_id: string
   mode: Mode
   tz: string

@@ -2,7 +2,8 @@ import { ArrowLeft, ArrowLeftRight, Backpack, Bus, Car, CarTaxiFront, Check, Cof
 import { useState } from 'react'
 import { chooseRoutie, myRoutie, Routie, ROUTIE_NAMES, type RoutieSheet } from '../components/chat/Routie'
 import type { Replay } from '../hooks/useReplay'
-import { finishOnboarding, setOption } from '../services/api'
+import { personal } from '../services/session'
+import { finishOnboarding, saveOptions, setOption } from '../services/api'
 import { personality, pickedOptions, SCREENS, toggleCard, type OptionName, type Traveler } from '../services/onboarding'
 
 const ICON: Record<string, LucideIcon> = {
@@ -33,7 +34,9 @@ export function OnboardingPage({ r, base, onDone }: Props) {
     setState('saving')
     try {
       await r.openChat() // 화면과 서버의 여행을 먼저 맞춘다: 나중에 맞추면 서버가 초기화되어 고른 값이 지워진다
-      for (const [name, value] of Object.entries(pickedOptions(picked))) await setOption(name as OptionName, value)
+      const options = pickedOptions(picked)
+      if (personal && Object.keys(options).length) await saveOptions(options)
+      else for (const [name, value] of Object.entries(options)) await setOption(name as OptionName, value)
       await finishOnboarding()
       chooseRoutie(sheet)
       onDone(true)
