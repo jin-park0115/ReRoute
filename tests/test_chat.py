@@ -347,6 +347,65 @@ def test_chat_log_keeps_citations(client):
     assert out["card"] is None and out["trip"]["chat"][-1]["citations"] == out["citations"]
 
 
+# --- 예약 준비 카드 (읽기 전용, #134 → 챗봇 해석으로) ---
+
+@pytest.mark.parametrize("text", [
+    "다른 비행기 알아봐 줘", "대체편 있어?", "다른 편으로 예약하고 싶어", "비행기 바꿀 수 있어?", "딴 비행기 없나",
+    "이 비행기 말고 다른 거", "항공권 다시 예약해야 해?", "비행기 변경하고 싶어", "다음 비행기 있어?",
+    "다른 항공편 찾아줘", "그 편 말고", "비행기표 새로 끊어야 돼?", "예약준비카드",  # 마지막은 #134 서버 테스트용
+])
+def test_booking_card_words_skip_ai(s1, monkeypatch, text):
+    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False: _Fake(AssertionError("AI 호출")))
+    out = chat.reply(text, s1["state"], mode="replay")
+    assert (out["intent"]["kind"], out["llm_calls"]) == ("booking_card", 0)
+
+
+@pytest.mark.parametrize("cards,shown,words", [
+    ([], None, "제안이 없어요"),
+    ([{"flight": "KE9002"}], {"flight": "KE9002"}, "KE9002편"),
+    ([{"flight": "KE9002"}, {"flight": "RR202"}], None, "여러 항공편"),  # 애매하면 고르지 않는다
+])
+def test_booking_card_reply(s1, cards, shown, words):
+    out = chat.respond(Intent(kind="booking_card"), s1["state"], booking_cards=cards)
+    assert out["booking_card"] == shown and words in out["reply"]
+
+
+@pytest.mark.parametrize("text,kind", [
+    # 비행기·바꾸다·다음 같은 말이 섞여도 다른 명령은 그대로
+    ("비행기 결항되면 어떻게 해?", "ask"), ("다음 비행기 놓치면 어떡해?", "ask"), ("비행기 도착 시각 바뀐 거 맞아?", "ask"),
+    ("다른 렌터카 업체는?", "ask"), ("택시로 바꿔줘", "approve"), ("리무진 말고 택시로 해줘", "approve"),
+    ("약속 30분 늦춰줘", "edit"), ("렌터카는 어떻게 됐어?", "status"),
+    # 상재 리뷰(#146) 1번: 대체편을 말해도 승인·거절·근거 질문·상태 조회는 그대로
+    ("대체편 승인해줘", "approve"), ("대체편 거절할게", "reject"), ("항공편 변경 수수료 얼마야?", "ask"),
+    ("비행기 변경됐어?", "status"), ("다른 편의점 있어?", "ask"),
+])
+def test_not_booking_card(s1, text, kind):
+    assert chat.by_rules(text, s1["state"]).kind == kind
+
+
+@pytest.mark.parametrize("text,kind,alt", [  # 상재 리뷰(#146) 2번: '말고' 앞은 고른 것이 아니다
+    ("택시 말고 다른 비행기로 해줘", "booking_card", None),
+    ("다른 비행기 말고 택시로 해줘", "approve", "ALT-TAXI"),
+])
+def test_malgo_front_is_not_chosen(s1, text, kind, alt):
+    intent = chat.by_rules(text, s1["state"])
+    assert (intent.kind, intent.alternative_id) == (kind, alt)
+
+
+@pytest.mark.parametrize("text,action", [("대체편 승인해줘", "user_approved"), ("대체편 거절할게", "user_rejected")])
+def test_approve_reject_still_make_confirm_card(s1, text, action):
+    out = chat.reply(text, s1["state"], mode=None)
+    assert out["card"]["action"]["type"] == action and out["card"]["buttons"] == ["바꾸기", "취소"]
+
+
+@pytest.mark.parametrize("text", ["저녁 걸로 갈 수 있어?", "비행기 못 타면 뭐 타고 가?", "이거 말고 다른 시간 거"])
+def test_vague_words_go_to_ai(s1, monkeypatch, text):
+    """규칙에 없는 애매한 말은 AI에 맡긴다(규칙이 먼저 가로채지 않음)."""
+    calls = []
+    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False: calls.append(1) or _Fake(Intent(kind="booking_card")))
+    out = chat.reply(text, s1["state"], mode="replay", booking_cards=[{"flight": "KE9002"}])
+    assert calls and out["by"] == "ai" and out["booking_card"] == {"flight": "KE9002"}
+
 
 def test_intent_schema_has_types_for_real_models():
     """실제 모델의 응답 형식 검사는 타입 없는 칸을 거부한다(가짜 모델 테스트로는 안 드러나던 400)."""
