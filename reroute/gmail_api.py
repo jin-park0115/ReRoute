@@ -96,7 +96,7 @@ class Inbox:
                            key=lambda m: m.received_at):
             try:
                 if self.bookings:
-                    booking = gmail.flight_booking(mail, self.state.tz)
+                    booking = gmail.flight_booking(mail, self.state.tz, read=_read)
                     if booking:
                         if self.booking is None:
                             template = next(i for i in load_trip_state().items if i.type == "flight")
@@ -108,7 +108,7 @@ class Inbox:
                         continue
                 if mail.item:
                     mail = mail.model_copy(update={"text": gmail.reply_text(mail.text)})
-                event, _ = gmail.to_event(mail, self.state)
+                event, _ = gmail.to_event(mail, self.state, read=_read)
             except (ValueError, OverflowError):
                 continue
             if not event:
@@ -202,6 +202,19 @@ class Inbox:
             self.deliveries.extend(rows)
         self.state = state
         self.latest.update(card=None, decision=d.decision, reason=d.reason, selection=card["label"])
+
+
+_reader = None
+
+
+def _read(mail: gmail.Mail):
+    """규칙이 못 읽은 확인된 메일만 모델로(#157). 공개 서버는 녹화만 재생하고, 녹화에 없으면 보류된다."""
+    global _reader
+    if _reader is None:
+        from reroute.agent import agent
+        from reroute.agent.mail_read import Reader
+        _reader = Reader(agent.make_model("cached"))
+    return _reader(mail)
 
 
 def receive_push(mails: list[gmail.Mail]):
