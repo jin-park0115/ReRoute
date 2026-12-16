@@ -9,6 +9,9 @@
 
 import re
 from dataclasses import dataclass
+from itertools import pairwise
+
+from reroute.gates import morph
 
 # 문장 끝: 마침표·물음표·느낌표·물결·줄바꿈·말줄임, 그리고 "ㅋㅋ"·"ㅠㅠ" 같은 웃음·울음 뒤의 띄어쓰기
 _BREAK = re.compile(r"(?:[.!?\n…]|~(?=\s|$))+\s*|(?<=[ㅋㅎㅠㅜ]{2})\s+")  # "7~8시"의 ~는 끝이 아니다
@@ -21,7 +24,8 @@ class Sentence:
 
 
 def sentences(text: str) -> list[Sentence]:
-    """원문 위치를 가진 문장들. 빈 문장은 뺀다."""
+    """원문 위치를 가진 문장들. 빈 문장은 뺀다. 문장 부호로 나눈 뒤, Kiwi가 있으면 마침표 없는 절 끝에서도 나눈다
+    ("저녁 약속 8시로 하자 난 10시에 잘게" → 두 문장)."""
     out, pos = [], 0
     for m in _BREAK.finditer(text):
         if text[pos:m.start()].strip():
@@ -29,7 +33,15 @@ def sentences(text: str) -> list[Sentence]:
         pos = m.end()
     if text[pos:].strip():
         out.append(Sentence(text[pos:], pos))
-    return out
+    return [piece for s in out for piece in _clauses(s)]
+
+
+def _clauses(s: Sentence) -> list[Sentence]:
+    cuts = morph.clause_starts(s.text)
+    if not cuts:
+        return [s]
+    bounds = [0, *cuts, len(s.text)]
+    return [Sentence(s.text[a:b].rstrip(), s.start + a) for a, b in pairwise(bounds) if s.text[a:b].strip()]
 
 
 # 낱말 바로 뒤에서 그 낱말을 부정하는 말: "취소 안 했어", "취소할 생각 없어", "확정된 거 아니야", "결항 아니래",
@@ -44,7 +56,11 @@ _NEG_BEFORE = re.compile(r"(?<![가-힣])안\s*$")
 
 
 def negated(text: str, start: int, end: int) -> bool:
-    """text[start:end] 낱말을 바로 앞뒤에서 부정하는지."""
+    """text[start:end] 낱말을 바로 앞뒤에서 부정하는지. Kiwi가 있으면 품사로("확정까진 아님", "취소 못 해"),
+    없으면 정해 둔 끝말 정규식으로."""
+    by_morph = morph.negated(text, start, end)
+    if by_morph is not None:
+        return by_morph
     return bool(_NEG_AFTER.match(text, end) or _NEG_BEFORE.search(text[max(0, start - 3):start]))
 
 
@@ -53,7 +69,7 @@ _SELF = re.compile(r"^\s*(?:나|난|내가|나도|나는|저|전|제가|저도|�
 
 
 def self_subject(sentence: str) -> bool:
-    return bool(_SELF.match(sentence))
+    return bool(_SELF.match(sentence) or morph.self_subject(sentence))
 
 
 _LONG_NUMBER = re.compile(r"\d[\d\s.\-]{4,}\d")  # 번호·계좌 같은 긴 숫자는 인용에 넣지 않는다

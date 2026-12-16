@@ -250,12 +250,13 @@ def _detect(event: Event, state: TripState) -> ScheduleChange | None:
 
 
 def _until_change(text: str, quote: str) -> str:
-    """사유는 변경을 말한 문장까지에서만 찾는다: "8시로 하자. 내일은 비 온대"의 비는 이유가 아니다."""
+    """사유를 찾을 글: 변경 뒤의 문장 중 다른 날을 말하는 문장은 뺀다("8시로 하자. 내일은 비 온대"의 비는 이유가 아니다).
+    "미루자 엄마 입원하셨어"처럼 뒤에 붙인 이유는 그대로 둔다."""
     at = text.find(quote) if quote else -1
     if at < 0:
         return text
-    end = next((p.start + len(p.text) for p in utterance.sentences(text) if p.start + len(p.text) > at), len(text))
-    return text[:end]
+    return " ".join(p.text for p in utterance.sentences(text)
+                    if p.start + len(p.text) <= at or at >= p.start or not schedule_change.DAY_RE.search(p.text))
 
 
 # 아파서 바뀐 일정 뒤에 오는 "다 나았어"·"몸 괜찮아졌어"는 일정이 되돌아갈 수 있다는 단서(#119)

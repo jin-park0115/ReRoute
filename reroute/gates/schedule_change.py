@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 
 from korean_datetime import Ambiguity, Grain, Kind, parse_all
 
-from reroute.gates import utterance
+from reroute.gates import morph, utterance
 from reroute.tools.timeutil import parse_aware
 from reroute.types import Event, Item, ScheduleChange, TripState
 
@@ -147,6 +147,9 @@ def _past_clause(tail: str) -> bool:
     clause = tail[:stop.start()] if stop else tail
     if _DECIDED.search(clause) or _NOT_PAST.search(clause):
         return False
+    by_morph = morph.past(clause)
+    if by_morph is not None:  # Kiwi: 마지막 맺음말 앞에 과거 '-었-'("도착했어", "갔었네"). 받침 모양으로 짐작하지 않는다
+        return by_morph
     m = _PAST_ENDING.search(clause)
     if not m or not ("가" <= m.group(1) <= "힣"):
         return False
@@ -345,6 +348,8 @@ def _one(event: Event, original: str, state: TripState, agreed: dict[str, dateti
     status = ("clue" if UNSETTLED.search(text) or HEDGE.search(text)
               else "proposed" if PROPOSED.search(text) or REPORTED.search(text)
               else "confirmed" if decided else "clue")
+    if status == "confirmed" and morph.mood(text) == "propose":
+        status = "proposed"  # Kiwi: 물음표 없이 묻는 맺음말("9시로 할까", "괜찮니")
     if _personal(text):
         status = "clue"  # "나 8시에 친구 만나": 말한 사람 혼자의 일 → 우리 일정으로 확정하지 않는다
     if stay and status == "clue":

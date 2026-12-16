@@ -1,0 +1,5 @@
+# 선택: 한국어 형태소 분석(Kiwi, Apache-2.0)으로 부정·마침표 없는 절·말투·지난 일을 읽는다(#119, reroute/gates/morph.py).
+# 없으면 정규식 규칙으로 돈다. Render 무료 서버(메모리 512MB)에는 넣지 않는다: 불러오면 메모리가 약 550MB 늘어난다.
+-r requirements-dev.txt
+kiwipiepy==0.26.0
+kiwipiepy_model==0.26.0
