@@ -394,12 +394,13 @@ def test_malgo_front_is_not_chosen(s1, text, kind, alt):
     assert (intent.kind, intent.alternative_id) == (kind, alt)
 
 
-def _with_flight_proposal(state):
+def _with_flight_proposal(state, taxi_too=True):
     """S1 상태에 대체 항공편 제안 하나를 더한 사본(S8 녹화 없이 항공편 제안을 만들려고)."""
     state = state.model_copy(deep=True)
     taxi = state.proposals[0]
     state.alternatives = [*state.alternatives, {"id": "ALT-FLT", "name": "KE9002 대체편", "kind": "flight"}]
-    state.proposals = [taxi, taxi.model_copy(update={"proposal_id": "P-FLT", "alternative_id": "ALT-FLT"})]
+    flight = taxi.model_copy(update={"proposal_id": "P-FLT", "alternative_id": "ALT-FLT"})
+    state.proposals = [taxi, flight] if taxi_too else [flight]
     return state
 
 
@@ -414,6 +415,21 @@ def test_flight_approve_without_flight_proposal(s1, text):
     """상재 재리뷰(#146) 2번: S1엔 택시 제안뿐. 항공편을 말했으면 택시 카드를 만들지 않고 없다고 안내한다."""
     out = chat.reply(text, s1["state"], mode=None)
     assert out["card"] is None and "대체 항공편 제안이 없어요" in out["reply"]
+
+
+@pytest.mark.parametrize("only,text,action", [  # 상재 #155 재리뷰: 최종 카드의 action·proposal_ref까지
+    ("flight", "대체편 안할게", ("user_rejected", "P-FLT")),
+    ("flight", "비행기 변경 안할게", ("user_rejected", "P-FLT")),
+    ("taxi", "다른 편 승인해줘", None),
+    ("taxi", "다른 편 거절할래", None),
+    ("taxi", "대체편 말고 택시로 해줘", ("user_approved", "PRP-EVT-101")),
+    ("flight", "대체편이 왜 더 비싸?", None),
+])
+def test_flight_words_go_to_right_proposal(s1, only, text, action):
+    state = _with_flight_proposal(s1["state"], taxi_too=False) if only == "flight" else s1["state"]
+    out = chat.reply(text, state, mode=None)
+    card = out["card"] and (out["card"]["action"]["type"], out["card"]["action"]["proposal_ref"])
+    assert card == action, (out["intent"], out["reply"])
 
 
 def test_flight_approve_picks_flight_proposal(s1):

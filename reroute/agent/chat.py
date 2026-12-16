@@ -59,6 +59,7 @@ EDGE = r"편(?!의|지|안|하|리|집|견)"  # '다른 편의점'의 편은 항
 BOOKING_CARD = (rf"예약\s*준비\s*카드|대체\s*(항공)?편|대체\s*{FLIGHT}|다른\s*({FLIGHT}|{EDGE})|딴\s*({FLIGHT}|{EDGE})|"
                 rf"(이|그)\s*({FLIGHT}|{EDGE})\s*말고|{FLIGHT}\S*\s*(다시|새로)\s*(예약|끊|잡|구)|"
                 rf"{FLIGHT}\S*\s*(바꾸|바꿀|바꿔|변경|갈아)|다음\s*({FLIGHT}|{EDGE})\S*\s*(있|알아|찾|타|예약)")
+PRICE_QUESTION = r"왜|얼마|어째서|차이"
 # 대체편을 말해도 이 말이 있으면 카드 조회가 아니라 승인·거절·근거 질문·상태 조회다(상재 리뷰 #146)
 NOT_BOOKING_CARD = r"승인|거절|싫|별로|안\s*할|비싸|수수료|규정|요금|비용|얼마|됐어|됐나|됐니|상태"
 CLOCK = r"(오전|오후)?\s*(\d{1,2})\s*시(?!간)\s*(반|(\d{1,2})\s*분)?"  # '1시간'은 시각이 아니다
@@ -101,7 +102,8 @@ def by_rules(text: str, state: TripState, now: datetime | None = None) -> Intent
         return Intent(kind="out_of_scope")
     if re.search(r"어떻게 됐|어때|상태|됐어\?|됐나", t):
         return Intent(kind="status", item_id=_item_by_words(t, state))
-    if re.search(r"싫|거절|별로|안 할|비싸", t):
+    # '왜 더 비싸?'처럼 값을 묻는 말은 거절이 아니다(상재 #155 리뷰)
+    if re.search(r"싫|거절|별로|안\s*할|비싸", t) and not re.search(PRICE_QUESTION, t):
         reason = ("cost_over" if re.search(r"비싸|비용|돈|예산", t) else "transfer_inconvenient" if re.search(r"환승|갈아", t)
                   else "time_mismatch" if re.search(r"늦|시간", t) else "custom")
         return Intent(kind="reject", reason=reason, item_id=_flight_said(t, state))
@@ -146,7 +148,8 @@ def _item_by_words(text: str, state: TripState) -> str | None:
 
 def _flight_said(text: str, state: TripState) -> str | None:
     """'대체편 승인해줘'처럼 항공편을 말했으면 항공편 일정 id. 승인·거절을 항공편 제안으로 좁힐 때 쓴다."""
-    if re.search(rf"대체\s*(항공)?{EDGE}|{FLIGHT}", text):
+    # '대체편 말고 택시로'는 택시를 말한 것: '말고' 뒤만 본다. '다른 편'도 항공편(편의점은 EDGE가 뺀다)
+    if re.search(rf"(대체|다른|딴)\s*(항공)?{EDGE}|{FLIGHT}", text.split("말고")[-1]):
         return next((i.id for i in state.items if i.type == "flight"), None)
     return None
 
