@@ -399,6 +399,25 @@ def test_mask_hides_private_info():
     assert "픽업: 5월 24일 19:00" in out
 
 
+@pytest.mark.parametrize("secret, text", [
+    ("홍길동", "안녕하세요 홍길동님, 5월 24일 15:00 체크인 예약이 확정되었습니다"),
+    ("홍길동", "홍길동 고객님 픽업: 19:00"),
+    ("1234 5678", "문의 010 1234 5678"),
+    ("064.000", "고객센터 064.000.0000"),
+    ("10-1234", "+82 10-1234-5678"),
+    ("010", "연락: 010-1234-5678"),
+    ("Kim", "Guest: Kim Minsu"),
+    ("Lee", "Name: Lee"),
+])
+def test_mask_real_mail_shapes(secret, text):  # 희주 리뷰 3번: 실제 메일에 흔한 모양
+    assert secret not in chat.mask(text)
+
+
+def test_mask_keeps_schedule_words():
+    assert chat.mask("고객님의 렌터카 예약이 확정되었습니다.\n체크인: 5월 24일 15:00~23:00") == \
+        "고객님의 렌터카 예약이 확정되었습니다.\n체크인: 5월 24일 15:00~23:00"
+
+
 def _mail(rid, verified=True):
     from reroute.pipeline.gmail import Mail
     return Mail(record_id=rid, sender="업체", verified=verified, subject="예약", text="영업시간: 08:00~20:00",
@@ -415,10 +434,11 @@ def test_only_sure_verified_mails_of_this_trip():
 
 def test_rental_hours_quoted_from_my_booking_mail(client):
     out = client.post("/chat", json={"text": "렌터카 몇 시까지 해?"}).json()
-    mine = [c for c in out["citations"] if c["label"].endswith("예약 메일")]
+    mine = [c for c in out["citations"] if "예약 메일" in c["label"]]
     assert mine and mine[0] == out["citations"][0]  # 내 예약 메일이 먼저
     assert {c["source_record_id"] for c in mine} == {mine[0]["source_record_id"]}  # 메일 한 통에서 한 줄만
-    assert mine[0]["quote"] in ("영업시간: 08:00~20:00 (마감 이후 픽업 불가)", "픽업: 5월 24일 19:00")
+    assert mine[0]["quote"] == "영업시간: 08:00~20:00 (마감 이후 픽업 불가)"  # '몇 시까지' = 영업 마감, 픽업 시각이 아니다
+    assert "예약 당시 기준" in mine[0]["label"] and "예약할 때 기준" in out["reply"]  # 바뀐 일정과 헷갈리지 않게
 
 
 @pytest.mark.parametrize("query", ["탑승객 이름", "예약자 연락처", "고객센터 전화번호", "예약번호 확인"])

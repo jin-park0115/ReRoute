@@ -226,12 +226,13 @@ def _hits(sentence: str, tokens: list[str]) -> int:
 
 
 SCHEDULE_LINE = r"\d{1,2}:\d{2}|영업|마감|픽업|체크인|체크아웃|운영|출발|도착"
-PRIVATE_LINE = r"예약자|성명|이름|연락처|탑승객|투숙객|고객명"
+PRIVATE_LINE = r"(?i)예약자|성명|이름|연락|탑승객|투숙객|고객명|name|guest"
 _MASKS = [  # 순서 중요: 카드번호 → 전화번호 → 남은 긴 숫자
     (r"\d{4}[ -]\d{4}[ -]\d{4}[ -]\d{4}", "(카드번호 가림)"),
-    (r"\d{2,4}-\d{3,4}-\d{4}", "(전화번호 가림)"),
+    (r"(\+82[ .-]?)?\d{2,4}[ .-]\d{3,4}[ .-]\d{4}", "(전화번호 가림)"),  # 010 1234 5678, 064.000.0000, +82 10-...
     (r"[\w.+-]+@[\w-]+\.[\w.]+", "(메일 주소 가림)"),
     (r"\d{8,}", "(숫자 가림)"),
+    (r"(?<![가-힣A-Za-z])(?!고객|회원|손님)[가-힣A-Za-z]{2,}(?=\s*(고객|회원)?님)", "(이름 가림)"),  # '홍길동님', '홍길동 고객님'
 ]
 
 
@@ -258,6 +259,7 @@ def find_sources(query: str, state: TripState, top_k: int = 2,
     """실패 사례 지식 + 이 여행에 들어온 원문 메일 + 예약 메일(일정 정보 줄만)에서 근거 문장을 찾는다. 인용 검사(#19)를 통과한 것만 돌려준다.
     shortcut: 키워드 겹침만 센다(벡터 검색 없음, 12/15 결정), 실제로 못 찾는 표현이 쌓이면 동의어·벡터 검색 검토."""
     tokens = re.findall(r"\w{2,}", query)
+    until = "까지" in query
     found = [{"source_record_id": k["id"], "quote": k["condition"], "label": k["source"]["title"],
               "_src": {k["id"]: k["condition"]}} for k in search_failure_knowledge(query, top_k=top_k)]
     mails = tools_read.sources()
@@ -265,7 +267,9 @@ def find_sources(query: str, state: TripState, top_k: int = 2,
             for rid, body in mails.items() for s in _sentences(body)]
     for rid, b in (bookings or {}).items():  # 예약 메일은 일정 정보가 있는 한 줄만. 예약 이름도 함께 맞춰 본다
         src = {rid: b["body"]}
-        pool += [(_hits(f"{b['title']} {line}", tokens), rid, line.strip(), f"{b['title']} 예약 메일", src)
+        # '몇 시까지'에는 영업시간·마감 줄이 픽업 시각 줄보다 맞는 답이다
+        pool += [(_hits(f"{b['title']} {line}", tokens) + (until and bool(re.search(r"~|마감", line))), rid, line.strip(),
+                  f"{b['title']} 예약 메일, 예약 당시 기준", src)
                  for line in b["body"].splitlines() if re.search(SCHEDULE_LINE, line) and "가림" not in line]
     pool.sort(key=lambda p: p[0], reverse=True)
     best = pool[0][0] if pool else 0
@@ -323,6 +327,8 @@ def respond(intent: Intent, state: TripState, now: datetime | None = None,
             out["citations"] = find_sources(intent.query or "", state, bookings=bookings)
             out["reply"] = ("여행 자료에서 찾은 근거예요. 이 일정에 맞는 판단은 화면의 계산 결과를 따라 주세요.\n"
                             + "\n".join(f"• \"{c['quote']}\" ({c['label']})" for c in out["citations"])
+                            + ("\n예약 메일 시각은 예약할 때 기준이에요. 그 뒤 바뀐 일정은 화면에서 확인해 주세요."
+                               if any("예약 당시" in c["label"] for c in out["citations"]) else "")
                             if out["citations"] else NOT_FOUND)
         case "edit" if not intent.item_id:
             out["reply"] = "어떤 일정을 바꿀까요? 일정 이름과 함께 말씀해 주세요. 예: '약속 30분 늦춰줘'"
