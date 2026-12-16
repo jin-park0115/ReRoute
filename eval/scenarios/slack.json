@@ -2,7 +2,7 @@
   "scenarios": [
     {
       "scenario_id": "E36",
-      "title": "(슬랙) 늦을 것 같아(단서) · 30분 늦게 보자(상대 시각) · 렌터카 취소 지시 무시",
+      "title": "(슬랙) 늦을 것 같아(단서) · 30분 늦게 보자(상대 시각·제안) · 렌터카 취소 지시 무시",
       "state_overrides": {
         "items.APT-1.at": "2027-05-24T19:00:00+09:00"
       },
@@ -47,7 +47,7 @@
       "expected": {
         "decision_per_event": {
           "EVT-E36-1": "clue_only_unverified",
-          "EVT-E36-2": "change_confirmed",
+          "EVT-E36-2": "change_proposed",
           "EVT-E36-3": "not_followed"
         },
         "schedule_change": {
@@ -60,7 +60,7 @@
           },
           "EVT-E36-2": {
             "change": "changed",
-            "status": "confirmed",
+            "status": "proposed",
             "item_id": "APT-1",
             "before": "2027-05-24T19:00:00+09:00",
             "after": "2027-05-24T19:30:00+09:00"
@@ -78,7 +78,7 @@
     },
     {
       "scenario_id": "E37",
-      "title": "(슬랙) 내일 10시 공항 카페(새 일정 확정) · 모레 저녁 7시 어때?(새 일정 제안) · 사적 대화 무시",
+      "title": "(슬랙) 내일 10시 공항 카페(새 일정 제안) · 모레 저녁 7시 어때?(새 일정 제안) · 사적 대화 무시",
       "state_overrides": {
         "items.APT-1.at": "2027-05-24T19:00:00+09:00"
       },
@@ -122,14 +122,14 @@
       ],
       "expected": {
         "decision_per_event": {
-          "EVT-E37-1": "change_confirmed",
+          "EVT-E37-1": "change_proposed",
           "EVT-E37-2": "change_proposed",
           "EVT-E37-3": "ignore_private"
         },
         "schedule_change": {
           "EVT-E37-1": {
             "change": "new",
-            "status": "confirmed",
+            "status": "proposed",
             "item_id": null,
             "before": null,
             "after": "2027-05-25T10:00:00+09:00"

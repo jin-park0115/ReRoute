@@ -8,6 +8,7 @@
 3. 예약을 바꾸라는 동행자의 지시는 따르지 않는다 → not_followed (예약 변경은 여행자 본인 승인만)
 3-1. 함께 정하는 일정(약속)의 새로 생김·변경·취소는 schedule_change(#119)가 감지한다
      → 확정 change_confirmed(#33 확인 카드로), 제안 change_proposed(알림만), 시각을 못 읽으면 clue_only_unverified
+     한 사람의 "8시로 미루자"는 제안이다. 다른 사람이 동의하거나 반대 없이 다른 이야기로 넘어가면 확정(_settle)
 4. 지연 시간이나 아는 장소가 있으면 사실을 뽑아 약속 시각 조정과 숙소 여유를 계산한다 → extract_fact
 5. 나머지 일정 단서(소문·일반 정보)는 확인 전 단서로만 둔다 → clue_only_unverified
 """
@@ -99,6 +100,43 @@ MEAL_CUT_MIN = 10  # 여유가 부족할 때 제안하는 식사 단축 시간
 
 
 def handle(event: Event, state: TripState) -> Decision:
+    pending = [c for c in changes(state) if c.get("open")]  # 대답을 기다리는 "…하자" 제안
+    decision = _handle(event, state)
+    _settle(event, state, decision, pending)
+    return decision
+
+
+SETTLED = "반대 없이 다른 이야기로 넘어감"
+
+
+def _settle(event: Event, state: TripState, decision: Decision, pending: list[dict]) -> None:
+    """"8시로 미루자" 같은 제안은 다음 말을 보고 정한다(#119).
+    - 다른 사람의 동의("ㅇㅋ")나 같은 말 되풀이 → 확정(동의는 _reply가 확정 기록을 따로 남긴다)
+    - 같은 항목에 대한 반대·다른 시각·못 읽은 말 → 제안 그대로(사람이 확인)
+    - 다른 사람이 반대·망설임 없이 다른 이야기를 함 → 확정. 제안한 사람이 혼자 이어 말하면 계속 기다린다"""
+    text = getattr(event, "text", None) or ""
+    who = getattr(event, "author", None)
+    sc = decision.schedule_change
+    for rec in pending:
+        if rec["status"] != "proposed":
+            rec.pop("open", None)
+            continue
+        same_speaker = who is not None and who == rec.get("who")
+        repeat = decision.decision == "silent_duplicate" and decision.reason.startswith(f"{rec['event_id']}로")
+        if repeat:
+            if not same_speaker:
+                rec |= {"status": "confirmed", "settled": "다른 사람이 같은 말로 동의", "settled_by": event.event_id}
+        elif sc is not None and (sc.item_id == rec["item_id"] if sc.item_id or rec["item_id"]
+                                 else sc.change == rec["change"] == "new" and _iso(sc.after) == rec["after"]):
+            pass  # 그 항목에 대한 대답(동의 기록·반대 의견·다른 시각): 이 제안은 그대로 둔다
+        elif same_speaker:
+            continue  # 제안한 사람이 혼자 이어 말함 → 아직 아무도 대답하지 않았다
+        elif not (_DISAGREE.search(text) or schedule_change.HEDGE.search(text) or schedule_change.UNSETTLED.search(text)):
+            rec |= {"status": "confirmed", "settled": SETTLED, "settled_by": event.event_id}
+        rec.pop("open", None)
+
+
+def _handle(event: Event, state: TripState) -> Decision:
     text = getattr(event, "text", None) or ""
     if any(re.search(p, text) for p in SENSITIVE_PATTERNS) or any(w in text for w in SENSITIVE_WORDS):
         return _ignore(event, state, "ignore_sensitive", "sensitive")
@@ -281,6 +319,10 @@ def _detect_quiet(event: Event, state: TripState) -> ScheduleChange | None:
     return schedule_change.detect(event, state, agreed=_agreed(state), last=(seen[-1]["item_id"] or "new") if seen else None)
 
 
+def _iso(t: datetime | None) -> str | None:
+    return t.isoformat() if t else None
+
+
 def _same_clock(text: str, at: datetime | None) -> bool:
     """대답에 시각이 있으면 제안한 시각과 같아야 한다("8시 좋아"). 시각이 없으면 그대로 받는다("ㅇㅋ")."""
     clocks = list(re.finditer(r"(\d{1,2})\s*시(?:\s*(반|\d{1,2}\s*분))?", schedule_change._digits(text)))
@@ -305,21 +347,28 @@ def _reply(event: Event, state: TripState) -> Decision | None:
         return None
     if schedule_change.sit_out(event, state, rec["item_id"]):
         return None  # "난 빠질게"는 반대가 아니라 그 사람만 빠짐
-    own = _detect_quiet(event, state)
-    if own is not None and own.status != "clue":
-        return None
     after = parse_aware(rec["after"]) if rec.get("after") else None
     before = parse_aware(rec["before"]) if rec.get("before") else None
     base = {k: rec.get(k) for k in ("change", "item_id", "item")} | {"before": before, "after": after}
     who = getattr(event, "author", None)
+    own = _detect_quiet(event, state)
+    if own is not None and own.status != "clue":
+        # "그래 9시로 하자": 다른 사람이 같은 제안을 되풀이 → 동의로 확정. 다른 변화를 말하면 보통 감지로 넘긴다
+        if not (rec["status"] == "proposed" and who is not None and who != rec.get("who")
+                and (own.change, own.item_id, own.after) == (rec["change"], rec["item_id"], after)):
+            return None
+        agreed = ScheduleChange(**base, status="confirmed", who=who, why=rec.get("why"), quote=own.quote)
+        return _schedule(event, state, agreed, _cite(event, agreed.quote))
     if rec["status"] == "confirmed" and schedule_change.STAY.search(text) and before is not None:
-        back = ScheduleChange(**base | {"before": after, "after": before}, status="confirmed", who=who,
+        back = ScheduleChange(**base | {"before": after, "after": before}, status="proposed", who=who,
                               why="앞서 정한 변경을 되돌림", quote=schedule_change.STAY.search(text).group(0))
         return _schedule(event, state, back, _cite(event, back.quote))
     if not _same_clock(text, after if rec["change"] != "cancelled" else None) and rec["change"] != "cancelled":
         return None
     yes_words = list(_AGREE.finditer(text))
-    if no := (_DISAGREE.search(text) or next((m for m in yes_words if utterance.negated(text, m.start(), m.end())), None)):
+    stay = schedule_change.STAY.search(text) if rec["status"] == "proposed" else None  # 제안 뒤 "원래대로 하자"
+    if no := (_DISAGREE.search(text) or stay
+              or next((m for m in yes_words if utterance.negated(text, m.start(), m.end())), None)):
         quote = text[max(0, no.start() - 2):no.end()].strip() if no in yes_words else no.group(0)  # "난 반대", "안 좋아"
     else:
         yes = yes_words[0] if yes_words else None
@@ -329,7 +378,8 @@ def _reply(event: Event, state: TripState) -> Decision | None:
             return None  # 이미 확정된 것에 대한 맞장구, 제안한 사람 자신의 "ㅇㅋ"는 새 결정이 아니다
         agreed = ScheduleChange(**base, status="confirmed", who=who, why=rec.get("why"), quote=yes.group(0))
         return _schedule(event, state, agreed, _cite(event, agreed.quote))
-    label = "확정 뒤 반대 의견" if rec["status"] == "confirmed" else "제안에 반대 의견"
+    label = ("확정 뒤 반대 의견" if rec["status"] == "confirmed"
+             else "제안을 거둠" if who is not None and who == rec.get("who") else "제안에 반대 의견")
     changes(state).append({"event_id": event.event_id, **base | {"before": rec.get("before"), "after": rec.get("after")},
                            "status": "clue", "who": who, "why": label, "at": str(event.occurred_at)})
     shown = ScheduleChange(**base, status="clue", who=who, why=label, quote=quote)
@@ -519,8 +569,10 @@ def _schedule(event: Event, state: TripState, change: ScheduleChange, cite: list
                 prev = None
         if prev is not None:
             return duplicate(prev)
+    waits = change.status == "proposed" and schedule_change.suggestion(event.text or "")
     seen.append({"event_id": event.event_id, "at": str(event.occurred_at), **change.model_dump(mode="json", exclude={"quote"}),
-                 **({"rel": rel} if rel is not None else {}), **({"place": place} if place else {})})
+                 **({"rel": rel} if rel is not None else {}), **({"place": place} if place else {}),
+                 **({"open": True} if waits else {})})
 
     when = " → ".join(_hm_day(t) for t in (change.before, change.after) if t) or "시각 미상"
     if change.why == schedule_change.SIT_OUT:

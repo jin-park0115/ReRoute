@@ -20,7 +20,7 @@ from reroute.tools.timeutil import parse_aware
 from reroute.types import Event, Item, ScheduleChange, TripState
 
 # ponytail: 예제 대화 수준의 규칙. 표현이 늘면 목록을 늘리고, 못 읽는 말은 단서로 남긴다
-# 묻는 말(…할까·볼까·어때)과 "…할지 생각해 보자"는 제안. "괜찮아 8시로 하자"는 확정이라 괜찮은 넣지 않는다
+# 묻는 말(…할까·볼까·어때)과 "…할지 생각해 보자"는 제안. "괜찮아 8시로 하자"의 괜찮아는 묻는 말이 아니라 넣지 않는다
 PROPOSED = re.compile(r"\?|어때|어떠|[가-힣](?<![니아])까(?:요)?(?=[\s?!.~]|$)|생각해\s*보|고민해\s*보|[가-힣]지\s*(?:생각|고민|얘기)")
 REPORTED = re.compile(r"(?:뤘|겼|꿨|됐|했|잡았)대(?=[\s.!~]|$)|(?<=[하루기꾸보나])자(?:는|네|더라|대|던)|자고\s*(?:해\s*볼|말해|얘기해)|자\s*하면|(?:하|미루|당기|옮기|바꾸|보|만나)재(?=[\s.!~]|$)|자고\s*(?:했|하던|하더)|하자고|보자고|만나자고|자던데|라던데|다던데")  # 남이 한 말 → 제안
 HEDGE = re.compile(r"농담|장난|할\s*듯|할\s*것\s*같|해야\s*할|해야\s*하|해야겠|면\s*좋겠|[가-힣]\s*듯(?=[\s.!~]|$)")  # 추측 → 단서
@@ -52,6 +52,18 @@ NEG_MOVE = re.compile(r"(?:미루|당기|옮기|바꾸|취소하|연기하|변�
 # 바꾸자던 말을 거두는 말: "8시로 미루자는 거 취소"는 약속 취소가 아니다
 WITHDRAW = re.compile(r"(?:자는|자고\s*한|자고\s*했던|자던|는|던|한)\s*(?:거|건|것|얘기|말|안)(?:은|는|도)?\s*"
                       r"(?:취소|캔슬|없던|철회)")
+# 이미 정해진 결과를 전하는 말만 그 메시지 하나로 확정이다. "8시로 미루자"는 한 사람의 제안이라
+# 다른 사람이 동의하거나, 반대 없이 다른 이야기로 넘어가야 확정된다(channel_filter._settle)
+DECLARED = re.compile(r"바꿨|정했|(?<!미)확정|취소됐|취소했|미뤘|옮겼|당겼|로\s*됐|기로\s*(?:했|함|해)|로\s*했"
+                      r"|(?:취소|처리|변경|결정)\s*(?:함|됨|했|됐)(?=[\s.!~ㅋㅎㅠ]|$)|(?:미룸|바뀜|바뀌었|옮김)")
+
+
+def suggestion(text: str) -> bool:
+    """"8시로 미루자"처럼 묻지 않고 하자고 하는 제안. 반대 없이 이야기가 넘어가면 확정으로 본다."""
+    return bool(CONFIRMED.search(text)) and not (PROPOSED.search(text) or REPORTED.search(text)
+                                                 or HEDGE.search(text) or DECLARED.search(text))
+
+
 STAY = re.compile(r"(?:그대로|원래대로)\s*(?:하자|가자|보자)|원래대로(?=[\s.!~]|$)|그대로(?:야|임|이야|예요|에요|래|다)?(?=[\s.!~]|$)")
 # 취소를 부정하는 말: 취소로 읽지 않고("약속 취소 아냐 9시로 하자" → 9시 변경) 나머지는 그대로 읽는다
 CANCEL_NEGATED = re.compile(r"(?:취소|캔슬)(?:는|를|가|도)?\s*(?:안\s*(?:해|하|됐|돼|할)|하지\s*(?:마|말|않)|아냐|아니|아님|없|취소|캔슬|철회|번복)")
@@ -382,6 +394,8 @@ def _one(event: Event, original: str, state: TripState, agreed: dict[str, dateti
         status = "confirmed"  # "약속 그대로 7시야": 원래대로 하자는 확정
     if withdraw or vague_day(text, sent):
         status = "clue"  # 제안을 거둠, "이번 주말"(토·일), 없는 날짜("6월 31일")
+    if status == "confirmed" and decided and not DECLARED.search(text):
+        status = "proposed"  # "8시로 미루자"는 한 사람의 제안: 대답(동의)이나 반대 없는 넘어감을 기다린다
     day = _day(text[:shift.start()] + " " * len(shift.group(0)) + text[shift.end():] if shift else text, sent)
     who = getattr(event, "author", None)
     quote = _excerpt(text, action) or ""

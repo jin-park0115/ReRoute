@@ -41,7 +41,8 @@ def test_example_summary_hides_ignored_text():
     state = load_trip_state()
     rows = slack.summarize(slack.to_events(chat["messages"], chat["channel"], state, chat["users"]), state)
     decisions = [r["decision"] for r in rows]
-    assert decisions == ["change_confirmed", "silent_duplicate", "ignore_sensitive", "change_confirmed", "ignore_private"]
+    assert decisions == ["change_proposed", "change_confirmed", "ignore_sensitive", "change_proposed", "ignore_private"]
+    assert channel_filter.changes(state)[-1]["settled"] == channel_filter.SETTLED  # 새 약속 제안 뒤 반대 없이 넘어감 → 확정
     assert "3333" not in json.dumps(rows, ensure_ascii=False)
 
 
@@ -231,7 +232,7 @@ def test_changes_carry_over_between_cli_runs(monkeypatch, tmp_path, capsys):
     assert slack.main(["--slack"]) == 0
     assert slack.main(["--slack"]) == 0
     rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
-    assert [r["decision"] for r in rows] == ["change_confirmed", "silent_duplicate", "change_confirmed"]
+    assert [r["decision"] for r in rows] == ["change_proposed", "change_confirmed", "change_proposed"]  # 앞 실행의 제안에 동의
     assert "21:30" in rows[2]["reason"]
 
 
@@ -295,7 +296,7 @@ def test_changes_are_kept_per_channel(monkeypatch, tmp_path, capsys):
         monkeypatch.setenv("SLACK_CHANNEL", channel)
         assert slack.main(["--slack"]) == 0
     rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
-    assert [r["decision"] for r in rows] == ["change_confirmed", "change_confirmed"]
+    assert [r["decision"] for r in rows] == ["change_proposed", "change_proposed"]
 
 
 def test_trip_end_is_the_latest_schedule_time():
