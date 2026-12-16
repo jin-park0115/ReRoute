@@ -22,6 +22,7 @@ const demo = new URLSearchParams(window.location.search).has('demo')
 
 export default function App() {
   const [gmail, setGmail] = useState(false)
+  if (!demo) return <GmailPage bookings home />
   return gmail ? <GmailPage bookings onBack={() => setGmail(false)} />
     : <ReplayHome onGmail={() => setGmail(true)} />
 }
