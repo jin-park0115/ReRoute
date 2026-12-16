@@ -8,6 +8,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from langchain_core.tracers.base import BaseTracer
 
+from reroute.config import models
 from reroute.tools.calc import pickup_done
 from reroute.tools.timeutil import as_utc, local_time, parse_aware
 
@@ -16,9 +17,9 @@ load_dotenv()
 LANGSMITH_PROJECT = "reroute-dev"
 RUNS_DIR = Path("runs")
 
-# 모델: .env에서 받음. 작은/큰 모델을 따로 안 주면 OPENAI_MODEL 하나를 둘 다에 씀
-MODEL_SMALL = os.getenv("OPENAI_MODEL_SMALL") or os.getenv("OPENAI_MODEL")
-MODEL_LARGE = os.getenv("OPENAI_MODEL_LARGE") or os.getenv("OPENAI_MODEL")
+# 모델: .env에서 받음(LLM_MODEL 또는 예전 OPENAI_MODEL). 작은/큰 모델을 따로 안 주면 하나를 둘 다에 씀.
+# 이름이 claude-… 이면 Claude, 나머지는 OpenAI(reroute.config.key_env). 두 칸에 서로 다른 회사 모델도 된다
+MODEL_SMALL, MODEL_LARGE = models()
 # sample-data/cache 예제를 녹화한 모델. .env 없이 cached로 재생할 때 쓴다(다시 녹화하면 같이 바꾼다)
 RECORDED_MODEL = "gpt-6-luna"
 

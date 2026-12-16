@@ -610,11 +610,17 @@ def _ignore(event: Event, state: TripState, decision: str, reason: str) -> Decis
 def _airport_exit(state: TripState) -> datetime | None:
     """가장 최근에 받은 항공편 변경 기준의 공항 출발 시각. 계산은 #5 calc를 그대로 쓴다."""
     latest = next((r for r in reversed(state.notified) if (r.get("key") or {}).get("after")), None)
-    flight = _item(state, "flight")
-    if latest is None or flight is None:
+    if latest is None:
         return None
-    probe = Event(event_id="probe", source="email", source_record_id="probe", trip_id=state.trip_id,
-                  type="flight_arrival_changed", flight=flight.flight, after=latest["key"]["after"],
+    key = latest["key"]
+    number = key.get("flight")
+    if not number:  # 편명 없는 이전 기록은 유효한 예약이 하나일 때만 사용한다.
+        flights = [i for i in state.items if i.type == "flight" and i.status != "cancelled"]
+        if len(flights) != 1:
+            return None
+        number = flights[0].flight
+    probe = Event(event_id="probe", source="email", source_record_id="probe", trip_id=key.get("trip_id", state.trip_id),
+                  type="flight_arrival_changed", flight=number, before=key.get("before"), after=key["after"],
                   occurred_at=latest["occurred_at"])
     exit_at = calc.propagate_delay(state, probe).new_times.get("airport_exit")
     return exit_at.astimezone(ZoneInfo(state.tz)) if exit_at else None

@@ -19,6 +19,7 @@ from reroute.agent import config, questions, tools_read, user_events
 from reroute.agent.cache import FileLLMCache
 from reroute.agent.drafts import build_drafts
 from reroute.agent.prompts import SYSTEM_PROMPT
+from reroute.config import key_env
 from reroute.gates.citations import filter_drafts, rental_context, verify_citations
 from reroute.knowledge import search
 from reroute.tools import alternatives, calc, policy
@@ -34,17 +35,27 @@ from reroute.types import (
 Mode = Literal["replay", "live", "cached"]
 
 
-def make_model(mode: Mode = "replay", ambiguous: bool = False) -> ChatOpenAI:
+def _chat_model(name: str, **kwargs) -> BaseChatModel:
+    if key_env(name) == "ANTHROPIC_API_KEY":
+        from langchain_anthropic import (
+            ChatAnthropic,  # Claude를 안 쓰는 사람은 패키지가 없어도 되게
+        )
+
+        return ChatAnthropic(model=name, **kwargs)
+    return ChatOpenAI(model=name, **kwargs)
+
+
+def make_model(mode: Mode = "replay", ambiguous: bool = False) -> BaseChatModel:
     name = config.pick_model(ambiguous)
     if not name and mode == "cached":  # 새 클론엔 .env가 없다: 예제를 녹화한 모델 이름으로 재생
         name = config.RECORDED_MODEL
     if not name:
-        raise RuntimeError(".env에 OPENAI_MODEL이 없습니다")
+        raise RuntimeError(".env에 LLM_MODEL(또는 OPENAI_MODEL)이 없습니다")
     if mode == "cached":
         # 기록만 재생: 키가 없어도 되고, 기록이 없으면 CacheMiss로 멈춘다(유료 호출 안 함)
-        return ChatOpenAI(model=name, api_key="cached-mode", cache=FileLLMCache(read_only=True))
+        return _chat_model(name, api_key="cached-mode", cache=FileLLMCache(read_only=True))
     # temperature는 지정하지 않음: 추론형 모델은 기본값(1) 외에는 400 에러
-    return ChatOpenAI(model=name, cache=FileLLMCache())
+    return _chat_model(name, cache=FileLLMCache())
 
 
 def input_token_limit(max_tokens: int):

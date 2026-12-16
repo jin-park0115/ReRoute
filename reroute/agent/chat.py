@@ -15,13 +15,15 @@ from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel
 
-from reroute.agent import agent
+from reroute.agent import agent, tools_read
 from reroute.agent.cache import CacheMiss
+from reroute.gates.citations import verify_citations
+from reroute.knowledge.search import search_failure_knowledge
 from reroute.tools import policy, schedule
 from reroute.tools.timeutil import add_minutes, parse_aware
 from reroute.types import TripState
 
-Kind = Literal["status", "approve", "reject", "answer", "option", "edit", "add", "out_of_scope", "unclear"]
+Kind = Literal["status", "approve", "reject", "answer", "option", "edit", "add", "ask", "booking_card", "out_of_scope", "unclear"]
 
 
 class Intent(BaseModel):
@@ -32,10 +34,12 @@ class Intent(BaseModel):
     reason: policy.Reason | None = None  # reject: 거절 사유
     field: str | None = None           # answer: 질문 항목(예: traveler.checked_bag)
     name: str | None = None            # option: 옵션 이름
-    value: Any = None                  # answer·option 값
+    # answer·option 값. 타입을 꼭 정한다: Any면 스키마에 type이 없어 OpenAI가 400으로 거부(실제 모델에서만 드러남)
+    value: bool | int | str | list[str] | None = None
     minutes: int | None = None         # edit: 늦추면 +, 당기면 -
     at: str | None = None              # edit·add: 새 시각(ISO, 여행 시간대)
     title: str | None = None           # add: 새 일정 이름
+    query: str | None = None           # ask: 검색어(핵심 낱말 몇 개)
 
 
 HELP = "무엇을 도와드릴까요? 예: '렌터카 어떻게 됐어?', '택시로 해줘', '그 제안 싫어, 너무 비싸', '예산 3만 원으로'"
@@ -48,6 +52,15 @@ STATUS_KO = {"booked": "예약대로", "at_risk": "영향 있음", "rescheduled"
 # --- 해석 ---
 
 DAYS = {"오늘": 0, "내일": 1, "모레": 2}
+FLIGHT = r"(비행기|항공편|비행편|항공권|항공기)"
+# 대체 항공편 카드를 찾는 말. 확실한 말만 규칙으로(AI 0회), 나머지 애매한 말은 AI가 해석한다.
+# '예약준비카드'는 #134 서버 테스트가 쓰는 말이라 남긴다.
+EDGE = r"편(?!의|지|안|하|리|집|견)"  # '다른 편의점'의 편은 항공편이 아니다
+BOOKING_CARD = (rf"예약\s*준비\s*카드|대체\s*(항공)?편|대체\s*{FLIGHT}|다른\s*({FLIGHT}|{EDGE})|딴\s*({FLIGHT}|{EDGE})|"
+                rf"(이|그)\s*({FLIGHT}|{EDGE})\s*말고|{FLIGHT}\S*\s*(다시|새로)\s*(예약|끊|잡|구)|"
+                rf"{FLIGHT}\S*\s*(바꾸|바꿀|바꿔|변경|갈아)|다음\s*({FLIGHT}|{EDGE})\S*\s*(있|알아|찾|타|예약)")
+# 대체편을 말해도 이 말이 있으면 카드 조회가 아니라 승인·거절·근거 질문·상태 조회다(상재 리뷰 #146)
+NOT_BOOKING_CARD = r"승인|거절|싫|수수료|규정|요금|비용|얼마|됐어|됐나|됐니|상태"
 CLOCK = r"(오전|오후)?\s*(\d{1,2})\s*시(?!간)\s*(반|(\d{1,2})\s*분)?"  # '1시간'은 시각이 아니다
 
 
@@ -82,6 +95,8 @@ def _when_base(item_id: str | None, state: TripState, now: datetime | None) -> d
 def by_rules(text: str, state: TripState, now: datetime | None = None) -> Intent:
     """녹화 없는 문장의 대체 해석. shortcut: 정해진 표현만 안다, 실제 모델이 있으면 interpret가 AI를 먼저 쓴다."""
     t = text.strip()
+    if _is_booking_card(t, state):
+        return Intent(kind="booking_card")
     if re.search(r"날씨|맛집|식당|관광지|환율", t):
         return Intent(kind="out_of_scope")
     if re.search(r"어떻게 됐|어때|상태|됐어\?|됐나", t):
@@ -108,9 +123,17 @@ def by_rules(text: str, state: TripState, now: datetime | None = None) -> Intent
         return Intent(kind="option", name="max_transfers", value=int(m[1]))
     if re.search(r"수하물|짐", t) and re.search(r"있|없", t):
         return Intent(kind="answer", field="traveler.checked_bag", value="없" not in t)
+    if re.search(r"\?$|나요|까$|되나|돼$|어떡|어떻게 (돼|해|하)|뭐야|얼마|언제|몇", t) and find_sources(t, state):
+        return Intent(kind="ask", query=t)
     if re.search(r"해\s*줘|해 주세요|승인|그걸로|좋아|바꿔|할게", t):
         return Intent(kind="approve", alternative_id=_last_alternative(t, state))
     return Intent(kind="unclear")
+
+
+def _is_booking_card(text: str, state: TripState) -> bool:
+    """'택시로 바꿔줘'처럼 지상 대안 이름이 나오면 승인이지 항공편 카드가 아니다."""
+    return (bool(re.search(BOOKING_CARD, text)) and not re.search(NOT_BOOKING_CARD, text)
+            and _last_alternative(text, state) is None)
 
 
 def _item_by_words(text: str, state: TripState) -> str | None:
@@ -122,8 +145,9 @@ def _item_by_words(text: str, state: TripState) -> str | None:
 
 
 def _last_alternative(text: str, state: TripState) -> str | None:
-    """'택시 말고 리무진으로'처럼 둘 다 나오면 뒤에 나온 것을 고른 것으로 본다."""
-    found = [(text.rfind(a["name"].split()[0]), a["id"]) for a in state.alternatives if a["name"].split()[0] in text]
+    """'택시 말고 리무진으로'처럼 둘 다 나오면 뒤에 나온 것을 고른 것으로 본다. '말고' 앞의 대안은 고른 게 아니다."""
+    cut = text.rfind("말고")
+    found = [(pos, a["id"]) for a in state.alternatives if (pos := text.rfind(a["name"].split()[0])) > cut]
     return max(found)[1] if found else None
 
 
@@ -140,14 +164,14 @@ def _context(state: TripState) -> str:
 
 PROMPT = ("너는 여행 비서의 말 해석기다. 사용자 말을 Intent 하나로만 바꾼다. 계산·답변·실행은 하지 않는다.\n"
           "status=일정 상태 질문, approve=제안 승인 또는 대안 선택, reject=제안 거절, answer=물어본 질문(asked_questions)의 답, "
-          "option=설정 변경(options 중 하나, 금액은 원 단위 정수), edit=일정 수정·추가, out_of_scope=여행 일정과 무관, "
-          "add=일정 추가(title·at), unclear=애매함. edit는 item_id와 minutes(늦추면 +, 당기면 -) 또는 at(ISO, 여행 시간대). "
+          "option=설정 변경(name=options 중 하나, value=새 값, 금액은 원 단위 정수. field는 쓰지 않는다), edit=일정 수정·추가, out_of_scope=여행 일정과 무관, "
+          "add=일정 추가(title·at), booking_card=다른·대체 항공편을 보거나 비행기를 바꾸거나 다시 예약하려는 말(예: '저녁 비행기로 갈 수 있어?', '비행기 못 타면 뭐 타고 가?', '이거 말고 다른 시간 거'), ask=규정·예약 원문을 찾아봐야 하는 질문(query=검색어 핵심 낱말 2~4개, 예 '렌터카 마감 인수'), unclear=애매함. edit는 item_id와 minutes(늦추면 +, 당기면 -) 또는 at(ISO, 여행 시간대). "
           "id는 주어진 목록에 있는 것만 쓴다.")
 
 
 def interpret(text: str, state: TripState, mode: str | None, now: datetime | None = None) -> tuple[Intent, str, int]:
     """(해석, 'ai'|'rules', AI 호출 수). mode가 None이면 AI를 부르지 않는다(하루 상한 도달 등)."""
-    if mode is None:
+    if mode is None or _is_booking_card(text, state):  # 정해진 말은 AI를 부르지 않는다(읽기만 하는 명령)
         return by_rules(text, state, now), "rules", 0
     model = agent.make_model(mode).with_structured_output(Intent)
     try:
@@ -194,6 +218,77 @@ def status_text(state: TripState, item_id: str | None) -> str:
     return f"{name}: {STATUS_KO.get(item.status, item.status)}, {_hm(item.pickup_at, state)} 픽업이에요."
 
 
+NOT_FOUND = "여행 자료(실패 사례·받은 메일)에서 근거를 찾지 못했어요. 근거 없이 답하지 않을게요."
+
+
+def _sentences(text: str) -> list[str]:
+    return [s for s in re.split(r"(?<=[.!?])\s+|\n", text) if s.strip()]
+
+
+def _hits(sentence: str, tokens: list[str]) -> int:
+    """'렌터카를'과 '렌터카'처럼 조사가 붙어도 맞게, 낱말이 서로 포함되면 맞은 것으로 본다(knowledge.search와 같은 방식)."""
+    words = re.findall(r"\w{2,}", sentence)
+    return sum(any(t in w or w in t for w in words) for t in tokens)
+
+
+SCHEDULE_LINE = r"\d{1,2}:\d{2}|영업|마감|픽업|체크인|체크아웃|운영|출발|도착"
+PRIVATE_LINE = r"(?i)예약자|성명|이름|연락|탑승객|투숙객|고객명|name|guest"
+_MASKS = [  # 순서 중요: 카드번호 → 전화번호 → 남은 긴 숫자
+    (r"\d{4}[ -]\d{4}[ -]\d{4}[ -]\d{4}", "(카드번호 가림)"),
+    (r"(\+82[ .-]?)?\d{2,4}[ .-]\d{3,4}[ .-]\d{4}", "(전화번호 가림)"),  # 010 1234 5678, 064.000.0000, +82 10-...
+    (r"[\w.+-]+@[\w-]+\.[\w.]+", "(메일 주소 가림)"),
+    (r"\d{8,}", "(숫자 가림)"),
+    (r"(?<![가-힣A-Za-z])(?!고객|회원|손님)[가-힣A-Za-z]{2,}(?=\s*(고객|회원)?님)", "(이름 가림)"),  # '홍길동님', '홍길동 고객님'
+]
+
+
+def mask(text: str) -> str:
+    """예약 메일의 개인 정보를 가린다(희주 확인 조건). shortcut: 정해진 모양만, #141의 공용 가리기 규칙이 main에 오면 그걸로."""
+    lines = ["(개인 정보 줄 가림)" if re.search(PRIVATE_LINE, line) else line for line in text.splitlines()]
+    out = "\n".join(lines)
+    for pattern, shown in _MASKS:
+        out = re.sub(pattern, shown, out)
+    return out
+
+
+def booking_sources(cards: list[dict], mails: list, trip_id: str, state_trip: str) -> dict[str, dict[str, str]]:
+    """'확실'로 분류됐고 발신자가 확인된 이 여행의 예약 메일만, 가린 글로. {record_id: {body, title}}"""
+    if trip_id != state_trip:
+        return {}
+    sure = {c["id"]: c["title"] for c in cards if c["status"] == "sure"}
+    return {m.record_id: {"body": mask(f"{m.subject}\n{m.text}"), "title": sure[m.record_id]}
+            for m in mails if m.record_id in sure and m.verified}
+
+
+def find_sources(query: str, state: TripState, top_k: int = 2,
+                 bookings: dict[str, dict[str, str]] | None = None) -> list[dict[str, str]]:
+    """실패 사례 지식 + 이 여행에 들어온 원문 메일 + 예약 메일(일정 정보 줄만)에서 근거 문장을 찾는다. 인용 검사(#19)를 통과한 것만 돌려준다.
+    shortcut: 키워드 겹침만 센다(벡터 검색 없음, 12/15 결정), 실제로 못 찾는 표현이 쌓이면 동의어·벡터 검색 검토."""
+    tokens = re.findall(r"\w{2,}", query)
+    until = "까지" in query
+    found = [{"source_record_id": k["id"], "quote": k["condition"], "label": k["source"]["title"],
+              "_src": {k["id"]: k["condition"]}} for k in search_failure_knowledge(query, top_k=top_k)]
+    mails = tools_read.sources()
+    pool = [(_hits(s, tokens), rid, s.strip(), f"받은 메일, {tools_read._RECORDS.get(rid, {}).get('sender') or '발신자 미상'}", mails)
+            for rid, body in mails.items() for s in _sentences(body)]
+    for rid, b in (bookings or {}).items():  # 예약 메일은 일정 정보가 있는 한 줄만. 예약 이름도 함께 맞춰 본다
+        src = {rid: b["body"]}
+        # '몇 시까지'에는 영업시간·마감 줄이 픽업 시각 줄보다 맞는 답이다
+        pool += [(_hits(f"{b['title']} {line}", tokens) + (until and bool(re.search(r"~|마감", line))), rid, line.strip(),
+                  f"{b['title']} 예약 메일, 예약 당시 기준", src)
+                 for line in b["body"].splitlines() if re.search(SCHEDULE_LINE, line) and "가림" not in line]
+    pool.sort(key=lambda p: p[0], reverse=True)
+    best = pool[0][0] if pool else 0
+    own: list[dict] = []
+    for score, rid, sentence, label, src in pool:
+        if len(own) == top_k or score < best or not score:  # 가장 많이 맞은 문장만: 낱말 하나 겹친 엉뚱한 문장을 빼려고
+            break
+        if rid not in {c["source_record_id"] for c in own}:  # 메일 한 통에서 한 줄만
+            own.append({"source_record_id": rid, "quote": sentence, "label": label, "_src": src})
+    return [{k: v for k, v in c.items() if k != "_src"} for c in own + found  # 내 메일을 먼저
+            if verify_citations({"citations": [c]}, c["_src"])["ok"]]
+
+
 def _won(n: int) -> str:
     return f"{n // 10000}만 원" if n and n % 10000 == 0 else f"{n:,}원"
 
@@ -218,8 +313,9 @@ def _vendor_card(state: TripState, intent: Intent, now: datetime | None) -> dict
             "action": {"type": "vendor_request", "item_id": item.id, "text": draft}}
 
 
-def respond(intent: Intent, state: TripState, now: datetime | None = None) -> dict[str, Any]:
-    """{reply, card, action}. card가 있으면 [바꾸기] 뒤에, action만 있으면 바로 실행할 사용자 이벤트."""
+def respond(intent: Intent, state: TripState, now: datetime | None = None,
+            booking_cards: list[dict] | None = None, bookings: dict | None = None) -> dict[str, Any]:
+    """{reply, card, action}. bookings: 챗봇이 인용해도 되는 예약 메일(가린 글, booking_sources). booking_cards: 지금 유효한 예약 준비 카드(서버가 기록에서 읽어 넘김). card가 있으면 [바꾸기] 뒤에, action만 있으면 바로 실행할 사용자 이벤트."""
     out: dict[str, Any] = {"reply": HELP, "card": None, "action": None}
     pending = [p for p in state.proposals if p.status == "pending_approval"]
     match intent.kind:
@@ -227,6 +323,19 @@ def respond(intent: Intent, state: TripState, now: datetime | None = None) -> di
             out["reply"] = status_text(state, intent.item_id)
         case "out_of_scope":
             out["reply"] = OUT_OF_SCOPE
+        case "booking_card":  # 읽기 전용: 실행 카드를 만들지 않는다. 결제·변경은 사용자가 직접
+            cards = booking_cards or []
+            out["booking_card"] = cards[0] if len(cards) == 1 else None
+            out["reply"] = (f"{cards[0]['flight']}편 예약 준비 카드예요. 예시이며 항공권 변경은 직접 확인해 주세요." if len(cards) == 1
+                            else "여러 항공편이 있어요. 비교 화면에서 원하는 편을 확인해 주세요." if cards
+                            else "지금 확인할 대체 항공편 제안이 없어요.")
+        case "ask":
+            out["citations"] = find_sources(intent.query or "", state, bookings=bookings)
+            out["reply"] = ("여행 자료에서 찾은 근거예요. 이 일정에 맞는 판단은 화면의 계산 결과를 따라 주세요.\n"
+                            + "\n".join(f"• \"{c['quote']}\" ({c['label']})" for c in out["citations"])
+                            + ("\n예약 메일 시각은 예약할 때 기준이에요. 그 뒤 바뀐 일정은 화면에서 확인해 주세요."
+                               if any("예약 당시" in c["label"] for c in out["citations"]) else "")
+                            if out["citations"] else NOT_FOUND)
         case "edit" if not intent.item_id:
             out["reply"] = "어떤 일정을 바꿀까요? 일정 이름과 함께 말씀해 주세요. 예: '약속 30분 늦춰줘'"
         case "edit":
@@ -281,6 +390,8 @@ def respond(intent: Intent, state: TripState, now: datetime | None = None) -> di
                 out["reply"] = "답을 반영해 다시 확인할게요."
                 out["action"] = {"type": "user_answer", "field": intent.field, "value": intent.value}
         case "option":
+            if not intent.name and intent.field in policy.OPTION_NAMES:  # 실제 모델이 옵션 이름을 field에 넣는 경우(12/16 실측)
+                intent = intent.model_copy(update={"name": intent.field, "field": None})
             _, error = policy.set_user_option(state, intent.name or "", intent.value)  # 사본에만, 검사용
             if error:
                 out["reply"] = error
@@ -302,7 +413,8 @@ def option_done_text(name: str, value: Any) -> str:
     return f"{_option_text(name, value)}(으)로 바꿨어요."
 
 
-def reply(text: str, state: TripState, mode: str | None, now: datetime | None = None) -> dict[str, Any]:
+def reply(text: str, state: TripState, mode: str | None, now: datetime | None = None,
+          booking_cards: list[dict] | None = None, bookings: dict | None = None) -> dict[str, Any]:
     """now: 여행 시나리오의 지금(지난 시각 검사·'내일' 계산). 없으면 실제 현재 시각."""
     intent, by, calls = interpret(text, state, mode, now)
-    return {**respond(intent, state, now), "intent": intent.model_dump(exclude_none=True), "by": by, "llm_calls": calls}
+    return {**respond(intent, state, now, booking_cards, bookings), "intent": intent.model_dump(exclude_none=True), "by": by, "llm_calls": calls}

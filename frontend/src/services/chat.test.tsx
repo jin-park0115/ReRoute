@@ -1,0 +1,121 @@
+// 챗봇 화면(#111): 서버 응답을 기록에 합치기, 대화 그리기, 409 구분. 서버는 부르지 않는다(가짜 응답만).
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ChatLog } from '../components/chat/ChatLog'
+import type { ChatMessage, RecordIndex, Run, ServerTrip, StateRecord } from '../types/records'
+import { ApiError, confirmCard, mergeTrip } from './api'
+import { parseLog } from './records'
+import { deriveView } from './tripView'
+
+const DIR = fileURLToPath(new URL('../../public/records', import.meta.url))
+const read = (f: string) => readFileSync(join(DIR, f), 'utf-8')
+const index = JSON.parse(read('index.json')) as RecordIndex
+const load = (id: string): Run => {
+  const entry = index.scenarios.find((e) => e.id === id)!
+  return { entry, record: JSON.parse(read(entry.state)) as StateRecord, log: parseLog(read(entry.log)) }
+}
+const s1 = load('S1')
+const first = s1.record.steps[0]
+const AT = '2027-05-24T15:00:00+09:00'
+
+/** S1 첫 소식까지 처리한 서버 상태 */
+const server = (over: Partial<ServerTrip> = {}): ServerTrip => ({
+  scenario_id: 'S1', mode: 'cached', tz: 'Asia/Seoul', items: first.items, proposals: first.proposals, notified: first.notified,
+  steps: [{ after_event: first.after_event, decision: 'intervene', reason: '', llm_calls: 0, shown: first.shown }],
+  preferences_log: [], chat: [], schedule_log: [], vendor_requests: [], ...over,
+})
+const step = (decision: ServerTrip['steps'][number]['decision'], reason = '') =>
+  ({ after_event: 'API-1', decision, reason, llm_calls: 0, shown: { impact: null, alternatives: [], drafts: [] } })
+const decided = (status: 'approved' | 'rejected') => first.proposals.map((p) => ({ ...p, status }))
+const late = { item_id: 'APT-1', before: '2027-05-24T20:45:00+09:00', after: '2027-05-24T21:15:00+09:00' }
+const moved = first.items.map((i) => (i.id === 'APT-1' ? { ...i, at: late.after } : i))
+const viewOf = (trip: ServerTrip) => {
+  const m = mergeTrip(s1, 1, trip)!
+  return deriveView(m.run, m.pos, index.trip)
+}
+
+describe('mergeTrip: 챗봇이 바꾼 것을 다른 화면에', () => {
+  it('바꾼 약속 시각을 보여 주고 옛 시각 기준 위험은 세지 않는다', () => {
+    const v = viewOf(server({ items: moved, schedule_log: [late] }))
+    expect(v.items.find((i) => i.id === 'APT-1')).toMatchObject({ at: late.after, chat_edited: true })
+    expect(v.openRisks).toEqual(['CAR-1'])
+    expect(v.stage).toBe('intervene')
+  })
+
+  it('승인하면 다음 소식(업체 회신)도 이어지고, 바꾼 약속은 그대로 남는다', () => {
+    const m = mergeTrip(s1, 1, server({
+      items: moved, schedule_log: [late], proposals: decided('approved'), steps: [...server().steps, step('apply_approved')],
+    }))!
+    expect(m.pos).toBe(2)
+    expect(deriveView(m.run, 2, index.trip)).toMatchObject({ stage: 'approved', chosen: { id: 'ALT-TAXI' } })
+    const next = deriveView(m.run, 3, index.trip)
+    expect(next.vendor?.status).toBe('confirmed')
+    expect(next.items.find((i) => i.id === 'APT-1')?.at).toBe(late.after)
+    expect(next.items.map((i) => i.id)).toEqual(first.items.map((i) => i.id)) // 순서도 그대로
+  })
+
+  it('다른 방법을 고르면 고른 대안을 보여 주고, 승인했을 때의 뒤 소식은 잇지 않는다', () => {
+    const m = mergeTrip(s1, 1, server({
+      proposals: decided('rejected'), steps: [...server().steps, step('record_rejection')],
+      preferences_log: [{ proposal_id: first.proposals[0].proposal_id, reason: 'custom', chosen: 'ALT-LIMO' }],
+    }))!
+    expect(deriveView(m.run, m.pos, index.trip)).toMatchObject({ stage: 'rejected', chosen: { id: 'ALT-LIMO' } })
+    expect(m.run.record.steps).toHaveLength(2)
+  })
+
+  it('적용되지 않은 행동(hold)은 단계로 세지 않는다', () => {
+    expect(mergeTrip(s1, 1, server({ steps: [...server().steps, step('hold', '늦은 승인')] }))?.pos).toBe(1)
+  })
+
+  it('다른 여행이거나 서버가 화면보다 뒤면 반영하지 않는다', () => {
+    expect(mergeTrip(s1, 1, server({ scenario_id: 'S5' }))).toBeNull()
+    expect(mergeTrip(s1, 2, server())).toBeNull()
+    expect(mergeTrip(load('S1-b10000'), 1, server())).toBeNull()
+  })
+})
+
+describe('ChatLog', () => {
+  const draw = (chat: ChatMessage[], heldAt: number | null = null) =>
+    renderToStaticMarkup(<ChatLog chat={chat} tz="Asia/Seoul" heldAt={heldAt} busy={false} onConfirm={() => undefined} />)
+  const user: ChatMessage = { role: 'user', text: '렌터카 10시로 바꿔줘', at: AT }
+  const card: ChatMessage = {
+    role: 'assistant', text: '문자를 보낼게요', at: AT,
+    card: { card_id: 'CARD-1', text: '문자를 보낼게요', buttons: ['바꾸기', '취소'], action: { type: 'vendor_request' } },
+  }
+  const done: ChatMessage = { role: 'assistant', text: '그새 바뀌어서 바꾸지 않았어요', at: AT }
+
+  it('확인 카드는 마지막 말일 때만 누를 수 있고, 업체 요청은 모의 발송이라고 쓴다', () => {
+    const open = draw([user, card])
+    expect(open).toContain('>바꾸기</button>')
+    expect(open).toContain('>취소</button>')
+    expect(open).toContain('시연용 모의 발송')
+    expect(draw([user, card, done])).not.toContain('<button')
+    expect(draw([user, card, done])).toContain('처리한 카드')
+    expect(draw([user, card, user, done])).toContain('지난 카드')
+  })
+
+  it('409로 바뀌지 않은 답을 표시한다', () => {
+    expect(draw([user, card, done], 2)).toContain('바뀌지 않음')
+  })
+
+  it('출처와 예약 준비 카드를 보여 준다', () => {
+    const booking = load('S8').record.steps[0].shown.alternatives.find((a) => a.booking_card)!.booking_card!
+    const html = draw([{ ...done, citations: [{ source_record_id: 'm1', quote: '20:00 마감', label: '받은 메일' }], booking_card: booking }])
+    for (const s of ['출처 1개', '받은 메일', '20:00 마감', '예약 준비 카드', 'KE9002']) expect(html).toContain(s)
+  })
+})
+
+describe('서버 응답', () => {
+  afterEach(() => vi.unstubAllGlobals())
+  const answer = (status: number, body: object) => vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(body), { status })))
+
+  it('409는 이유와 함께 돌아오고, 404·429는 서버가 준 이유로 실패한다', async () => {
+    answer(409, { reply: '이미 지난 시각이에요.', trip: server() })
+    expect(await confirmCard('CARD-1', true)).toMatchObject({ held: true, reply: '이미 지난 시각이에요.' })
+    answer(404, { detail: '없거나 이미 처리한 카드' })
+    await expect(confirmCard('CARD-1', true)).rejects.toEqual(new ApiError(404, '없거나 이미 처리한 카드'))
+  })
+})

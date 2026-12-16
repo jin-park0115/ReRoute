@@ -1,9 +1,9 @@
 // 기록 재생 상태: 어떤 기록의 몇 번째 이벤트까지 처리했는지. 화면 데이터는 tripView가 만든다.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { API_URL, processOnServer } from '../services/api'
+import { actOnServer, API_URL, getTrip, mergeTrip, processOnServer, resetTrip } from '../services/api'
 import { loadAll } from '../services/records'
 import { deriveView, nextEvent, userActions, type UserAction } from '../services/tripView'
-import type { RecordIndex, Run, RunLogLine, TripEvent } from '../types/records'
+import type { RecordIndex, Run, RunLogLine, ServerTrip, TripEvent } from '../types/records'
 
 type Load =
   | { status: 'loading' }
@@ -26,6 +26,8 @@ export function useReplay(demo: boolean) {
   const [arrival, setArrival] = useState<Arrival | null>(null)
   const [session, setSession] = useState(0) // 바뀌면 초안 편집·대안 선택 같은 화면 상태도 비운다
   const [served, setServed] = useState<Run | null>(null) // 서버가 처리한 단계로 바꾼 기록(#125). 기록을 바꾸면 비운다
+  const linked = useRef(false) // 화면이 서버의 지금 상태(챗봇이 바꾼 것 포함)를 보여 주는 중
+  const restart = useRef(false) // 화면만 처음부터 돌려서, 챗봇을 열 때 서버도 초기화해야 함
   const timer = useRef<number>(undefined)
 
   const start = useCallback((id: string, runs: Record<string, Run>, at?: number) => {
@@ -33,6 +35,7 @@ export function useReplay(demo: boolean) {
     setBusy(null)
     setArrival(null)
     setServed(null)
+    linked.current = false
     setRunId(id)
     setPos(Math.min(at ?? (demo ? 0 : 1), runs[id]?.record.steps.length ?? 0))
     setSession((s) => s + 1)
@@ -68,6 +71,7 @@ export function useReplay(demo: boolean) {
     // 서버가 처리한 결과는 이미 기다렸으니 바로 보여 준다
     const kind: BusyKind | null = from ? null : step.event.type === 'user_approved' ? 'rechecking' : log?.llm_calls ? 'analyzing' : null
     const finish = () => {
+      linked.current = false // 서버는 기록으로 받은 소식을 모른다
       setRunId(id)
       setPos(pos + 1)
       setBusy(null)
@@ -79,13 +83,43 @@ export function useReplay(demo: boolean) {
     } else finish()
   }, [runs, run, runId, pos, busy])
 
+  /** 챗봇이 바꾼 서버 상태를 모든 화면에 반영한다. 못 하면(다른 여행·서버가 화면보다 뒤) false */
+  const sync = useCallback((trip: ServerTrip) => {
+    const merged = runs[runId] ? mergeTrip(runs[runId], pos, trip) : null
+    linked.current = !!merged
+    if (!merged) return false
+    setServed(merged.run)
+    setPos(merged.pos)
+    return true
+  }, [runs, runId, pos])
+
   /** 사용자 행동. 서버가 있으면 승인·거절을 서버가 처리하고, 안 되면(꺼짐·다른 상태·없는 행동) 기록으로 이어 간다 */
   const act = useCallback((a: UserAction) => {
     const target = runs[a.runId]
     if (!API_URL || !target || busy || (a.event.type !== 'user_approved' && a.event.type !== 'user_rejected')) return advance(a.runId)
     setBusy('rechecking')
+    if (linked.current) {
+      actOnServer(a.event).then(
+        (trip) => {
+          setBusy(null)
+          if (!sync(trip)) return advance(a.runId)
+          const s = trip.steps.at(-1)!
+          const base = runs[runId].log[0]
+          setArrival((x) => ({
+            log: { ...base, event_id: s.after_event, decision: s.decision, reason: s.reason, llm_calls: s.llm_calls },
+            event: a.event, n: (x?.n ?? 0) + 1, by: 'server',
+          }))
+        },
+        () => {
+          setBusy(null)
+          advance(a.runId)
+        },
+      )
+      return
+    }
     processOnServer(target, pos, a.event).then(
       (next) => {
+        restart.current = false
         setServed(next)
         setBusy(null)
         advance(a.runId, next) // 누르기 전의 advance: 그때 busy가 없었으니 막히지 않는다
@@ -95,14 +129,23 @@ export function useReplay(demo: boolean) {
         advance(a.runId)
       },
     )
-  }, [runs, pos, busy, advance])
+  }, [runs, runId, pos, busy, advance, sync])
+
+  /** 챗봇 화면을 열 때: 서버의 여행과 대화를 읽는다. 화면을 처음부터 돌렸거나 다른 여행이면 서버도 처음부터 */
+  const openChat = useCallback(async () => {
+    const id = runs[runId].record.scenario_id
+    let trip = restart.current ? null : await getTrip()
+    if (trip?.scenario_id !== id) trip = await resetTrip(id)
+    restart.current = false
+    return trip!
+  }, [runs, runId])
 
   return {
     load, runs, run, runId, pos, view, next, actions, busy, arrival, session,
     retry: fetchAll,
-    reset: () => start(runId, runs),
-    select: (id: string, at?: number) => start(id, runs, at),
-    advance, act,
+    reset: () => { restart.current = true; start(runId, runs) },
+    select: (id: string, at?: number) => { restart.current = true; start(id, runs, at) },
+    advance, act, openChat, sync,
   }
 }
 

@@ -213,7 +213,8 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
           : withdrawn ? 'withdrawn' : 'normal'
   const impact = analysis?.shown.impact ?? null
   const done = new Set(['rescheduled', 'cancelled'])
-  const openRisks = offer && impact ? impact.at_risk.filter((id) => !done.has(byId(id)?.status ?? '')) : []
+  // 챗봇으로 시각을 바꾼 일정은 기록의 위험 판단이 옛 시각 기준이라 쓰지 않는다
+  const openRisks = offer && impact ? impact.at_risk.filter((id) => !done.has(byId(id)?.status ?? '') && !byId(id)?.chat_edited) : []
 
   const sources: TripView['sources'] = {}
   for (const s of steps) sources[s.event.source_record_id] = { label: sourceLabel(s.event), body: s.event.body }

@@ -286,3 +286,200 @@ def test_chat_vendor_request_is_simulated(client):
     assert sent["simulated"] is True and sent["item_id"] == "CAR-1"
     car = next(i for i in api._S["state"].items if i.id == "CAR-1")
     assert car.pickup_at == "2027-05-24T19:00:00+09:00"  # 예약 자체는 그대로
+
+
+# --- 검색해서 답하기 (지식 목록 + 받은 메일 원문, 벡터 검색 없음) ---
+
+@pytest.mark.parametrize("text,source", [
+    ("렌터카 늦게 도착하면 어떻게 돼?", "FK-RENTAL-CLOSE"),
+    ("렌터카 취소하면 위약금 있어?", "FK-RENTAL-CANCEL"),
+    ("숙소에 늦게 도착하면 어떻게 돼?", "FK-HOTEL-LATE-ARRIVAL"),
+    ("비행기 결항되면 어떻게 해?", "FK-AIR-DELAY-NOTICE"),
+    ("다음 비행기 놓치면 어떡해?", "FK-AIR-CHECKIN"),
+    ("셔틀 몇 시까지 운행해?", "FK-RENTAL-SHUTTLE"),
+    ("차가 없다고 하면 어떻게 돼?", "FK-RENTAL-NOCAR"),
+    ("도착 시각 바뀐 거 맞아?", "msg-ke1207-a1"),  # 받은 메일 원문
+])
+def test_rules_find_sources(s1, text, source):
+    out = _ask(s1["state"], text)
+    assert out["intent"]["kind"] == "ask" and source in [c["source_record_id"] for c in out["citations"]]
+
+
+@pytest.mark.parametrize("text,query,source", [
+    # 규칙(말 그대로 검색)으로는 못 찾거나 엉뚱한 걸 찾는 표현: AI가 검색어로 바꿔 준다
+    ("차 늦게 받으면 어떡해?", "렌터카 마감 차량 인수", "FK-RENTAL-CLOSE"),
+    ("짐 찾는 데 얼마나 걸려?", "위탁 수하물 출구", "FK-AIR-BAGGAGE"),
+    ("호텔 취소하면 환불돼?", "숙박 취소 환급", "FK-HOTEL-CANCEL"),
+    ("따로 산 표 못 타면?", "분리 발권 연결편", "FK-AIR-SEPARATE-TICKET"),
+])
+def test_ai_query_finds_tricky_phrases(s1, monkeypatch, text, query, source):
+    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False: _Fake(Intent(kind="ask", query=query)))
+    out = chat.reply(text, s1["state"], mode="replay")
+    assert out["by"] == "ai" and out["citations"][0]["source_record_id"] == source
+
+
+def test_quotes_are_verbatim_and_listed(s1):
+    out = _ask(s1["state"], "도착 시각 바뀐 거 맞아?")
+    mail = next(c for c in out["citations"] if c["source_record_id"] == "msg-ke1207-a1")
+    assert mail["quote"] == "KE1207편 제주 도착 예정 시각이 18:00에서 20:30으로 변경되었습니다." and mail["quote"] in out["reply"]
+
+
+def test_no_source_no_answer(s1, monkeypatch):
+    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False: _Fake(Intent(kind="ask", query="스노클링 장비")))
+    out = chat.reply("스노클링 장비 빌릴 수 있어?", s1["state"], mode="replay")
+    assert out["citations"] == [] and out["reply"] == chat.NOT_FOUND and out["card"] is None
+
+
+def test_unverified_quote_dropped(s1, monkeypatch):
+    """인용 검사(#19)를 통과하지 못한 문장은 답에 넣지 않는다."""
+    monkeypatch.setattr(chat, "verify_citations", lambda draft, sources: {"ok": False, "missing": []})
+    assert _ask(s1["state"], "렌터카 늦게 도착하면 어떻게 돼?")["intent"]["kind"] == "unclear"
+    out = chat.respond(Intent(kind="ask", query="렌터카 마감"), s1["state"])
+    assert out["citations"] == [] and out["reply"] == chat.NOT_FOUND
+
+
+def test_out_of_scope_still_wins(s1):
+    assert _ask(s1["state"], "제주 맛집 어디야?")["reply"] == chat.OUT_OF_SCOPE
+
+
+def test_chat_log_keeps_citations(client):
+    out = client.post("/chat", json={"text": "렌터카 늦게 도착하면 어떻게 돼?"}).json()
+    assert out["card"] is None and out["trip"]["chat"][-1]["citations"] == out["citations"]
+
+
+# --- 예약 준비 카드 (읽기 전용, #134 → 챗봇 해석으로) ---
+
+@pytest.mark.parametrize("text", [
+    "다른 비행기 알아봐 줘", "대체편 있어?", "다른 편으로 예약하고 싶어", "비행기 바꿀 수 있어?", "딴 비행기 없나",
+    "이 비행기 말고 다른 거", "항공권 다시 예약해야 해?", "비행기 변경하고 싶어", "다음 비행기 있어?",
+    "다른 항공편 찾아줘", "그 편 말고", "비행기표 새로 끊어야 돼?", "예약준비카드",  # 마지막은 #134 서버 테스트용
+])
+def test_booking_card_words_skip_ai(s1, monkeypatch, text):
+    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False: _Fake(AssertionError("AI 호출")))
+    out = chat.reply(text, s1["state"], mode="replay")
+    assert (out["intent"]["kind"], out["llm_calls"]) == ("booking_card", 0)
+
+
+@pytest.mark.parametrize("cards,shown,words", [
+    ([], None, "제안이 없어요"),
+    ([{"flight": "KE9002"}], {"flight": "KE9002"}, "KE9002편"),
+    ([{"flight": "KE9002"}, {"flight": "RR202"}], None, "여러 항공편"),  # 애매하면 고르지 않는다
+])
+def test_booking_card_reply(s1, cards, shown, words):
+    out = chat.respond(Intent(kind="booking_card"), s1["state"], booking_cards=cards)
+    assert out["booking_card"] == shown and words in out["reply"]
+
+
+@pytest.mark.parametrize("text,kind", [
+    # 비행기·바꾸다·다음 같은 말이 섞여도 다른 명령은 그대로
+    ("비행기 결항되면 어떻게 해?", "ask"), ("다음 비행기 놓치면 어떡해?", "ask"), ("비행기 도착 시각 바뀐 거 맞아?", "ask"),
+    ("다른 렌터카 업체는?", "ask"), ("택시로 바꿔줘", "approve"), ("리무진 말고 택시로 해줘", "approve"),
+    ("약속 30분 늦춰줘", "edit"), ("렌터카는 어떻게 됐어?", "status"),
+    # 상재 리뷰(#146) 1번: 대체편을 말해도 승인·거절·근거 질문·상태 조회는 그대로
+    ("대체편 승인해줘", "approve"), ("대체편 거절할게", "reject"), ("항공편 변경 수수료 얼마야?", "ask"),
+    ("비행기 변경됐어?", "status"), ("다른 편의점 있어?", "ask"),
+])
+def test_not_booking_card(s1, text, kind):
+    assert chat.by_rules(text, s1["state"]).kind == kind
+
+
+@pytest.mark.parametrize("text,kind,alt", [  # 상재 리뷰(#146) 2번: '말고' 앞은 고른 것이 아니다
+    ("택시 말고 다른 비행기로 해줘", "booking_card", None),
+    ("다른 비행기 말고 택시로 해줘", "approve", "ALT-TAXI"),
+])
+def test_malgo_front_is_not_chosen(s1, text, kind, alt):
+    intent = chat.by_rules(text, s1["state"])
+    assert (intent.kind, intent.alternative_id) == (kind, alt)
+
+
+@pytest.mark.parametrize("text,action", [("대체편 승인해줘", "user_approved"), ("대체편 거절할게", "user_rejected")])
+def test_approve_reject_still_make_confirm_card(s1, text, action):
+    out = chat.reply(text, s1["state"], mode=None)
+    assert out["card"]["action"]["type"] == action and out["card"]["buttons"] == ["바꾸기", "취소"]
+
+
+@pytest.mark.parametrize("text", ["저녁 걸로 갈 수 있어?", "비행기 못 타면 뭐 타고 가?", "이거 말고 다른 시간 거"])
+def test_vague_words_go_to_ai(s1, monkeypatch, text):
+    """규칙에 없는 애매한 말은 AI에 맡긴다(규칙이 먼저 가로채지 않음)."""
+    calls = []
+    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False: calls.append(1) or _Fake(Intent(kind="booking_card")))
+    out = chat.reply(text, s1["state"], mode="replay", booking_cards=[{"flight": "KE9002"}])
+    assert calls and out["by"] == "ai" and out["booking_card"] == {"flight": "KE9002"}
+
+
+# --- 예약 메일 원문 (희주 확인 조건: 확실·발신자 확인·이 여행만, 개인 정보 가림, 일정 정보 한 줄) ---
+
+def test_mask_hides_private_info():
+    text = "탑승객: 홍길동\n연락처 안내\n고객센터 064-000-0000\nhelp@rent.example 로 문의\n카드 1234-5678-9012-3456\n승인번호 12345678\n픽업: 5월 24일 19:00"
+    out = chat.mask(text)
+    for secret in ("홍길동", "064-000-0000", "help@rent.example", "1234-5678", "12345678"):
+        assert secret not in out
+    assert "픽업: 5월 24일 19:00" in out
+
+
+@pytest.mark.parametrize("secret, text", [
+    ("홍길동", "안녕하세요 홍길동님, 5월 24일 15:00 체크인 예약이 확정되었습니다"),
+    ("홍길동", "홍길동 고객님 픽업: 19:00"),
+    ("1234 5678", "문의 010 1234 5678"),
+    ("064.000", "고객센터 064.000.0000"),
+    ("10-1234", "+82 10-1234-5678"),
+    ("010", "연락: 010-1234-5678"),
+    ("Kim", "Guest: Kim Minsu"),
+    ("Lee", "Name: Lee"),
+])
+def test_mask_real_mail_shapes(secret, text):  # 희주 리뷰 3번: 실제 메일에 흔한 모양
+    assert secret not in chat.mask(text)
+
+
+def test_mask_keeps_schedule_words():
+    assert chat.mask("고객님의 렌터카 예약이 확정되었습니다.\n체크인: 5월 24일 15:00~23:00") == \
+        "고객님의 렌터카 예약이 확정되었습니다.\n체크인: 5월 24일 15:00~23:00"
+
+
+def _mail(rid, verified=True):
+    from reroute.pipeline.gmail import Mail
+    return Mail(record_id=rid, sender="업체", verified=verified, subject="예약", text="영업시간: 08:00~20:00",
+                received_at=datetime.fromisoformat("2027-05-01T10:00:00+09:00"))
+
+
+def test_only_sure_verified_mails_of_this_trip():
+    cards = [{"id": "m1", "status": "sure", "title": "A"}, {"id": "m2", "status": "check", "title": "B"},
+             {"id": "m3", "status": "sure", "title": "C"}]
+    mails = [_mail("m1"), _mail("m2"), _mail("m3", verified=False)]
+    assert list(chat.booking_sources(cards, mails, "TRIP-1", "TRIP-1")) == ["m1"]
+    assert chat.booking_sources(cards, mails, "TRIP-2", "TRIP-1") == {}
+
+
+def test_rental_hours_quoted_from_my_booking_mail(client):
+    out = client.post("/chat", json={"text": "렌터카 몇 시까지 해?"}).json()
+    mine = [c for c in out["citations"] if "예약 메일" in c["label"]]
+    assert mine and mine[0] == out["citations"][0]  # 내 예약 메일이 먼저
+    assert {c["source_record_id"] for c in mine} == {mine[0]["source_record_id"]}  # 메일 한 통에서 한 줄만
+    assert mine[0]["quote"] == "영업시간: 08:00~20:00 (마감 이후 픽업 불가)"  # '몇 시까지' = 영업 마감, 픽업 시각이 아니다
+    assert "예약 당시 기준" in mine[0]["label"] and "예약할 때 기준" in out["reply"]  # 바뀐 일정과 헷갈리지 않게
+
+
+@pytest.mark.parametrize("query", ["탑승객 이름", "예약자 연락처", "고객센터 전화번호", "예약번호 확인"])
+def test_private_lines_never_quoted(s1, query):
+    out = chat.respond(Intent(kind="ask", query=query), s1["state"], bookings=s1["bookings"])
+    quotes = " ".join(c["quote"] for c in out["citations"])
+    assert "홍길동" not in quotes and "064-" not in quotes and "가림" not in quotes
+
+
+def test_intent_schema_has_types_for_real_models():
+    """실제 모델의 응답 형식 검사는 타입 없는 칸을 거부한다(가짜 모델 테스트로는 안 드러나던 400)."""
+    props = Intent.model_json_schema()["properties"]
+    untyped = [k for k, v in props.items() if not any(x in v for x in ("type", "anyOf", "$ref", "enum", "allOf"))]
+    assert untyped == []
+
+
+@pytest.mark.parametrize("value", [True, 30000, "taxi", ["APT-1"], None])
+def test_intent_value_keeps_its_kind(value):
+    assert Intent(kind="option", value=value).value == value and type(Intent(kind="option", value=value).value) is type(value)
+
+
+
+def test_option_name_in_field_still_works(s1):
+    """실제 모델이 옵션 이름을 field에 넣은 응답(12/16 실측)도 같은 확인 카드가 된다."""
+    out = chat.respond(Intent(kind="option", field="max_extra_cost", value=30000), s1["state"])
+    assert out["card"]["action"] == {"type": "set_option", "name": "max_extra_cost", "value": 30000}
