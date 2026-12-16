@@ -23,7 +23,7 @@ from reroute.tools import policy, schedule
 from reroute.tools.timeutil import add_minutes, parse_aware
 from reroute.types import TripState
 
-Kind = Literal["status", "approve", "reject", "answer", "option", "edit", "add", "ask", "out_of_scope", "unclear"]
+Kind = Literal["status", "approve", "reject", "answer", "option", "edit", "add", "ask", "booking_card", "out_of_scope", "unclear"]
 
 
 class Intent(BaseModel):
@@ -51,6 +51,12 @@ STATUS_KO = {"booked": "예약대로", "at_risk": "영향 있음", "rescheduled"
 # --- 해석 ---
 
 DAYS = {"오늘": 0, "내일": 1, "모레": 2}
+FLIGHT = r"(비행기|항공편|비행편|항공권|항공기)"
+# 대체 항공편 카드를 찾는 말. 확실한 말만 규칙으로(AI 0회), 나머지 애매한 말은 AI가 해석한다.
+# '예약준비카드'는 #134 서버 테스트가 쓰는 말이라 남긴다.
+BOOKING_CARD = (rf"예약\s*준비\s*카드|대체\s*(항공)?편|대체\s*{FLIGHT}|다른\s*({FLIGHT}|편)|딴\s*({FLIGHT}|편)|"
+                rf"(이|그)\s*({FLIGHT}|편)\s*말고|{FLIGHT}\S*\s*(다시|새로)\s*(예약|끊|잡|구)|"
+                rf"{FLIGHT}\S*\s*(바꾸|바꿀|바꿔|변경|갈아)|다음\s*({FLIGHT}|편)\S*\s*(있|알아|찾|타|예약)")
 CLOCK = r"(오전|오후)?\s*(\d{1,2})\s*시(?!간)\s*(반|(\d{1,2})\s*분)?"  # '1시간'은 시각이 아니다
 
 
@@ -85,6 +91,8 @@ def _when_base(item_id: str | None, state: TripState, now: datetime | None) -> d
 def by_rules(text: str, state: TripState, now: datetime | None = None) -> Intent:
     """녹화 없는 문장의 대체 해석. shortcut: 정해진 표현만 안다, 실제 모델이 있으면 interpret가 AI를 먼저 쓴다."""
     t = text.strip()
+    if _is_booking_card(t, state):
+        return Intent(kind="booking_card")
     if re.search(r"날씨|맛집|식당|관광지|환율", t):
         return Intent(kind="out_of_scope")
     if re.search(r"어떻게 됐|어때|상태|됐어\?|됐나", t):
@@ -118,6 +126,11 @@ def by_rules(text: str, state: TripState, now: datetime | None = None) -> Intent
     return Intent(kind="unclear")
 
 
+def _is_booking_card(text: str, state: TripState) -> bool:
+    """'택시로 바꿔줘'처럼 지상 대안 이름이 나오면 승인이지 항공편 카드가 아니다."""
+    return bool(re.search(BOOKING_CARD, text)) and _last_alternative(text, state) is None
+
+
 def _item_by_words(text: str, state: TripState) -> str | None:
     words = {"rental": r"렌터카|차", "appointment": r"약속", "hotel": r"숙소|호텔", "flight": r"항공|비행", "ticket": r"입장권|박물관"}
     for kind, pattern in words.items():
@@ -146,13 +159,13 @@ def _context(state: TripState) -> str:
 PROMPT = ("너는 여행 비서의 말 해석기다. 사용자 말을 Intent 하나로만 바꾼다. 계산·답변·실행은 하지 않는다.\n"
           "status=일정 상태 질문, approve=제안 승인 또는 대안 선택, reject=제안 거절, answer=물어본 질문(asked_questions)의 답, "
           "option=설정 변경(options 중 하나, 금액은 원 단위 정수), edit=일정 수정·추가, out_of_scope=여행 일정과 무관, "
-          "add=일정 추가(title·at), ask=규정·예약 원문을 찾아봐야 하는 질문(query=검색어 핵심 낱말 2~4개, 예 '렌터카 마감 인수'), unclear=애매함. edit는 item_id와 minutes(늦추면 +, 당기면 -) 또는 at(ISO, 여행 시간대). "
+          "add=일정 추가(title·at), booking_card=다른·대체 항공편을 보거나 비행기를 바꾸거나 다시 예약하려는 말(예: '저녁 비행기로 갈 수 있어?', '비행기 못 타면 뭐 타고 가?', '이거 말고 다른 시간 거'), ask=규정·예약 원문을 찾아봐야 하는 질문(query=검색어 핵심 낱말 2~4개, 예 '렌터카 마감 인수'), unclear=애매함. edit는 item_id와 minutes(늦추면 +, 당기면 -) 또는 at(ISO, 여행 시간대). "
           "id는 주어진 목록에 있는 것만 쓴다.")
 
 
 def interpret(text: str, state: TripState, mode: str | None, now: datetime | None = None) -> tuple[Intent, str, int]:
     """(해석, 'ai'|'rules', AI 호출 수). mode가 None이면 AI를 부르지 않는다(하루 상한 도달 등)."""
-    if mode is None:
+    if mode is None or _is_booking_card(text, state):  # 정해진 말은 AI를 부르지 않는다(읽기만 하는 명령)
         return by_rules(text, state, now), "rules", 0
     model = agent.make_model(mode).with_structured_output(Intent)
     try:
@@ -253,8 +266,9 @@ def _vendor_card(state: TripState, intent: Intent, now: datetime | None) -> dict
             "action": {"type": "vendor_request", "item_id": item.id, "text": draft}}
 
 
-def respond(intent: Intent, state: TripState, now: datetime | None = None) -> dict[str, Any]:
-    """{reply, card, action}. card가 있으면 [바꾸기] 뒤에, action만 있으면 바로 실행할 사용자 이벤트."""
+def respond(intent: Intent, state: TripState, now: datetime | None = None,
+            booking_cards: list[dict] | None = None) -> dict[str, Any]:
+    """{reply, card, action}. booking_cards: 지금 유효한 예약 준비 카드(서버가 기록에서 읽어 넘김). card가 있으면 [바꾸기] 뒤에, action만 있으면 바로 실행할 사용자 이벤트."""
     out: dict[str, Any] = {"reply": HELP, "card": None, "action": None}
     pending = [p for p in state.proposals if p.status == "pending_approval"]
     match intent.kind:
@@ -262,6 +276,12 @@ def respond(intent: Intent, state: TripState, now: datetime | None = None) -> di
             out["reply"] = status_text(state, intent.item_id)
         case "out_of_scope":
             out["reply"] = OUT_OF_SCOPE
+        case "booking_card":  # 읽기 전용: 실행 카드를 만들지 않는다. 결제·변경은 사용자가 직접
+            cards = booking_cards or []
+            out["booking_card"] = cards[0] if len(cards) == 1 else None
+            out["reply"] = (f"{cards[0]['flight']}편 예약 준비 카드예요. 예시이며 항공권 변경은 직접 확인해 주세요." if len(cards) == 1
+                            else "여러 항공편이 있어요. 비교 화면에서 원하는 편을 확인해 주세요." if cards
+                            else "지금 확인할 대체 항공편 제안이 없어요.")
         case "ask":
             out["citations"] = find_sources(intent.query or "", state)
             out["reply"] = ("여행 자료에서 찾은 근거예요. 이 일정에 맞는 판단은 화면의 계산 결과를 따라 주세요.\n"
@@ -342,7 +362,8 @@ def option_done_text(name: str, value: Any) -> str:
     return f"{_option_text(name, value)}(으)로 바꿨어요."
 
 
-def reply(text: str, state: TripState, mode: str | None, now: datetime | None = None) -> dict[str, Any]:
+def reply(text: str, state: TripState, mode: str | None, now: datetime | None = None,
+          booking_cards: list[dict] | None = None) -> dict[str, Any]:
     """now: 여행 시나리오의 지금(지난 시각 검사·'내일' 계산). 없으면 실제 현재 시각."""
     intent, by, calls = interpret(text, state, mode, now)
-    return {**respond(intent, state, now), "intent": intent.model_dump(exclude_none=True), "by": by, "llm_calls": calls}
+    return {**respond(intent, state, now, booking_cards), "intent": intent.model_dump(exclude_none=True), "by": by, "llm_calls": calls}
