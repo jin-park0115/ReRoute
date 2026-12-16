@@ -1,7 +1,7 @@
 // 루티 캐릭터: 시트에서 알맞은 칸을 잘라 보여 주는지(움직임은 브라우저에서 확인)
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
-import { Routie } from './Routie'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { chooseRoutie, myRoutie, Routie } from './Routie'
 
 const style = (html: string) => html.match(/style="([^"]*)"/)![1]
 
@@ -18,7 +18,36 @@ describe('Routie', () => {
     expect(s).toContain('background-position:0px -261px')
   })
 
+  it('still이면 기본 자세(첫 줄 첫 칸)로 서 있고 둥실거리지 않는다', () => {
+    const html = renderToStaticMarkup(<Routie size={80} still />)
+    expect(style(html)).toMatch(/background-position:(0|0px) (0|0px|-0px)/)
+    expect(html).not.toContain('routie-float')
+  })
+
   it('화면 읽기 프로그램에는 읽히지 않는다(이름은 제목이 알려 준다)', () => {
     expect(renderToStaticMarkup(<Routie />)).toContain('aria-hidden="true"')
+  })
+})
+
+describe('고른 루티(#167)', () => {
+  afterEach(() => vi.unstubAllGlobals())
+  const browser = (search = '', saved: Record<string, string> = {}) => {
+    vi.stubGlobal('window', { location: { search } })
+    vi.stubGlobal('localStorage', { getItem: (k: string) => saved[k] ?? null, setItem: (k: string, v: string) => { saved[k] = v } })
+  }
+  it('고른 것을 기억하고, 주소의 값이 있으면 그것이 먼저다', () => {
+    browser()
+    expect(myRoutie()).toBe('bird')
+    chooseRoutie('puppy')
+    expect(myRoutie()).toBe('puppy')
+    browser('?routie=cloud', { routie: 'puppy' })
+    expect(myRoutie()).toBe('cloud')
+  })
+  it('모르는 값이거나 저장소가 막혀 있으면 아기새', () => {
+    browser('?routie=toString', { routie: 'dragon' })
+    expect(myRoutie()).toBe('bird')
+    vi.stubGlobal('localStorage', { getItem: () => { throw new Error('막힘') }, setItem: () => { throw new Error('막힘') } })
+    expect(() => chooseRoutie('mochi')).not.toThrow()
+    expect(myRoutie()).toBe('bird')
   })
 })

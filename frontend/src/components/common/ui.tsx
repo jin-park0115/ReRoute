@@ -1,5 +1,5 @@
 // 목업의 공통 조각: 머리말, 일정 줄, 배지, 하단 고정 영역, 알림, 상태 화면
-import { CalendarDays, CornerUpRight, Headset, House, Inbox, LoaderCircle, Mail, RefreshCw, SlidersHorizontal, type LucideIcon } from 'lucide-react'
+import { CalendarDays, CornerUpRight, Headset, House, Inbox, LoaderCircle, RefreshCw, SlidersHorizontal, Ticket, type LucideIcon } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Replay } from '../../hooks/useReplay'
 import type { Trip, TripView } from '../../services/tripView'
@@ -21,8 +21,8 @@ export function Header({ trip, onTrip, onSettings, onBookings }: {
           <span className="rounded-3xl bg-chip px-[13px] py-[9px] text-[13px] font-semibold">{trip}　›</span>
         </button>
         {onBookings && (
-          <button type="button" onClick={onBookings} aria-label="예약 메일 가져오기" className="grid size-11 place-items-center rounded-full text-icon">
-            <Mail size={20} strokeWidth={2} aria-hidden />
+          <button type="button" onClick={onBookings} aria-label="예약 확인" className="grid size-11 place-items-center rounded-full text-icon">
+            <Ticket size={20} strokeWidth={2} aria-hidden />
           </button>
         )}
         {onSettings && (
@@ -46,9 +46,10 @@ export interface LineProps {
   detail?: ReactNode
   badge?: { text: string; tone: Tone }
   muted?: boolean
+  action?: ReactNode
 }
 
-export function Line({ icon: Icon, time, title, detail, badge, muted }: LineProps) {
+export function Line({ icon: Icon, time, title, detail, badge, muted, action }: LineProps) {
   return (
     <div className={`flex w-full items-center gap-3 border-b border-line py-[15px] text-left last:border-0 max-[370px]:gap-[7px] ${muted ? 'opacity-55' : ''}`}>
       <span className="grid size-[42px] flex-none place-items-center rounded-[15px] bg-icon-bg text-icon max-[370px]:w-[34px]">
@@ -59,6 +60,7 @@ export function Line({ icon: Icon, time, title, detail, badge, muted }: LineProp
         {detail && <small className="mt-[3px] block text-[13px] text-sub">{detail}</small>}
       </div>
       {badge && <Badge tone={badge.tone}>{badge.text}</Badge>}
+      {action}
     </div>
   )
 }

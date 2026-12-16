@@ -3,14 +3,19 @@ import { DemoPanel } from './components/common/DemoPanel'
 import { airport, decisionToast } from './components/common/labels'
 import { BottomBar, Busy, EmptyState, ErrorState, Header, useToast, type Page } from './components/common/ui'
 import { useReplay } from './hooks/useReplay'
+import { AddItemPage } from './pages/AddItemPage'
 import { AlternativesPage } from './pages/AlternativesPage'
 import { BookingsPage } from './pages/BookingsPage'
 import { ChatPage } from './pages/ChatPage'
+import { ConnectPage } from './pages/ConnectPage'
 import { GmailPage } from './pages/GmailPage'
 import { HomePage } from './pages/HomePage'
 import { ItineraryPage } from './pages/ItineraryPage'
 import { MessagesPage } from './pages/MessagesPage'
+import { OnboardingPage } from './pages/OnboardingPage'
 import { SettingsPage } from './pages/SettingsPage'
+import { API_URL, getTrip, type OnboardingTrip } from './services/api'
+import type { Traveler } from './services/onboarding'
 
 // 시연 모드: 주소에 ?demo가 있을 때만 시나리오 전환·기록 정보가 보인다
 const demo = new URLSearchParams(window.location.search).has('demo')
@@ -25,9 +30,14 @@ function ReplayHome({ onGmail }: { onGmail: () => void }) {
   const r = useReplay(demo)
   const [page, setPage] = useState<Page>('home')
   const [edits, setEdits] = useState<Record<string, string>>({})
+  // 온보딩(#167): 서버가 처음이라고 하면 취향부터 고른다. 값은 고르기 전 설정
+  const [taste, setTaste] = useState<Traveler | 'checking' | null>(API_URL ? 'checking' : null)
+  const [askBooking, setAskBooking] = useState(false)
+  const [filling, setFilling] = useState<'connect' | 'add' | null>(null) // 루티 탭 안에서 일정을 채우는 중: 읽을 곳 고르기·직접 추가
   const { toast, node: toastNode } = useToast()
   const go = (p: Page) => {
     setPage(p)
+    setFilling(null)
     window.scrollTo(0, 0)
   }
 
@@ -36,6 +46,24 @@ function ReplayHome({ onGmail }: { onGmail: () => void }) {
     setPage('home')
     setEdits({})
   }, [r.session])
+
+  const [resumed, setResumed] = useState<OnboardingTrip | null>(null) // 온보딩을 끝낸 여행을 다시 열었음
+
+  // 서버가 자고 있거나 꺼져 있으면 오래 기다리지 않고 온보딩 없이 연다
+  useEffect(() => {
+    if (!API_URL) return
+    const late = new Promise<null>((done) => { window.setTimeout(() => done(null), 5000) })
+    Promise.race([getTrip(), late]).then((t) => {
+      setTaste(t?.onboarded === false && !t.chat.length ? t.traveler : null)
+      if (t?.onboarded && !demo) setResumed(t)
+    }, () => setTaste(null))
+  }, [])
+  // 새로고침해도 취향을 반영한 추천을 이어서 보여 준다(안 맞추면 승인할 때 서버가 초기화된다)
+  useEffect(() => {
+    if (!resumed || !r.run) return
+    r.sync(resumed)
+    setResumed(null)
+  }, [resumed, r.run, r.sync])
 
   // 이벤트를 처리하면 결과를 알리고 해당 화면으로
   const arrival = r.arrival
@@ -57,14 +85,31 @@ function ReplayHome({ onGmail }: { onGmail: () => void }) {
   else if (r.busy) body = <Busy text={r.busy === 'rechecking' ? '승인 전에 최신 항공 정보를 다시 확인하고 있어요' : '새 소식이 일정에 주는 영향을 확인하고 있어요'} />
   else {
     const props = { r, trip, go, demo }
-    body = page === 'itinerary' ? <ItineraryPage {...props} />
+    body = page === 'itinerary' ? <ItineraryPage {...props} toast={toast} />
       : page === 'messages' ? <MessagesPage {...props} toast={toast} edits={edits} setEdits={setEdits} />
         : page === 'alternatives' ? <AlternativesPage key={r.session} {...props} />
-          : page === 'chat' ? <ChatPage key={r.session} {...props} />
+          : page === 'chat' && filling === 'add' ? <AddItemPage {...props} onDone={(p) => { setAskBooking(false); go(p) }} />
+          : page === 'chat' && filling === 'connect' ? <ConnectPage go={go} onGmail={onGmail} onSample={() => { setAskBooking(false); go('bookings') }} />
+          : page === 'chat' ? <ChatPage key={r.session} {...props} askBooking={askBooking} onConnect={() => { setFilling('connect'); window.scrollTo(0, 0) }}
+            onAdd={() => { setFilling('add'); window.scrollTo(0, 0) }}
+            onRestart={(t) => { setAskBooking(false); setTaste(t.traveler) }} />
           : page === 'settings' ? <SettingsPage key={r.session} {...props} toast={toast} />
           : <HomePage {...props} />
   }
   const bare = page !== 'bookings' && (!v || !trip || r.busy) // 페이지가 그리지 않을 때도 탭은 남긴다
+
+  if (taste && trip && v) {
+    return (
+      <main className="mx-auto min-h-dvh max-w-[440px] bg-white px-[21px] min-[600px]:shadow-[0_0_55px_#173c431a] max-[370px]:px-3.5">
+        {taste === 'checking' ? <Busy text="여행 준비를 하고 있어요" />
+          : <OnboardingPage r={r} base={taste} onDone={(saved) => {
+            setTaste(null)
+            setAskBooking(saved)
+            go(saved ? 'chat' : 'home')
+          }} />}
+      </main>
+    )
+  }
 
   return (
     <main className="mx-auto min-h-dvh max-w-[440px] bg-white px-[21px] pb-[calc(184px+env(safe-area-inset-bottom))] min-[600px]:shadow-[0_0_55px_#173c431a] max-[370px]:px-3.5">

@@ -1,6 +1,7 @@
 // 서버(#110, Render #125) 연결. 주소는 빌드 환경변수 VITE_API_URL로 받는다. 없거나 꺼져 있으면 화면은 기록 재생만 한다.
 // 시연 암호(X-Demo-Key)는 화면 코드에 넣지 않는다: 화면에서 부르는 서버는 항상 녹화 재생(cached)이다.
-import type { Run, RunLogLine, ServerStep, ServerTrip, Step, TripEvent } from '../types/records'
+import type { OptionName, Traveler } from './onboarding'
+import type { Proposal, Run, RunLogLine, ServerStep, ServerTrip, Step, TripEvent } from '../types/records'
 
 export const API_URL = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '')
 
@@ -15,7 +16,7 @@ async function send<T>(path: string, init?: RequestInit, ms = 15000): Promise<{ 
     ...init, headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(ms),
   })
   if (!res.ok && res.status !== 409) {
-    const detail = await res.json().then((b) => b.detail, () => null)
+    const detail = await res.json().then((b) => b.detail ?? b.error, () => null)
     throw new ApiError(res.status, typeof detail === 'string' ? detail : `${path}: ${res.status}`)
   }
   return { held: res.status === 409, body: (await res.json()) as T }
@@ -95,7 +96,7 @@ export function mergeTrip(run: Run, pos: number, trip: ServerTrip): { run: Run; 
     const decision = run.log.find((l) => l.event_id === rec?.after_event)?.decision
     if (!s.after_event.startsWith('API-')) {
       if (rec?.after_event !== s.after_event || decision !== s.decision) return null
-      steps.push(rec)
+      steps.push(s.personalized ? { ...rec, shown: s.shown, personalized: s.personalized } : rec)
       continue
     }
     const type = USER_TYPE[s.decision] ?? 'user_answer'
@@ -113,13 +114,18 @@ export function mergeTrip(run: Run, pos: number, trip: ServerTrip): { run: Run; 
   // 뒤 소식의 기록에는 챗봇이 바꾼 일정이 없어 그 일정만 덮어쓴다
   const mine = now.items.filter((i) => i.chat_edited)
   const rest = follows ? run.record.steps.slice(served.length) : []
-  steps.push(...rest.map((s) => ({ ...s, items: [...s.items.map((i) => mine.find((m) => m.id === i.id) ?? i), ...mine.filter((m) => !s.items.some((i) => i.id === m.id))] })))
-  return { run: { ...run, record: { ...run.record, steps }, log }, pos: served.length }
+  // 취향으로 추천이 바뀌었으면 뒤 소식의 기록에도 바뀐 추천을 남긴다
+  const choice = (p: Proposal) => ({ ...p, alternative_id: now.proposals.find((q) => q.proposal_id === p.proposal_id)?.alternative_id ?? p.alternative_id })
+  steps.push(...rest.map((s) => ({ ...s, proposals: s.proposals.map(choice), items: [...s.items.map((i) => mine.find((m) => m.id === i.id) ?? i), ...mine.filter((m) => !s.items.some((i) => i.id === m.id))] })))
+  const taste = served.find((s) => s.personalized)?.personalized
+  return { run: { ...run, record: { ...run.record, steps, ...(taste && { budget: taste.budget }) }, log }, pos: served.length }
 }
 
 // ---- 여행 상태와 챗봇(#33·#111) ----
-export const getTrip = () => call<ServerTrip>('/trip', undefined, 60000) // 잠든 서버를 깨우는 첫 요청일 수 있다
-export const resetTrip = (scenario_id: string) => call<ServerTrip>('/reset', postBody({ scenario_id }), 60000)
+/** 설문(#167)이 쓰는 값이 붙은 여행 상태 */
+export interface OnboardingTrip extends ServerTrip { traveler: Traveler; onboarded: boolean }
+export const getTrip = () => call<OnboardingTrip>('/trip', undefined, 60000) // 잠든 서버를 깨우는 첫 요청일 수 있다
+export const resetTrip = (scenario_id: string) => call<OnboardingTrip>('/reset', postBody({ scenario_id }), 60000)
 
 /** 화면의 승인·거절을 서버의 지금 상태에 그대로 적용한다(초기화하지 않음: 챗봇이 바꾼 내용과 대화를 지킨다) */
 export async function actOnServer(event: TripEvent): Promise<ServerTrip> {
@@ -127,7 +133,15 @@ export async function actOnServer(event: TripEvent): Promise<ServerTrip> {
   return (await call<{ trip: ServerTrip }>(path, postBody(payload))).trip
 }
 
-export interface ChatResult { reply: string; trip: ServerTrip; held: boolean }
+export const setOption = async (name: OptionName, value: unknown) =>
+  (await call<{ traveler: Traveler }>('/options', postBody({ name, value }))).traveler
+export const finishOnboarding = () => call<OnboardingTrip>('/onboarding/done', postBody({}))
+/** 직접 추가(#167). at은 여행지 시각(2027-05-25T10:00) */
+export const addItem = (name: string, at: string) => call<{ message: string; trip: OnboardingTrip }>('/items', postBody({ name, at }))
+
+export const deleteItem = (id: string) => call<{ message: string; trip: OnboardingTrip }>(`/items/${encodeURIComponent(id)}`, { method: 'DELETE' })
+
+export interface ChatResult { reply: string; trip: OnboardingTrip; held: boolean }
 /** 409(바뀌지 않음)도 이유가 reply에 담겨 온다. held로 구분한다 */
 async function chat(path: string, body: object): Promise<ChatResult> {
   const res = await send<Omit<ChatResult, 'held'>>(path, postBody(body))

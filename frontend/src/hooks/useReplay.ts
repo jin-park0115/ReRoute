@@ -112,7 +112,7 @@ export function useReplay(demo: boolean) {
         },
         () => {
           setBusy(null)
-          advance(a.runId)
+          if (a.event.event_id !== 'TASTE-REJECT') advance(a.runId) // 기록에 없는 선택은 기록으로 이어 갈 수 없다
         },
       )
       return

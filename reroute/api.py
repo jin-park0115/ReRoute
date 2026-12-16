@@ -11,24 +11,27 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from time import monotonic
-from typing import Any
+from typing import Annotated, Any
+from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from reroute import gmail_push
-from reroute.agent import agent, chat, tools_read
+from reroute.agent import agent, chat, tools_read, user_events
 from reroute.config import resolve_mode
 from reroute.gates import channel_filter
 from reroute.gates.prefilter import gate_in
 from reroute.gmail_api import router as gmail_router
 from reroute.pipeline.gmail import read_folder
+from reroute.pipeline.gmail_flow import _unrecorded
 from reroute.pipeline.gmail_flow import agent_lock as _LOCK
 from reroute.pipeline.runner import snapshot
-from reroute.tools import policy, schedule
+from reroute.tools import calc, policy, schedule
+from reroute.tools.alternatives import find_alternatives
 from reroute.tools.loader import ROOT, load_scenario_inputs
 from reroute.tools.policy import Reason
 from reroute.tools.presentation import active_booking_cards, shown
@@ -116,6 +119,8 @@ def reset(scenario_id: str = DEFAULT_SCENARIO, demo_key: str | None = None) -> N
     load_dotenv()  # 모드 결정이 .env의 키·REROUTE_MODE를 봐야 함 (키는 서버 .env에만)
     state, events = load_scenario_inputs(scenario_id)
     s = {"scenario_id": scenario_id, "mode": _mode(demo_key), "state": state, "steps": [], "seq": 0,
+         "events": {e.event_id: e for e in events},  # 취향을 고른 뒤 추천을 다시 계산할 원본 이벤트(#167)
+         "onboarded": False,  # shortcut: 서버 메모리에만, 영구 저장은 #168
          "chat": [], "cards": {}, "chat_options": [],  # 대화 기록·확인 대기 카드도 여행 단위: reset 때 같이 비운다
          "bookings": chat.booking_sources(*_booking_records()[:2], _booking_records()[2], state.trip_id)}
     old = dict(tools_read._RECORDS)
@@ -157,6 +162,7 @@ def _trip() -> dict:
     s = _S["state"]
     return {"scenario_id": _S["scenario_id"], "mode": _S["mode"], "trip_id": s.trip_id, "tz": s.tz,
             **snapshot(s), "steps": _S["steps"], "chat": _S["chat"],
+            "traveler": s.traveler, "onboarded": _S["onboarded"],
             # 챗봇이 바꾼 일정 기록, 업체 변경 요청(전부 시연용 모의 발송 — 화면에 그렇게 표시)
             "schedule_log": getattr(s, "schedule_log", []), "vendor_requests": getattr(s, "vendor_requests", [])}
 
@@ -309,6 +315,107 @@ def post_chat_confirm(body: ConfirmIn, demo_key: str | None = DemoKey) -> JSONRe
         return JSONResponse({"reply": text, "trip": _trip()}, status_code=status)
 
 
+class OptionIn(BaseModel):
+    name: str
+    value: Any
+
+
+@app.post("/options")
+def post_options(body: OptionIn, demo_key: str | None = DemoKey) -> JSONResponse:
+    """설정 하나를 바꾼다(온보딩 설문 #167). 값 검사는 챗봇과 같은 set_user_option. 모델 호출 0회."""
+    with _LOCK:
+        _ensure(demo_key)
+        new, error = policy.set_user_option(_S["state"], body.name, body.value)
+        if error:
+            return JSONResponse({"error": error}, status_code=400)
+        _S["state"] = new
+        return JSONResponse({"traveler": new.traveler})
+
+
+class ItemIn(BaseModel):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)]
+    at: datetime  # 시간대가 없으면 여행지 시각으로 본다
+
+
+@app.post("/items")
+def post_items(body: ItemIn, demo_key: str | None = DemoKey) -> JSONResponse:
+    """사용자가 정한 일정을 직접 추가한다(#167). 겹침·지난 시각 검사는 챗봇과 같은 add_item. 모델 호출 0회."""
+    with _LOCK:
+        _ensure(demo_key)
+        at = body.at if body.at.tzinfo else body.at.replace(tzinfo=ZoneInfo(_S["state"].tz))
+        r = schedule.add_item(_S["state"], {"name": body.name, "at": at.isoformat()}, _now())
+        if not r.ok:
+            return JSONResponse({"error": r.message}, status_code=400)
+        _S["state"] = r.state
+        return JSONResponse({"message": r.message, "trip": _trip()})
+
+
+@app.delete("/items/{item_id}")
+def delete_item(item_id: str, demo_key: str | None = DemoKey) -> JSONResponse:
+    """사용자가 정한 일정을 지운다(#167). 위험하다고 알린 일정이면 대기 중인 추천·연락 초안도 다시 만든다."""
+    with _LOCK:
+        _ensure(demo_key)
+        r = schedule.remove_item(_S["state"], item_id)
+        if not r.ok:
+            return JSONResponse({"error": r.message}, status_code=400)
+        _S["state"] = r.state
+        if any(item_id in (s["shown"]["impact"] or {}).get("at_risk", []) for s in _S["steps"]):
+            _recalculate()
+        return JSONResponse({"message": r.message, "trip": _trip()})
+
+
+# 예제 대안의 이동 수단 종류(sample-data/scenarios/options.json과 같은 값). 기본 상태에 넣으면 녹화와 달라져 취향을 쓸 때만 채운다
+MODES = {"ALT-TAXI": "taxi", "ALT-CALLTAXI": "taxi", "ALT-LIMO": "limousine", "ALT-BUS": "public"}
+
+
+def _recalculate() -> None:
+    """지금 취향과 일정으로 승인 대기 추천을 다시 계산한다(#167). 계산·초안·인용 검사는 기존 함수 그대로, 모델 호출 0회."""
+    state = _S["state"].model_copy(deep=True)
+    if state.traveler.get("preferred_transport", "any") != "any":
+        for option in state.alternatives:
+            if mode := MODES.get(option["id"]):
+                option.setdefault("mode", mode)
+    steps, dropped = list(_S["steps"]), []
+    # 조건에 맞는 방법이 없어 치워 둔 제안도 다시 본다: 설정을 되돌리면 추천이 돌아온다
+    state.proposals += [p.model_copy(deep=True) for p in _S.get("dropped", [])]
+    for p in [p for p in state.proposals if p.status == "pending_approval"]:
+        event = _S["events"].get(p.source_event_id)
+        k = next((i for i, s in enumerate(steps) if s["after_event"] == p.source_event_id), None)
+        if event is None or k is None:
+            continue
+        d = _unrecorded(event, state)
+        choice = next((a for a in d.alternatives if d.proposal and a.id == d.proposal.alternative_id), None)
+        base = next(n for n in state.notified if n["event_id"] == event.event_id)
+        base.pop("flight_offer", None)
+        if choice is None or (choice.kind == "flight" and not user_events.remember_flight(state, event, choice)):
+            # 조건에 맞는 방법이 없으면 예전 추천을 승인하지 못하게 제안을 없애고, 제외 이유만 보여 준다
+            state.proposals.remove(p)
+            dropped.append(p)
+            impact = calc.propagate_delay(state, event)
+            d = Decision(decision="intervene", reason="고른 취향에 맞는 이동 방법 없음", impact=impact,
+                         alternatives=find_alternatives(state, impact, state.traveler, event=event))
+        else:
+            p.alternative_id = d.proposal.alternative_id
+            p.rental_item_ids = [x.item_id for x in d.drafts if x.kind == "vendor_request" and x.item_id]
+            d.proposal = p
+            d.reason += f" · {choice.reason}"
+        steps[k] = {**steps[k], "reason": d.reason, "proposal_status": d.proposal.status if d.proposal else None,
+                    "shown": shown(state, event, d), "personalized": {"budget": state.traveler.get("max_extra_cost"),
+                                                                "decide_style": state.traveler.get("decide_style", "compare")}}
+    _S["state"], _S["steps"], _S["dropped"] = state, steps, dropped
+
+
+@app.post("/onboarding/done")
+def post_onboarding_done(demo_key: str | None = DemoKey) -> dict:
+    """고른 취향(온보딩·설정 화면)을 추천에 반영하고 완료로 표시. /reset이면 다시 처음부터."""
+    with _LOCK:
+        _ensure(demo_key)
+        if getattr(_S["state"], "options_log", None):  # 모두 건너뛰면 처음 추천 그대로
+            _recalculate()
+        _S["onboarded"] = True
+        return _trip()
+
+
 def _todo(issue: str):
     def handler():
         raise HTTPException(501, f"아직 없음: {issue}")
@@ -316,6 +423,5 @@ def _todo(issue: str):
 
 
 # shortcut: 자리만. 구현되면 아래 줄을 실제 처리로 바꾼다
-app.post("/options")(_todo("#109 set_user_option"))
 app.get("/bookings")(_todo("#113 D 트랙"))
 app.post("/trip")(_todo("#113 D 트랙"))

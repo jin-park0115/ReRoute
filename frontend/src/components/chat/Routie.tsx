@@ -11,6 +11,24 @@ import puppy from '../../assets/routie/puppy.webp'
 // 시안 네 가지. 쓰는 하나만 내려받는다(나머지는 빌드에 파일로만 남는다)
 export const ROUTIE_SHEETS = { bird, cloud, puppy, mochi } as const
 export type RoutieSheet = keyof typeof ROUTIE_SHEETS
+/** 화면에는 안 보인다(모두 루티). 화면 읽기 프로그램이 넷을 구별할 때만 읽는다 */
+export const ROUTIE_NAMES: Record<RoutieSheet, string> = { bird: '아기새', cloud: '구름', puppy: '강아지', mochi: '모찌' }
+
+// 온보딩에서 고른 루티(#167). 겉모습일 뿐이라 서버가 아니라 이 기기에만 둔다
+const KEY = 'routie'
+const known = (v: string | null): v is RoutieSheet => !!v && Object.hasOwn(ROUTIE_SHEETS, v)
+/** 주소의 ?routie=cloud(비교용)가 먼저, 다음은 고른 것, 없으면 아기새 */
+export function myRoutie(): RoutieSheet {
+  try {
+    const asked = new URLSearchParams(window.location.search).get(KEY)
+    if (known(asked)) return asked
+    const saved = localStorage.getItem(KEY)
+    return known(saved) ? saved : 'bird'
+  } catch { return 'bird' } // 저장소를 막아 둔 브라우저
+}
+export function chooseRoutie(sheet: RoutieSheet) {
+  try { localStorage.setItem(KEY, sheet) } catch { /* 저장하지 못하면 아기새로 나온다 */ }
+}
 
 /** 오래 머무는 동작. 대화 상태에 따라 고른다 */
 export type RoutiePose = 'idle' | 'waiting' | 'running' | 'review' | 'failed'
@@ -38,9 +56,11 @@ interface Props {
   /** 화면에 그릴 너비(px). 높이는 칸 비율을 따른다 */
   size?: number
   sheet?: RoutieSheet
+  /** 움직이지 않고 서 있는다(고르는 화면에서 고르지 않은 루티) */
+  still?: boolean
 }
 
-export function Routie({ pose = 'idle', burst = 'jumping', burstKey, size = 80, sheet = 'bird' }: Props) {
+export function Routie({ pose = 'idle', burst = 'jumping', burstKey, size = 80, sheet = 'bird', still = false }: Props) {
   const [now, setNow] = useState<RoutiePose | RoutieBurst>('waving') // 처음 열면 인사
   const [frame, setFrame] = useState(0)
   const lastKey = useRef(burstKey)
@@ -53,10 +73,10 @@ export function Routie({ pose = 'idle', burst = 'jumping', burstKey, size = 80, 
   // 한 번만 하는 동작 중이 아니면 pose를 따른다
   useEffect(() => { setNow((n) => (n === 'waving' || n === 'jumping' ? n : pose)) }, [pose])
 
-  const a = ROWS[now]
+  const a = ROWS[still ? 'idle' : now]
   useEffect(() => {
     setFrame(0)
-    if (reduced()) return
+    if (still || reduced()) return
     const once = now === 'waving' || now === 'jumping'
     let f = 0
     const t = setInterval(() => {
@@ -66,17 +86,17 @@ export function Routie({ pose = 'idle', burst = 'jumping', burstKey, size = 80, 
       else setFrame((f = 0))
     }, a.ms)
     return () => clearInterval(t)
-  }, [now, a, pose])
+  }, [now, a, pose, still])
 
   const w = size
   const h = Math.round((size * CELL.h) / CELL.w)
   return (
-    <div aria-hidden onClick={() => setNow('waving')} className="routie-float"
+    <div aria-hidden onClick={() => setNow('waving')} className={still ? undefined : 'routie-float'}
       style={{
         width: w, height: h,
         backgroundImage: `url(${ROUTIE_SHEETS[sheet]})`,
         backgroundSize: `${w * CELL.cols}px ${h * CELL.rows}px`,
-        backgroundPosition: `${-frame * w}px ${-a.row * h}px`,
+        backgroundPosition: `${still ? 0 : -frame * w}px ${-a.row * h}px`,
         backgroundRepeat: 'no-repeat',
       }} />
   )

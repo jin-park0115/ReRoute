@@ -1,7 +1,9 @@
 import { ArrowLeft } from 'lucide-react'
-import { useState } from 'react'
-import { BottomBar, type PageProps } from '../components/common/ui'
+import { useEffect, useState } from 'react'
+import { BottomBar, Busy, ErrorState, type PageProps } from '../components/common/ui'
 import { Choice, Field, Toggle } from '../components/settings/controls'
+import { API_URL, finishOnboarding, setOption, type OnboardingTrip } from '../services/api'
+import { changedOptions, type Traveler } from '../services/onboarding'
 import { altArrival, altCost, altName, deriveView, optionVariants, ro, sameOptions, won, type Trip } from '../services/tripView'
 import type { Run, UserOptions } from '../types/records'
 
@@ -15,6 +17,9 @@ const NOTIFY = [
   { value: 'email', label: '메일', disabled: true, note: '준비 중' },
   { value: 'sms', label: '문자', disabled: true, note: '준비 중' },
 ] as const
+const BUFFER = [0, 15, 30].map((value) => ({ value, label: value ? `${value}분` : '없음' }))
+const STYLE = [{ value: 'compare', label: '후보를 비교할게요' }, { value: 'pick', label: '루티가 골라 줘요' }] as const
+const DRIVE = [{ value: true, label: '할 수 있어요' }, { value: false, label: '안 해요' }]
 const BUDGET_CHIPS = [10000, 30000, 50000]
 
 /** 그 기록의 첫 소식 처리 직후 추천과 제외된 대안. 값은 기록 그대로 */
@@ -24,11 +29,41 @@ function outcome(run: Run, trip: Trip) {
   return { tz: v.tz, rec: alts.find((a) => a.id === v.offer?.recommended), excluded: alts.filter((a) => !a.pass) }
 }
 
-/** 설정(#109). 서버가 없어서, 바꾼 옵션과 같은 옵션으로 미리 돌린 기록이 있을 때만 결과를 보여 주고 바꿀 수 있다 */
-export function SettingsPage({ r, trip, go, toast }: PageProps & { toast: (t: string) => void }) {
+type Draft = UserOptions & Traveler
+
+/** 서버가 지금 추천하는 이동 방법과 상태 */
+function nowText(t: OnboardingTrip, trip: Trip) {
+  const p = t.proposals.at(-1)
+  const id = p?.status === 'rejected' ? t.preferences_log.at(-1)?.chosen : p?.alternative_id
+  const name = id && (trip.alternatives.find((a) => a.id === id)?.name ?? id.replace('ALT-FLIGHT-', ''))
+  if (!p || p.status === 'withdrawn' || !name) return { label: '지금 추천', name: '없음', note: '지금 추천할 이동 방법이 없어요.' }
+  return p.status === 'pending_approval' ? { label: '이 설정으로 추천해요', name, note: '설정을 바꿔 저장하면 추천을 다시 계산해요.' }
+    : { label: '이미 정한 이동 방법', name, note: '설정을 바꿔도 이미 정한 방법은 그대로예요.' }
+}
+type Props = PageProps & { toast: (t: string) => void }
+
+/** 설정(#109). 서버를 쓰면 온보딩에서 고른 취향을 읽고 저장한다(#167). 안 쓰면 같은 옵션으로 미리 돌린 기록으로 미리 보기만 한다 */
+export function SettingsPage(props: Props) {
+  const live = !!API_URL && !props.demo
+  const [server, setServer] = useState<OnboardingTrip | null | 'loading' | 'failed'>(live ? 'loading' : null)
+  // 서버가 늦거나 실패해도 기록으로 열지 않는다: 거기서 바꾸면 다음에 서버가 초기화되어 취향·넣은 일정이 지워진다
+  const load = () => {
+    setServer('loading')
+    props.r.openChat().then(setServer, () => setServer('failed'))
+  }
+  useEffect(() => { if (live) load() }, []) // 화면을 열 때 한 번만 읽는다
+  if (server === 'loading') return <><Busy text="여행 설정을 불러오고 있어요. 서버가 쉬고 있었다면 1분쯤 걸려요" /><BottomBar page="settings" go={props.go} /></>
+  if (server === 'failed') return <><ErrorState onRetry={load} /><BottomBar page="settings" go={props.go} /></>
+  return <SettingsForm {...props} server={server} onSaved={setServer} />
+}
+
+function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server: OnboardingTrip | null; onSaved: (t: OnboardingTrip) => void }) {
   const v = r.view!
-  const current = r.run?.entry.options
-  const [draft, setDraft] = useState<UserOptions | undefined>(current)
+  const recorded = r.run?.entry.options
+  const current: Draft | undefined = recorded && server
+    ? { ...recorded, decide_style: 'compare', buffer_min: 0, can_drive: true, ...server.traveler } : recorded
+  const [draft, setDraft] = useState<Draft | undefined>(current)
+  const [saving, setSaving] = useState<'saving' | 'failed' | null>(null)
   if (!current || !draft) {
     return (
       <>
@@ -38,9 +73,11 @@ export function SettingsPage({ r, trip, go, toast }: PageProps & { toast: (t: st
       </>
     )
   }
-  const set = <K extends keyof UserOptions>(k: K, val: UserOptions[K]) => setDraft({ ...draft, [k]: val })
-  const changed = !sameOptions(current, draft)
-  const match = changed ? optionVariants(r.runs, r.runId).find((x) => sameOptions(x.entry.options!, draft)) : undefined
+  const set = <K extends keyof Draft>(k: K, val: Draft[K]) => setDraft({ ...draft, [k]: val })
+  const now = server && nowText(server, trip)
+  const edits = changedOptions(current, draft)
+  const changed = server ? edits.length > 0 : !sameOptions(current, draft)
+  const match = changed && !server ? optionVariants(r.runs, r.runId).find((x) => sameOptions(x.entry.options!, draft)) : undefined
   const before = r.run && outcome(r.run, trip)
   const after = match && outcome(match, trip)
   const recName = (o?: ReturnType<typeof outcome>) => (o?.rec ? altName(trip, o.rec) : '추천 없음')
@@ -51,13 +88,35 @@ export function SettingsPage({ r, trip, go, toast }: PageProps & { toast: (t: st
     toast(after?.rec ? `설정을 바꿨어요 · 추천: ${recName(after)}` : '설정을 바꿨어요')
   }
 
+  /** 저장하면 승인 전인 추천을 서버가 다시 계산한다. 여행을 초기화하지 않아 대화와 넣은 일정은 남는다 */
+  const save = async () => {
+    setSaving('saving')
+    try {
+      for (const [name, value] of edits) await setOption(name, value)
+      const t = await finishOnboarding()
+      const { label, name } = nowText(t, trip)
+      toast(r.sync(t) ? `저장했어요 · ${label}: ${name}` : '저장했어요 · 지금 보는 화면의 추천은 그대로예요')
+      onSaved(t)
+      setSaving(null)
+    } catch {
+      setSaving('failed')
+    }
+  }
+
   return (
     <>
       <button type="button" className="link flex items-center gap-1" onClick={() => go('home')}>
         <ArrowLeft size={18} aria-hidden /> 오늘로
       </button>
       <h1>여행 설정</h1>
-      <p className="sub">바꾸기 전에 추천이 어떻게 달라지는지 먼저 보여 드려요.</p>
+      {!server && <p className="sub">바꾸기 전에 추천이 어떻게 달라지는지 먼저 보여 드려요.</p>}
+      {now && (
+        <div className="mt-3 rounded-[18px] bg-chosen-bg p-4">
+          <small className="text-[13px] text-chosen">{now.label}</small>
+          <b className="block text-lg">{now.name}</b>
+          <p className="sub">{now.note}</p>
+        </div>
+      )}
 
       <section className="box">
         <Field label="추가 비용 상한" hint="일정이 바뀔 때 이동에 더 써도 되는 금액이에요.">
@@ -70,8 +129,8 @@ export function SettingsPage({ r, trip, go, toast }: PageProps & { toast: (t: st
           </div>
           <div className="mt-2 flex gap-2">
             {BUDGET_CHIPS.map((n) => (
-              <button key={n} type="button" onClick={() => set('max_extra_cost', n)}
-                className="min-h-9 rounded-full bg-chip px-3 text-[13px] font-semibold">{won(n)}</button>
+              <button key={n} type="button" aria-pressed={draft.max_extra_cost === n} onClick={() => set('max_extra_cost', n)}
+                className={`min-h-9 rounded-full px-3 text-[13px] font-semibold ${draft.max_extra_cost === n ? 'bg-chosen-bg text-chosen ring-2 ring-chosen' : 'bg-chip'}`}>{won(n)}</button>
             ))}
           </div>
         </Field>
@@ -91,6 +150,19 @@ export function SettingsPage({ r, trip, go, toast }: PageProps & { toast: (t: st
           <Toggle label="대체 항공편도 찾아 주세요" checked={draft.allow_flight_change}
             onChange={(b) => set('allow_flight_change', b)} />
         </Field>
+        {server && (
+          <>
+            <Field label="추천 방식" hint="이동 방법을 고를 때 먼저 보여 드리는 방식이에요. 승인은 늘 직접 해요.">
+              <Choice name="추천 방식" value={draft.decide_style!} items={[...STYLE]} onChange={(s) => set('decide_style', s)} />
+            </Field>
+            <Field label="일정 사이 여유" hint="일정을 넣거나 옮길 때 이보다 빠듯하면 알려 드려요.">
+              <Choice name="일정 사이 여유" value={draft.buffer_min!} items={BUFFER} onChange={(n) => set('buffer_min', n)} />
+            </Field>
+            <Field label="운전" hint="저장만 해요. 아직 추천에는 쓰지 않아요.">
+              <Choice name="운전" value={draft.can_drive!} items={DRIVE} onChange={(b) => set('can_drive', b)} />
+            </Field>
+          </>
+        )}
         <Field label="꼭 지킬 일정">
           {v.items.filter((i) => i.type !== 'flight').map((i) => (
             <label key={i.id} className="flex min-h-11 items-center gap-2.5 text-[15px]">
@@ -106,7 +178,7 @@ export function SettingsPage({ r, trip, go, toast }: PageProps & { toast: (t: st
         </Field>
       </section>
 
-      {changed && (
+      {changed && !server && (
         <section aria-live="polite">
           <h2>이렇게 바뀌어요</h2>
           {after ? (
@@ -130,11 +202,18 @@ export function SettingsPage({ r, trip, go, toast }: PageProps & { toast: (t: st
         </section>
       )}
 
-      <BottomBar page="settings" go={go} cta={
+      <BottomBar page="settings" go={go} cta={server ? (
+        <>
+          {saving === 'failed' && <p role="alert" className="mb-2 text-center text-sm text-warn">저장하지 못했어요. 다시 눌러 주세요.</p>}
+          <button type="button" className="primary" disabled={!changed || saving === 'saving'} onClick={save}>
+            {saving === 'saving' ? '저장하고 있어요' : changed ? '저장하기' : '저장된 설정이에요'}
+          </button>
+        </>
+      ) : (
         <button type="button" className="primary" disabled={!match || !!r.busy} onClick={apply}>
           {!changed ? '바뀐 설정이 없어요' : match ? '이대로 바꾸기　→' : '시연 기록에 없는 조합이에요'}
         </button>
-      } />
+      )} />
     </>
   )
 }
