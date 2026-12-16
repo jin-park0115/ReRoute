@@ -231,20 +231,61 @@ def _hits(sentence: str, tokens: list[str]) -> int:
     return sum(any(t in w or w in t for w in words) for t in tokens)
 
 
-def find_sources(query: str, state: TripState, top_k: int = 2) -> list[dict[str, str]]:
-    """실패 사례 지식 + 이 여행에 들어온 원문 메일에서 근거 문장을 찾는다. 인용 검사(#19)를 통과한 것만 돌려준다.
+SCHEDULE_LINE = r"\d{1,2}:\d{2}|영업|마감|픽업|체크인|체크아웃|운영|출발|도착"
+PRIVATE_LINE = r"(?i)예약자|성명|이름|연락|탑승객|투숙객|고객명|name|guest"
+_MASKS = [  # 순서 중요: 카드번호 → 전화번호 → 남은 긴 숫자
+    (r"\d{4}[ -]\d{4}[ -]\d{4}[ -]\d{4}", "(카드번호 가림)"),
+    (r"(\+82[ .-]?)?\d{2,4}[ .-]\d{3,4}[ .-]\d{4}", "(전화번호 가림)"),  # 010 1234 5678, 064.000.0000, +82 10-...
+    (r"[\w.+-]+@[\w-]+\.[\w.]+", "(메일 주소 가림)"),
+    (r"\d{8,}", "(숫자 가림)"),
+    (r"(?<![가-힣A-Za-z])(?!고객|회원|손님)[가-힣A-Za-z]{2,}(?=\s*(고객|회원)?님)", "(이름 가림)"),  # '홍길동님', '홍길동 고객님'
+]
+
+
+def mask(text: str) -> str:
+    """예약 메일의 개인 정보를 가린다(희주 확인 조건). shortcut: 정해진 모양만, #141의 공용 가리기 규칙이 main에 오면 그걸로."""
+    lines = ["(개인 정보 줄 가림)" if re.search(PRIVATE_LINE, line) else line for line in text.splitlines()]
+    out = "\n".join(lines)
+    for pattern, shown in _MASKS:
+        out = re.sub(pattern, shown, out)
+    return out
+
+
+def booking_sources(cards: list[dict], mails: list, trip_id: str, state_trip: str) -> dict[str, dict[str, str]]:
+    """'확실'로 분류됐고 발신자가 확인된 이 여행의 예약 메일만, 가린 글로. {record_id: {body, title}}"""
+    if trip_id != state_trip:
+        return {}
+    sure = {c["id"]: c["title"] for c in cards if c["status"] == "sure"}
+    return {m.record_id: {"body": mask(f"{m.subject}\n{m.text}"), "title": sure[m.record_id]}
+            for m in mails if m.record_id in sure and m.verified}
+
+
+def find_sources(query: str, state: TripState, top_k: int = 2,
+                 bookings: dict[str, dict[str, str]] | None = None) -> list[dict[str, str]]:
+    """실패 사례 지식 + 이 여행에 들어온 원문 메일 + 예약 메일(일정 정보 줄만)에서 근거 문장을 찾는다. 인용 검사(#19)를 통과한 것만 돌려준다.
     shortcut: 키워드 겹침만 센다(벡터 검색 없음, 12/15 결정), 실제로 못 찾는 표현이 쌓이면 동의어·벡터 검색 검토."""
     tokens = re.findall(r"\w{2,}", query)
+    until = "까지" in query
     found = [{"source_record_id": k["id"], "quote": k["condition"], "label": k["source"]["title"],
               "_src": {k["id"]: k["condition"]}} for k in search_failure_knowledge(query, top_k=top_k)]
     mails = tools_read.sources()
-    scored = sorted(((_hits(s, tokens), rid, s) for rid, body in mails.items() for s in _sentences(body)), reverse=True)
-    best = scored[0][0] if scored else 0
-    for score, rid, sentence in scored[:top_k]:
-        if score and score == best:  # 가장 많이 맞은 문장만: 낱말 하나 겹친 엉뚱한 문장을 빼려고
-            sender = tools_read._RECORDS.get(rid, {}).get("sender") or "발신자 미상"
-            found.append({"source_record_id": rid, "quote": sentence.strip(), "label": f"받은 메일, {sender}", "_src": mails})
-    return [{k: v for k, v in c.items() if k != "_src"} for c in found
+    pool = [(_hits(s, tokens), rid, s.strip(), f"받은 메일, {tools_read._RECORDS.get(rid, {}).get('sender') or '발신자 미상'}", mails)
+            for rid, body in mails.items() for s in _sentences(body)]
+    for rid, b in (bookings or {}).items():  # 예약 메일은 일정 정보가 있는 한 줄만. 예약 이름도 함께 맞춰 본다
+        src = {rid: b["body"]}
+        # '몇 시까지'에는 영업시간·마감 줄이 픽업 시각 줄보다 맞는 답이다
+        pool += [(_hits(f"{b['title']} {line}", tokens) + (until and bool(re.search(r"~|마감", line))), rid, line.strip(),
+                  f"{b['title']} 예약 메일, 예약 당시 기준", src)
+                 for line in b["body"].splitlines() if re.search(SCHEDULE_LINE, line) and "가림" not in line]
+    pool.sort(key=lambda p: p[0], reverse=True)
+    best = pool[0][0] if pool else 0
+    own: list[dict] = []
+    for score, rid, sentence, label, src in pool:
+        if len(own) == top_k or score < best or not score:  # 가장 많이 맞은 문장만: 낱말 하나 겹친 엉뚱한 문장을 빼려고
+            break
+        if rid not in {c["source_record_id"] for c in own}:  # 메일 한 통에서 한 줄만
+            own.append({"source_record_id": rid, "quote": sentence, "label": label, "_src": src})
+    return [{k: v for k, v in c.items() if k != "_src"} for c in own + found  # 내 메일을 먼저
             if verify_citations({"citations": [c]}, c["_src"])["ok"]]
 
 
@@ -273,8 +314,8 @@ def _vendor_card(state: TripState, intent: Intent, now: datetime | None) -> dict
 
 
 def respond(intent: Intent, state: TripState, now: datetime | None = None,
-            booking_cards: list[dict] | None = None) -> dict[str, Any]:
-    """{reply, card, action}. booking_cards: 지금 유효한 예약 준비 카드(서버가 기록에서 읽어 넘김). card가 있으면 [바꾸기] 뒤에, action만 있으면 바로 실행할 사용자 이벤트."""
+            booking_cards: list[dict] | None = None, bookings: dict | None = None) -> dict[str, Any]:
+    """{reply, card, action}. bookings: 챗봇이 인용해도 되는 예약 메일(가린 글, booking_sources). booking_cards: 지금 유효한 예약 준비 카드(서버가 기록에서 읽어 넘김). card가 있으면 [바꾸기] 뒤에, action만 있으면 바로 실행할 사용자 이벤트."""
     out: dict[str, Any] = {"reply": HELP, "card": None, "action": None}
     pending = [p for p in state.proposals if p.status == "pending_approval"]
     match intent.kind:
@@ -289,9 +330,11 @@ def respond(intent: Intent, state: TripState, now: datetime | None = None,
                             else "여러 항공편이 있어요. 비교 화면에서 원하는 편을 확인해 주세요." if cards
                             else "지금 확인할 대체 항공편 제안이 없어요.")
         case "ask":
-            out["citations"] = find_sources(intent.query or "", state)
+            out["citations"] = find_sources(intent.query or "", state, bookings=bookings)
             out["reply"] = ("여행 자료에서 찾은 근거예요. 이 일정에 맞는 판단은 화면의 계산 결과를 따라 주세요.\n"
                             + "\n".join(f"• \"{c['quote']}\" ({c['label']})" for c in out["citations"])
+                            + ("\n예약 메일 시각은 예약할 때 기준이에요. 그 뒤 바뀐 일정은 화면에서 확인해 주세요."
+                               if any("예약 당시" in c["label"] for c in out["citations"]) else "")
                             if out["citations"] else NOT_FOUND)
         case "edit" if not intent.item_id:
             out["reply"] = "어떤 일정을 바꿀까요? 일정 이름과 함께 말씀해 주세요. 예: '약속 30분 늦춰줘'"
@@ -371,7 +414,7 @@ def option_done_text(name: str, value: Any) -> str:
 
 
 def reply(text: str, state: TripState, mode: str | None, now: datetime | None = None,
-          booking_cards: list[dict] | None = None) -> dict[str, Any]:
+          booking_cards: list[dict] | None = None, bookings: dict | None = None) -> dict[str, Any]:
     """now: 여행 시나리오의 지금(지난 시각 검사·'내일' 계산). 없으면 실제 현재 시각."""
     intent, by, calls = interpret(text, state, mode, now)
-    return {**respond(intent, state, now, booking_cards), "intent": intent.model_dump(exclude_none=True), "by": by, "llm_calls": calls}
+    return {**respond(intent, state, now, booking_cards, bookings), "intent": intent.model_dump(exclude_none=True), "by": by, "llm_calls": calls}
