@@ -259,6 +259,21 @@ def test_vendor_booking_gets_simulated_request_card(s1):
     assert "실제로 보내지 않아요" in out["reply"]
 
 
+
+def test_edit_card_warns_hotel_deadline(s1):
+    """#164: 약속이 숙소 체크인 마감을 넘기면 카드 문장에 경고. 카드는 그대로 만든다."""
+    out = chat.reply("약속 22시 30분으로 바꿔줘", s1["state"], None, NOW)
+    assert out["card"]["action"]["changes"] == {"at": "2027-05-24T22:30:00+09:00"}
+    assert "해솔 스테이 체크인 마감(23:00)보다 30분 늦게 끝나요" in out["card"]["text"]
+
+
+def test_vendor_card_warns_rental_closes(s1):
+    out = chat.reply("렌터카 픽업 20시 30분으로 바꿔줘", s1["state"], None, NOW)
+    assert out["card"]["action"]["type"] == "vendor_request"
+    assert "영업 종료(20:00) 이후 인수 완료 20:50" in out["card"]["text"]
+    calm = chat.reply("렌터카 픽업 내일 10시로 바꿔줘", s1["state"], None, NOW)
+    assert "영업" not in calm["card"]["text"]
+
 def test_chat_edit_confirm_applies(client):
     card = client.post("/chat", json={"text": "약속 30분 늦춰줘"}).json()["card"]
     r = client.post("/chat/confirm", json={"card_id": card["card_id"]})
