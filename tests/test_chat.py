@@ -407,6 +407,65 @@ def test_vague_words_go_to_ai(s1, monkeypatch, text):
     assert calls and out["by"] == "ai" and out["booking_card"] == {"flight": "KE9002"}
 
 
+# --- 예약 메일 원문 (희주 확인 조건: 확실·발신자 확인·이 여행만, 개인 정보 가림, 일정 정보 한 줄) ---
+
+def test_mask_hides_private_info():
+    text = "탑승객: 홍길동\n연락처 안내\n고객센터 064-000-0000\nhelp@rent.example 로 문의\n카드 1234-5678-9012-3456\n승인번호 12345678\n픽업: 5월 24일 19:00"
+    out = chat.mask(text)
+    for secret in ("홍길동", "064-000-0000", "help@rent.example", "1234-5678", "12345678"):
+        assert secret not in out
+    assert "픽업: 5월 24일 19:00" in out
+
+
+@pytest.mark.parametrize("secret, text", [
+    ("홍길동", "안녕하세요 홍길동님, 5월 24일 15:00 체크인 예약이 확정되었습니다"),
+    ("홍길동", "홍길동 고객님 픽업: 19:00"),
+    ("1234 5678", "문의 010 1234 5678"),
+    ("064.000", "고객센터 064.000.0000"),
+    ("10-1234", "+82 10-1234-5678"),
+    ("010", "연락: 010-1234-5678"),
+    ("Kim", "Guest: Kim Minsu"),
+    ("Lee", "Name: Lee"),
+])
+def test_mask_real_mail_shapes(secret, text):  # 희주 리뷰 3번: 실제 메일에 흔한 모양
+    assert secret not in chat.mask(text)
+
+
+def test_mask_keeps_schedule_words():
+    assert chat.mask("고객님의 렌터카 예약이 확정되었습니다.\n체크인: 5월 24일 15:00~23:00") == \
+        "고객님의 렌터카 예약이 확정되었습니다.\n체크인: 5월 24일 15:00~23:00"
+
+
+def _mail(rid, verified=True):
+    from reroute.pipeline.gmail import Mail
+    return Mail(record_id=rid, sender="업체", verified=verified, subject="예약", text="영업시간: 08:00~20:00",
+                received_at=datetime.fromisoformat("2027-05-01T10:00:00+09:00"))
+
+
+def test_only_sure_verified_mails_of_this_trip():
+    cards = [{"id": "m1", "status": "sure", "title": "A"}, {"id": "m2", "status": "check", "title": "B"},
+             {"id": "m3", "status": "sure", "title": "C"}]
+    mails = [_mail("m1"), _mail("m2"), _mail("m3", verified=False)]
+    assert list(chat.booking_sources(cards, mails, "TRIP-1", "TRIP-1")) == ["m1"]
+    assert chat.booking_sources(cards, mails, "TRIP-2", "TRIP-1") == {}
+
+
+def test_rental_hours_quoted_from_my_booking_mail(client):
+    out = client.post("/chat", json={"text": "렌터카 몇 시까지 해?"}).json()
+    mine = [c for c in out["citations"] if "예약 메일" in c["label"]]
+    assert mine and mine[0] == out["citations"][0]  # 내 예약 메일이 먼저
+    assert {c["source_record_id"] for c in mine} == {mine[0]["source_record_id"]}  # 메일 한 통에서 한 줄만
+    assert mine[0]["quote"] == "영업시간: 08:00~20:00 (마감 이후 픽업 불가)"  # '몇 시까지' = 영업 마감, 픽업 시각이 아니다
+    assert "예약 당시 기준" in mine[0]["label"] and "예약할 때 기준" in out["reply"]  # 바뀐 일정과 헷갈리지 않게
+
+
+@pytest.mark.parametrize("query", ["탑승객 이름", "예약자 연락처", "고객센터 전화번호", "예약번호 확인"])
+def test_private_lines_never_quoted(s1, query):
+    out = chat.respond(Intent(kind="ask", query=query), s1["state"], bookings=s1["bookings"])
+    quotes = " ".join(c["quote"] for c in out["citations"])
+    assert "홍길동" not in quotes and "064-" not in quotes and "가림" not in quotes
+
+
 def test_intent_schema_has_types_for_real_models():
     """실제 모델의 응답 형식 검사는 타입 없는 칸을 거부한다(가짜 모델 테스트로는 안 드러나던 400)."""
     props = Intent.model_json_schema()["properties"]

@@ -5,9 +5,11 @@
 """
 
 import hmac
+import json
 import os
 import uuid
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 from time import monotonic
 from typing import Any
 
@@ -22,10 +24,11 @@ from reroute.config import resolve_mode
 from reroute.gates import channel_filter
 from reroute.gates.prefilter import gate_in
 from reroute.gmail_api import router as gmail_router
+from reroute.pipeline.gmail import read_folder
 from reroute.pipeline.gmail_flow import agent_lock as _LOCK
 from reroute.pipeline.runner import snapshot
 from reroute.tools import policy, schedule
-from reroute.tools.loader import load_scenario_inputs
+from reroute.tools.loader import ROOT, load_scenario_inputs
 from reroute.tools.policy import Reason
 from reroute.tools.presentation import active_booking_cards, shown
 from reroute.types import Decision, Event
@@ -85,12 +88,23 @@ def _process(s: dict, event: Event) -> Decision:
     return d
 
 
+@lru_cache(maxsize=1)
+def _booking_records() -> tuple[list[dict], list, str | None]:
+    """예제 예약 메일(sample-data의 가짜 메일)과 그 분류 결과(#113). 실제 Gmail 메일은 넣지 않는다(공개 기록 규칙)."""
+    path = ROOT / "frontend" / "public" / "records" / "bookings.json"
+    if not path.exists():
+        return [], [], None
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return data["cards"], read_folder(), data.get("trip_id")
+
+
 def reset(scenario_id: str = DEFAULT_SCENARIO, demo_key: str | None = None) -> None:
     """시나리오의 시작 상태를 읽고, 첫 사용자 이벤트 전까지의 소식을 처리해 승인 대기 제안까지 만든다."""
     load_dotenv()  # 모드 결정이 .env의 키·REROUTE_MODE를 봐야 함 (키는 서버 .env에만)
     state, events = load_scenario_inputs(scenario_id)
     s = {"scenario_id": scenario_id, "mode": _mode(demo_key), "state": state, "steps": [], "seq": 0,
-         "chat": [], "cards": {}}  # 대화 기록·확인 대기 카드도 여행 단위: reset 때 같이 비운다
+         "chat": [], "cards": {},  # 대화 기록·확인 대기 카드도 여행 단위: reset 때 같이 비운다
+         "bookings": chat.booking_sources(*_booking_records()[:2], _booking_records()[2], state.trip_id)}
     old = dict(tools_read._RECORDS)
     tools_read._RECORDS.clear()  # runner.replay와 같은 이유: 원문 저장소가 프로세스 전역이라 이전 여행 원문이 섞이지 않게
     try:
@@ -219,7 +233,7 @@ def post_chat(body: ChatIn, demo_key: str | None = DemoKey) -> JSONResponse:
         paid = _S["mode"] != "cached"
         # 하루 상한에 닿았으면 AI 대신 규칙으로 해석: 대화는 계속, 유료 호출 0회
         out = chat.reply(body.text, _S["state"], None if paid and _used_today() >= DAILY_LLM_CALLS else _S["mode"], _now(),
-                         active_booking_cards(_S["state"], _S["steps"]))
+                         active_booking_cards(_S["state"], _S["steps"]), _S.get("bookings"))
         if paid:
             _USED["calls"] += out["llm_calls"]
         _say("user", body.text)
