@@ -31,3 +31,7 @@ text,state,kind,card
 늦잠 자서 1시간 늦어,taxi,self_delay,
 늦을 것 같아,taxi,self_delay,
 30분 지각할 것 같아,taxi,self_delay,
+약속에 늦을 것 같아서 30분 늦춰줘,taxi,edit,edit_item:APT-1
+비행기 늦어지면 렌터카는 어떻게 돼?,taxi,ask,
+렌터카 반납 늦어도 돼?,taxi,ask,
+비행기 놓쳤어,taxi,unclear,

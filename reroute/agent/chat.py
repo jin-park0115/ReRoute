@@ -95,7 +95,7 @@ def _when_base(item_id: str | None, state: TripState, now: datetime | None) -> d
 
 
 SELF_DELAY = r"늦잠|지각|늦어|늦을\s*(것|거)\s*같|늦겠|놓쳤"
-_NUM = {"한": 1, "두": 2, "세": 3, "네": 4, "반": 0}
+_NUM = {"한": 1, "두": 2, "세": 3, "네": 4}
 
 
 def _minutes(t: str) -> int | None:
@@ -114,8 +114,6 @@ def by_rules(text: str, state: TripState, now: datetime | None = None) -> Intent
         return Intent(kind="booking_card")
     if re.search(r"날씨|맛집|식당|관광지|환율", t):
         return Intent(kind="out_of_scope")
-    if re.search(SELF_DELAY, t):  # '늦잠 자서 1시간 늦어': 일정 수정(늦춰줘)이 아니라 사람이 늦는다는 신고(#167)
-        return Intent(kind="self_delay", minutes=_minutes(t))
     if re.search(r"어떻게 됐|어때|상태|됐어\?|됐나", t):
         return Intent(kind="status", item_id=_item_by_words(t, state))
     # 명시적 거절 말이 먼저. '비싸'만 있으면 '왜 더 비싸?' 같은 값 질문인지 본다(상재 #155 리뷰)
@@ -135,6 +133,9 @@ def by_rules(text: str, state: TripState, now: datetime | None = None) -> Intent
             return Intent(kind="edit", item_id=item, minutes=minutes)
         base = _today(state, now) if any(w in t for w in DAYS) else _when_base(item, state, now)
         return Intent(kind="edit", item_id=item, at=_clock_at(t, base))
+    # '늦잠 자서 1시간 늦어': 일정 수정(늦춰줘)·상태 질문 뒤에 본다. 주어가 일정이면('비행기 놓쳤어', '반납 늦어도 돼?') 신고가 아니다(희주 #178 리뷰)
+    if re.search(SELF_DELAY, t) and not re.search(rf"({FLIGHT}|항공|렌터카|반납).*({SELF_DELAY})", t):
+        return Intent(kind="self_delay", minutes=_minutes(t))
     if m := re.search(r"예산\D*?(-?\d+)\s*(만)?\s*원", t):
         return Intent(kind="option", name="max_extra_cost", value=int(m[1]) * (10000 if m[2] else 1))
     if m := re.search(r"환승\D*?(\d+)\s*(번|회)", t):
@@ -396,14 +397,23 @@ def _self_delay(intent: Intent, state: TripState, now: datetime | None, out: dic
         return out
     impact = calc.person_delay(state, now or datetime.now(UTC), intent.minutes)
     steps = "\n".join(f"• {s}" for s in impact.calc_steps)
+    unsure = [n for i in state.items if (n := getattr(i, "name", None) or i.id)
+              and any(s.startswith(n) and s.endswith(calc.UNKNOWN_TRAVEL) for s in impact.calc_steps)]
     if calc.FLIGHT_NEXT in impact.calc_steps[:1] or not impact.at_risk:
-        out["reply"] = steps if calc.FLIGHT_NEXT in impact.calc_steps[:1] else f"{intent.minutes}분 늦어도 다음 일정은 괜찮아요.\n{steps}"
+        if calc.FLIGHT_NEXT in impact.calc_steps[:1]:
+            out["reply"] = steps
+        elif unsure:  # 이동 시간을 모르면 '괜찮다'고 하지 않는다
+            out["reply"] = f"{intent.minutes}분 늦으면 이동 시간을 몰라 {', '.join(unsure)}에 맞는지는 확인이 필요해요.\n{steps}"
+        else:
+            out["reply"] = f"{intent.minutes}분 늦어도 다음 일정은 괜찮아요.\n{steps}"
         return out
     first = next(i for i in state.plan if i in impact.at_risk)
     names = ", ".join(getattr(i, "name", i.id) for i in state.items if i.id in impact.at_risk)
     head = f"{intent.minutes}분 늦으면 {names}에 문제가 생겨요.\n{steps}\n"
     fix = Intent(kind="edit", item_id=first, minutes=intent.minutes)
     done = respond(fix, state, now)  # 약속은 일정 수정 카드, 업체 예약(렌터카)은 업체 문의 카드로 같은 길을 탄다
+    if len(impact.at_risk) > 1:  # 첫 일정을 고치면 뒤 계산이 바뀐다: 카드는 1장, 나머지는 다시 계산
+        head += "(이걸 바꾼 뒤 다시 계산해 드릴게요)\n"
     if done["card"]:
         done["card"]["text"] = head + done["card"]["text"]
     else:
