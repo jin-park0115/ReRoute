@@ -33,17 +33,19 @@ SCOPES = ["https://www.googleapis.com/auth/gmail.readonly"]
 BODY_MAX = 300
 
 _TIME = r"(\d{1,2}:\d{2})"
+# 편명: 항공사 코드 두 글자(영문 하나 이상) + 숫자 3~4자리. 숫자만 있는 예약번호는 아니다
+_FLIGHT_NO = r"(?<![A-Z0-9])((?:[A-Z]{2}|[A-Z]\d|\d[A-Z])\d{3,4})(?!\d)"
 _FLIGHT_CHANGE = [  # 편명, 변경 전, 변경 후
-    re.compile(rf"([A-Z0-9]{{2}}\d{{3,4}})편.*?{_TIME}\s*에서\s*{_TIME}\s*(?:으로|로)\s*변경"),
-    re.compile(rf"[Ff]light\s+([A-Z0-9]{{2}}\d{{3,4}}).*?from\s+{_TIME}\s+to\s+{_TIME}"),
+    re.compile(rf"{_FLIGHT_NO}편.*?{_TIME}\s*에서\s*{_TIME}\s*(?:으로|로)\s*변경"),
+    re.compile(rf"[Ff]light\s+{_FLIGHT_NO}.*?from\s+{_TIME}\s+to\s+{_TIME}"),
 ]
-_FLIGHT_NO = r"([A-Z0-9]{2}\d{3,4})"
-# 줄이 나뉜 표: "변경 전 18:00" / "변경 후 20:30" (기존·예정 표기 포함)
-_TABLE_BEFORE = re.compile(rf"(?:변경\s*전|기존)[^\d\n]{{0,12}}{_TIME}")
-_TABLE_AFTER = re.compile(rf"(?:변경\s*후|변경된?\s*시각)[^\d\n]{{0,12}}{_TIME}")
-_CANCEL = [  # 편명. 결항은 시각 계산 없이 보류(사람 확인)로 보낸다
-    re.compile(rf"{_FLIGHT_NO}편.*?(?:결항|운항\s*(?:이\s*)?취소)"),
-    re.compile(rf"[Ff]light\s+{_FLIGHT_NO}\b.*?\bcancell?ed\b", re.IGNORECASE),
+_FLIGHT_NAMED = re.compile(rf"{_FLIGHT_NO}\s*편|[Ff]light\s+{_FLIGHT_NO}")
+# 줄이 나뉜 표: "변경 전 18:00" / "변경 후 20:30" (기존 표기 포함). 줄에 출발·도착이 같이 있으면 도착 시각
+_TABLE_BEFORE = re.compile(r"(?:변경\s*전|기존)")
+_TABLE_AFTER = re.compile(r"(?:변경\s*후|변경된?\s*시각)")
+_CANCEL = [  # 편명. 이미 일어난 결항만("결항 시"·"결항 없이"는 아님). 시각 계산 없이 보류(사람 확인)
+    re.compile(rf"{_FLIGHT_NO}\s*편.*?(?:결항\s*(?:되었|됐|되어|이\s*확정|확정|처리)|운항\s*(?:이\s*)?취소\s*(?:되었|됐|되어))"),
+    re.compile(rf"[Ff]light\s+{_FLIGHT_NO}.*?\b(?:has\s+been|was|is)\s+cancell?ed\b", re.IGNORECASE),
 ]
 _BOOKING = re.compile(r"예약\s*(?:이\s*)?(?:확정|완료)|예매\s*(?:가\s*)?완료|e-?티켓|booking\s+confirm", re.IGNORECASE)
 _MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun",
@@ -114,12 +116,17 @@ def to_event(mail: Mail, state: TripState) -> tuple[Event | None, str]:
     whole = _24h(mail.subject) + "\n" + text
 
     def changed(flight: str, before: str, after: str, line: str, body: str) -> tuple[Event, str]:
-        # 날짜: 그 줄 → 메일 전체 → 같은 편명·같은 원래 도착 시각의 등록 항공편 → 받은 날
-        day = _date(line, received) or _date(whole, received) or _flight_day(state, flight, before, received) or received.date()
+        # 날짜: 그 줄 → 같은 편명·같은 원래 도착 시각의 등록 항공편 → 메일 전체 → 받은 날
+        # (메일 꼬리의 "…기준 정보" 날짜보다 등록 항공편이 먼저)
+        day = _date(line, received) or _flight_day(state, flight, before, received) or _date(whole, received) or received.date()
         start = local_time(day, before.zfill(5), state.tz)
         end = local_time(day, after.zfill(5), state.tz)
         if end <= start:  # 자정을 넘긴 도착
             end = local_time(day + timedelta(days=1), after.zfill(5), state.tz)
+        known = _arrivals(state, flight, day)
+        if known and start not in known:  # 같은 날 같은 편인데 원래 시각이 도착 시각이 아님: 출발 변경일 수 있다
+            return Event.model_validate({**base, "type": "flight_change_unclear", "flight": flight,
+                                         "body": body[:BODY_MAX]}), "출발 변경일 수 있음(보류)"
         return Event.model_validate({**base, "type": "flight_arrival_changed", "flight": flight,
                                      "before": start.isoformat(), "after": end.isoformat(),
                                      "body": body[:BODY_MAX]}), "항공편 시각 변경"
@@ -129,18 +136,18 @@ def to_event(mail: Mail, state: TripState) -> tuple[Event | None, str]:
         for pattern in _FLIGHT_CHANGE:
             if m := pattern.search(line):
                 return changed(*m.groups(), line, line)
-    flight = re.search(_FLIGHT_NO, whole)
-    before, after = _TABLE_BEFORE.search(text), _TABLE_AFTER.search(text)
+    flight = _FLIGHT_NAMED.search(whole) or re.search(_FLIGHT_NO, whole)
+    before, after = _row_time(_TABLE_BEFORE, lines), _row_time(_TABLE_AFTER, lines)
     if flight and before and after:
         body = " / ".join(x for x in lines if _TABLE_BEFORE.search(x) or _TABLE_AFTER.search(x))
-        return changed(flight[1], before[1], after[1], "", body)
+        return changed(next(g for g in flight.groups() if g), before, after, "", body)
+    if _BOOKING.search(mail.subject) or _BOOKING.search(mail.text):  # 예약 메일의 "결항 시 환불" 안내는 결항이 아니다
+        return None, "예약 메일(#113 예약 카드에서 읽음)"
     for line in lines:
         for pattern in _CANCEL:
             if m := pattern.search(line):
                 return Event.model_validate({**base, "type": "flight_cancelled", "flight": m[1],
                                              "body": line[:BODY_MAX]}), "항공편 결항(보류)"
-    if _BOOKING.search(mail.subject) or _BOOKING.search(mail.text):
-        return None, "예약 메일(#113 예약 카드에서 읽음)"
     if mail.item:
         return Event.model_validate({**base, "type": "vendor_reply", "item": mail.item, "body": reply_text(mail.text)}), "업체 회신"
     return None, "여행 소식 아님"
@@ -177,6 +184,26 @@ def _24h(text: str) -> str:
         return f"{h:02d}:{m[2]}"
     text = re.sub(r"(오전|오후)\s*(\d{1,2}):(\d{2})", ko, text)
     return re.sub(r"\b(\d{1,2}):(\d{2})\s*([AaPp][Mm])\b", en, text)
+
+
+def _row_time(label: re.Pattern, lines: list[str]) -> str | None:
+    """표의 한 줄에서 시각. 출발·도착이 같이 있으면 도착 시각."""
+    for line in lines:
+        if m := label.search(line):
+            rest = line[m.end():]
+            if t := re.search(rf"도착[^\d\n]{{0,6}}{_TIME}", rest) or re.search(_TIME, rest):
+                return t[1]
+    return None
+
+
+def _arrivals(state: TripState, flight: str, day) -> set[datetime]:
+    """그날 같은 편의 알려진 도착 시각: 예약 시각과 이미 받은 변경 시각(연속 공지는 직전 변경 시각에서 출발)."""
+    tz = ZoneInfo(state.tz)
+    times = {datetime.fromisoformat(str(i.arrive)) for i in state.items
+             if i.type == "flight" and i.flight == flight and getattr(i, "arrive", None)}
+    times |= {datetime.fromisoformat(r["key"]["after"]) for r in state.notified
+              if r.get("key") and r["key"].get("flight") == flight}
+    return {t for t in times if t.astimezone(tz).date() == day}
 
 
 def _flight_day(state: TripState, flight: str, before: str, received: datetime):
