@@ -1,20 +1,21 @@
-"""#161. 허용된 시연 채널 한 곳만 읽는다. 실제 수신과 필터는 #141을 재사용한다."""
+"""#161. 사용자가 선택한 그룹 DM 한 곳만 읽는다. 실제 수신과 필터는 #141을 재사용한다."""
 
 import os
 import re
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from time import monotonic
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-import httpx
-
 from reroute.types import Event
+
+if TYPE_CHECKING:
+    from reroute.pipeline.slack_oauth import Account
 
 EXAMPLES = {"C-TRIP-JEJU": "제주여행", "C-AIRPORT": "공항픽업"}
 
@@ -36,20 +37,13 @@ def _failure(code):
     if code in ("invalid_auth", "not_authed", "token_expired", "token_revoked", "account_inactive", "401"):
         return ReadError("Slack 인증을 확인해 주세요.")
     if code in ("missing_scope", "channel_not_found", "not_in_channel", "no_permission", "restricted_action", "403"):
-        return ReadError("이 채널의 읽기 권한과 봇 참여 여부를 확인해 주세요.")
+        return ReadError("그룹 DM 참여 여부와 읽기 권한을 확인해 주세요.")
     return ReadError("Slack 연결에 실패했어요. 다시 확인할게요.", 30)
 
 
 def live_enabled():
     return (os.getenv("REROUTE_SLACK_LIVE") == "1" and os.getenv("REROUTE_PUBLIC") != "1"
             and not os.getenv("RENDER_EXTERNAL_URL"))
-
-
-def _token():
-    token = os.getenv("SLACK_BOT_TOKEN", "").strip()
-    if not token or not token.isascii() or any(c.isspace() for c in token):
-        raise _failure("invalid_auth")
-    return token
 
 
 def _adapter():
@@ -60,43 +54,20 @@ def _adapter():
     return slack
 
 
-# 채널 미리보기는 사용자 요청으로만 실행한다. 같은 서버의 연속 클릭도 제한한다.
-_info_after = 0.0
-
-
-def _info(cid):
-    """시작 확인 전에는 채널 정보만 확인한다. 사용자 입력 URL을 요청하지 않는다."""
-    global _info_after
-    if monotonic() < _info_after:
-        raise ReadError("Slack 요청 한도에 도달했어요. 잠시 후 채널을 다시 확인해 주세요.")
-    try:
-        response = httpx.get("https://slack.com/api/conversations.info", params={"channel": cid},
-                             headers={"Authorization": "Bearer " + _token()}, timeout=4, follow_redirects=False)
-        if response.status_code == 429:
-            _info_after = monotonic() + _rate_limit(response.headers.get("Retry-After")).retry
-            raise ReadError("Slack 요청 한도에 도달했어요. 잠시 후 채널을 다시 확인해 주세요.")
-        if response.status_code != 200:
-            raise _failure(str(response.status_code))
-        data = response.json()
-        if not data["ok"]:
-            raise _failure(data.get("error"))
-        info = data["channel"]
-        if (info["id"] != cid or not info.get("is_member") or info.get("is_archived")
-                or info.get("is_im") or info.get("is_mpim")):
-            raise _failure("not_in_channel")
-        return info["name"]
-    except (httpx.HTTPError, KeyError, TypeError, ValueError):
-        raise ReadError("Slack에 연결할 수 없어요. 잠시 후 채널을 다시 확인해 주세요.") from None
-
-
 @dataclass(frozen=True)
 class Channel:
     id: str
     name: str
     live: bool = False
+    account: "Account | None" = field(default=None, repr=False, compare=False)
 
 
-def select(target: str) -> Channel:
+    @property
+    def label(self):
+        return f"그룹 DM ({self.id})" if self.live else f"#{self.name}"
+
+
+def select(target: str, account: "Account | None" = None) -> Channel:
     target = target.strip().removeprefix("#")
     if "://" in target:
         try:
@@ -110,16 +81,15 @@ def select(target: str) -> Channel:
     if not target or re.search(r"[\s,#]", target):
         raise ReadError("채널 이름이나 링크, ID 한 개를 알려 주세요.")
     if live_enabled():
-        cid = os.getenv("SLACK_CHANNEL", "").strip()
-        if not re.fullmatch(r"C[A-Z0-9]+", cid):
-            raise ReadError("허용할 Slack 시연 채널 ID를 설정해 주세요.")
+        if not account:
+            raise ReadError("먼저 내 Slack 계정을 연결해 주세요.")
+        account.token_for(target)
         _adapter()
-        choices = [Channel(cid, _info(cid), True)]
-    else:
-        choices = [Channel(cid, name) for cid, name in EXAMPLES.items()]
+        return Channel(target, "그룹 DM", True, account)
+    choices = [Channel(cid, name) for cid, name in EXAMPLES.items()]
     matches = [c for c in choices if target.casefold() in (c.name.casefold(), c.id.casefold())]
     if len(matches) != 1:
-        raise ReadError("허용된 시연 채널 한 곳을 지정해 주세요.")
+        raise ReadError("사용자가 선택한 그룹 DM 한 곳을 지정해 주세요.")
     return matches[0]
 
 
@@ -166,7 +136,7 @@ def read(channel: Channel, state, cursor, start: datetime, stopped, since: datet
             if history:
                 return history, 2
         return _example(channel, state, cursor or 0, start)
-    if not live_enabled() or channel.id != os.getenv("SLACK_CHANNEL", "").strip():
+    if not channel.account:
         raise _failure("no_permission")
     slack = _adapter()
 
@@ -192,7 +162,7 @@ def read(channel: Channel, state, cursor, start: datetime, stopped, since: datet
         path = Path(folder) / "cursor.json"
         slack.commit_cursor(channel.id, cursor or initial, path)
         try:
-            events, nxt = slack.read_new(channel.id, _token(), state, cursor_path=path, opener=open_page, **options)
+            events, nxt = slack.read_new(channel.id, channel.account.token_for(channel.id), state, cursor_path=path, opener=open_page, **options)
         except RuntimeError as exc:
             if "쪽 넘음" in str(exc):
                 raise ReadError("대화가 너무 많아요. 조회 범위를 줄여 다시 시작해 주세요.") from None

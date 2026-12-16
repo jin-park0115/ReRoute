@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ReRoute · Slack 연결</title>
+<p>연결을 요청한 ReRoute 탭에서 결과를 확인해 주세요. 이 창은 닫아도 돼요.</p>
+<script>
+  const params = new URLSearchParams(location.search)
+  history.replaceState(null, '', location.pathname)
+  const state = params.get('state')
+  if (state && /^[\w-]{43}$/.test(state)) {
+    const channel = new BroadcastChannel('reroute-slack-' + state)
+    channel.postMessage({ state, code: params.get('code') || '' })
+    channel.close()
+    window.close()
+  }
+</script>
+</html>

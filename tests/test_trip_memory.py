@@ -316,3 +316,32 @@ def test_slack_confirmation_is_bound_to_one_users_trip(db, monkeypatch):
         assert card not in str(rows) and "C123/m-1" not in str(rows)
     finally:
         trip_memory.stop_watches()
+
+
+def test_slack_oauth_isolated_by_user_and_trip(db, monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+
+    rows, _ = db
+    monkeypatch.setenv("REROUTE_SLACK_LIVE", "1")
+    monkeypatch.delenv("REROUTE_PUBLIC", raising=False)
+    monkeypatch.delenv("RENDER_EXTERNAL_URL", raising=False)
+    monkeypatch.setenv("SLACK_CLIENT_ID", "fixture")
+    monkeypatch.setenv("SLACK_CLIENT_SECRET", "test-only")
+    a, b, second = [
+        TestClient(api.app, client=("127.0.0.1", 5173), headers={**client.headers, "origin": "https://127.0.0.1:5173"})
+        for client in (start(), start("B"), start())
+    ]
+    url = a.post("/slack/oauth/start").json()["url"]
+    state = parse_qs(urlsplit(url).query)["state"][0]
+    body = {"state": state, "code": "fixture-code"}
+    monkeypatch.setattr(httpx, "post", lambda *a, **kw: httpx.Response(200, json={
+        "ok": True, "authed_user": {"access_token": "xoxp-only-here", "scope": "mpim:read,mpim:history"}}))
+    for other in (b, second):
+        assert other.post("/slack/oauth/finish", json=body).status_code == 412
+    assert a.post("/slack/oauth/finish", json=body).is_success
+    assert a.get("/slack/watch").json()["connected"]
+    for other in (b, second):
+        assert other.post("/slack/groups").status_code == 412
+        assert not other.get("/slack/watch").json()["connected"]
+    assert "xoxp-only-here" not in str(rows) + a.get("/trip").text
+    assert state not in str(rows)

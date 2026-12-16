@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from reroute.gates import channel_filter
 from reroute.pipeline import slack_evidence as evidence
 from reroute.pipeline import slack_source as source
+from reroute.pipeline.slack_oauth import Account
 
 _PRESETS = {"24h": (1, "최근 24시간"), "3d": (3, "최근 3일"), "7d": (7, "최근 7일")}
 
@@ -51,13 +52,15 @@ def command(text: str):
 def release(session):
     if session and (watch := session.get("slack_watch")):
         watch.stop()
+        watch.account.clear()
 
 
 class Watch:
-    """스레드에는 토큰·사용자 세션 대신 여행 사본과 중지 신호만 전달한다."""
+    """여행마다 개인 연결과 감지 작업을 하나씩 관리한다."""
 
     def __init__(self):
         self.lock = RLock()
+        self.account = Account()
         self.generation = None
         self.channel = self.ticket = self.signal = None
         self.error = self.last_ok = None
@@ -80,6 +83,7 @@ class Watch:
                 "phase": phase, "active": active, "ticket": self.ticket, "error": self.error,
                 "channel": self.channel.name if self.channel else None,
                 "channel_id": self.channel.id if self.channel else None,
+                "connected": self.account.connected,
                 "live": self.channel.live if self.channel else source.live_enabled(),
                 "last_ok": self.last_ok, "received": self.count,
                 "history_count": self.history_count, "range_label": self.range_label,
@@ -94,13 +98,13 @@ class Watch:
         self.range_label = None
         self.last_ok = None
         try:
-            self.channel = source.select(target)
+            self.channel = source.select(target, self.account)
         except source.ReadError as exc:
             self.error = str(exc)
             return self.error
         self.ticket = uuid4().hex
         note = "기본값은 지금부터예요." if self.channel.live else "예제이며 실제 Slack에는 연결하지 않아요."
-        return f"#{self.channel.name}에서 읽을 범위를 선택하고 감지 시작을 눌러 주세요. {note}"
+        return f"{self.channel.label}에서 읽을 범위를 선택하고 감지 시작을 눌러 주세요. {note}"
 
     def stop(self):
         with self.lock:
@@ -114,6 +118,8 @@ class Watch:
         with self.lock:
             if not self.ticket or self.ticket != ticket:
                 raise source.ReadError("시작 요청이 만료됐어요. 채널을 다시 확인해 주세요.")
+            if self.channel.live and self.channel.account:
+                self.account.token_for(self.channel.id)
             # 날짜 검증에 실패해도 같은 확인 화면에서 다시 선택할 수 있다.
             start = datetime.now(UTC) if self.channel.live or scenario_time is None else scenario_time
             since, self.range_label = _history(lookback, start, state.tz)
@@ -203,11 +209,18 @@ def control(session, action, value="", scenario_time=None, lookback="now"):
     if "slack_watch" not in session:
         session["slack_watch"] = Watch()
     watch = session["slack_watch"]
+    if action == "disconnect":
+        watch.stop()
+        session.pop("slack_pending", None)
+        session.pop("slack_watch")
+        if not watch.account.disconnect():
+            return "로컬 연결은 해제했어요. Slack에서 앱 접근 권한도 직접 해제해 주세요."
+        return "Slack 연결을 해제하고 감지를 중지했어요."
     if action == "select":
         return watch.prepare(value)
     if action == "start":
         watch.start(value, session["state"], scenario_time, lookback)
-        return f"#{watch.channel.name} 감지를 시작했어요. 조회 범위는 ‘{watch.range_label}’예요."
+        return f"{watch.channel.label} 감지를 시작했어요. 조회 범위는 ‘{watch.range_label}’예요."
     if action == "stop":
         watch.stop()
         return "Slack 감지를 중지했어요."
@@ -215,8 +228,10 @@ def control(session, action, value="", scenario_time=None, lookback="now"):
     if status["error"]:
         return status["error"]
     if status["active"]:
-        return (f"#{status['channel']} 감지 중이에요. {status['range_label']} · 이전 대화 {status['history_count']}건, "
+        return (f"{watch.channel.label} 감지 중이에요. {status['range_label']} · 이전 대화 {status['history_count']}건, "
                 f"새 메시지 {status['received'] - status['history_count']}건을 확인했어요.")
     if status["ticket"]:
-        return f"#{status['channel']} 시작 확인을 기다리고 있어요. 화면에서 감지 시작을 눌러 주세요."
+        return f"{watch.channel.label} 시작 확인을 기다리고 있어요. 화면에서 감지 시작을 눌러 주세요."
+    if watch.account.connected:
+        return "Slack 계정이 연결됐어요. 그룹 DM을 선택하고 감지 시작을 눌러 주세요."
     return "지금 읽고 있는 Slack 채널은 없어요."

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Check, ChevronDown, Hash, MessageCircle, Square, ShieldCheck } from 'lucide-react'
 import { getSlackWatch, type SlackStatus, type SlackAction, type SlackNotice } from '../../services/api'
+import { SlackAccount } from './SlackAccount'
 
 interface Props {
   initial?: SlackStatus
@@ -53,7 +54,7 @@ function StartWatch({ status, busy, offline, onAction }: Pick<Props, 'busy' | 'o
       e.preventDefault()
       if (status.ticket && !busy && !offline && !invalid) onAction('start', status.ticket, custom ? date : range)
     }}>
-      <p className="break-words text-sm"><b>#{status.channel}</b> ({status.channel_id})
+      <p className="break-words text-sm"><b>{!status.live && '#'}{status.channel}</b> ({status.channel_id})
         {!status.live && ' · 실제 Slack은 읽지 않아요.'}</p>
       <fieldset disabled={busy} className="mt-3">
         <legend className="text-sm font-semibold">조회 범위</legend>
@@ -122,7 +123,9 @@ export function SlackPanel({ initial, busy, onAction, onConfirm }: Props) {
     return () => { done = true; clearTimeout(timer) }
   }, [initial, busy, open])
 
-  const label = status?.channel ? '#' + status.channel : '채널 연결'
+  const label = status?.live
+    ? status.channel_id ? '그룹 DM · ' + status.channel_id : '그룹 DM'
+    : status?.channel ? '#' + status.channel : '채널 연결'
   const pending = status?.phase === 'ready' && status.ticket
   const expanded = open || !!pending || !!status?.error
   const history = status?.history_count ?? 0
@@ -169,11 +172,13 @@ export function SlackPanel({ initial, busy, onAction, onConfirm }: Props) {
               {history > 0 && ` · 이전 대화 ${history}건`} · 새 메시지 {status.received - history}건
             </>}
           </p>
+          {status.live && <SlackAccount connected={!!status.connected} busy={busy || offline}
+            selecting={!pending && !status.active} onAction={onAction} />}
           {pending ? (
             <StartWatch key={pending} status={status} busy={busy} offline={offline} onAction={onAction} />
           ) : status.active ? (
-            <p className="sub">화면을 나가도 계속돼요. 채널을 바꾸려면 먼저 중지해 주세요.</p>
-          ) : (
+            <p className="sub">화면을 나가도 계속돼요. {status.live ? '그룹 DM' : '채널'}을 바꾸려면 먼저 중지해 주세요.</p>
+          ) : status.live ? null : (
             <form className="mt-2" onSubmit={e => {
               e.preventDefault()
               if (!busy && target.trim()) { onAction('select', target.trim()); setTarget('') }

@@ -13,6 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from reroute import api
+from reroute.pipeline import slack_oauth as oauth
 from reroute.pipeline import slack_source as source
 from reroute.pipeline import slack_watch as watch
 from reroute.tools.loader import load_scenario_inputs
@@ -105,7 +106,7 @@ def test_explicit_confirmation_stop_restart_and_reset(client, monkeypatch):
 def test_public_demo_never_uses_token(client, monkeypatch):
     monkeypatch.setenv("REROUTE_PUBLIC", "1")
     monkeypatch.setenv("REROUTE_SLACK_LIVE", "1")
-    monkeypatch.setattr(source, "_token", lambda: pytest.fail("공개 서버의 토큰 접근"))
+    monkeypatch.setattr(oauth, "_credentials", lambda: pytest.fail("공개 서버의 토큰 접근"))
     action(client, "select", "제주여행")
     assert not status(client)["live"]
     assert action(client, "start", status(client)["ticket"]).is_success
@@ -159,19 +160,24 @@ def test_error_retries_only_after_delay_and_success(monkeypatch):
     assert worker.count == 2 and worker.last_ok and not worker.error
 
 
+def _account():
+    account = oauth.Account()
+    account._token = "fake"
+    account._allowed = {"C123"}
+    return account
+
+
 def test_live_metadata_only_and_history_boundary(monkeypatch):
     monkeypatch.setenv("REROUTE_SLACK_LIVE", "1")
-    monkeypatch.setenv("SLACK_CHANNEL", "C123")
-    monkeypatch.setenv("SLACK_BOT_TOKEN", "fake")
     start = datetime.now(UTC)
     state, events = load_scenario_inputs("S1")
     times = [start - timedelta(seconds=1), start, start + timedelta(seconds=1)]
-    info = {"ok": True, "channel": {"name": "trip", "is_member": True, "id": "C123"}}
+    info = {"ok": True, "channels": [{"name": "trip", "is_mpim": True, "id": "C123"}]}
     seen = []
 
     def metadata(url, **kwargs):
         seen.append(url)
-        assert kwargs["params"] == {"channel": "C123"}
+        assert kwargs["params"]["types"] == "mpim" and kwargs["headers"]["Authorization"] == "Bearer fake"
         return httpx.Response(200, json=info)
 
     def read_new(channel, token, state, cursor_path, opener):
@@ -181,13 +187,16 @@ def test_live_metadata_only_and_history_boundary(monkeypatch):
     adapter = SimpleNamespace(commit_cursor=lambda *a: None, read_new=read_new)
     monkeypatch.setattr(source, "_adapter", lambda: adapter)
     monkeypatch.setattr(httpx, "get", metadata)
-    channel = source.select("#trip")
-    assert seen == ["https://slack.com/api/conversations.info"]
+    account = _account()
+    assert account.groups() == [{"id": "C123", "name": "trip"}]
+    channel = source.select("C123", account)
+    assert seen == ["https://slack.com/api/users.conversations"]
     got, _ = source.read(channel, state, None, start, threading.Event())
     assert [ev.occurred_at for ev in got] == [times[-1]]
-    info["channel"]["is_member"] = False
-    with pytest.raises(source.ReadError, match="권한"):
-        source.select("C123")
+    info["channels"][0]["is_member"] = False
+    assert account.groups() == []
+    with pytest.raises(source.ReadError, match="목록"):
+        source.select("C123", account)
 
 
 @pytest.mark.parametrize(("code", "text", "delay"), [
@@ -196,9 +205,7 @@ def test_live_metadata_only_and_history_boundary(monkeypatch):
 ])
 def test_live_error_handling(monkeypatch, code, text, delay):
     monkeypatch.setenv("REROUTE_SLACK_LIVE", "1")
-    monkeypatch.setenv("SLACK_CHANNEL", "C123")
-    monkeypatch.setenv("SLACK_BOT_TOKEN", "fake")
-    channel = source.Channel("C123", "trip", True)
+    channel = source.Channel("C123", "trip", True, _account())
 
     def read_new(*args, opener, **kwargs):
         if code == "429":
@@ -227,9 +234,9 @@ def test_controls_do_not_open_a_trip_or_call_a_model(monkeypatch):
 def test_preview_respects_retry_after(monkeypatch):
     calls = []
     now = 100
-    monkeypatch.setattr(source, "_info_after", 0)
-    monkeypatch.setattr(source, "monotonic", lambda: now)
-    monkeypatch.setenv("SLACK_BOT_TOKEN", "fake")
+    monkeypatch.setenv("REROUTE_SLACK_LIVE", "1")
+    account = _account()
+    monkeypatch.setattr(oauth, "monotonic", lambda: now)
 
     def metadata(*args, **kwargs):
         calls.append(now)
@@ -238,7 +245,7 @@ def test_preview_respects_retry_after(monkeypatch):
     monkeypatch.setattr(httpx, "get", metadata)
     for now in (100, 189, 190):
         with pytest.raises(source.ReadError, match="한도"):
-            source._info("C123")
+            account.groups()
     assert calls == [100, 190]
 
 
@@ -323,9 +330,7 @@ def test_example_history_processed_once_before_live_updates(client, monkeypatch)
 def test_history_with_141_reads_old_thread_once_and_resumes_after_failure(monkeypatch):
     pytest.importorskip("reroute.pipeline.slack", reason="#141 병합 후 어댑터 통합 검증")
     monkeypatch.setenv("REROUTE_SLACK_LIVE", "1")
-    monkeypatch.setenv("SLACK_CHANNEL", "C123")
-    monkeypatch.setenv("SLACK_BOT_TOKEN", "fake")
-    channel = source.Channel("C123", "trip", True)
+    channel = source.Channel("C123", "trip", True, _account())
     state, _ = load_scenario_inputs("S1")
     start = datetime.now(UTC)
     since = start - timedelta(days=7)

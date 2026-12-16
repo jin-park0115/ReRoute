@@ -1,7 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, expect, it, vi } from 'vitest'
 import { SlackPanel } from '../components/chat/SlackPanel'
-import { confirmCard, controlSlack, getSlackWatch, type SlackNotice, type SlackStatus } from './api'
+import { SlackAccount } from '../components/chat/SlackAccount'
+import { beginSlack, finishSlack, getSlackGroups, confirmCard, controlSlack, getSlackWatch, type SlackNotice, type SlackStatus } from './api'
 
 const pending: SlackStatus = {
   phase: 'ready', active: false, ticket: 'private-ticket', error: null,
@@ -121,4 +122,34 @@ it('기간과 직접 지정한 시작일은 감지 시작 요청에만 포함한
   }
   await controlSlack('select', '제주여행', '7d')
   expect(JSON.parse(String(fetcher.mock.calls.at(-1)![1].body))).toEqual({ action: 'select', value: '제주여행' })
+})
+
+it('연결 전에는 개인 계정 동의, 연결 후에는 기존 그룹 DM 선택만 보여 준다', () => {
+  const view = (connected: boolean, selecting: boolean) =>
+    renderToStaticMarkup(<SlackAccount connected={connected} selecting={selecting} busy={false} onAction={() => {}} />)
+  expect(view(false, true)).toContain('내 Slack 계정 연결')
+  expect(view(false, true)).not.toContain('<select')
+  expect(view(true, true)).toContain('기존 그룹 DM 선택')
+  expect(view(true, true)).not.toMatch(/<input|토큰|감지 시작/)
+  expect(view(true, false)).not.toContain('<select')
+  expect(view(true, false)).toContain('연결 해제')
+})
+
+it('OAuth 코드는 POST 본문으로 전달하고 그룹 DM 조회와 감지 시작을 분리한다', async () => {
+  const fetcher = vi.fn(async (_path: string, _init: RequestInit) => Response.json({}))
+  vi.stubGlobal('fetch', fetcher)
+  await beginSlack()
+  await finishSlack('state-value', 'one-time-code')
+  await getSlackGroups()
+  await controlSlack('select', 'G123')
+  await controlSlack('disconnect')
+  const requests = fetcher.mock.calls
+  expect(requests.map(([path]) => path.slice(path.indexOf('/slack/')))).toEqual([
+    '/slack/oauth/start', '/slack/oauth/finish', '/slack/groups', '/slack/watch', '/slack/watch',
+  ])
+  expect(requests.every(([, init]) => init.method === 'POST')).toBe(true)
+  const bodies = requests.map(([, init]) => JSON.parse(String(init.body)))
+  expect(bodies[1]).toEqual({ state: 'state-value', code: 'one-time-code' })
+  expect(bodies[3]).toEqual({ action: 'select', value: 'G123' })
+  expect(bodies[4].action).toEqual('disconnect')
 })

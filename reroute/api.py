@@ -27,7 +27,13 @@ from reroute.config import resolve_mode
 from reroute.gates import channel_filter
 from reroute.gates.prefilter import gate_in
 from reroute.gmail_api import router as gmail_router
-from reroute.pipeline import slack_cards, slack_evidence, slack_source, slack_watch
+from reroute.pipeline import (
+    slack_cards,
+    slack_evidence,
+    slack_oauth,
+    slack_source,
+    slack_watch,
+)
 from reroute.pipeline.gmail import read_folder
 from reroute.pipeline.gmail_flow import _unrecorded
 from reroute.pipeline.gmail_flow import agent_lock as _LOCK
@@ -182,6 +188,7 @@ def _session(request: Request, demo_key: str | None, reset_id: str | None = None
     store = trip_memory.connect(request)
     with _LOCK:
         if store is None:
+            _check_local_owner(request)
             if require_open and not _S:
                 raise HTTPException(412, "먼저 여행을 열어 주세요.")
             if reset_id is not None or not _S:
@@ -336,7 +343,7 @@ def _say(s: dict, role: str, text: str, **extra) -> None:
 
 
 class SlackIn(BaseModel, extra="forbid"):
-    action: Literal["select", "start", "stop", "status"]
+    action: Literal["select", "start", "stop", "status", "disconnect"]
     value: str = Field(default="", max_length=500)
     lookback: str = Field(default="now", pattern=r"^(now|24h|3d|7d|[0-9]{4}-[0-9]{2}-[0-9]{2})$")
 
@@ -344,8 +351,65 @@ class SlackIn(BaseModel, extra="forbid"):
 def _check_slack_access(request: Request) -> None:
     if slack_source.live_enabled() and (not request.client or request.client.host not in ("127.0.0.1", "::1")
                                         or request.headers.get("origin") not in
-                                        (None, "http://localhost:5173", "http://127.0.0.1:5173")):
-        raise HTTPException(403, "실제 채널은 로컬 시연에서만 사용할 수 있어요.")
+                                        (None, *slack_oauth.ORIGINS)):
+        raise HTTPException(403, "실제 그룹 DM은 로컬 HTTPS 시연에서만 사용할 수 있어요.")
+
+
+def _check_local_owner(request: Request):
+    # Supabase가 없는 로컬 단일 여행도 OAuth 시작 이후 다른 탭에 대화를 노출하지 않는다.
+    if owner := _S.get("slack_owner"):
+        watch = _S.get("slack_watch")
+        if not _S.get("slack_private") and not (watch and watch.account.pending):
+            _S.pop("slack_owner")
+            return
+        _check_slack_access(request)
+        if request.headers.get("X-Slack-Session") != owner:
+            raise HTTPException(403, "Slack을 연결한 탭에서 여행을 열어 주세요.")
+
+
+class SlackCallback(BaseModel, extra="forbid"):
+    state: str = Field(min_length=1, max_length=128)
+    code: str = Field(default="", max_length=1024)
+
+
+@contextmanager
+def _slack_account(request: Request):
+    _check_slack_access(request)
+    if not slack_source.live_enabled() or request.headers.get("origin") not in slack_oauth.ORIGINS:
+        raise HTTPException(403, "개인 Slack 연결은 로컬 HTTPS 화면에서만 가능해요.")
+    with _session(request, None, require_open=True) as s:
+        key = request.headers.get("X-Slack-Session", "")
+        if s is _S and not (len(key) == 32 and key.isascii() and key.isalnum()):
+            raise HTTPException(403, "연결을 시작한 탭을 확인해 주세요.")
+        try:
+            watch = s.setdefault("slack_watch", slack_watch.Watch())
+            yield watch.account
+            if s is _S:
+                s["slack_owner"] = key
+                if watch.account.connected:
+                    s["slack_private"] = True
+        except slack_source.ReadError as exc:
+            raise HTTPException(412, str(exc)) from None
+
+
+@app.post("/slack/oauth/start")
+def start_slack_oauth(request: Request):
+    with _slack_account(request) as account:
+        url = account.begin(request.headers["origin"])
+        return JSONResponse({"url": url}, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/slack/oauth/finish")
+def finish_slack_oauth(request: Request, body: SlackCallback):
+    with _slack_account(request) as account:
+        account.finish(request.headers["origin"], body.state, body.code)
+        return {"connected": True}
+
+
+@app.post("/slack/groups")
+def slack_groups(request: Request):
+    with _slack_account(request) as account:
+        return JSONResponse(account.groups(), headers={"Cache-Control": "no-store"})
 
 
 def _slack(request: Request, s: dict, action: str, value: str, lookback: str = "now") -> JSONResponse:
@@ -598,6 +662,7 @@ def create_trip(request: Request, body: CreateTripIn, demo_key: str | None = Dem
                 template.traveler = dict(current["state"].traveler)
                 onboarded = current["onboarded"]
         elif not store and _S:
+            _check_local_owner(request)
             template.traveler = dict(_S["state"].traveler)
             onboarded = _S["onboarded"]
         try:

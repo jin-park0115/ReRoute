@@ -16,6 +16,15 @@ const customKey = 'reroute.active.custom.' + API_URL
 let active: Scope | undefined = personal && typeof sessionStorage !== 'undefined'
   ? JSON.parse(sessionStorage.getItem(customKey) ?? 'null') ?? undefined : undefined
 
+// HTTPS 로컬 프록시에서만 여행 탭을 구분한다. Slack 토큰은 브라우저로 오지 않는다.
+function localTab(): Record<string, string> {
+  if (API_URL !== '/api' || typeof window === 'undefined' || !['127.0.0.1', 'localhost'].includes(location.hostname)) return {}
+  const key = 'reroute.slack.tab'
+  const id = sessionStorage.getItem(key) || crypto.randomUUID().replaceAll('-', '')
+  sessionStorage.setItem(key, id)
+  return { 'X-Slack-Session': id }
+}
+
 /** held: 409(적용 안 됨). 본문 형식이 같아 그대로 쓴다 */
 async function send<T>(path: string, init?: RequestInit, ms = 15000, scope = active): Promise<{ held: boolean; body: T }> {
   if (personal && !API_URL) throw new ApiError(503, 'API 주소를 확인해 주세요.')
@@ -24,7 +33,7 @@ async function send<T>(path: string, init?: RequestInit, ms = 15000, scope = act
   const headers = secure ? await authHeaders(scope!) : {}
   const res = await fetch(API_URL + path, {
     cache: 'no-store', redirect: 'error',
-    ...init, headers: { ...headers, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(ms),
+    ...init, headers: { ...localTab(), ...headers, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(ms),
   })
   if (!res.ok && res.status !== 409) {
     if (res.status === 410 && scope?.scenario === 'custom' && scope === active) {
@@ -192,6 +201,7 @@ export interface SlackNotice {
 }
 
 export interface SlackStatus {
+  connected?: boolean
   notices?: SlackNotice[]
   phase: 'stopped' | 'ready' | 'running' | 'error' | 'replay'
   channel: string | null
@@ -207,7 +217,12 @@ export interface SlackStatus {
   today?: string
   timezone?: string
 }
-export type SlackAction = 'select' | 'start' | 'stop' | 'status'
+export type SlackAction = 'select' | 'start' | 'stop' | 'status' | 'disconnect'
+export type SlackGroup = { id: string; name: string }
+export const beginSlack = () => call<{ url: string }>('/slack/oauth/start', postBody({}))
+export const finishSlack = (state: string, code: string) =>
+  call<{ connected: boolean }>('/slack/oauth/finish', postBody({ state, code }))
+export const getSlackGroups = () => call<SlackGroup[]>('/slack/groups', postBody({}), 30000)
 export const getSlackWatch = () => call<SlackStatus>('/slack/watch')
 export const controlSlack = (action: SlackAction, value = '', lookback?: string) =>
   chat('/slack/watch', { action, value, lookback: action === 'start' ? lookback : undefined })
