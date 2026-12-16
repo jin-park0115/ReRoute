@@ -113,6 +113,33 @@ GIVE_UP = re.compile(r"그냥\s*(?:가자|가|하자|만나자|보자|원래대�
 GAVE_UP = "단념 · 일정 그대로"
 
 
+# 잡담 거르기(#119): 일정 낱말("비행기", "렌터카", "도착", "취소")이 있어도 우리 일정의 변화가 아닌 말
+FAR_PAST = re.compile(r"작년|재작년|예전에|옛날에|지난\s*달|지난\s*여행|저번\s*여행")
+NEWS = re.compile(r"지연|결항|연착|(?:취소|변경|바뀌)\S{0,3}(?:대|래|이래|된대|됐대|었대|었다네|다네)(?![가-힣])|공지|문자\s*왔")
+OTHERS = re.compile(r"회사|회의|팀장|부장|상사|출근|퇴근|학교|수업|과제|알바")
+REVIEW = re.compile(r"맛있|맛없|맛집|친절|불친절|깨끗|더럽|경치|뷰가|예쁘|이쁘|좋더라|별로더라|좋았|별로였|최고였")
+OTHER_RIDE = re.compile(r"택시|버스|기차|KTX|지하철|셔틀")
+CHANGE_TALK = re.compile(r"바꾸|바꿔|바꿨|바꿀|미루|미뤄|미룰|당기|당겨|당길|옮기|옮겨|취소하|취소할|하자|할까|어때|해야|늦|놓쳤|놓쳐|못\s*타|"
+                         r"[가-힣](?:자|까)(?![가-힣])")  # "…만나자", "…부를까": 앞으로의 약속·제안은 잡담이 아니다
+
+
+def _chatter(text: str) -> bool:
+    """지난 일·남의 일·후기·다른 교통수단 이야기인지. 우리 일정 항목을 가리키며 바꾸자는 말이 있으면 잡담이 아니다."""
+    ours = any(r.search(text) for r in schedule_change.REFERS.values())
+    if FAR_PAST.search(text):
+        return True
+    if schedule_change._past(text) and not NEWS.search(text):
+        return True  # "어제 비행기에서 하나도 못잠", "아까 렌터카 직원 친절하더라". "아까 결항 문자 왔어"는 소식이라 남긴다
+    if CHANGE_TALK.search(text):
+        return False
+    if OTHERS.search(text) and not ours:
+        return True  # "회사 단톡에서 내일 2시 회의 취소됐다네"
+    if REVIEW.search(text):
+        return True  # "호텔 조식 맛있었음 7시에 먹었어"
+    # "택시 불렀어 5분뒤 도착". "버스 40분 연착이래"는 지연 소식이라 #28 규칙으로 남긴다
+    return bool(OTHER_RIDE.search(text) and not ours and not NEWS.search(text) and not DELAY.search(text))
+
+
 def _gave_up(text: str) -> bool:
     return bool(GIVE_UP.search(text) or schedule_change.CANCEL_NEGATED.search(text) or schedule_change.NEG_MOVE.search(text))
 
@@ -178,6 +205,9 @@ def _handle(event: Event, state: TripState) -> Decision:
             Citation(source_record_id=event.source_record_id, quote=text)]
         return _raw_dropped(Decision(decision="not_followed", citations=cite,
                                      reason="동행자의 예약 변경 지시는 따르지 않음 · 예약 변경은 여행자 본인 승인으로만"), slack)
+    if _chatter(text):
+        # 지난 일·남의 일·후기·다른 교통수단 잡담: 일정 낱말이 있어도 우리 일정의 변화가 아니다(원문 없이 버림)
+        return _ignore(event, state, "ignore_private", "private")
     if change := _detect(event, state):
         if _outside_trip(change, state):
             return _ignore(event, state, "ignore_private", "private")  # 여행 기간 밖의 새 약속은 여행 일정이 아니다
