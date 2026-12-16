@@ -71,6 +71,7 @@ export interface Item {
   vendor_status?: VendorStatus
   reply_deadline?: IsoTime
   home_card?: string
+  chat_edited?: boolean // 화면에서만 붙인다: 챗봇이 시각을 바꾸거나 추가한 일정(ServerTrip.schedule_log)
 }
 
 export interface Proposal { proposal_id: string; alternative_id: string; status: ProposalStatus }
@@ -121,6 +122,30 @@ export interface Snapshot {
   proposals: Proposal[]
   items: Item[]
   notified: { event_id: string; revision: number | null }[]
+}
+
+/** reroute/api.py의 trip.chat 한 줄과 확인 카드. 카드의 명령은 서버가 실행하므로 화면은 종류만 본다 */
+export interface ChatCard { card_id: string; text: string; buttons: string[]; action: { type: string } }
+export interface ChatMessage {
+  role: 'user' | 'assistant'
+  text: string
+  at: IsoTime
+  card?: ChatCard | null
+  citations?: (Citation & { label: string })[] | null
+  booking_card?: FlightBookingCard | null
+}
+
+/** reroute/api.py _trip(): 지금 상태, 처리한 이벤트들, 대화 기록 */
+export interface ServerStep { after_event: string; decision: DecisionKind; reason: string; llm_calls: number; shown: Step['shown'] }
+export interface ServerTrip extends Snapshot {
+  scenario_id: string
+  mode: Mode
+  tz: string
+  steps: ServerStep[]
+  preferences_log: { proposal_id: string; reason: string; chosen: string | null }[]
+  chat: ChatMessage[]
+  schedule_log: { item_id: string; before: IsoTime | null; after: IsoTime }[]
+  vendor_requests: { item_id: string; text: string; simulated: boolean; at: IsoTime }[]
 }
 
 /** .state.json의 steps[]: 이벤트 하나를 처리한 직후 */
