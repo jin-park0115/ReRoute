@@ -29,6 +29,8 @@ IDS = ["S16", "S17", "S18", "S19", "E30", "E31", "E32", "E33", "E34", "E35"]
 class ToolModel(ScriptedModel):
     """정답을 보지 않고 도구가 반환한 통과 후보만 선택한다."""
 
+    cites: list[dict] | None = None  # 없으면 conftest가 알림 원문만 인용
+
     def _generate(self, messages, *args, **kwargs):
         last = messages[-1]
         if isinstance(last, ToolMessage) and last.name == "find_alternatives":
@@ -36,6 +38,7 @@ class ToolModel(ScriptedModel):
             choice = next((a["id"] for a in rows if a["pass"]), None)
             self.messages = iter([_call("AgentOutput", {
                 "decision": "intervene", "reason": "일정 영향 확인", "alternative_id": choice,
+                **({"citations": self.cites} if self.cites else {}),
             }, "3")])
         return super()._generate(messages, *args, **kwargs)
 
@@ -243,7 +246,13 @@ def test_reservations_keep_their_own_sources(monkeypatch):
             "body": f"예약 {car.reservation_id} 접수",
         }))
     assert gate_in(notice, state)["pass"]
-    result = agent.run(notice, state, model=model())
+    # 하위 모델은 알림만 인용 → 두 예약 원문 누락이라 상위 모델로 1회 재시도(#152), 상위 모델은 셋 다 인용
+    cites = [{"source_record_id": notice.source_record_id, "quote": "KE1207"},
+             *({"source_record_id": c, "quote": "접수"} for c in ("CAR-1", "CAR-2"))]
+    large = model()
+    large.cites = cites
+    result = agent.run(notice, state, model=model(), large_model=large)
+    assert "근거 인용 재시도 1회" in result.reason
     assert result.proposal.rental_item_ids == ["CAR-1", "CAR-2"]
     for request in (d for d in result.drafts if d.kind == "vendor_request"):
         assert request.citations[-1].source_record_id == request.item_id

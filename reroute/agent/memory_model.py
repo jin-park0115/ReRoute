@@ -7,6 +7,14 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 
 
+def _notice_quote(messages) -> list[dict]:
+    """프롬프트에 실린 이번 알림의 본문 첫 줄을 그대로 인용한다."""
+    text = next((str(m.content) for m in messages if "새 이벤트가 들어왔습니다" in str(m.content)), "")
+    event = json.loads(text.split("\n")[1]) if text else {}
+    line = next((x.strip() for x in (event.get("body") or "").splitlines() if x.strip()), "")
+    return [{"source_record_id": event["source_record_id"], "quote": line}] if line else []
+
+
 class MemoryDemoModel(BaseChatModel):
     """도구 호출 순서만 정해 두고, 추천 결과는 실행 때 반환된 후보에서 고른다."""
 
@@ -29,6 +37,7 @@ class MemoryDemoModel(BaseChatModel):
             name = "AgentOutput"
             args = {"decision": "intervene" if best else "hold",
                     "reason": best["reason"] if best else "조건을 충족하는 후보 없음",
-                    "alternative_id": best["id"] if best else None}
+                    "alternative_id": best["id"] if best else None,
+                    "citations": _notice_quote(messages)}  # 개입은 알림 원문 인용이 필수(#152)
         msg = AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": f"test-{name}"}])
         return ChatResult(generations=[ChatGeneration(message=msg)])

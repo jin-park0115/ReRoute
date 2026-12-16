@@ -20,7 +20,12 @@ from reroute.agent.cache import FileLLMCache
 from reroute.agent.drafts import build_drafts
 from reroute.agent.prompts import SYSTEM_PROMPT
 from reroute.config import key_env
-from reroute.gates.citations import filter_drafts, rental_context, verify_citations
+from reroute.gates.citations import (
+    check_model_citations,
+    filter_drafts,
+    rental_context,
+    verify_citations,
+)
 from reroute.knowledge import search
 from reroute.tools import alternatives, calc, policy
 from reroute.types import (
@@ -63,7 +68,7 @@ def input_token_limit(max_tokens: int):
 
     @before_model(can_jump_to=["end"])
     def _limit(state, runtime):
-        used = sum((m.usage_metadata or {}).get("input_tokens", 0) for m in state["messages"] if isinstance(m, AIMessage))
+        used = _input_tokens(state["messages"])
         if used >= max_tokens:
             return {"jump_to": "end", "messages": [AIMessage(content=f"입력 토큰 상한 {max_tokens} 도달 ({used})")]}
         return None
@@ -158,8 +163,21 @@ def make_tools(event: Event, state: TripState) -> list[StructuredTool]:
     ]
 
 
+def _input_tokens(messages) -> int:
+    return sum((m.usage_metadata or {}).get("input_tokens", 0) for m in messages if isinstance(m, AIMessage))
+
+
+def _large_model(mode: Mode, model: BaseChatModel | None, large_model: BaseChatModel | None) -> BaseChatModel | None:
+    """재시도용 상위 모델. 주입한 모델이거나 상위·하위가 같은 모델이면 다시 불러도 의미가 없어 None."""
+    if large_model is not None:
+        return large_model
+    if model is not None or config.pick_model(True) == config.pick_model(False):
+        return None
+    return make_model(mode, ambiguous=True)
+
+
 def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatModel | None = None,
-        *, compare_memory: bool = False) -> Decision:
+        *, compare_memory: bool = False, large_model: BaseChatModel | None = None) -> Decision:
     """runner가 부르는 입구(#3 계약). Deep Agent가 도구로 읽고 계산한 뒤 결정한다."""
     # 승인·거절·정정은 코드 규칙으로 끝낸다(#9): AI 호출 0회
     if d := user_events.handle(event, state) or user_events.correction(event, state):
@@ -204,12 +222,45 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
     if not isinstance(o, AgentOutput):
         return Decision(decision="hold", reason=f"결정 없음: {out['detail']}", **shown)
 
+    # 모델 인용 검증(#152): 필수 원문을 빠뜨리거나 틀리면 하위 모델만 상위 모델로 이벤트당 1회 재시도
+    sources, contexts = tools_read.sources(), tools_read.booking_contexts()
+    origin = "large" if reasons and model is None else "small"
+    check = check_model_citations(o.citations, decision=o.decision, origin=origin, event=event, state=state,
+                                  impact=impact, sources=sources, source_contexts=contexts)
+    retried = ""
+    if check.decision.action == "retry":
+        large = _large_model(mode, model, large_model)
+        calls_left = config.MAX_LLM_CALLS_PER_EVENT - out["llm_calls"]
+        tokens_left = config.MAX_INPUT_TOKENS_PER_EVENT - _input_tokens(out["messages"])
+        if large is None or calls_left < 1 or tokens_left < 1:
+            why = "상위 모델 없음" if large is None else "호출·토큰 한도 소진"
+            return Decision(decision="hold", reason=f"근거 인용 검증 실패({check.decision.reason}), 재시도 불가: {why}", **shown)
+        hint = ", ".join(f"{e['source_record_id']}({e['reason']})" for e in check.retry_errors)
+        again = run_event(
+            build_agent(make_tools(event, state), response_format=AgentOutput, model=large,
+                        max_calls=calls_left, max_input_tokens=tokens_left),
+            prompt + f"\n이전 응답의 근거 인용을 검증하지 못했습니다: {hint}. 해당 원문을 다시 읽고 문장을 그대로 인용하세요.",
+            metadata={**meta, "model": "retry_large", "citation_retry": check.decision.to_dict()},
+        )
+        called += [c["name"] for m in again["messages"] if isinstance(m, AIMessage)
+                   for c in m.tool_calls if c["name"] != "AgentOutput"]
+        shown["llm_calls"] += again["llm_calls"]
+        o = again["decision"]
+        if not isinstance(o, AgentOutput):
+            return Decision(decision="hold", reason=f"재시도 결정 없음: {again['detail']}", **shown)
+        check = check_model_citations(o.citations, decision=o.decision, origin="large", event=event, state=state,
+                                      impact=impact, sources=sources, source_contexts=contexts)
+        retried = f" · 근거 인용 재시도 1회({hint})"
+    if check.decision.action != "continue":  # ask는 답할 질문 칸이 아직 없어 hold로 둔다(#156)
+        return Decision(decision="hold", reason=f"근거 인용 검증 실패({check.decision.action}/{check.decision.reason}){retried}",
+                        **shown)
+
     # 위험 여부는 계산이 정한다: 계산상 위험이 없는데 개입하겠다면 지어낸 것이므로 보류(E04)
     if o.decision == "intervene" and not impact.at_risk:
         return Decision(decision="hold", reason="검증 실패: 계산상 위험 없음인데 개입 결정", **shown)
     passed = {a.id: a for a in alts if a.passed}
     chosen = None
-    reason = o.reason
+    reason = o.reason + retried
     if o.alternative_id:
         chosen = passed.get(o.alternative_id)
         if chosen is None:  # 모델이 없는 후보나 제외된 후보를 고르면 제안하지 않음
@@ -232,13 +283,11 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
     proposal = Proposal(proposal_id=f"PRP-{event.event_id}", alternative_id=chosen.id,
                         source_event_id=event.event_id, rental_item_ids=[]) if chosen else None
     # 초안은 코드만 쓴다(#7): 같은 입력이면 같은 글, 인용은 원문 부분 문자열
-    sources = tools_read.sources()
     drafts = []
     excluded_sources = set()
     if o.decision == "intervene":
         candidates = build_drafts(event, state, impact, chosen, sources)
         checks = []
-        contexts = tools_read.booking_contexts()
         for draft in candidates:
             accepted, report = filter_drafts(
                 [draft], sources, impact=impact, event_source_id=event.source_record_id,

@@ -38,3 +38,55 @@ def test_stub_tools_are_tagged():
         """테스트용 도구."""
     assert agent._tool(noop, ModuleType("stub", "임시 구현(#3)")).tags == ["stub"]
     assert agent._tool(noop, ModuleType("real", "실제 구현")).tags == []
+
+
+# --- 근거 인용 재시도(#152): 하위 모델이 알림 원문을 못 인용하면 상위 모델로 이벤트당 1회 ---
+WRONG = [{"source_record_id": "msg-ke1207-a1", "quote": "지어낸 문장"}]
+RIGHT = [{"source_record_id": "msg-ke1207-a1", "quote": "18:00에서 20:30으로 변경"}]
+
+
+def _script(cites):
+    return [*S1_SCRIPT[:2], _call("AgentOutput", {**S1_SCRIPT[2].tool_calls[0]["args"], "citations": cites}, i="3")]
+
+
+def _run_retry(small, large=None, **kwargs):
+    event = load_scenario("S1")[0]
+    return agent.run(event, load_trip_state(), model=ScriptedModel(messages=iter(_script(small))),
+                     large_model=ScriptedModel(messages=iter(_script(large))) if large else None, **kwargs)
+
+
+def test_wrong_quote_retries_once_on_large_model():
+    d = _run_retry(WRONG, RIGHT)
+    assert d.decision == "intervene" and d.proposal.alternative_id == "ALT-TAXI"
+    assert "근거 인용 재시도 1회(msg-ke1207-a1(quote_not_found))" in d.reason
+    assert d.llm_calls == 6  # 하위 3회 + 상위 3회
+    assert [c.quote for c in d.citations][0] == RIGHT[0]["quote"]
+
+
+def test_large_model_failing_again_is_held():
+    d = _run_retry(WRONG, WRONG)
+    assert d.decision == "hold" and d.proposal is None and "hold/quote_not_found" in d.reason
+
+
+def test_no_large_model_holds_without_retry():
+    d = _run_retry(WRONG)
+    assert d.decision == "hold" and "상위 모델 없음" in d.reason and d.llm_calls == 3
+
+
+def test_no_calls_left_holds_without_retry(monkeypatch):
+    monkeypatch.setattr(agent.config, "MAX_LLM_CALLS_PER_EVENT", 3)
+    d = _run_retry(WRONG, RIGHT)
+    assert d.decision == "hold" and "호출·토큰 한도 소진" in d.reason and d.llm_calls == 3
+
+
+def test_large_model_first_is_not_retried(monkeypatch):
+    # 애매한 판단이라 처음부터 상위 모델이면 다시 불러도 같은 등급이라 보류
+    monkeypatch.setattr(agent.config, "ambiguity", lambda *a: ["many_alternatives"])
+    monkeypatch.setattr(agent, "make_model", lambda *a, **k: ScriptedModel(messages=iter(_script(WRONG))))
+    d = agent.run(load_scenario("S1")[0], load_trip_state())
+    assert d.decision == "hold" and "hold/quote_not_found" in d.reason and d.llm_calls == 3
+
+
+def test_right_quote_needs_no_retry():
+    d = _run_retry(RIGHT, WRONG)
+    assert d.decision == "intervene" and "재시도" not in d.reason and d.llm_calls == 3
