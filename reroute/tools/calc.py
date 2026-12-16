@@ -192,6 +192,7 @@ def person_delay(state: TripState, now: datetime, minutes: int) -> Impact:
                 unknown = True
         maybe = f" → {UNKNOWN_TRAVEL}" if unknown else ""
         name = getattr(item, "name", item.id)
+        result.new_times[f"arrive.{item.id}"] = ready  # 그 일정에 도착하는 시각(해결 후보가 이보다 이르면 안 된다, #178)
         if item.type == "rental":
             start = max(ready, parse_aware(item.pickup_at).astimezone(zone), key=as_utc)
             done = add_minutes(start, item.duration_min)
