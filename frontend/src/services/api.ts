@@ -1,6 +1,7 @@
 // 서버(#110, Render #125) 연결. 주소는 빌드 환경변수 VITE_API_URL로 받는다. 없거나 꺼져 있으면 화면은 기록 재생만 한다.
 // 시연 암호(X-Demo-Key)는 화면 코드에 넣지 않는다: 화면에서 부르는 서버는 항상 녹화 재생(cached)이다.
-import type { Run, RunLogLine, ServerStep, ServerTrip, Step, TripEvent } from '../types/records'
+import { authHeaders, personal, remember, scopeFor, type Scope } from './session'
+import type { Proposal, UserOptions, Run, RunLogLine, ServerStep, ServerTrip, Step, TripEvent } from '../types/records'
 
 export const API_URL = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '')
 
@@ -9,10 +10,17 @@ export class ApiError extends Error {
   constructor(readonly status: number, message: string) { super(message) }
 }
 
+let active: Scope | undefined
+
 /** held: 409(적용 안 됨). 본문 형식이 같아 그대로 쓴다 */
-async function send<T>(path: string, init?: RequestInit, ms = 15000): Promise<{ held: boolean; body: T }> {
+async function send<T>(path: string, init?: RequestInit, ms = 15000, scope = active): Promise<{ held: boolean; body: T }> {
+  if (personal && !API_URL) throw new ApiError(503, 'API 주소를 확인해 주세요.')
+  const secure = personal && path !== '/openapi.json'
+  if (secure && !scope) throw new ApiError(412, '먼저 여행을 열어 주세요.')
+  const headers = secure ? await authHeaders(scope!) : {}
   const res = await fetch(API_URL + path, {
-    ...init, headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(ms),
+    cache: 'no-store', redirect: 'error',
+    ...init, headers: { ...headers, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(ms),
   })
   if (!res.ok && res.status !== 409) {
     const detail = await res.json().then((b) => b.detail, () => null)
@@ -88,14 +96,25 @@ export function mergeTrip(run: Run, pos: number, trip: ServerTrip): { run: Run; 
 
   const steps: Step[] = []
   const log = [...run.log]
+  // 녹화 시점의 상태를 유지하되, 제안 ID와 추천은 이 여행에 발급된 값으로 맞춘다.
+  const bindProposal = (p: Proposal) => {
+    const source = p.source_event_id ?? p.proposal_id.replace(/^PRP-/, '')
+    const current = trip.proposals.find((q) => q.source_event_id === source)
+    return current ? { ...current, status: p.status } : p
+  }
   let follows = true // 사용자 행동이 기록과 같으면 그 뒤 소식도 기록으로 이어 갈 수 있다
-  let rejected = 0
+  let rejected = Math.max(0, trip.preferences_log.length - served.filter((s) => s.decision === 'record_rejection').length)
   for (const [i, s] of served.entries()) {
     const rec = run.record.steps[i]
     const decision = run.log.find((l) => l.event_id === rec?.after_event)?.decision
     if (!s.after_event.startsWith('API-')) {
-      if (rec?.after_event !== s.after_event || decision !== s.decision) return null
-      steps.push(rec)
+      if (rec?.after_event !== s.after_event || (!trip.instance_id && decision !== s.decision)) return null
+      if (trip.instance_id) {
+        const proposals = rec.proposals.map(bindProposal)
+        const previous = log.findIndex((row) => row.event_id === s.after_event)
+        if (previous >= 0) log[previous] = { ...log[previous], reason: s.reason, decision: s.decision, llm_calls: s.llm_calls }
+        steps.push({ ...rec, shown: s.shown, proposals })
+      } else steps.push(rec)
       continue
     }
     const type = USER_TYPE[s.decision] ?? 'user_answer'
@@ -113,13 +132,48 @@ export function mergeTrip(run: Run, pos: number, trip: ServerTrip): { run: Run; 
   // 뒤 소식의 기록에는 챗봇이 바꾼 일정이 없어 그 일정만 덮어쓴다
   const mine = now.items.filter((i) => i.chat_edited)
   const rest = follows ? run.record.steps.slice(served.length) : []
-  steps.push(...rest.map((s) => ({ ...s, items: [...s.items.map((i) => mine.find((m) => m.id === i.id) ?? i), ...mine.filter((m) => !s.items.some((i) => i.id === m.id))] })))
-  return { run: { ...run, record: { ...run.record, steps }, log }, pos: served.length }
+  const upcoming = rest.map((s) => {
+    if (!trip.instance_id) return s
+    return { ...s, proposals: s.proposals.map(bindProposal) }
+  })
+  steps.push(...upcoming.map((s) => ({ ...s, items: [...s.items.map((i) => mine.find((m) => m.id === i.id) ?? i), ...mine.filter((m) => !s.items.some((i) => i.id === m.id))] })))
+  const entry = trip.options && run.entry.options
+    ? { ...run.entry, options: { ...run.entry.options, ...trip.options } } : run.entry
+  const budget = trip.options?.max_extra_cost ?? run.record.budget
+  return { run: { ...run, entry, record: { ...run.record, steps, budget }, log }, pos: served.length }
 }
 
 // ---- 여행 상태와 챗봇(#33·#111) ----
-export const getTrip = () => call<ServerTrip>('/trip', undefined, 60000) // 잠든 서버를 깨우는 첫 요청일 수 있다
-export const resetTrip = (scenario_id: string) => call<ServerTrip>('/reset', postBody({ scenario_id }), 60000)
+let lastOpen = 0
+const opening = new Map<string, Promise<ServerTrip>>()
+
+async function loadTrip(scenario: string, reset: boolean): Promise<ServerTrip> {
+  const seq = ++lastOpen
+  const scope = await scopeFor(scenario)
+  const create = reset || !scope.id
+  const { body } = await send<ServerTrip>(create ? '/reset' : '/trip',
+    create ? postBody({ scenario_id: scenario }) : undefined, 60000, scope)
+  if (!body.instance_id || (scope.id && body.instance_id !== scope.id) || body.scenario_id !== scenario) {
+    throw new ApiError(412, '여행 정보를 다시 확인해 주세요.')
+  }
+  if (seq !== lastOpen) throw new ApiError(412, '다른 여행으로 이동했어요.')
+  remember(scope, body.instance_id)
+  active = { ...scope, id: body.instance_id }
+  return body
+}
+
+function openTrip(scenario: string, reset: boolean) {
+  const key = scenario + (reset ? ':reset' : ':open')
+  if (!opening.has(key)) opening.set(key, loadTrip(scenario, reset).finally(() => opening.delete(key)))
+  return opening.get(key)!
+}
+
+export const getTrip = (scenario = active?.scenario ?? 'S1') =>
+  personal ? openTrip(scenario, false) : call<ServerTrip>('/trip', undefined, 60000)
+export const resetTrip = (scenario_id: string) =>
+  personal ? openTrip(scenario_id, true) : call<ServerTrip>('/reset', postBody({ scenario_id }), 60000)
+export const saveOptions = (options: UserOptions) => call<ServerTrip>('/options', postBody(options))
+export const clearMemory = () => call<ServerTrip>('/memory', { method: 'DELETE' })
 
 /** 화면의 승인·거절을 서버의 지금 상태에 그대로 적용한다(초기화하지 않음: 챗봇이 바꾼 내용과 대화를 지킨다) */
 export async function actOnServer(event: TripEvent): Promise<ServerTrip> {

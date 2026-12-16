@@ -3,6 +3,8 @@ import { useState } from 'react'
 import { BottomBar, type PageProps } from '../components/common/ui'
 import { Choice, Field, Toggle } from '../components/settings/controls'
 import { altArrival, altCost, altName, deriveView, optionVariants, ro, sameOptions, won, type Trip } from '../services/tripView'
+import { clearMemory, saveOptions } from '../services/api'
+import { personal } from '../services/session'
 import type { Run, UserOptions } from '../types/records'
 
 const TRANSPORT = [
@@ -24,11 +26,15 @@ function outcome(run: Run, trip: Trip) {
   return { tz: v.tz, rec: alts.find((a) => a.id === v.offer?.recommended), excluded: alts.filter((a) => !a.pass) }
 }
 
-/** 설정(#109). 서버가 없어서, 바꾼 옵션과 같은 옵션으로 미리 돌린 기록이 있을 때만 결과를 보여 주고 바꿀 수 있다 */
+/** #109 기록 비교와 #162 사용자별 여행 설정 */
 export function SettingsPage({ r, trip, go, toast }: PageProps & { toast: (t: string) => void }) {
   const v = r.view!
   const current = r.run?.entry.options
-  const [draft, setDraft] = useState<UserOptions | undefined>(current)
+  const [edits, setDraft] = useState<UserOptions>()
+  const [saving, setSaving] = useState(false)
+  const [askClear, setAskClear] = useState(false)
+  const [error, setError] = useState('')
+  const draft = edits ?? current
   if (!current || !draft) {
     return (
       <>
@@ -45,7 +51,24 @@ export function SettingsPage({ r, trip, go, toast }: PageProps & { toast: (t: st
   const after = match && outcome(match, trip)
   const recName = (o?: ReturnType<typeof outcome>) => (o?.rec ? altName(trip, o.rec) : '추천 없음')
 
+  const persist = async (clear: boolean) => {
+    setSaving(true)
+    setError('')
+    try {
+      const saved = clear ? await clearMemory() : await saveOptions(draft)
+      r.sync(saved)
+      if (!clear) setDraft(undefined)
+      setAskClear(false)
+      toast(clear ? '이번 여행의 선호 기억을 지웠어요.' : '이 여행에 설정을 저장했어요.')
+    } catch {
+      setError('저장 결과를 확인할 수 없어요. 여행을 다시 열어 확인해 주세요.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
   const apply = () => {
+    if (personal) return persist(false)
     if (!match) return
     r.select(match.entry.id, 1)
     toast(after?.rec ? `설정을 바꿨어요 · 추천: ${recName(after)}` : '설정을 바꿨어요')
@@ -57,7 +80,21 @@ export function SettingsPage({ r, trip, go, toast }: PageProps & { toast: (t: st
         <ArrowLeft size={18} aria-hidden /> 오늘로
       </button>
       <h1>여행 설정</h1>
-      <p className="sub">바꾸기 전에 추천이 어떻게 달라지는지 먼저 보여 드려요.</p>
+      {personal ? (
+        <section className="box">
+          <h2>이번 여행의 선호 기억</h2>
+          {!r.personalTrip ? <p className="sub">여행을 연결한 후에 저장할 수 있어요.</p> : <>
+            <p className="sub">거절 기록 {r.personalTrip.preferences_log.length}건 · 같은 이유로 두 번 거절하면 선택한 대안을 먼저 추천해요.</p>
+            {askClear ? <>
+              <p className="mt-3 text-sm">거절 기록만 지울까요? 예산과 환승 설정, 승인한 일정은 유지돼요.</p>
+              <button className="link mr-5" disabled={saving} onClick={() => persist(true)}>기억 지우기</button>
+              <button className="link" disabled={saving} onClick={() => setAskClear(false)}>취소</button>
+            </> : !!r.personalTrip.preferences_log.length &&
+              <button className="link mt-2" disabled={saving} onClick={() => setAskClear(true)}>선호 기억 삭제</button>}
+          </>}
+          {error && <p role="alert" className="text-warn">{error}</p>}
+        </section>
+      ) : <p className="sub">바꾸기 전에 추천이 어떻게 달라지는지 먼저 보여 드려요.</p>}
 
       <section className="box">
         <Field label="추가 비용 상한" hint="일정이 바뀔 때 이동에 더 써도 되는 금액이에요.">
@@ -106,7 +143,7 @@ export function SettingsPage({ r, trip, go, toast }: PageProps & { toast: (t: st
         </Field>
       </section>
 
-      {changed && (
+      {changed && !personal && (
         <section aria-live="polite">
           <h2>이렇게 바뀌어요</h2>
           {after ? (
@@ -131,8 +168,8 @@ export function SettingsPage({ r, trip, go, toast }: PageProps & { toast: (t: st
       )}
 
       <BottomBar page="settings" go={go} cta={
-        <button type="button" className="primary" disabled={!match || !!r.busy} onClick={apply}>
-          {!changed ? '바뀐 설정이 없어요' : match ? '이대로 바꾸기　→' : '시연 기록에 없는 조합이에요'}
+        <button type="button" className="primary" disabled={(personal ? !changed || !r.personalTrip || saving : !match) || !!r.busy} onClick={apply}>
+          {saving ? '저장 중…' : !changed ? '바뀐 설정이 없어요' : personal ? '이번 여행에 저장' : match ? '이대로 바꾸기　→' : '시연 기록에 없는 조합이에요'}
         </button>
       } />
     </>

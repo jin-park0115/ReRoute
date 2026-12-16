@@ -220,7 +220,7 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
   for (const s of steps) sources[s.event.source_record_id] = { label: sourceLabel(s.event), body: s.event.body }
 
   return {
-    tz, budget: run.record.budget, maxTransfers: trip.max_transfers, stage, items: snap.items, flight,
+    tz, budget: run.record.budget, maxTransfers: run.entry.options?.max_transfers ?? trip.max_transfers, stage, items: snap.items, flight,
     arrival: appliedFlight ? flight?.arrive : flightStep?.event.after ?? flight?.arrive ?? undefined,
     arrivalSource: !appliedFlight && flightStep?.event.body ? { source_record_id: flightStep.event.source_record_id, quote: flightStep.event.body } : undefined,
     impact, impactCitations: analysis ? logOf(analysis)?.citations ?? [] : [],
