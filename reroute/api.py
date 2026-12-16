@@ -230,7 +230,7 @@ def post_chat(body: ChatIn, demo_key: str | None = DemoKey) -> JSONResponse:
             d = _user_event(action.pop("type"), **action)
             out["reply"] += f" ({d.reason})"
             status = 409 if d.decision == "hold" else 200
-        _say("assistant", out["reply"], card=out["card"])
+        _say("assistant", out["reply"], card=out["card"], citations=out.get("citations"))
         return JSONResponse({**out, "trip": _trip()}, status_code=status)
 
 
