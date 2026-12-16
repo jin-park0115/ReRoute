@@ -106,14 +106,24 @@ def handle(event: Event, state: TripState) -> Decision:
     return decision
 
 
-SETTLED = "반대 없이 다른 이야기로 넘어감"
+# 반대 없이 넘어간 제안은 확정하지 않는다. 제안으로 두고 챗봇이 사용자에게 확인을 묻는다(ask)
+SETTLED = "반대 없이 다른 이야기로 넘어감 · 챗봇이 확인을 물어봄"
+# 단념: 제안한 변경·취소를 그만두자는 말. 제안을 닫고 일정은 그대로 둔다(넘어감으로 확정되지 않게)
+GIVE_UP = re.compile(r"그냥\s*(?:가자|가|하자|만나자|보자|원래대로)|안\s*해도\s*(?:돼|되|될)|할까\s*했는데|하려다\s*말")
+GAVE_UP = "단념 · 일정 그대로"
+
+
+def _gave_up(text: str) -> bool:
+    return bool(GIVE_UP.search(text) or schedule_change.CANCEL_NEGATED.search(text) or schedule_change.NEG_MOVE.search(text))
 
 
 def _settle(event: Event, state: TripState, decision: Decision, pending: list[dict]) -> None:
     """"8시로 미루자" 같은 제안은 다음 말을 보고 정한다(#119).
     - 다른 사람의 동의("ㅇㅋ")나 같은 말 되풀이 → 확정(동의는 _reply가 확정 기록을 따로 남긴다)
     - 같은 항목에 대한 반대·다른 시각·못 읽은 말 → 제안 그대로(사람이 확인)
-    - 다른 사람이 반대·망설임 없이 다른 이야기를 함 → 확정. 제안한 사람이 혼자 이어 말하면 계속 기다린다"""
+    - 다른 사람이 반대·망설임 없이 다른 이야기를 함 → 제안 그대로 두고 챗봇이 확인을 묻는다(ask).
+      제안한 사람이 혼자 이어 말하면 계속 기다린다
+    - 단념("그냥 가자", "취소 안 해도 돼")은 제안을 닫는다"""
     text = getattr(event, "text", None) or ""
     who = getattr(event, "author", None)
     sc = decision.schedule_change
@@ -131,8 +141,9 @@ def _settle(event: Event, state: TripState, decision: Decision, pending: list[di
             pass  # 그 항목에 대한 대답(동의 기록·반대 의견·다른 시각): 이 제안은 그대로 둔다
         elif same_speaker:
             continue  # 제안한 사람이 혼자 이어 말함 → 아직 아무도 대답하지 않았다
-        elif not (_DISAGREE.search(text) or schedule_change.HEDGE.search(text) or schedule_change.UNSETTLED.search(text)):
-            rec |= {"status": "confirmed", "settled": SETTLED, "settled_by": event.event_id}
+        elif not (_DISAGREE.search(text) or schedule_change.HEDGE.search(text) or schedule_change.UNSETTLED.search(text)
+                  or _gave_up(text)):
+            rec |= {"ask": True, "settled": SETTLED, "settled_by": event.event_id}
         rec.pop("open", None)
 
 
@@ -359,6 +370,16 @@ def _reply(event: Event, state: TripState) -> Decision | None:
             return None
         agreed = ScheduleChange(**base, status="confirmed", who=who, why=rec.get("why"), quote=own.quote)
         return _schedule(event, state, agreed, _cite(event, agreed.quote))
+    if rec["status"] == "proposed" and _gave_up(text):
+        # "취소할까 했는데 그냥 가자", "취소 안 해도 돼", "안 미뤄도 돼": 제안을 단념 → 닫고 일정 그대로
+        quote = next(m.group(0) for p in (GIVE_UP, schedule_change.CANCEL_NEGATED, schedule_change.NEG_MOVE)
+                     if (m := p.search(text)))
+        label = "제안을 거둠" if who is not None and who == rec.get("who") else GAVE_UP  # 제안한 사람 자신이면 거둠
+        changes(state).append({"event_id": event.event_id, **base | {"before": rec.get("before"), "after": rec.get("after")},
+                               "status": "clue", "who": who, "why": label, "at": str(event.occurred_at)})
+        shown = ScheduleChange(**base, status="clue", who=who, why=label, quote=quote)
+        return Decision(decision="clue_only_unverified", citations=_cite(event, quote), schedule_change=shown,
+                        reason=f"{rec['item']} · {label}")
     if rec["status"] == "confirmed" and schedule_change.STAY.search(text) and before is not None:
         back = ScheduleChange(**base | {"before": after, "after": before}, status="proposed", who=who,
                               why="앞서 정한 변경을 되돌림", quote=schedule_change.STAY.search(text).group(0))

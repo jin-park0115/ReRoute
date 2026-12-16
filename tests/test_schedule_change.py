@@ -634,10 +634,10 @@ def _status_after(lines):
 @pytest.mark.parametrize(("lines", "want"), [
     ([("A", "저녁 8시로 미루자")], ("proposed", None)),                                  # 대답 전: 제안
     ([("A", "저녁 8시로 미루자"), ("B", "ㅇㅋ")], ("proposed", None)),                    # 동의는 확정 기록을 따로 남김
-    ([("A", "저녁 8시로 미루자"), ("B", "배고프다 ㅠ")], ("confirmed", channel_filter.SETTLED)),
-    ([("A", "저녁 8시로 미루자"), ("B", "숙소비 보내줘 3333-00-0000000")], ("confirmed", channel_filter.SETTLED)),
+    ([("A", "저녁 8시로 미루자"), ("B", "배고프다 ㅠ")], ("proposed", channel_filter.SETTLED)),
+    ([("A", "저녁 8시로 미루자"), ("B", "숙소비 보내줘 3333-00-0000000")], ("proposed", channel_filter.SETTLED)),
     ([("A", "저녁 8시로 미루자"), ("A", "오늘 날씨 진짜 좋다")], ("proposed", None)),     # 제안한 사람 혼자 이어 말함
-    ([("A", "저녁 8시로 미루자"), ("A", "오늘 날씨 좋다"), ("B", "배고프다")], ("confirmed", channel_filter.SETTLED)),
+    ([("A", "저녁 8시로 미루자"), ("A", "오늘 날씨 좋다"), ("B", "배고프다")], ("proposed", channel_filter.SETTLED)),
     ([("A", "저녁 8시로 미루자"), ("B", "아 그건 좀")], ("proposed", None)),               # 반대
     ([("A", "저녁 8시로 미루자"), ("B", "9시는 어때?")], ("proposed", None)),               # 다른 시각을 말함
     ([("A", "저녁 8시로 미루자"), ("B", "잠깐 나 지금 운전 중")], ("proposed", None)),      # 망설이는 말
@@ -656,12 +656,15 @@ def test_repeating_someone_elses_suggestion_confirms_it():
         "APT-1": channel_filter.parse_aware("2027-05-24T20:00:00+09:00")}
 
 
-def test_silently_accepted_suggestion_counts_as_agreed():
+def test_silently_passed_suggestion_is_asked_not_agreed():
+    # 반대 없이 넘어가도 확정하지 않는다: 제안으로 두고 챗봇이 묻는다(ask). 그 위에서 계산하지 않는다
     state = _state()
     for i, (who, text) in enumerate([("A", "저녁 8시로 미루자"), ("B", "배고프다 ㅠ")]):
         channel_filter.handle(_msg(text, i, who), state)
+    first = channel_filter.changes(state)[0]
+    assert (first["status"], first.get("ask")) == ("proposed", True) and channel_filter._agreed(state) == {}
     got = channel_filter.handle(_msg("30분 더 늦게 보자", 2, "B"), state).schedule_change
-    assert got.after.isoformat() == "2027-05-24T20:30:00+09:00"  # 넘어간 제안(8시) 위에서 계산
+    assert got.after.isoformat() == "2027-05-24T19:30:00+09:00"  # 원래 시각(7시) 기준
 
 
 @pytest.mark.parametrize("text", ["나 몸이 안 좋아서 숙소에 있을게", "나 좀 아파서 저녁은 빠질게 너네끼리 먹고 와", "난 먼저 들어갈게",
@@ -716,3 +719,17 @@ def test_double_negation_means_a_change():
     # "안 미룰 수가 없어" = 미뤄야 한다 → 무시하지 않고 단서로
     sc = channel_filter.handle(_msg("저녁 약속 안 미룰 수가 없어"), _state()).schedule_change
     assert sc is not None and sc.status == "clue" and sc.item_id == "APT-1"
+
+
+@pytest.mark.parametrize("first", ["비 오니까 저녁 약속 취소하자", "저녁 약속 8시로 미룰까?"])
+@pytest.mark.parametrize("reply", ["취소할까 했는데 그냥 가자", "취소 무르자", "취소 못 해", "취소 안 해도 돼", "그냥 가자",
+                                   "안 미뤄도 돼"])
+def test_giving_up_a_proposal_closes_it_and_keeps_the_plan(first, reply):
+    # 단념: 제안을 닫고 일정은 그대로. 그 뒤 다른 이야기로 넘어가도 제안이 확정되면 안 된다
+    state = _state()
+    for i, (who, text) in enumerate([("A", first), ("B", reply), ("C", "내일 몇 시에 일어나?")]):
+        d = channel_filter.handle(_msg(text).model_copy(update={"event_id": f"t{i}", "author": who,
+                                                                "occurred_at": f"2027-05-24T14:0{i}:00+09:00"}), state)
+        if i == 1:
+            assert (d.decision, d.schedule_change.why) == ("clue_only_unverified", channel_filter.GAVE_UP)
+    assert all(c["status"] != "confirmed" for c in channel_filter.changes(state))
