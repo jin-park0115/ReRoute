@@ -116,7 +116,7 @@ def reset(scenario_id: str = DEFAULT_SCENARIO, demo_key: str | None = None) -> N
     load_dotenv()  # 모드 결정이 .env의 키·REROUTE_MODE를 봐야 함 (키는 서버 .env에만)
     state, events = load_scenario_inputs(scenario_id)
     s = {"scenario_id": scenario_id, "mode": _mode(demo_key), "state": state, "steps": [], "seq": 0,
-         "chat": [], "cards": {},  # 대화 기록·확인 대기 카드도 여행 단위: reset 때 같이 비운다
+         "chat": [], "cards": {}, "chat_options": [],  # 대화 기록·확인 대기 카드도 여행 단위: reset 때 같이 비운다
          "bookings": chat.booking_sources(*_booking_records()[:2], _booking_records()[2], state.trip_id)}
     old = dict(tools_read._RECORDS)
     tools_read._RECORDS.clear()  # runner.replay와 같은 이유: 원문 저장소가 프로세스 전역이라 이전 여행 원문이 섞이지 않게
@@ -246,10 +246,12 @@ def post_chat(body: ChatIn, demo_key: str | None = DemoKey) -> JSONResponse:
         paid = _S["mode"] != "cached"
         # 하루 상한에 닿았으면 AI 대신 규칙으로 해석: 대화는 계속, 유료 호출 0회
         out = chat.reply(body.text, _S["state"], None if paid and _used_today() >= DAILY_LLM_CALLS else _S["mode"], _now(),
-                         active_booking_cards(_S["state"], _S["steps"]), _S.get("bookings"))
+                         active_booking_cards(_S["state"], _S["steps"]), _S.get("bookings"), _S.get("chat_options"))
         if paid:
             _USED["calls"] += out["llm_calls"]
         _say("user", body.text)
+        if "options" in out:  # #170: 다음 말 '첫 번째 걸로'가 고를 후보
+            _S["chat_options"] = out["options"]
         if out["card"]:
             out["card"]["card_id"] = f"CARD-{uuid.uuid4().hex[:12]}"  # reset 뒤에도 겹치지 않게(순번은 reset마다 0부터)
             _S["cards"][out["card"]["card_id"]] = out["card"]
