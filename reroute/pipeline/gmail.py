@@ -103,8 +103,10 @@ def _text(msg) -> str:
     return "\n".join(line.strip() for line in body.splitlines() if line.strip())
 
 
-def to_event(mail: Mail, state: TripState) -> tuple[Event | None, str]:
-    """이벤트(관문으로 보낼 것) 또는 None과 사유."""
+def to_event(mail: Mail, state: TripState, *, read=None) -> tuple[Event | None, str]:
+    """이벤트(관문으로 보낼 것) 또는 None과 사유.
+
+    read: 규칙이 못 읽은 확인된 발신자 메일을 모델로 읽는 함수(`mail_read.Reader`, #157). 없으면 규칙만."""
     tz = ZoneInfo(state.tz)
     received = mail.received_at.astimezone(tz)
     base = {
@@ -150,13 +152,69 @@ def to_event(mail: Mail, state: TripState) -> tuple[Event | None, str]:
                                              "body": line[:BODY_MAX]}), "항공편 결항(보류)"
     if mail.item:
         return Event.model_validate({**base, "type": "vendor_reply", "item": mail.item, "body": reply_text(mail.text)}), "업체 회신"
+    if read and mail.verified:
+        return _from_reading(read(mail), base, changed)
     return None, "여행 소식 아님"
 
 
-def flight_booking(mail: Mail, tz: str) -> dict | None:
-    """시연 예약 양식에서 홈에 필요한 항공편 정보만 읽는다."""
-    if not mail.verified or mail.item or not _BOOKING.search(mail.subject + "\n" + mail.text):
+def _clock(value) -> str | None:
+    """모델이 옮긴 시각 글자('오후 8:30', '20:30')를 코드가 HH:MM으로."""
+    m = re.search(_TIME, _24h(value.value)) if value else None
+    return m[1].zfill(5) if m else None
+
+
+def _from_reading(got, base: dict, changed) -> tuple[Event | None, str]:
+    """모델이 읽고 코드가 원문과 맞춰 본 값 → 규칙과 같은 이벤트. 값이 모자라면 보류(사람 확인)."""
+    def hold(kind: str, why: str, flight: str | None = None, body: str = "") -> tuple[Event, str]:
+        return Event.model_validate({**base, "type": kind, "flight": flight, "body": body[:BODY_MAX]}), why
+
+    if got is None:
+        return hold("flight_mail_unread", "항공사 메일 읽기 실패(보류)")
+    notice, v = got
+    found = re.search(_FLIGHT_NO, v["flight"].value) if "flight" in v else None
+    flight = found[1] if found else None
+    quotes = " / ".join(dict.fromkeys(x.quote for x in v.values()))
+    if notice.kind == "time_change":
+        before, after = _clock(v.get("before")), _clock(v.get("after"))
+        if not (flight and before and after):
+            return hold("flight_mail_unread", "시각 변경 값 확인 필요(보류)", flight, quotes)
+        # 관문·녹화 조회가 읽는 형식으로 적고, 근거가 된 원문 줄을 붙인다
+        body = f"{flight}편 도착 시각 {before}에서 {after}로 변경 (메일: {quotes})"
+        return changed(flight, before, after, v["date"].value if "date" in v else "", body)
+    if notice.kind == "cancelled" and flight:
+        return hold("flight_cancelled", "항공편 결항(보류)", flight, quotes)
+    if notice.kind in ("rebooked", "booking_cancelled"):
+        return hold("flight_rebooked" if notice.kind == "rebooked" else "booking_cancelled",
+                    "항공편 변경(보류)" if notice.kind == "rebooked" else "예약 취소(보류)", flight, quotes)
+    if notice.kind == "booking":
+        return None, "예약 메일(#113 예약 카드에서 읽음)"
+    return None, "여행 소식 아님"
+
+
+def flight_booking(mail: Mail, tz: str, *, read=None) -> dict | None:
+    """예약 메일에서 홈에 필요한 항공편 정보만 읽는다. 시연 양식은 규칙, 그 밖은 read(모델, #157)."""
+    if not mail.verified or mail.item:
         return None
+    if _BOOKING.search(mail.subject + "\n" + mail.text) and (found := _booking_rule(mail, tz)):
+        return found
+    got = read(mail) if read else None
+    if not got or got[0].kind != "booking":
+        return None
+    v = got[1]
+    codes = [re.search(r"\b([A-Z]{3})\b", v[k].value) if k in v else None for k in ("origin", "destination")]
+    found = re.search(_FLIGHT_NO, v["flight"].value) if "flight" in v else None
+    depart, arrive = _clock(v.get("depart")), _clock(v.get("arrive"))
+    day = _date(v["date"].value, mail.received_at) if "date" in v else None
+    if not (found and all(codes) and depart and arrive and day):
+        return None
+    start, end = local_time(day, depart, tz), local_time(day, arrive, tz)
+    if start >= end:
+        return None
+    return {"flight": found[1], "departure_airport": codes[0][1], "location": codes[1][1],
+            "depart": start.isoformat(), "arrive": end.isoformat()}
+
+
+def _booking_rule(mail: Mail, tz: str) -> dict | None:
     text = reply_text(mail.text)
     route = re.search(r"편명:\s*([A-Z0-9]{2}\d{3,4})\s+[^()]+\(([A-Z]{3})\)\s*→\s*[^()]+\(([A-Z]{3})\)", text)
     if not route:
