@@ -54,9 +54,12 @@ DAYS = {"오늘": 0, "내일": 1, "모레": 2}
 FLIGHT = r"(비행기|항공편|비행편|항공권|항공기)"
 # 대체 항공편 카드를 찾는 말. 확실한 말만 규칙으로(AI 0회), 나머지 애매한 말은 AI가 해석한다.
 # '예약준비카드'는 #134 서버 테스트가 쓰는 말이라 남긴다.
-BOOKING_CARD = (rf"예약\s*준비\s*카드|대체\s*(항공)?편|대체\s*{FLIGHT}|다른\s*({FLIGHT}|편)|딴\s*({FLIGHT}|편)|"
-                rf"(이|그)\s*({FLIGHT}|편)\s*말고|{FLIGHT}\S*\s*(다시|새로)\s*(예약|끊|잡|구)|"
-                rf"{FLIGHT}\S*\s*(바꾸|바꿀|바꿔|변경|갈아)|다음\s*({FLIGHT}|편)\S*\s*(있|알아|찾|타|예약)")
+EDGE = r"편(?!의|지|안|하|리|집|견)"  # '다른 편의점'의 편은 항공편이 아니다
+BOOKING_CARD = (rf"예약\s*준비\s*카드|대체\s*(항공)?편|대체\s*{FLIGHT}|다른\s*({FLIGHT}|{EDGE})|딴\s*({FLIGHT}|{EDGE})|"
+                rf"(이|그)\s*({FLIGHT}|{EDGE})\s*말고|{FLIGHT}\S*\s*(다시|새로)\s*(예약|끊|잡|구)|"
+                rf"{FLIGHT}\S*\s*(바꾸|바꿀|바꿔|변경|갈아)|다음\s*({FLIGHT}|{EDGE})\S*\s*(있|알아|찾|타|예약)")
+# 대체편을 말해도 이 말이 있으면 카드 조회가 아니라 승인·거절·근거 질문·상태 조회다(상재 리뷰 #146)
+NOT_BOOKING_CARD = r"승인|거절|싫|수수료|규정|요금|비용|얼마|됐어|됐나|됐니|상태"
 CLOCK = r"(오전|오후)?\s*(\d{1,2})\s*시(?!간)\s*(반|(\d{1,2})\s*분)?"  # '1시간'은 시각이 아니다
 
 
@@ -128,7 +131,8 @@ def by_rules(text: str, state: TripState, now: datetime | None = None) -> Intent
 
 def _is_booking_card(text: str, state: TripState) -> bool:
     """'택시로 바꿔줘'처럼 지상 대안 이름이 나오면 승인이지 항공편 카드가 아니다."""
-    return bool(re.search(BOOKING_CARD, text)) and _last_alternative(text, state) is None
+    return (bool(re.search(BOOKING_CARD, text)) and not re.search(NOT_BOOKING_CARD, text)
+            and _last_alternative(text, state) is None)
 
 
 def _item_by_words(text: str, state: TripState) -> str | None:
@@ -140,8 +144,9 @@ def _item_by_words(text: str, state: TripState) -> str | None:
 
 
 def _last_alternative(text: str, state: TripState) -> str | None:
-    """'택시 말고 리무진으로'처럼 둘 다 나오면 뒤에 나온 것을 고른 것으로 본다."""
-    found = [(text.rfind(a["name"].split()[0]), a["id"]) for a in state.alternatives if a["name"].split()[0] in text]
+    """'택시 말고 리무진으로'처럼 둘 다 나오면 뒤에 나온 것을 고른 것으로 본다. '말고' 앞의 대안은 고른 게 아니다."""
+    cut = text.rfind("말고")
+    found = [(pos, a["id"]) for a in state.alternatives if (pos := text.rfind(a["name"].split()[0])) > cut]
     return max(found)[1] if found else None
 
 

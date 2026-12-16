@@ -375,9 +375,27 @@ def test_booking_card_reply(s1, cards, shown, words):
     ("비행기 결항되면 어떻게 해?", "ask"), ("다음 비행기 놓치면 어떡해?", "ask"), ("비행기 도착 시각 바뀐 거 맞아?", "ask"),
     ("다른 렌터카 업체는?", "ask"), ("택시로 바꿔줘", "approve"), ("리무진 말고 택시로 해줘", "approve"),
     ("약속 30분 늦춰줘", "edit"), ("렌터카는 어떻게 됐어?", "status"),
+    # 상재 리뷰(#146) 1번: 대체편을 말해도 승인·거절·근거 질문·상태 조회는 그대로
+    ("대체편 승인해줘", "approve"), ("대체편 거절할게", "reject"), ("항공편 변경 수수료 얼마야?", "ask"),
+    ("비행기 변경됐어?", "status"), ("다른 편의점 있어?", "ask"),
 ])
 def test_not_booking_card(s1, text, kind):
     assert chat.by_rules(text, s1["state"]).kind == kind
+
+
+@pytest.mark.parametrize("text,kind,alt", [  # 상재 리뷰(#146) 2번: '말고' 앞은 고른 것이 아니다
+    ("택시 말고 다른 비행기로 해줘", "booking_card", None),
+    ("다른 비행기 말고 택시로 해줘", "approve", "ALT-TAXI"),
+])
+def test_malgo_front_is_not_chosen(s1, text, kind, alt):
+    intent = chat.by_rules(text, s1["state"])
+    assert (intent.kind, intent.alternative_id) == (kind, alt)
+
+
+@pytest.mark.parametrize("text,action", [("대체편 승인해줘", "user_approved"), ("대체편 거절할게", "user_rejected")])
+def test_approve_reject_still_make_confirm_card(s1, text, action):
+    out = chat.reply(text, s1["state"], mode=None)
+    assert out["card"]["action"]["type"] == action and out["card"]["buttons"] == ["바꾸기", "취소"]
 
 
 @pytest.mark.parametrize("text", ["저녁 걸로 갈 수 있어?", "비행기 못 타면 뭐 타고 가?", "이거 말고 다른 시간 거"])
