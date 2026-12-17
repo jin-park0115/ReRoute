@@ -844,3 +844,32 @@ def test_bare_ok_after_two_open_proposals_in_one_channel_is_not_confirmed():
     assert d.decision == "clue_only_unverified" and d.schedule_change.why == "어느 제안에 동의했는지 모름"
     d = _run([("A", "저녁 8시로 미루자"), ("A", "아니면 저녁 9시로 미룰까"), ("B", "9시 좋아")])[-1]
     assert d.decision == "change_confirmed" and d.schedule_change.after.hour == 21  # 시각을 말하면 그 제안에 동의
+
+
+# --- 잡담 거르기(#119): 일정 낱말이 있어도 지난 일·남의 일·후기·다른 교통수단 이야기는 알리지 않는다 ---
+
+@pytest.mark.parametrize("text", [
+    "어제 비행기에서 하나도 못잠",
+    "아까 렌터카 직원이 친절하더라 ㅋㅋ",
+    "작년에 비행기 취소돼서 고생했었는데",
+    "회사 단톡에서 내일 2시 회의 취소됐다네 ㅋㅋ 부럽",
+    "호텔 조식 맛있었음 7시에 먹었어",
+    "택시 불렀어 5분뒤 도착",
+])
+def test_chatter_with_schedule_words_is_ignored(text):
+    d = channel_filter.handle(_msg(text), _state())
+    assert d.decision == "ignore_private" and d.citations == [] and d.schedule_change is None
+
+
+@pytest.mark.parametrize(("text", "decision"), [
+    ("아까 결항 문자 왔어", "clue_only_unverified"),  # 지난 '때'라도 지금 일정의 소식은 남긴다
+    ("버스 40분 연착이래", "extract_fact"),  # 다른 교통수단의 지연 소식은 #28 규칙 그대로
+    ("내일 7시에 철수 회사에서 만나자", "change_proposed"),  # 회사가 나와도 앞으로의 약속 제안
+    ("택시 9시로 부르자", None),  # 제안은 잡담으로 거르지 않는다(main 결정 그대로)
+    ("조식 맛있던데 저녁 약속 8시로 미루자", "change_proposed"),  # 후기가 섞여도 바꾸자는 말이 있으면
+])
+def test_news_and_suggestions_are_not_chatter(text, decision):
+    d = channel_filter.handle(_msg(text), _state())
+    assert not channel_filter._chatter(text)
+    if decision:
+        assert d.decision == decision
