@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from reroute import flight_monitor, gmail_push, trip_memory
 from reroute import travel_preferences as prefs
-from reroute.agent import agent, chat, tools_read, user_events
+from reroute.agent import agent, chat, tools_read, travel_choices, user_events
 from reroute.config import resolve_mode
 from reroute.gates import channel_filter
 from reroute.gates.prefilter import gate_in, no_impact
@@ -124,6 +124,8 @@ def _process(s: dict, event: Event) -> Decision:
         gate = gate_in(event, state)
         if not gate["pass"]:
             d = Decision(decision=gate["decision"], reason=gate["reason"])
+        elif event.type == "user_answer" and s["mode"] == "cached":
+            d = agent.run(event, state, "cached", fallback_ground=True)
         elif s.get("personalized") and s["mode"] == "cached" and event.type == "flight_arrival_changed":
             d = agent.run(event, state, "cached", personalize_ground=True)
             if d.decision == "hold" and d.alternatives and not any(a.passed for a in d.alternatives):
@@ -674,13 +676,15 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
         s["mode"] = _mode(demo_key)
         paid = s["mode"] != "cached"
         # 하루 상한에 닿았으면 AI 대신 규칙으로 해석: 대화는 계속, 유료 호출 0회
-        out = chat.reply(body.text, s["state"], None if paid and _used_today() >= DAILY_LLM_CALLS else s["mode"], _now(s),
-                         active_booking_cards(s["state"], s["steps"]), s.get("bookings"), s.get("chat_options"))
+        out = travel_choices.reply(s, body.text)
+        if out is None:
+            out = chat.reply(body.text, s["state"], None if paid and _used_today() >= DAILY_LLM_CALLS else s["mode"], _now(s),
+                             active_booking_cards(s["state"], s["steps"]), s.get("bookings"), s.get("chat_options"))
         if paid:
             _USED["calls"] += out["llm_calls"]
         _say(s, "user", body.text)
-        if "options" in out:
-            s["chat_options"] = out["options"]
+        if not out.pop("_retry_schedule", False):
+            s["chat_options"] = out.get("options", [])
         if out.pop("_delay_impact", None) is not None:
             # 새 지각 신고가 이전 신고의 대기 카드와 표시를 대체한다.
             s.pop("active_delay", None)
@@ -688,6 +692,8 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
             _clear_delay_cards(s)
             s["chat_options"] = []
         _save_chat_card(s, out["card"], out.pop("_delay", None))
+        if out["card"] and (out["card"].get("travel") or out["card"]["action"]["type"] == "user_rejected"):
+            travel_choices.attach(s, out["card"], out.pop("_choice_ids", []))
         status = 200
         if out["action"]:  # 질문 답: 바꾸는 명령이 아니라 바로 기존 경로로
             action = dict(out["action"])
@@ -695,6 +701,8 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
             out["reply"] += f" ({d.reason})"
             status = 409 if d.decision == "hold" else 200
         _say(s, "assistant", out["reply"], card=out["card"], citations=out.get("citations"), booking_card=out.get("booking_card"))
+        if retry := out.pop("_retry_card", None):
+            s["travel_retry"] = (len(s["chat"]), retry)
         return JSONResponse({**out, "trip": _trip(s)}, status_code=status)
 
 
@@ -721,7 +729,9 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
         card = s["cards"].get(body.card_id)
         if card is None:
             raise HTTPException(404, "없거나 이미 처리한 카드")
-        status, next_card = 200, None
+        if body.ok and not travel_choices.is_current(s, card):
+            raise HTTPException(404, "이동 제안이 바뀌었어요. 최신 대안을 다시 확인해 주세요.")
+        status, next_card, next_options = 200, None, []
         if not body.ok:
             text = "취소했어요. 바뀐 것은 없어요."
         elif (action := dict(card["action"])).pop("type") == "set_option":
@@ -762,7 +772,7 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
                     text += "\n" + out["reply"]
                     next_card = out["card"]
                     _save_chat_card(s, next_card, out.get("_delay"))
-                    s["chat_options"] = out.get("options", [])
+                    next_options = out.get("options", [])
         elif card["action"]["type"] == "vendor_request":
             # 실제 발송은 없다(#69는 해커톤 이후): 시연용 모의 발송 기록만 남긴다
             s["state"].vendor_requests = [*getattr(s["state"], "vendor_requests", []), {
@@ -773,6 +783,9 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
             text, status = d.reason, 409 if d.decision == "hold" else 200
         # 실행이 끝난 뒤에만 지운다: 하루 상한(429) 등으로 막히면 카드가 남아 cached로 다시 확인 가능
         s["cards"].pop(body.card_id, None)  # 한 카드는 한 번만
+        if paired := card.get("_paired"):
+            s["cards"].pop(paired, None)
+        s["chat_options"] = next_options
         _say(s, "assistant", text, **({"card": next_card} if next_card else {}))
         return JSONResponse({"reply": text, "trip": _trip(s)}, status_code=status)
 

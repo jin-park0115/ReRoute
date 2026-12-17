@@ -21,7 +21,7 @@ from openai import APIError
 from pydantic import BaseModel
 
 from reroute.agent import config, questions, tools_read, user_events
-from reroute.agent.cache import FileLLMCache
+from reroute.agent.cache import CacheMiss, FileLLMCache
 from reroute.agent.drafts import build_drafts
 from reroute.agent.prompts import SYSTEM_PROMPT
 from reroute.config import key_env
@@ -224,7 +224,7 @@ def _large_model(mode: Mode, model: BaseChatModel | None, large_model: BaseChatM
 
 
 def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatModel | None = None,
-        *, compare_memory: bool = False, personalize_ground: bool = False,
+        *, compare_memory: bool = False, personalize_ground: bool = False, fallback_ground: bool = False,
         large_model: BaseChatModel | None = None) -> Decision:
     """runner가 부르는 입구(#3 계약). Deep Agent가 도구로 읽고 계산한 뒤 결정한다."""
     # 승인·거절·정정은 코드 규칙으로 끝낸다(#9): AI 호출 0회
@@ -232,7 +232,7 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
         return d
     # 보류 → 질문 → 재개(#8): 모르는 값 때문에 결과가 갈릴 때만 질문 하나, AI 호출 0회
     if event.type == "user_answer":
-        return _resume(event, state, mode, model)
+        return _resume(event, state, mode, model, fallback_ground=fallback_ground)
     if q := questions.needs_question(event, state, calc.propagate_delay):
         return _ask(event, state, *q)
     impact = notice_impact(state, event)
@@ -430,7 +430,8 @@ def _ask(event: Event, state: TripState, field: str, text: str) -> Decision:
     return Decision(decision="hold", reason=f"질문: {text}")
 
 
-def _resume(event: Event, state: TripState, mode: Mode, model: BaseChatModel | None) -> Decision:
+def _resume(event: Event, state: TripState, mode: Mode, model: BaseChatModel | None,
+            *, fallback_ground: bool = False) -> Decision:
     """질문에 답이 오면 상태를 고치고 질문했던 이벤트를 다시 판단한다."""
     field = getattr(event, "field", None)
     asked = next((n for n in reversed(state.notified) if n.get("question") == field), None)
@@ -451,4 +452,13 @@ def _resume(event: Event, state: TripState, mode: Mode, model: BaseChatModel | N
     if not impact.at_risk:  # 답을 넣고 다시 계산하니 문제 없음 → 조용히 재개
         return Decision(decision="resume_silent", reason="답 반영 후 위험 없음: " + " / ".join(impact.calc_steps),
                         impact=impact)
-    return run(original, state, mode, model)
+    try:
+        return run(original, state, mode, model)
+    except CacheMiss:
+        # 녹화와 다른 답이면 이미 반영한 답을 유지하고 지상 이동만 다시 계산한다.
+        if not fallback_ground or mode != "cached" or original.type != "flight_arrival_changed":
+            raise
+        result = personalized_ground(original, state)
+        if result is None:
+            raise
+        return result

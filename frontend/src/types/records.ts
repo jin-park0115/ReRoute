@@ -151,6 +151,8 @@ export interface HotelCheckin {
 }
 export interface ChatCard {
   card_id: string
+  reject_card_id?: string
+  travel_options?: { name: string; cost: number; arrive: IsoTime; reason: string; recommended: boolean }[]
   text: string
   buttons: string[]
   action: { type: string }

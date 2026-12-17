@@ -8,7 +8,7 @@ import { API_URL, ApiError, confirmCard, controlSlack, getTrip, replayReply, res
 import { VendorReplies } from '../components/chat/VendorReplies'
 import { SlackPanel } from '../components/chat/SlackPanel'
 
-const QUICK = ['오늘 일정에 변동 있어?', '호텔 체크인 괜찮아?', '렌터카는 어떻게 됐어?']
+const QUICK = ['오늘 일정에 변동 있어?', '호텔 체크인 괜찮아?', '렌터카는 어떻게 됐어?', '이동 대안 보여줘']
 
 const reason = (e: unknown) => (e instanceof ApiError && (e.status < 500 || e.status === 503) ? e.message : '서버 응답을 받지 못했어요. 잠시 뒤 다시 시도해 주세요.')
 
