@@ -11,6 +11,7 @@ type ReservationImpact = { status: 'conflict' | 'review'; reason: string; propos
 type Itinerary = {
   outbound: Booking; inbound: Booking
   outbound_arrival?: string | null; inbound_arrival?: string | null
+  recommendation?: { status: 'pending' | 'ready' | 'fallback'; label?: string; text?: string }
   items: { kind: 'rental' | 'hotel' | 'restaurant'; name: string; detail: string; at: string; end: string | null; notices: string[]; impact?: ReservationImpact | null }[]
 }
 type PublicFlight = { itinerary?: Itinerary; arrival_source?: 'kac'; airport_check?: AirportResult; booking: Booking | null; arrival: string | null }
@@ -159,6 +160,14 @@ export function GmailPage({ onBack, onRoutie, onboardingHref }: {
           }} />}
         </div>
         <AirportCheck result={check} />
+        {itinerary?.recommendation && <section aria-live="polite" className="box mt-4">
+          <h2>루티의 다음 행동 제안</h2>
+          {itinerary.recommendation.status === 'ready'
+            ? <p className="mt-2"><strong>{itinerary.recommendation.label}</strong> · {itinerary.recommendation.text}</p>
+            : <p className="sub mt-2">{itinerary.recommendation.status === 'pending'
+              ? '예약과 지연 영향을 바탕으로 다음 행동을 확인하고 있어요.'
+              : '각 일정에 표시된 조치와 확인 근거를 확인해 주세요.'}</p>}
+        </section>}
         {itinerary ? <MailItinerary itinerary={itinerary} /> : <section aria-label="항공편 일정">
           {page === 'home' && <h2>항공편 일정</h2>}
           <Line icon={iconFor('flight')} time={hhmm(booking.depart, GMAIL_TZ)}

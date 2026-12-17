@@ -35,10 +35,20 @@ class TestTrip:
         scheduled = datetime.fromisoformat(flight["arrive"])
         depart = datetime.fromisoformat(flight["depart"])
         current = scheduled
+        latest = None
         for event in sorted(self.changes.get(ref, {}).values(), key=lambda event: event.occurred_at):
             if event.flight == flight["flight"] and event.before in (scheduled, current) and event.after > depart:
                 current = event.after
-        return current
+                latest = event
+        return current, latest
+
+    def outbound_change(self):
+        ref = REFS["flight"][0]
+        if flight := self.reservations.get(ref):
+            arrival, latest = self._arrival(ref, flight)
+            if arrival != datetime.fromisoformat(flight["arrive"]):
+                return latest
+        return None
 
     def _flight_change(self, ref, mail, tz):
         state = TripState(trip_id="gmail-test-trip", tz=tz, traveler={}, items=[])
@@ -130,8 +140,8 @@ class TestTrip:
         ):
             return None
         items = []
-        outbound_arrival = self._arrival(REFS["flight"][0], outbound)
-        inbound_arrival = self._arrival(REFS["flight"][1], inbound)
+        outbound_arrival, _ = self._arrival(REFS["flight"][0], outbound)
+        inbound_arrival, _ = self._arrival(REFS["flight"][1], inbound)
         for kind in ("rental", "hotel", "restaurant"):
             ref = REFS[kind][0]
             row = self.reservations.get(ref)

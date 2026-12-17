@@ -17,6 +17,7 @@ from pydantic import BaseModel
 
 from reroute import flight_monitor as monitor
 from reroute.agent import agent, user_events
+from reroute.agent import gmail_trip as gmail_trip_agent
 from reroute.gates.prefilter import gate_in
 from reroute.kac import KST
 from reroute.pipeline import gmail
@@ -388,6 +389,8 @@ def receive_push(mails: list[gmail.Mail]):
         _inbox.receive(mails)
         _booking_inbox.receive(mails)
         _public_flight_inbox.receive(mails)
+        if itinerary := _public_flight_inbox.test_trip.snapshot():
+            gmail_trip_agent.request(_public_flight_inbox.test_trip.outbound_change(), itinerary)
 
 
 _inbox: Inbox | None = None
@@ -406,6 +409,8 @@ def public_flight() -> JSONResponse:
         inbox.sync()
         itinerary = inbox.test_trip.snapshot()
         if itinerary:
+            if recommendation := gmail_trip_agent.request(inbox.test_trip.outbound_change(), itinerary):
+                itinerary["recommendation"] = recommendation
             return JSONResponse({"booking": itinerary["outbound"], "arrival": itinerary["outbound_arrival"],
                                  "itinerary": itinerary},
                                 headers={"Cache-Control": "no-store"})

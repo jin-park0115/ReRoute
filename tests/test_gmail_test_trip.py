@@ -4,9 +4,12 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage
 
 from reroute import api, gmail_api
+from reroute.agent import gmail_trip
 from reroute.pipeline import gmail
+from reroute.types import Citation
 
 BODIES = [
     (
@@ -108,6 +111,20 @@ def test_delay_updates_itinerary_and_flags_only_affected_reservations(monkeypatc
         assert "늦은 인수" in rental["impact"]["proposal"]
         assert hotel["impact"]["status"] == "review"
         assert restaurant["impact"] is None
+        monkeypatch.setattr(
+            gmail_trip,
+            "request",
+            lambda event, itinerary: (
+                {
+                    "status": "ready",
+                    "label": "렌터카",
+                    "text": "업체에 문의하세요.",
+                }
+                if gmail_trip.input_for(event, itinerary)
+                else None
+            ),
+        )
+        assert client.get("/gmail/public-flight").json()["itinerary"]["recommendation"]["status"] == "ready"
         corrected = delay.model_copy(
             update={
                 "record_id": "corrected",
@@ -116,4 +133,42 @@ def test_delay_updates_itinerary_and_flags_only_affected_reservations(monkeypatc
             }
         )
         inbox.receive([corrected])
-        assert client.get("/gmail/public-flight").json()["arrival"] is None
+        restored = client.get("/gmail/public-flight").json()
+        assert restored["arrival"] is None
+        assert "recommendation" not in restored["itinerary"]
+
+
+def test_agent_can_only_publish_a_checked_action(monkeypatch):
+    facts = {"actions": {"rental": {"label": "렌터카", "text": "늦은 인수 문의"}}}
+    monkeypatch.setattr(gmail_trip, "_models", lambda facts: [("local", object())])
+    monkeypatch.setattr(gmail_trip.agent, "build_agent", lambda *args, **kw: object())
+    selection = "rental"
+    quote = "10:40에서 12:40"
+    tool_calls = ["read_delay", "read_reservation_impact"]
+
+    def result(*args, **kw):
+        return {
+            "decision": gmail_trip.Recommendation(
+                action_id=selection, citation=Citation(source_record_id="delay", quote=quote)
+            ),
+            "messages": [
+                AIMessage(
+                    content="", tool_calls=[{"name": name, "args": {}, "id": name} for name in tool_calls]
+                )
+            ],
+            "llm_calls": 2,
+        }
+
+    monkeypatch.setattr(gmail_trip.agent, "run_event", result)
+    assert gmail_trip.recommend(facts, quote) == {
+        "label": "렌터카",
+        "text": "늦은 인수 문의",
+        "source": "local",
+        "llm_calls": 2,
+    }
+    selection = "invented"
+    assert gmail_trip.recommend(facts, quote) is None
+    selection = "rental"
+    assert gmail_trip.recommend(facts, "10:40에서 11:40") is None
+    tool_calls.pop()
+    assert gmail_trip.recommend(facts, quote) is None
