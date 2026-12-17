@@ -89,9 +89,9 @@ class Itinerary(BaseModel, extra="forbid"):
         state = s["state"]
         changes = getattr(state, "schedule_log", [])
         requests = getattr(state, "vendor_requests", [])
-        closed = [p.model_copy(deep=True) for p in state.proposals if p.status not in ("pending_approval", "rejected")]
+        closed = [p.model_copy(deep=True) for p in state.proposals if p.status != "pending_approval"]
         if not (s["scenario_id"] == "custom" or changes or requests or s["onboarded"] or closed):
-            return None  # 설정·거절만 바뀐 예제는 기존 선호 기반 재추천을 유지
+            return None  # 설정만 바뀐 예제는 기존 선호 기반 재추천을 유지
         sources = {p.source_event_id for p in state.proposals if p.status == "pending_approval" and p.source_event_id}
         return cls(
             trip_id=state.trip_id,
@@ -144,7 +144,7 @@ class Itinerary(BaseModel, extra="forbid"):
             state.legs = [leg for leg in state.legs if leg.get("from") in ids and leg.get("to") in ids]
         if custom and not any(i.type == "flight" for i in items):
             state.alternatives = []
-        if any(p.status in ("pending_approval", "rejected") for p in self.proposals):
+        if any(p.status == "pending_approval" for p in self.proposals):
             raise HTTPException(503, _ERROR)
         state.proposals = [p.model_copy(deep=True) for p in self.proposals]
         state.schedule_log = [c.model_dump(mode="json") for c in self.changes]
