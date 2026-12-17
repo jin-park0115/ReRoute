@@ -40,6 +40,25 @@ def live(monkeypatch):
     return now
 
 
+@pytest.mark.parametrize("case", ["past", "cancelled", "unknown_area", "finished", "disabled"])
+def test_restore_skips_inactive_weather_watches(monkeypatch, live, case):
+    s = example()
+    item = next(i for i in s["state"].items if i.id == "APT-1")
+    item.weather_area = JEJU
+    if case == "past":
+        item.at = NOW.isoformat()
+    elif case == "cancelled":
+        item.status = "cancelled"
+    elif case == "unknown_area":
+        item.weather_area = "없는 지역"
+    elif case == "finished":
+        s["finished_at"] = NOW
+    elif case == "disabled":
+        monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://example.invalid")
+    wm.restore(s)
+    assert not s.get("weather_watches")
+
+
 @pytest.mark.parametrize("area", [JEJU, TOKYO])
 def test_request_sends_only_public_coordinates_and_hourly_options(monkeypatch, live, area):
     def get(url, params, **kwargs):

@@ -101,6 +101,8 @@ def test_mail_news_enters_the_same_trip_once(gmail_trip):
     assert data["source"] == "gmail" and len(data["cards"]) == 2
     assert client.post("/trip", json={"selected": {c["id"]: {} for c in data["cards"]}}).status_code == 200
     assert api._S["gmail"] and "scenario_time" not in api._S  # 실제 시각으로 돈다
+    booked = next(i for i in api._S["state"].items if i.type == "flight")
+    assert booked.depart == "2027-01-15T09:30:00+09:00"
     inbox += [DELAY, OTHER]
     steps = client.get("/trip").json()["steps"]
     assert [s["after_event"] for s in steps] == ["EVT-MAIL-DELAY"]  # 다른 편명 소식은 넣지 않는다
@@ -109,18 +111,24 @@ def test_mail_news_enters_the_same_trip_once(gmail_trip):
     assert len(client.get("/trip").json()["steps"]) == 1  # 같은 메일은 한 번만
 
 
-def pending_trip():
+def pending_trip(overnight_offset=None):
     state = build_trip(load_trip_state(), cards(), {c.id: {} for c in cards()})
     flight = next(i for i in state.items if i.type == "flight")
+    flight.depart = "2027-01-15T09:30:00+09:00"
     state.items.extend([
-        flight.model_copy(update={"id": "NEXT", "arrive": "2027-01-16T10:40:00+09:00"}),
+        flight.model_copy(update={"id": "NEXT", "depart": "2027-01-16T09:30:00+09:00",
+                                  "arrive": "2027-01-16T10:40:00+09:00"}),
         flight.model_copy(update={"id": "OTHER", "flight": "KE1209"}),
     ])
-    original = event()
-    for i, (number, offset) in enumerate([("RR901", 0), ("RR901", 1), ("KE1209", 0)]):
-        delta = timedelta(days=offset)
+    flights = [item for item in state.items if item.type == "flight"]
+    if overnight_offset:
+        for day, item in enumerate(flights[:2], start=14):
+            item.depart = f"2027-01-{day}T23:00:00{overnight_offset}"
+            item.arrive = f"2027-01-{day + 1}T01:00:00{overnight_offset}"
+    for i, item in enumerate(flights):
+        before = datetime.fromisoformat(item.arrive)
         delay = event(trip_id=state.trip_id, event_id=f"E{i}", source_record_id=f"r{i}", sender_verified=True,
-                      flight=number, before=original.before + delta, after=original.after + delta)
+                      flight=item.flight, before=before, after=before + timedelta(hours=2))
         gate_in(delay, state)
         state.proposals.append(Proposal(proposal_id=f"P{i}", alternative_id="ALT-TAXI", source_event_id=delay.event_id))
     state.proposals.append(Proposal(proposal_id="missing", alternative_id="ALT-TAXI", source_event_id="unknown"))
@@ -178,3 +186,45 @@ def test_airport_cancellation_checks_source_and_local_flight_day(monkeypatch, ve
     monkeypatch.setenv("REROUTE_MODE", "cached")
     api._gmail_news(s, None)
     assert [p.proposal_id for p in s["state"].proposals if p.status == "withdrawn"] == expected
+
+
+@pytest.mark.parametrize("offset", ["+09:00", "-08:00"])
+def test_cancellation_matches_local_departure_then_withdraws_arrival_proposal(monkeypatch, offset):
+    s = pending_trip(offset)
+    state = s["state"]
+    # 두 예약의 지연 제안은 각각 15일과 16일 도착을 기준으로 기록되어 있다.
+    notice = mail("cancel", "결항", "2027년 1월 15일 RR901편이 결항되었습니다.", 4)
+    monkeypatch.setattr(gmail_api, "received", lambda: [notice])
+    monkeypatch.setenv("REROUTE_MODE", "cached")
+    api._gmail_news(s, None)
+    assert [p.proposal_id for p in state.proposals if p.status == "withdrawn"] == ["P1"]
+
+
+def test_cancellation_without_booked_departure_is_held(monkeypatch):
+    s = pending_trip()
+    for item in s["state"].items:
+        if item.type == "flight":
+            del item.depart
+    notice = mail("cancel", "결항", "2027년 1월 15일 RR901편이 결항되었습니다.", 4)
+    monkeypatch.setattr(gmail_api, "received", lambda: [notice])
+    monkeypatch.setenv("REROUTE_MODE", "cached")
+    api._gmail_news(s, None)
+    assert s["steps"][0]["decision"] == "hold"
+    assert all(p.status != "withdrawn" for p in s["state"].proposals)
+
+
+def test_overnight_booking_uses_the_selected_arrival_and_keeps_departure():
+    from reroute.trip_history import Itinerary
+
+    state = build_trip(load_trip_state(), cards(), {c.id: {} for c in cards()})
+    item = next(i for i in state.items if i.type == "flight")
+    item.arrive = "2027-01-16T01:00:00+09:00"
+    overnight = mail("late", "항공권 예약 확정",
+                     f"{HEAD}{FLIGHT}\n출발: 2027년 1월 15일 23:00\n도착: 2027년 1월 16일 01:00")
+    booked = gmail_api.trip_booking([BOOKINGS[0], overnight], state)
+    assert booked["depart"] == item.depart == "2027-01-15T23:00:00+09:00"
+    saved = Itinerary.capture({"state": state, "created_at": overnight.received_at})
+    restored = load_trip_state()
+    Itinerary.model_validate_json(saved.model_dump_json()).restore(restored)
+    assert next(i for i in restored.items if i.type == "flight").depart == item.depart
+    assert gmail_api.trip_booking([BOOKINGS[0]], restored) is None

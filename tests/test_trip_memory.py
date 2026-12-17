@@ -982,6 +982,9 @@ def test_authenticated_trip_weather_panel_follows_watch_and_correction(db, monke
     assert watch["trip_key"] == initial["instance_id"]
     assert b.post("/weather/watch", json=watch).status_code == 412
     assert a.post("/weather/watch", json=watch).is_success
+    rows, _ = db
+    saved = rows[watch["trip_key"]]["itinerary"]
+    assert [(i["id"], i["weather_area"]) for i in saved["items"] if "weather_area" in i] == [(item["id"], "제주 애월")]
     for pct in (80, 20, 90):
         api._weather.tick()
         current = trip(a)
@@ -991,10 +994,27 @@ def test_authenticated_trip_weather_panel_follows_watch_and_correction(db, monke
         assert row["peak_pct"] == pct and bool(row["advice"]) == (pct >= 60)
         assert not trip(b)["weather"]["watches"] and not trip(b)["weather"]["history"]
         now += meteo.INTERVAL
+    # 새 프로세스에서는 감지 대상과 지역만 복원한다. 이전 예보나 추천을 재사용하지 않는다.
+    assert rows[watch["trip_key"]]["itinerary"] == saved
+    assert all(key not in str(saved) for key in ("weather_log", "weather_watches", "peak_pct", "advice", "token"))
+    trip_memory._active.clear()
+    monkeypatch.setattr(api, "_weather", wm.Monitor(api._LOCK, api._weather_sessions, api._process))
+    restored = trip(a)["weather"]
+    row, = restored["watches"]
+    assert (row["item_id"], row["area"], row["status"]) == (item["id"], "제주 애월", "checking")
+    assert not restored["history"] and row["advice"] is None and row["checked"] is None
+    assert not trip(b)["weather"]["watches"]
+    pct = 10
+    api._weather.tick()
+    assert trip(a)["weather"]["watches"][0]["peak_pct"] == 10
     assert a.post("/weather/watch", json={**watch, "action": "stop"}).is_success
-    assert not trip(a)["weather"]["watches"] and len(trip(a)["weather"]["history"]) == 3
+    assert not trip(a)["weather"]["watches"] and len(trip(a)["weather"]["history"]) == 1
+    trip_memory._active.clear()
+    assert not trip(a)["weather"]["watches"]
     assert a.post("/weather/watch", json=watch).is_success
     assert a.post("/trip/finish").is_success
+    assert "weather_area" not in str(rows[watch["trip_key"]]["itinerary"])
+    trip_memory._active.clear()
     finished = trip(a)
     assert finished["expires_at"] and "weather" not in finished
     assert not list(trip_memory.weather_sessions())

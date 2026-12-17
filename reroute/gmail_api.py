@@ -13,7 +13,7 @@ from httplib2 import HttpLib2Error
 from reroute import flight_monitor as monitor
 from reroute.agent import agent, booking_extract
 from reroute.pipeline import gmail
-from reroute.tools.flight_match import matching_flights
+from reroute.tools.flight_match import departure_day, matching_flights
 from reroute.tools.loader import load_trip_state
 from reroute.tools.timeutil import parse_aware
 from reroute.types import Event, TripState
@@ -137,12 +137,14 @@ def news(s: dict) -> list[Event]:
             continue
         if event.type == "flight_cancelled" and event.sender_verified:
             day = gmail.cancellation_day(mail, event.flight, state.tz)
-            if day:
+            candidates = matching_flights(state, event)
+            if day and all(departure_day(i) is not None for i in candidates):
                 matches = matching_flights(state, event, day=day)
                 if not matches:  # 같은 편명의 다른 운항일
                     seen.add(mail.record_id)
                     continue
                 if len(matches) == 1:
+                    # 제안의 원래 지연 키는 도착일이다. 출발일로 고른 예약의 도착 시각을 연결한다.
                     event.before = parse_aware(matches[0].arrive)
             # 날짜가 없거나 예약이 여럿이면 before를 비워 관문에서 보류만 한다.
         events.append(event)
@@ -151,8 +153,29 @@ def news(s: dict) -> list[Event]:
 
 def trip_booking(mails: list[gmail.Mail], state: TripState) -> dict | None:
     """여행의 항공편을 예약 메일에서 다시 읽어(규칙만, 모델 없음) 공항 운항정보 감시를 건다. 감시 대상이 아니면 None."""
-    flights = {i.flight for i in state.items if i.type == "flight"}
-    booking = next((b for m in mails if (b := gmail.flight_booking(m, state.tz)) and b["flight"] in flights), None)
+    bookings = {}
+    for mail in mails:
+        try:
+            row = gmail.flight_booking(mail, state.tz)
+        except (ValueError, OverflowError):
+            continue
+        if row:
+            key = row["flight"], parse_aware(row["arrive"])
+            bookings.setdefault(key, {})[(row["depart"], row["departure_airport"], row["location"])] = row
+    booking = None
+    for item in state.items:
+        if item.type != "flight" or item.status == "cancelled":
+            continue
+        # 같은 편명의 다른 날 메일이나 선택하지 않은 항공권의 출발 정보를 빌리지 않는다.
+        rows = bookings.get((item.flight, parse_aware(item.arrive)), {})
+        if len(rows) != 1:
+            continue
+        row = next(iter(rows.values()))
+        if getattr(item, "depart", None) and parse_aware(item.depart) != parse_aware(row["depart"]):
+            continue
+        item.depart = row["depart"]
+        item.departure_airport = row["departure_airport"]
+        booking = booking or row
     if booking:
         monitor.track(booking)
     return booking

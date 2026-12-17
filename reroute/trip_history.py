@@ -21,6 +21,7 @@ ITEM_FIELDS = {
     "location",
     "at",
     "duration_min",
+    "weather_area",
     "opens",
     "closes",
     "open_24h",
@@ -117,6 +118,8 @@ class Itinerary(BaseModel, extra="forbid"):
         items = []
         for item in state.items:
             row = item.model_dump(mode="json", include=ITEM_FIELDS)
+            if session.get("finish") or session.get("finished_at") or item.status == "cancelled":
+                row.pop("weather_area", None)
             for key in ("name", "location"):
                 if isinstance(row.get(key), str):
                     row[key] = clean(row[key])

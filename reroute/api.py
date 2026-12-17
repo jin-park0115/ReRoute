@@ -311,6 +311,10 @@ def _initialize(s: dict, scenario_id: str, demo_key: str | None, memory: trip_me
             break  # 승인·거절은 화면·챗봇이 /approve·/reject로 보낸다
         _process(s, event)
     s.pop("restoring", None)
+    if archive and _weather is not None:
+        weather_monitor.restore(s)
+        if s.get("weather_watches"):
+            _weather.wake.set()
     s.setdefault("scenario_time", datetime.now(UTC))
     if s.get("personalized"):
         for step in s["steps"]:
@@ -1119,7 +1123,7 @@ def create_trip(request: Request, body: CreateTripIn, demo_key: str | None = Dem
         if from_gmail:
             # 실제 메일함의 여행은 실제 시각으로 돈다. 이후 소식 메일은 세션을 열 때마다 관문·에이전트로 들어간다
             s.update(gmail=True, clock="gmail", created_at=datetime.now(ZoneInfo(state.tz)))
-            s["gmail_booking"] = gmail_api.trip_booking(mails, state)
+            s["gmail_booking"] = gmail_api.trip_booking([m for m in mails if m.record_id in body.selected], state)
         else:
             s.update(scenario_time=min(times, default=datetime.now(UTC)), started=monotonic())
         if store:
