@@ -31,7 +31,7 @@ function itemLine(i: Item, v: TripView, trip: Trip, base: string): LineProps | n
     const detail = i.vendor_status === 'waiting' && t[i.id]
       ? `${when(t[i.id], v.tz, base)} 픽업 요청 · ${i.reply_deadline ? `${hhmm(i.reply_deadline, v.tz)}까지 ` : ''}회신 대기`
       : risk && t.rental_counter ? `${i.closes} 마감 · ${hhmm(t.rental_counter, v.tz)} 카운터 도착 예상`
-        : `${i.name} · ${i.closes} 마감${t.pickup_done && !i.vendor_status ? ` · ${hhmm(t.pickup_done, v.tz)} 인수 완료 예상` : ''}`
+        : `${i.name} · ${i.closes ? `${i.closes} 마감` : '마감 시각 확인 필요'}${t.pickup_done && !i.vendor_status ? ` · ${hhmm(t.pickup_done, v.tz)} 인수 완료 예상` : ''}`
     return { icon, time: when(i.pickup_at, v.tz, base), title: '렌터카 픽업', detail, badge: card ?? (risk ? { text: '변경 필요', tone: 'warn' } : undefined) }
   }
   if (i.type === 'appointment' && i.at && i.status !== 'cancelled') {

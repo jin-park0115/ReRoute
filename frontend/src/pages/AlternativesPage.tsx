@@ -50,7 +50,7 @@ export function AlternativesPage({ r, trip, go, demo }: PageProps) {
     <>
       <div className="fade-in">
         <button type="button" className="link flex items-center gap-1" onClick={() => go('home')}>
-          <ArrowLeft size={16} aria-hidden /> 오늘로 돌아가기
+          <ArrowLeft size={16} aria-hidden /> 홈으로 돌아가기
         </button>
         <h1>{hasFlight ? '항공편을 바꿀까요?' : hotel ? '숙소까지 어떻게 갈까요?' : '이동 방법 비교'}</h1>
         {demo && pending && hasFlight && !r.actions.some((a) => a.event.type === 'user_approved') && (
