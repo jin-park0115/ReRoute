@@ -1,0 +1,275 @@
+"""루티의 Slack 감지 제어. 여행마다 별도 작업 한 개만 유지한다."""
+
+import re
+from copy import deepcopy
+from datetime import UTC, date, datetime, timedelta
+from threading import Event, Lock, RLock, Thread
+from time import monotonic
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+
+from reroute.gates import channel_filter
+from reroute.pipeline import slack_evidence as evidence
+from reroute.pipeline import slack_source as source
+from reroute.pipeline.slack_oauth import Account
+
+_PRESETS = {"24h": (1, "최근 24시간"), "3d": (3, "최근 3일"), "7d": (7, "최근 7일")}
+
+
+def _history(lookback, start, tz):
+    """기간은 감지 시작 순간에 고정한다. 직접 고른 날은 여행지의 자정부터다."""
+    if lookback == "now":
+        return None, "지금부터"
+    if lookback in _PRESETS:
+        days, label = _PRESETS[lookback]
+        return start.astimezone(UTC) - timedelta(days=days), label
+    try:
+        day = date.fromisoformat(lookback)
+    except ValueError:
+        raise source.ReadError("조회 시작일을 확인해 주세요.") from None
+    zone = ZoneInfo(tz)
+    if not date(1970, 1, 1) <= day <= start.astimezone(zone).date():
+        raise source.ReadError("조회 시작일은 1970년부터 여행지의 오늘까지 선택할 수 있어요.")
+    return datetime.combine(day, datetime.min.time(), zone).astimezone(UTC), f"{day} 00시부터 ({tz})"
+
+
+def command(text: str):
+    """채널 제어와 링크는 모델에 전달하지 않는다."""
+    t = text.strip().rstrip("?!？. ").strip()
+    if re.fullmatch(r"(?:지금\s*)?(?:어느|어떤|무슨)\s*채널\s*읽고\s*있어(?:요)?", t):
+        return "status", ""
+    if not re.search(r"슬랙|slack\b|\.slack\.com/", t, re.IGNORECASE):
+        return None
+    if re.search(r"중지|그만|멈춰|읽지\s*마|꺼\s*줘", t):
+        return "stop", ""
+    if evidence.question(t) and not re.search(r"https://|#\S+\s*(?:채널|읽어|연결)", t):
+        return "ask", text.strip()
+    if re.search(r"상태|어느\s*채널|어떤\s*채널|무슨\s*채널|읽고\s*있", t):
+        return "status", ""
+    t = re.sub(r"^(?:슬랙|slack)\s*", "", t, flags=re.IGNORECASE)
+    t = re.sub(r"\s*(?:채널(?:을|로)?\s*)?(?:읽어\s*줘|감지\s*시작|연결해\s*줘|지정해\s*줘|연결|지정)$", "", t)
+    return ("select", t.strip()) if t.strip() else ("status", "")
+
+
+def release(session):
+    if session and (watch := session.get("slack_watch")):
+        watch.stop()
+        watch.account.clear()
+
+
+class Watch:
+    """여행마다 개인 연결과 감지 작업을 하나씩 관리한다."""
+
+    def __init__(self):
+        self.lock = RLock()
+        self.reader = Lock()
+        self.cursor = self.started_at = self.since = self.latest = None
+        self.retry_at = 0.0
+        self.account = Account()
+        self.generation = None
+        self.channel = self.ticket = self.signal = None
+        self.error = self.last_ok = None
+        self.count = self.history_count = 0
+        self.range_label = None
+        self.changes = []
+        self.proofs = {}
+
+    def __deepcopy__(self, memo):
+        # trip_memory.journey가 같은 여행의 요청마다 상태를 복사해도 작업은 한 개다.
+        return self
+
+    def status(self, session=None, targets=None):
+        with self.lock:
+            active = self.signal is not None
+            phase = "error" if self.error else "ready" if self.ticket else "running" if active else "stopped"
+            return {
+                "notices": evidence.notices(session, self.changes, self.proofs, self.channel.name, targets)
+                if session and self.channel and self.changes else [],
+                "phase": phase, "active": active, "ticket": self.ticket, "error": self.error,
+                "channel": self.channel.name if self.channel else None,
+                "channel_id": self.channel.id if self.channel else None,
+                "connected": self.account.connected,
+                "live": self.channel.live if self.channel else source.live_enabled(),
+                "last_ok": self.last_ok, "received": self.count,
+                "history_count": self.history_count, "range_label": self.range_label,
+            }
+
+    def prepare(self, target):
+        if self.signal:
+            raise source.ReadError("현재 감지를 먼저 중지한 뒤 채널을 선택해 주세요.")
+        self.stop()
+        self.channel = None
+        self.count = self.history_count = 0
+        self.range_label = None
+        self.last_ok = None
+        try:
+            self.channel = source.select(target, self.account)
+        except source.ReadError as exc:
+            self.error = str(exc)
+            return self.error
+        self.ticket = uuid4().hex
+        note = "기본값은 지금부터예요." if self.channel.live else "예제이며 실제 Slack에는 연결하지 않아요."
+        return f"{self.channel.label}에서 읽을 범위를 선택하고 감지 시작을 눌러 주세요. {note}"
+
+    def stop(self):
+        with self.lock:
+            if self.signal:
+                self.signal.set()
+            self.signal = self.ticket = self.error = None
+            self.cursor = self.started_at = self.since = self.latest = None
+            self.retry_at = 0.0
+            self.changes = []
+            self.proofs = {}
+
+    def start(self, ticket, state, scenario_time=None, lookback="now"):
+        with self.lock:
+            if not self.ticket or self.ticket != ticket:
+                raise source.ReadError("시작 요청이 만료됐어요. 채널을 다시 확인해 주세요.")
+            if self.channel.live and self.channel.account:
+                self.account.token_for(self.channel.id)
+            # 날짜 검증에 실패해도 같은 확인 화면에서 다시 선택할 수 있다.
+            start = datetime.now(UTC) if self.channel.live or scenario_time is None else scenario_time
+            since, self.range_label = _history(lookback, start, state.tz)
+            self.generation = uuid4().hex
+            signal = self.signal = Event()
+            self.ticket = None
+            self.started_at, self.since = start, since
+            self.update(state)
+            args = (signal, self.channel, self.latest, start, since)
+            Thread(target=self._run, args=args, name="slack-watch", daemon=True).start()
+
+    def update(self, state):
+        """승인·메일 반영 후의 여행 사본을 사용하고 대화 이력은 감지 작업에만 둔다."""
+        with self.lock:
+            if self.signal:
+                self.latest = state.model_copy(deep=True)
+
+    def _poll(self, signal, channel, state, start, since):
+        """정기 조회와 승인 직전 조회가 한 커서를 순서대로 사용한다. 호출자가 reader를 잡는다."""
+        with self.lock:
+            if signal is not self.signal or signal.is_set():
+                return None
+            cursor = self.cursor
+            trip = self.latest or state
+        events, nxt = source.read(channel, trip, cursor, start, signal, since)
+        with self.lock:
+            if signal is not self.signal or signal.is_set():
+                return None
+            # 조회 중 앱 일정이 바뀌었을 수도 있다. 한 묶음이 전부 성공한 뒤에만 커서도 갱신한다.
+            batch = (self.latest or state).model_copy(deep=True)
+            changes = channel_filter.changes(batch)
+            changes[:] = deepcopy(self.changes)
+            incoming = self.proofs.copy()
+            added = history = 0
+            for event in events:
+                if event.event_id in incoming or event.trip_id != batch.trip_id or event.channel != channel.id:
+                    continue
+                evidence.invalidate_edit(changes, incoming, event)
+                decision = channel_filter.handle(event, batch)
+                incoming[event.event_id] = evidence.evidence(event, decision, changes)
+                added += 1
+                history += event.occurred_at <= start
+            records = changes[-100:]
+            retained = {r[key] for r in records for key in ("event_id", "settled_by") if key in r}
+            recent = set(list(incoming)[-200:])
+            self.proofs = {k: v for k, v in incoming.items() if k in retained or k in recent}
+            self.changes, self.cursor = records, nxt
+            self.count += added
+            self.history_count += history
+            self.last_ok = datetime.now(UTC).isoformat()
+            self.error = None
+            self.retry_at = 0.0
+            return 30 if channel.live or not events else 3
+
+    def _read(self, signal, channel, state, start, since):
+        try:
+            return self._poll(signal, channel, state, start, since)
+        except Exception as exc:  # noqa: BLE001 - SDK 오류에는 원문이 포함될 수 있다.
+            error = exc if isinstance(exc, source.ReadError) else source.ReadError("메시지를 처리하지 못했어요.")
+            with self.lock:
+                if signal is not self.signal:
+                    return None
+                self.error = str(error)
+                if error.retry is None:
+                    signal.set()
+                    self.signal = None
+                else:
+                    self.retry_at = monotonic() + error.retry
+                return error.retry
+
+    def refresh_before_approval(self, state):
+        """실제 방을 다시 읽을 수 없으면 이전 합의로 실행하지 않는다."""
+        if not self.channel or not self.channel.live:
+            return True
+        started = monotonic()
+        if not self.signal or not self.started_at or not self.reader.acquire(timeout=2):
+            return False
+        try:
+            if self.error or not self.signal:
+                return False
+            self.update(state)
+            delay = self._read(self.signal, self.channel, state, self.started_at, self.since)
+            # 화면의 요청 제한(15초)을 넘긴 뒤 일정이 뒤늦게 바뀌지 않도록 한다.
+            return delay is not None and not self.error and monotonic() - started < 10
+        finally:
+            self.reader.release()
+
+    def _run(self, signal, channel, state, start, since=None):
+        while not signal.is_set():
+            with self.reader:
+                remaining = self.retry_at - monotonic()
+                delay = remaining if remaining > 0 else self._read(signal, channel, state, start, since)
+            if delay is None:
+                return
+            signal.wait(delay)
+
+
+def snapshot(session, targets=None):
+    if watch := session.get("slack_watch"):
+        return watch.status(session, targets)
+    status = Watch().status()
+    if replay := session.get("slack_replay"):
+        rows = channel_filter.changes(session["state"])
+        channel = source.EXAMPLES.get(replay["channel"], "시연 채널")
+        status.update(channel=channel, channel_id=replay["channel"], live=False, phase="replay", received=len(replay["proofs"]),
+                      notices=evidence.notices(session, rows, replay["proofs"], channel, targets))
+    return status
+
+
+def control(session, action, value="", scenario_time=None, lookback="now"):
+    if action == "ask":
+        return evidence.answer(value, snapshot(session)["notices"])
+    if action == "status" and "slack_watch" not in session:
+        if "slack_replay" in session:
+            return "예제 기록을 보고 있어요. 실제로 읽고 있는 채널은 없어요."
+        return "지금 읽고 있는 Slack 채널은 없어요."
+    if "slack_watch" not in session:
+        session["slack_watch"] = Watch()
+    watch = session["slack_watch"]
+    # 미리보기 취소는 방만 바꿀 수 있게 한다. 실제 감지를 중지할 때는 권한도 해제한다.
+    if action == "disconnect" or (action == "stop" and watch.account.connected and not watch.ticket):
+        watch.stop()
+        session.pop("slack_pending", None)
+        session.pop("slack_watch")
+        if not watch.account.disconnect():
+            return "로컬 연결은 해제했어요. Slack에서 앱 접근 권한도 직접 해제해 주세요."
+        return "Slack 연결을 해제하고 감지를 중지했어요."
+    if action == "select":
+        return watch.prepare(value)
+    if action == "start":
+        watch.start(value, session["state"], scenario_time, lookback)
+        return f"{watch.channel.label} 감지를 시작했어요. 조회 범위는 ‘{watch.range_label}’예요."
+    if action == "stop":
+        watch.stop()
+        return "Slack 감지를 중지했어요."
+    status = watch.status()
+    if status["error"]:
+        return status["error"]
+    if status["active"]:
+        return (f"{watch.channel.label} 감지 중이에요. {status['range_label']} · 이전 대화 {status['history_count']}건, "
+                f"새 메시지 {status['received'] - status['history_count']}건을 확인했어요.")
+    if status["ticket"]:
+        return f"{watch.channel.label} 시작 확인을 기다리고 있어요. 화면에서 감지 시작을 눌러 주세요."
+    if watch.account.connected:
+        return "Slack 계정이 연결됐어요. 그룹 DM을 선택하고 감지 시작을 눌러 주세요."
+    return "지금 읽고 있는 Slack 채널은 없어요."

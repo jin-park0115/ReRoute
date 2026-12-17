@@ -16,6 +16,15 @@ const customKey = 'reroute.active.custom.' + API_URL
 let active: Scope | undefined = personal && typeof sessionStorage !== 'undefined'
   ? JSON.parse(sessionStorage.getItem(customKey) ?? 'null') ?? undefined : undefined
 
+// HTTPS 로컬 프록시에서만 여행 탭을 구분한다. Slack 토큰은 브라우저로 오지 않는다.
+function localTab(): Record<string, string> {
+  if (API_URL !== '/api' || typeof window === 'undefined' || !['127.0.0.1', 'localhost'].includes(location.hostname)) return {}
+  const key = 'reroute.slack.tab'
+  const id = sessionStorage.getItem(key) || crypto.randomUUID().replaceAll('-', '')
+  sessionStorage.setItem(key, id)
+  return { 'X-Slack-Session': id }
+}
+
 /** held: 409(적용 안 됨). 본문 형식이 같아 그대로 쓴다 */
 async function send<T>(path: string, init?: RequestInit, ms = 15000, scope = active): Promise<{ held: boolean; body: T }> {
   if (personal && !API_URL) throw new ApiError(503, 'API 주소를 확인해 주세요.')
@@ -24,7 +33,7 @@ async function send<T>(path: string, init?: RequestInit, ms = 15000, scope = act
   const headers = secure ? await authHeaders(scope!) : {}
   const res = await fetch(API_URL + path, {
     cache: 'no-store', redirect: 'error',
-    ...init, headers: { ...headers, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(ms),
+    ...init, headers: { ...localTab(), ...headers, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(ms),
   })
   if (!res.ok && res.status !== 409) {
     if (res.status === 410 && scope?.scenario === 'custom' && scope === active) {
@@ -38,6 +47,19 @@ async function send<T>(path: string, init?: RequestInit, ms = 15000, scope = act
 }
 const call = async <T,>(path: string, init?: RequestInit, ms?: number) => (await send<T>(path, init, ms)).body
 const postBody = (body: object): RequestInit => ({ method: 'POST', body: JSON.stringify(body) })
+
+// 단일 여행 모드에서 연결한 탭만 살아 있음을 알린다. Slack 메시지는 읽지 않는다.
+export function keepSlackTab() {
+  if (personal || API_URL !== '/api') return
+  const timer = window.setInterval(() => {
+    if (sessionStorage.getItem('reroute.slack.connected')) {
+      void call<{ connected: boolean }>('/slack/heartbeat', postBody({})).then(({ connected }) => {
+        if (!connected) sessionStorage.removeItem('reroute.slack.connected')
+      }).catch(() => { /* 서버가 응답을 받지 못하면 자동 만료 */ })
+    }
+  }, 30000)
+  return () => window.clearInterval(timer)
+}
 
 /** 고른 예약 카드로 새 여행(#166). selected: 카드 ID → 고친 값 */
 export async function createTrip(selected: Record<string, Record<string, string>>): Promise<OnboardingTrip> {
@@ -110,16 +132,16 @@ const USER_TYPE: Partial<Record<ServerStep['decision'], string>> = { apply_appro
 
 /** 챗봇이 바꾼 서버 상태를 다른 화면도 보게 기록에 합친다(#111). run은 원래 기록.
  *  서버가 다른 여행이거나 화면(pos)보다 뒤처져 있으면 null: 그때는 다른 화면에 반영하지 않는다. */
-export function mergeTrip(run: Run, pos: number, trip: ServerTrip): { run: Run; pos: number } | null {
-  // 선택한 예약에는 예제의 지연·승인 단계가 없다. 예제 제안이 새 일정에 남지 않게 한다.
-  if (trip.scenario_id === 'custom') {
-    const initial = { items: trip.items, proposals: trip.proposals, notified: trip.notified }
-    const record = { scenario_id: 'custom', budget: trip.options?.max_extra_cost ?? null, initial, steps: [] }
+export function mergeTrip(run: Run, pos: number, trip: ServerTrip, serverSchedule = false): { run: Run; pos: number } | null {
+  const edited = new Set(trip.schedule_log.map((l) => l.item_id))
+  const now: ServerTrip = { ...trip, items: trip.items.map((i) => (edited.has(i.id) ? { ...i, chat_edited: true } : i)) }
+  // 선택한 예약과 녹화 파일 없는 Slack 여행은 서버 일정만 사용한다. 이전 예제의 이벤트를 섞지 않는다.
+  if (trip.scenario_id === 'custom' || (serverSchedule && 'slack' in trip && trip.slack)) {
+    const initial = { items: now.items, proposals: trip.proposals, notified: trip.notified }
+    const record = { scenario_id: trip.scenario_id, budget: trip.options?.max_extra_cost ?? null, initial, steps: [] }
     return { run: { ...run, record, log: [] }, pos: 0 }
   }
   if (run.entry.id !== run.record.scenario_id || trip.scenario_id !== run.entry.id) return null
-  const edited = new Set(trip.schedule_log.map((l) => l.item_id))
-  const now: ServerTrip = { ...trip, items: trip.items.map((i) => (edited.has(i.id) ? { ...i, chat_edited: true } : i)) }
   // 적용되지 않은 사용자 행동(hold)은 바뀐 것이 없어 단계로 세지 않는다. 다시 묻는 질문은 남긴다
   const served = trip.steps.filter((s) => !(s.after_event.startsWith('API-') && s.decision === 'hold' && !s.reason.startsWith('질문:')))
   if (!served.length || served.length < pos) return null
@@ -178,7 +200,50 @@ export function mergeTrip(run: Run, pos: number, trip: ServerTrip): { run: Run; 
 }
 
 // ---- 여행 상태와 챗봇(#33·#111) ----
-export interface OnboardingTrip extends ServerTrip { traveler: Traveler; onboarded: boolean }
+export interface SlackNotice {
+  card?: { card_id: string; impact: string; type?: 'vendor_request' }
+  blocked?: string
+  resolution?: 'applied' | 'declined' | 'simulated'
+  title: string
+  change: 'new' | 'changed' | 'cancelled' | 'none'
+  phase: 'confirmed' | 'proposed' | 'clue' | 'inferred' | 'withdrawn' | 'conflict'
+  label: string
+  summary: string
+  evidence: string
+  place: string
+}
+
+export interface SlackStatus {
+  connected?: boolean
+  notices?: SlackNotice[]
+  phase: 'stopped' | 'ready' | 'running' | 'error' | 'replay'
+  channel: string | null
+  channel_id: string | null
+  live: boolean
+  active: boolean
+  last_ok: string | null
+  ticket: string | null
+  error: string | null
+  received: number
+  history_count?: number
+  range_label?: string | null
+  today?: string
+  timezone?: string
+}
+export type SlackAction = 'select' | 'start' | 'stop' | 'status' | 'disconnect'
+export type SlackGroup = { id: string; name: string }
+export const beginSlack = () => call<{ url: string }>('/slack/oauth/start', postBody({}))
+export const finishSlack = (state: string, code: string) =>
+  call<{ connected: boolean }>('/slack/oauth/finish', postBody({ state, code })).then(result => {
+    if (!personal && API_URL === '/api' && result.connected) sessionStorage.setItem('reroute.slack.connected', '1')
+    return result
+  })
+export const getSlackGroups = () => call<SlackGroup[]>('/slack/groups', postBody({}), 30000)
+export const getSlackWatch = () => call<SlackStatus>('/slack/watch')
+export const controlSlack = (action: SlackAction, value = '', lookback?: string, consent?: boolean) =>
+  chat('/slack/watch', { action, value, consent, lookback: action === 'start' ? lookback : undefined })
+
+export interface OnboardingTrip extends ServerTrip { traveler: Traveler; onboarded: boolean; slack?: SlackStatus }
 let lastOpen = 0
 const opening = new Map<string, Promise<OnboardingTrip>>()
 
@@ -193,8 +258,10 @@ async function loadTrip(scenario: string, reset: boolean): Promise<OnboardingTri
 async function fetchTrip(scope: Scope, reset: boolean, seq: number): Promise<OnboardingTrip> {
   const { scenario } = scope
   const create = reset || !scope.id
+  const previous = active?.scenario === 'custom' && active.owner === scope.owner && scenario !== 'custom'
+    ? active.id : undefined
   const { body } = await send<OnboardingTrip>(create ? '/reset' : '/trip',
-    create ? postBody({ scenario_id: scenario }) : undefined, 60000, scope)
+    create ? postBody({ scenario_id: scenario, previous_trip_id: previous }) : undefined, 60000, scope)
   if (!body.instance_id || (scope.id && body.instance_id !== scope.id) || body.scenario_id !== scenario) {
     throw new ApiError(412, '여행 정보를 다시 확인해 주세요.')
   }

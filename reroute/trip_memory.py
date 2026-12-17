@@ -13,6 +13,7 @@ from langsmith import tracing_context
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
 from reroute.agent import tools_read
+from reroute.pipeline import slack_watch
 from reroute.tools import policy
 from reroute.types import TripState
 
@@ -144,13 +145,33 @@ def connect(request: Request) -> Store | None:
     return Store(url, key, auth)
 
 
+def stop_watches():
+    for session in _active.values():
+        slack_watch.release(session)
+
+
 def _remember(store: Store, row: TripRow, session: dict) -> None:
     session["revision"] = row.revision
     key = (store.url, store.owner, row.id)
+    previous = _active.get(key)
+    if previous and previous.get("slack_watch") is not session.get("slack_watch"):
+        slack_watch.release(previous)
     _active[key] = session
+    if watch := session.get("slack_watch"):
+        watch.update(session["state"])
     _active.move_to_end(key)
     if len(_active) > MAX_ACTIVE:
-        _active.popitem(last=False)
+        _, evicted = _active.popitem(last=False)
+        slack_watch.release(evicted)
+
+
+def release_custom_watch(store: Store, trip_id: UUID) -> None:
+    """인증된 소유자의 예약 여행에서 시연으로 돌아갈 때만 이전 감지를 종료한다."""
+    session = _active.get((store.url, store.owner, trip_id))
+    if session and session.get("scenario_id") == "custom":
+        slack_watch.release(session)
+        session.pop("slack_watch", None)
+        session.pop("slack_pending", None)
 
 
 def start_custom(store: Store, session: dict) -> None:

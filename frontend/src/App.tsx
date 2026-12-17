@@ -14,7 +14,7 @@ import { ItineraryPage } from './pages/ItineraryPage'
 import { MessagesPage } from './pages/MessagesPage'
 import { OnboardingPage } from './pages/OnboardingPage'
 import { SettingsPage } from './pages/SettingsPage'
-import { API_URL, getTrip, type OnboardingTrip } from './services/api'
+import { API_URL, getTrip, keepSlackTab, type OnboardingTrip } from './services/api'
 import type { Traveler } from './services/onboarding'
 
 // 시연 모드: 주소에 ?demo가 있을 때만 시나리오 전환·기록 정보가 보인다
@@ -28,6 +28,7 @@ function openRoutie() {
 }
 
 export default function App() {
+  useEffect(keepSlackTab, [])
   const [gmail, setGmail] = useState(false)
   if (!demo && view !== 'routie' && view !== 'onboarding') return <FirstScreen />
   return gmail ? <GmailPage bookings onBack={() => setGmail(false)} />

@@ -1,0 +1,149 @@
+"""#161. Slack 합의는 앱 일정의 사본으로만 계산하고, 확인 순간에 다시 검사한다."""
+
+from contextlib import nullcontext
+from datetime import datetime
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+
+from reroute.pipeline import slack_watch
+from reroute.tools import resolve, schedule
+from reroute.tools.timeutil import as_utc, parse_aware
+
+PREFIX = "SLK-"
+STALE = "대화 근거나 일정이 달라져서 적용하지 않았어요. 최신 알림을 확인해 주세요."
+
+
+def _trial(state, item, change, after, title, now):
+    """허용된 작업을 서버가 결정한다. 채널 메시지나 브라우저에서 실행 명령을 받지 않는다."""
+    if change == "new" and not item and after:
+        return schedule.add_item(state, {"name": title, "at": after.isoformat()}, now)
+    if not item or change not in ("changed", "cancelled"):
+        return schedule.Result(False, "어느 약속인지 확인해야 해요.")
+    if item.type != "appointment":
+        return schedule.Result(False, "업체 예약은 Slack 대화로 변경할 수 없어요.")
+    if item.status == "cancelled":
+        return schedule.Result(False, "앱에서 이미 취소한 약속이에요.")
+    if item.id in state.traveler.get("must_keep", []):
+        return schedule.Result(False, "꼭 지킬 일정이라 그대로 두었어요.")
+    if not getattr(item, "at", None) or as_utc(parse_aware(item.at)) <= as_utc(now):
+        return schedule.Result(False, "시작 시각이 지났거나 확인되지 않는 약속이에요.")
+    if change == "cancelled":
+        return schedule.remove_item(state, item.id)
+    if not after:
+        return schedule.Result(False, "바꿀 시각을 확인해야 해요.")
+    if as_utc(parse_aware(item.at)) == as_utc(after):
+        return schedule.Result(False, "이미 앱 일정과 같아요.")
+    return schedule.edit_item(state, item.id, {"at": after.isoformat()}, now, item.revision)
+
+
+def _preview(result, change):
+    if change == "cancelled":
+        return "앱에서 이 약속만 취소해요. 다른 일정과 업체 예약은 그대로예요."
+    item_id = result.state.schedule_log[-1]["item_id"]
+    notes = ["겹치는 일정은 없어요."]
+    if item_id in result.at_risk:
+        notes.append("공항에서 출발하는 시각을 고려하면 지각 위험이 있어요.")
+    elif "지각 위험이 사라져요." in result.message:
+        notes.append("지각 위험이 사라져요.")
+    notes.extend(c.step for c in result.conflicts)
+    return " ".join(notes)
+
+
+def _build(session, now):
+    """미리 본 내용이 같을 때만 카드 번호를 재사용한다. 계산 사본은 요청 밖에 보관하지 않는다."""
+    targets = []
+    panel = slack_watch.snapshot(session, targets)
+    state = session["state"]
+    watch = session.get("slack_watch")
+    channel = panel["channel_id"]
+    if panel["ticket"]:
+        clock = datetime.now(ZoneInfo(state.tz)) if panel["live"] else now.astimezone(ZoneInfo(state.tz))
+        panel.update(today=clock.date().isoformat(), timezone=state.tz)
+    generation = watch.generation if watch else "replay"
+    previous = session.get("slack_pending", {})
+    pending, trials = {}, {}
+    versions = tuple((i.id, i.revision, i.status, getattr(i, "at", None), getattr(i, "pickup_at", None),
+                      getattr(i, "arrive", None), getattr(i, "checkin_until", None)) for i in state.items)
+    for notice, (row, proof, anchor) in zip(panel["notices"], targets, strict=True):
+        if notice["phase"] != "confirmed":
+            continue
+        item = next((i for i in state.items if i.id == row["item_id"]), None)
+        change = row["change"]
+        after = parse_aware(row["after"]).astimezone(ZoneInfo(state.tz)) if row["after"] else None
+        target = row["item_id"] or (notice["place"], after)
+        outcome = (channel, target, change, after, anchor)
+        resolved = session.get("slack_resolved", {}).get(outcome)
+        if resolved:
+            notice["resolution"] = resolved
+            continue
+        if panel["error"] or (watch and not panel["active"]):
+            notice["blocked"] = "감지 상태를 다시 확인해 주세요."
+            continue
+        if not proof or (change == "new" and row["item_id"]):
+            notice["blocked"] = "원문과 일정의 연결을 확인해야 해요."
+            continue
+        vendor = None
+        if item and item.type in ("rental", "flight", "hotel") and change == "changed" and after:
+            if item.status == "cancelled" or as_utc(after) <= as_utc(now):
+                notice["blocked"] = "취소된 예약이나 지난 시각은 문의할 수 없어요."
+                continue
+            vendor = resolve.vendor_inquiry(state, item, after, now)
+            if not vendor:
+                notice["blocked"] = "업체에 문의할 수 있는 시각을 다시 확인해 주세요."
+                continue
+            result = schedule.Result(True, vendor["text"], vendor=True)
+            summary = vendor["text"]
+        else:
+            result = _trial(state, item, change, after, notice["title"], now)
+            if not result.ok:
+                notice["blocked"] = result.message
+                continue
+            summary = _preview(result, change)
+        signature = (session.get("instance_id"), state.trip_id, generation, outcome, row["event_id"],
+                     row.get("settled_by"), proof["source"], notice["evidence"], versions, summary,
+                     tuple(result.at_risk))
+        card_id = previous.get(signature) or PREFIX + uuid4().hex
+        pending[signature] = card_id
+        trials[card_id] = (outcome, result, notice, vendor)
+        notice["card"] = {"card_id": card_id, "impact": summary}
+        if vendor:
+            notice["card"]["type"] = "vendor_request"
+    session["slack_pending"] = pending
+    return panel, trials
+
+
+def panel(session, now: datetime):
+    return _build(session, now)[0]
+
+
+def confirm(session, card_id, ok, now):
+    """여행 잠금 안에서 호출한다. 다시 읽기부터 적용까지 감지 작업의 갱신도 잠시 막는다."""
+    if card_id not in session.get("slack_pending", {}).values():
+        return "이미 처리했거나 이 여행에서 유효하지 않은 카드예요.", 404
+    watch = session.get("slack_watch")
+    if ok and watch and not watch.refresh_before_approval(session["state"]):
+        return "Slack의 최신 대화를 확인할 수 없어 적용을 보류했어요. 감지 상태를 확인해 주세요.", 409
+    with watch.lock if watch else nullcontext():
+        _, trials = _build(session, now)
+        if card_id not in trials:
+            return STALE, 409
+        outcome, result, notice, vendor = trials[card_id]
+        resolution = "declined"
+        if ok and vendor:
+            state = session["state"]
+            action = vendor["action"]
+            state.vendor_requests = [*getattr(state, "vendor_requests", []), {
+                "item_id": action["item_id"], "text": action["text"], "simulated": True, "at": now.isoformat()}]
+            message = "업체 문의를 시연용으로 기록했어요. 실제 발송은 없으며 예약은 그대로예요."
+            resolution = "simulated"
+        elif ok:
+            resolution = "applied"
+            session["state"] = result.state
+            if notice["change"] == "new":
+                session.setdefault("slack_added", {})[outcome[1]] = result.state.schedule_log[-1]["item_id"]
+            message = "앱에 반영했어요. " + result.message
+        else:
+            message = f"{notice['title']} 변경을 거절했어요. 앱 일정은 그대로예요."
+        session.setdefault("slack_resolved", {})[outcome] = resolution
+        session["slack_pending"] = {k: v for k, v in session["slack_pending"].items() if v != card_id}
+        return message, 200

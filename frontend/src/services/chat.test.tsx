@@ -46,6 +46,19 @@ describe('mergeTrip: 챗봇이 바꾼 것을 다른 화면에', () => {
     expect(viewOf(trip)).toMatchObject({ items, offer: null, stage: 'normal' })
   })
 
+  it('녹화 파일 없는 Slack 여행의 내 일정에는 서버가 승인한 시각만 보인다', () => {
+    const trip = { ...server({ scenario_id: 'S20', items: moved, schedule_log: [late], proposals: [], notified: [] }),
+      slack: { phase: 'replay' } }
+    expect(mergeTrip(s1, 1, trip)).toBeNull()
+    const m = mergeTrip(s1, 1, trip, true)!
+    expect(m.run.record.scenario_id).toBe('S20')
+    expect(m.run.record.steps).toEqual([])
+    const view = deriveView(m.run, m.pos, index.trip)
+    expect(view.items.find(i => i.id === 'APT-1')).toMatchObject({ at: late.after, chat_edited: true })
+    expect(view.offer).toBeNull()
+    expect(mergeTrip(s1, 1, server({ scenario_id: 'S2' }), true)).toBeNull()
+  })
+
   it('바꾼 약속 시각을 보여 주고 옛 시각 기준 위험은 세지 않는다', () => {
     const v = viewOf(server({ items: moved, schedule_log: [late] }))
     expect(v.items.find((i) => i.id === 'APT-1')).toMatchObject({ at: late.after, chat_edited: true })
