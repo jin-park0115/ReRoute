@@ -1,4 +1,6 @@
-import type { ChatMessage } from '../../types/records'
+import { useState } from 'react'
+import { dayLabel, hhmm } from '../../services/tripView'
+import type { ChatMessage, HotelCheckin } from '../../types/records'
 import { Badge, Evidence } from '../common/ui'
 import { FlightBooking } from '../flight/FlightBooking'
 
@@ -25,6 +27,9 @@ export function ChatLog({ chat, tz, heldAt, busy, onConfirm }: Props) {
         )}
         {i === heldAt && <div className="mb-2"><Badge>바뀌지 않음</Badge></div>}
         <p className="whitespace-pre-line break-words">{m.text}</p>
+        {m.card?.hotel_checkin && (
+          <HotelCheckinDetails key={m.card.card_id} details={m.card.hotel_checkin} tz={tz} open={open} busy={busy} />
+        )}
         {open && (
           <div className="mt-3 flex gap-2">
             {m.card!.buttons.map((label, k) => (
@@ -43,6 +48,39 @@ export function ChatLog({ chat, tz, heldAt, busy, onConfirm }: Props) {
       </div>
     )
   })
+}
+
+function HotelCheckinDetails({ details, tz, open, busy }: { details: HotelCheckin; tz: string; open: boolean; busy: boolean }) {
+  const [copyStatus, setCopyStatus] = useState('')
+  async function copyInquiry() {
+    try {
+      await navigator.clipboard.writeText(details.inquiry)
+      setCopyStatus('문의 문구를 복사했어요.')
+    } catch {
+      setCopyStatus('복사하지 못했어요. 위 문의 문구를 직접 복사해 주세요.')
+    }
+  }
+
+  const localTime = (at: string | null) => at
+    ? <time dateTime={at}>{dayLabel(at, tz).split(' · ')[0]} {hhmm(at, tz)}</time>
+    : '확인 필요'
+
+  return (
+    <div className="mt-3 rounded-xl border border-field p-3">
+      <dl className="grid grid-cols-[1fr_auto] gap-x-2 gap-y-1">
+        <dt>체크인 마감</dt><dd>{localTime(details.deadline)}</dd>
+        <dt>숙소 도착 예상</dt><dd>{localTime(details.estimated_arrival)}</dd>
+      </dl>
+      {open && (
+        <>
+          <button type="button" className="link min-h-11 disabled:opacity-45" disabled={busy} onClick={copyInquiry}>
+            체크인 문의 문구 복사
+          </button>
+          <p className="text-sm text-sub" role="status">{copyStatus}</p>
+        </>
+      )}
+    </div>
+  )
 }
 
 export function UserBubble({ text }: { text: string }) {

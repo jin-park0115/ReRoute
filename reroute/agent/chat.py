@@ -510,8 +510,17 @@ def _vendor_card(state: TripState, intent: Intent, now: datetime | None) -> dict
     draft = f"[{name}] 예약 변경 요청드립니다. {old}{new:%m/%d %H:%M}(으)로 변경 가능할까요? 가능 여부 회신 부탁드립니다."
     moved = item.model_copy(update={"pickup_at": new.isoformat()} if getattr(item, "pickup_at", None) else {"at": new.isoformat()})
     warn = schedule.warning_text(schedule.conflicts(state, moved, now or datetime.now(UTC)))  # 늦은 인수 문의는 가능해 카드는 그대로
-    return {"text": f"{name}은(는) 업체 예약이라 업체에 아래 문자를 보낼게요(시연용 모의 발송, 실제로 보내지 않아요).{warn}\n\"{draft}\"",
+    hotel_checkin = None
+    if item.type == "hotel":
+        deadline = getattr(item, "checkin_until", None)
+        if not deadline or new.astimezone(UTC) > parse_aware(deadline).astimezone(UTC):
+            draft = f"[{name}] 안녕하세요. {new:%m/%d %H:%M}쯤 도착할 예정입니다. 이 시각에 체크인할 수 있을까요?"
+            hotel_checkin = {"deadline": deadline, "estimated_arrival": new.isoformat(), "inquiry": draft}
+    card = {"text": f"{name}은(는) 업체 예약이라 업체에 아래 문자를 보낼게요(시연용 모의 발송, 실제로 보내지 않아요).{warn}\n\"{draft}\"",
             "action": {"type": "vendor_request", "item_id": item.id, "text": draft}}
+    if hotel_checkin is not None:
+        card["hotel_checkin"] = hotel_checkin
+    return card
 
 
 def _self_delay(intent: Intent, state: TripState, now: datetime | None, out: dict[str, Any]) -> dict[str, Any]:

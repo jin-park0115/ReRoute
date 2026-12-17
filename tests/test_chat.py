@@ -723,13 +723,14 @@ def test_self_delay_many_risks_one_card():
     assert late["card"]["action"]["item_id"] == "CAR-1" and "다시 계산해 드릴게요" in late["card"]["text"]
 
 
-@pytest.mark.parametrize(("travel", "deadline", "expected", "next_type"), [
+@pytest.mark.parametrize(("travel", "deadline", "expected", "confirm_hotel"), [
     (10, "23:00", "다음 일정은 괜찮아요", None),
     (None, "23:00", "해솔 스테이에 맞는지는 확인이 필요", None),
     (None, "22:30", "해솔 스테이까지 이동 시간이나 도착 예정 시각을 확인해 주세요", None),
-    (120, "23:00", "해솔 스테이에 문제가 생겨요", "vendor_request"),
+    (90, "23:00", "해솔 스테이에 문제가 생겨요", False),
+    (90, "23:00", "해솔 스테이에 문제가 생겨요", True),
 ])
-def test_chat_edit_resumes_delay_without_adding_it_twice(client, monkeypatch, travel, deadline, expected, next_type):
+def test_chat_edit_resumes_delay_without_adding_it_twice(client, monkeypatch, travel, deadline, expected, confirm_hotel):
     state = api._S["state"]
     state.items = [i for i in state.items if i.id != "CAR-1"]
     state.plan.remove("CAR-1")
@@ -749,20 +750,34 @@ def test_chat_edit_resumes_delay_without_adding_it_twice(client, monkeypatch, tr
     assert len(trip["schedule_log"]) == 1 and not trip["vendor_requests"]
     assert expected in r.json()["reply"] and "친구와 저녁 약속에 문제가" not in r.json()["reply"]
     assert trip["delay_impact"] == {
-        "at_risk": ["HTL-1"] if travel == 120 or deadline == "22:30" else [],
+        "at_risk": ["HTL-1"] if confirm_hotel is not None or deadline == "22:30" else [],
         "unconfirmed": ["HTL-1"] if travel is None else [],
     }
     next_card = trip["chat"][-1].get("card")
-    if next_type is None:
+    if confirm_hotel is None:
         assert next_card is None
     else:
-        assert next_card["action"]["type"] == next_type and next_card["card_id"] != first["card"]["card_id"]
+        assert next_card["action"]["type"] == "vendor_request" and next_card["card_id"] != first["card"]["card_id"]
+        assert next_card["hotel_checkin"] == {
+            "deadline": "2027-05-24T23:00:00+09:00",
+            "estimated_arrival": "2027-05-25T00:15:00+09:00",
+            "inquiry": next_card["action"]["text"],
+        }
+        assert "05/25 00:15쯤 도착할 예정입니다" in next_card["hotel_checkin"]["inquiry"]
     assert client.get("/trip").json()["chat"][-1] == trip["chat"][-1]
     assert client.post("/chat/confirm", json={"card_id": first["card"]["card_id"], "ok": True}).status_code == 404
     if next_card:
-        cancelled = client.post("/chat/confirm", json={"card_id": next_card["card_id"], "ok": False}).json()
-        assert cancelled["trip"]["delay_impact"] == trip["delay_impact"]
-        assert not cancelled["trip"]["vendor_requests"]
+        response = client.post("/chat/confirm", json={"card_id": next_card["card_id"], "ok": confirm_hotel})
+        assert response.status_code == 200
+        resolved = response.json()["trip"]
+        assert resolved["delay_impact"] == trip["delay_impact"]
+        assert resolved["items"] == trip["items"]
+        requests = resolved["vendor_requests"]
+        if confirm_hotel:
+            assert len(requests) == 1 and requests[0]["simulated"] is True
+            assert requests[0]["text"] == next_card["hotel_checkin"]["inquiry"]
+        else:
+            assert not requests
     new_report = client.post("/chat", json={"text": "10분 늦어"}).json()
     assert "delay_impact" not in new_report["trip"]
     assert new_report["trip"]["schedule_log"] == trip["schedule_log"]

@@ -190,6 +190,24 @@ describe('ChatLog', () => {
     expect(draw([user, card, done], 2)).toContain('바뀌지 않음')
   })
 
+  it('숙소 마감과 자정 이후 도착을 현지 날짜와 표시하고 열린 카드에서 문의 문구를 복사할 수 있다', () => {
+    const hotel: ChatMessage = {
+      ...card,
+      card: {
+        ...card.card!,
+        hotel_checkin: { deadline: '2027-05-24T14:00:00Z', estimated_arrival: '2027-05-24T15:15:00Z', inquiry: '늦게 체크인할 수 있을까요?' },
+      },
+    }
+    const open = draw([user, hotel])
+    for (const s of ['체크인 마감', '5월 24일 23:00', '숙소 도착 예상', '5월 25일 00:15', '체크인 문의 문구 복사']) {
+      expect(open).toContain(s)
+    }
+    expect(draw([user, hotel, done])).not.toContain('체크인 문의 문구 복사')
+    expect(draw([user, card])).not.toContain('체크인 문의 문구 복사')
+    hotel.card!.hotel_checkin!.deadline = null
+    expect(draw([user, hotel])).toContain('확인 필요</dd>')
+  })
+
   it('출처와 예약 준비 카드를 보여 준다', () => {
     const booking = load('S8').record.steps[0].shown.alternatives.find((a) => a.booking_card)!.booking_card!
     const html = draw([{ ...done, citations: [{ source_record_id: 'm1', quote: '20:00 마감', label: '받은 메일' }], booking_card: booking }])
