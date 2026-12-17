@@ -24,9 +24,9 @@ from reroute.gates.citations import filter_drafts, rental_context, verify_citati
 from reroute.knowledge import search
 from reroute.tools import alternatives, calc, policy
 from reroute.types import (
+    AgentDecisionKind,
     Citation,
     Decision,
-    DecisionKind,
     Event,
     Proposal,
     TripState,
@@ -118,7 +118,7 @@ def run_event(agent, event_text: str, metadata: dict | None = None) -> dict:
 
 class AgentOutput(BaseModel):
     """모델이 채우는 부분. 호출 기록·제안 ID는 코드가 채운다."""
-    decision: DecisionKind
+    decision: AgentDecisionKind  # 코드 규칙 전용 종류(#119)는 모델에 보이지 않게
     reason: str
     at_risk: list[str] = []
     alternative_id: str | None = None  # find_alternatives 결과 중 pass인 후보의 id

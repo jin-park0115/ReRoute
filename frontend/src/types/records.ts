@@ -4,6 +4,7 @@ export type DecisionKind =
   | 'intervene' | 'hold' | 'silent_duplicate' | 'silent_no_impact'
   | 'resume_silent' | 'resume_resolved' | 'correct' | 'apply_approved' | 'record_rejection'
   | 'extract_fact' | 'ignore_private' | 'ignore_sensitive' | 'clue_only_unverified' | 'not_followed'
+  | 'change_confirmed' | 'change_proposed'
 export type Mode = 'replay' | 'live' | 'cached'
 export type ItemStatus = 'booked' | 'at_risk' | 'rescheduled' | 'cancelled' | 'unresolved'
 export type ProposalStatus = 'pending_approval' | 'approved' | 'rejected' | 'expired' | 'withdrawn'
@@ -14,6 +15,19 @@ export type DraftKind = 'schedule_diff' | 'vendor_request' | 'late_notice' | 'ho
 export type IsoTime = string
 
 export interface Citation { source_record_id: string; quote: string }
+
+/** 동행 채널 대화에서 읽은 일정 변화(#119, Decision.schedule_change). 반영은 확인 카드(#33)를 거친다 */
+export interface ScheduleChange {
+  change: 'new' | 'changed' | 'cancelled' | 'none'
+  status: 'confirmed' | 'proposed' | 'clue'
+  item_id: string | null
+  item: string
+  before: IsoTime | null
+  after: IsoTime | null
+  who: string | null
+  why: string | null  // 바뀐 사유. 정해 둔 말로만(아파서·병원에 가야 해서)
+  quote?: string  // 감지에 쓴 짧은 발췌. 감지 목록·CLI 출력에는 없음
+}
 
 /** runs/<id>.jsonl 한 줄 (RunLogLine) */
 export interface RunLogLine {
