@@ -21,6 +21,7 @@ from reroute.gates.prefilter import gate_in
 from reroute.kac import KST
 from reroute.pipeline import gmail
 from reroute.pipeline.gmail_flow import analyze, dry_run
+from reroute.pipeline.gmail_test_trip import TestTrip
 from reroute.pipeline.state import approve, withdraw
 from reroute.tools import calc
 from reroute.tools.loader import load_trip_state
@@ -69,6 +70,7 @@ class Inbox:
         self.state = load_trip_state()
         self.bookings = bookings
         self.public_test_only = public_test_only
+        self.test_trip = TestTrip() if public_test_only else None
         self.booking: dict | None = None
         if bookings:
             self.state.items = []
@@ -114,6 +116,8 @@ class Inbox:
         for mail in sorted((m for m in mails if m.verified and m.received_at.tzinfo),
                            key=lambda m: m.received_at):
             try:
+                if self.test_trip:
+                    self.test_trip.receive(mail, self.state.tz)
                 if self.bookings or monitor.active:
                     booking = gmail.flight_booking(mail, self.state.tz, read=reader)
                     if booking:
@@ -400,6 +404,11 @@ def public_flight() -> JSONResponse:
             _public_flight_inbox = Inbox(bookings=True, public_test_only=True)
         inbox = _public_flight_inbox
         inbox.sync()
+        itinerary = inbox.test_trip.snapshot()
+        if itinerary:
+            # 테스트 여행은 예전 항공편의 지연 기록과 분리한다.
+            return JSONResponse({"booking": itinerary["outbound"], "arrival": None, "itinerary": itinerary},
+                                headers={"Cache-Control": "no-store"})
         inbox = inbox.current()
         inbox.reflect()
         booking = inbox.booking
