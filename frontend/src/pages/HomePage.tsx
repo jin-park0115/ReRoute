@@ -1,7 +1,7 @@
 import { iconFor, VENDOR } from '../components/common/labels'
 import { BottomBar, Evidence, Line, type LineProps, type PageProps } from '../components/common/ui'
 import { FlightHero } from '../components/flight/FlightHero'
-import { altName, dayLabel, hhmm, minutesBetween, ro, when, type Trip, type TripView } from '../services/tripView'
+import { altName, dayLabel, delayWarning, hhmm, minutesBetween, ro, when, type Trip, type TripView } from '../services/tripView'
 import type { Item } from '../types/records'
 
 const HEAD: Record<TripView['stage'], (v: TripView, trip: Trip) => [string, string]> = {
@@ -26,6 +26,10 @@ function itemLine(i: Item, v: TripView, trip: Trip, base: string): LineProps | n
   const t = v.impact?.new_times ?? {}
   const risk = v.openRisks.includes(i.id)
   const icon = iconFor(i.type)
+  const warning = delayWarning(v, i)
+  const at = i.at ?? i.pickup_at ?? i.checkin_until
+  if (warning && at) return { icon, time: when(at, v.tz, base || at), title: i.name, detail: i.location,
+    badge: { text: warning, tone: 'warn' } }
   if (i.type === 'rental' && i.pickup_at) {
     const card = i.home_card ? { text: i.home_card, tone: i.vendor_status ? VENDOR[i.vendor_status].tone : 'neutral' as const } : undefined
     const detail = i.vendor_status === 'waiting' && t[i.id]
@@ -55,7 +59,10 @@ function itemLine(i: Item, v: TripView, trip: Trip, base: string): LineProps | n
 export function HomePage({ r, trip, go }: PageProps) {
   const v = r.view!
   const base = v.flight?.arrive ?? ''
-  const [title, sub] = HEAD[v.stage](v, trip)
+  const needsDelayFollowup = !!(v.delayImpact?.at_risk.length || v.delayImpact?.unconfirmed.length)
+  const [title, sub] = needsDelayFollowup
+    ? ['지각 영향으로\n확인할 일정이 있어요', '루티에서 남은 일정과 다음 조치를 확인해 주세요.']
+    : HEAD[v.stage](v, trip)
   const lines = v.items.map((i) => itemLine(i, v, trip, base)).filter((l): l is LineProps => !!l)
   const q = v.question
   const answers = [true, false].map((value) => ({
@@ -63,7 +70,8 @@ export function HomePage({ r, trip, go }: PageProps) {
   }))
   const offer = v.offer
   const canCompare = offer?.proposal?.status === 'pending_approval' && offer.alternatives.some((a) => a.pass)
-  const cta = v.stage === 'question' ? null
+  const cta = needsDelayFollowup ? { label: '루티에서 확인하기', to: 'chat' as const }
+    : v.stage === 'question' ? null
     : canCompare ? { label: offer.alternatives.some((a) => a.kind === 'flight') ? '항공편과 이동 방법 비교하기' : '숙소까지 이동 방법 비교하기', to: 'alternatives' as const }
       : v.stage === 'intervene' && offer?.drafts.length ? { label: '연락 초안 확인하기', to: 'messages' as const }
         : { label: v.stage === 'approved' || v.stage === 'rejected' ? '변경한 일정 보기' : '내 일정 보기', to: 'itinerary' as const }

@@ -133,7 +133,10 @@ export interface Alternative {
 
 export interface Draft { kind: DraftKind; text: string; citations: Citation[]; needs_vendor_confirmation: boolean }
 
+export interface DelayImpact { at_risk: string[]; unconfirmed: string[] }
+
 export interface Snapshot {
+  delay_impact?: DelayImpact
   proposals: Proposal[]
   items: Item[]
   notified: { event_id: string; revision: number | null }[]

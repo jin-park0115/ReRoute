@@ -137,7 +137,7 @@ export function mergeTrip(run: Run, pos: number, trip: ServerTrip, serverSchedul
   const now: ServerTrip = { ...trip, items: trip.items.map((i) => (edited.has(i.id) ? { ...i, chat_edited: true } : i)) }
   // 선택한 예약과 녹화 파일 없는 Slack 여행은 서버 일정만 사용한다. 이전 예제의 이벤트를 섞지 않는다.
   if (trip.scenario_id === 'custom' || (serverSchedule && 'slack' in trip && trip.slack)) {
-    const initial = { items: now.items, proposals: trip.proposals, notified: trip.notified }
+    const initial = { items: now.items, proposals: trip.proposals, notified: trip.notified, delay_impact: trip.delay_impact }
     const record = { scenario_id: trip.scenario_id, budget: trip.options?.max_extra_cost ?? null, initial, steps: [] }
     return { run: { ...run, record, log: [] }, pos: 0 }
   }
@@ -151,7 +151,7 @@ export function mergeTrip(run: Run, pos: number, trip: ServerTrip, serverSchedul
   // 녹화 시점의 상태를 유지하되, 제안 ID와 추천은 이 여행에 발급된 값으로 맞춘다.
   const bindProposal = (p: Proposal) => {
     const source = p.source_event_id ?? p.proposal_id.replace(/^PRP-/, '')
-    const current = trip.proposals.find((q) => q.source_event_id === source)
+    const current = trip.proposals.findLast((q) => q.source_event_id === source)
     return current ? { ...current, status: p.status } : p
   }
   let follows = true // 사용자 행동이 기록과 같으면 그 뒤 소식도 기록으로 이어 갈 수 있다
@@ -160,13 +160,15 @@ export function mergeTrip(run: Run, pos: number, trip: ServerTrip, serverSchedul
     const rec = run.record.steps[i]
     const decision = run.log.find((l) => l.event_id === rec?.after_event)?.decision
     if (!s.after_event.startsWith('API-')) {
-      if (rec?.after_event !== s.after_event || (!trip.instance_id && decision !== s.decision)) return null
-      if (trip.instance_id) {
+      if (rec?.after_event !== s.after_event || (!trip.instance_id && !s.personalized && decision !== s.decision)) return null
+      if (trip.instance_id || s.personalized) {
         const proposals = rec.proposals.map(bindProposal)
         const previous = log.findIndex((row) => row.event_id === s.after_event)
         if (previous >= 0) log[previous] = { ...log[previous], reason: s.reason, decision: s.decision, llm_calls: s.llm_calls }
         steps.push({ ...rec, shown: s.shown, proposals, personalized: s.personalized })
-      } else steps.push(s.personalized ? { ...rec, shown: s.shown, personalized: s.personalized } : rec)
+        // 추천이 사라진 뒤에는 녹화된 승인·회신을 이어서 보여 주지 않는다.
+        if (s.personalized && decision !== s.decision) follows = false
+      } else steps.push(rec)
       continue
     }
     const type = USER_TYPE[s.decision] ?? 'user_answer'
@@ -180,7 +182,7 @@ export function mergeTrip(run: Run, pos: number, trip: ServerTrip, serverSchedul
     }))
     log.push(toLog(run, trip, s, same ? rec.after_event : undefined))
   }
-  steps.push({ ...steps.pop()!, proposals: now.proposals, items: now.items, notified: now.notified })
+  steps.push({ ...steps.pop()!, proposals: now.proposals, items: now.items, notified: now.notified, delay_impact: now.delay_impact })
   // 뒤 소식의 기록에는 챗봇이 바꾼 일정이 없어 그 일정만 덮어쓴다
   const mine = now.items.filter((i) => i.chat_edited)
   const rest = follows ? run.record.steps.slice(served.length) : []

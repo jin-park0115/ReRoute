@@ -34,6 +34,7 @@ export interface TripView {
   impact: Impact | null
   impactCitations: Citation[]
   openRisks: string[]
+  delayImpact?: Snapshot['delay_impact']
   offer: Offer | null
   chosen: Alternative | null // 반영했거나(승인) 고른(거절 후) 대안, 대기 중이면 추천 대안
   rejection: { reason?: string; chosen?: string | null } | null
@@ -162,7 +163,8 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
   let offer: Offer | null = null
   if (offerStep) {
     const before = offerIdx ? steps[offerIdx - 1].proposals : run.record.initial.proposals
-    const created = offerStep.proposals.find((p) => !before.some((q) => q.proposal_id === p.proposal_id))
+    const created = offerStep.proposals.findLast((p) => (p.source_event_id ?? p.proposal_id.replace(/^PRP-/, '')) === offerStep.after_event)
+      ?? offerStep.proposals.findLast((p) => !before.some((q) => q.proposal_id === p.proposal_id))
     const proposal = (created && snap.proposals.find((p) => p.proposal_id === created.proposal_id)) ?? null
     if (proposal?.status !== 'withdrawn') {
       offer = {
@@ -214,7 +216,9 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
   const impact = analysis?.shown.impact ?? null
   const done = new Set(['rescheduled', 'cancelled'])
   // 챗봇으로 시각을 바꾼 일정은 기록의 위험 판단이 옛 시각 기준이라 쓰지 않는다
-  const openRisks = offer && impact ? impact.at_risk.filter((id) => !done.has(byId(id)?.status ?? '') && !byId(id)?.chat_edited) : []
+  const offerRisks = offer && impact ? impact.at_risk.filter((id) => !done.has(byId(id)?.status ?? '') && !byId(id)?.chat_edited) : []
+  const delayImpact = snap.delay_impact
+  const openRisks = [...new Set([...offerRisks, ...(delayImpact?.at_risk ?? [])])]
 
   // 지운 약속(#167)의 지각 연락 초안은 보여 주지 않는다
   const late = impact?.at_risk.filter((id) => byId(id)?.type === 'appointment') ?? []
@@ -228,8 +232,17 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
     arrival: appliedFlight ? flight?.arrive : flightStep?.event.after ?? flight?.arrive ?? undefined,
     arrivalSource: !appliedFlight && flightStep?.event.body ? { source_record_id: flightStep.event.source_record_id, quote: flightStep.event.body } : undefined,
     impact, impactCitations: analysis ? logOf(analysis)?.citations ?? [] : [],
-    openRisks, offer, chosen, rejection, question, vendor, last, sources,
+    openRisks, delayImpact, offer, chosen, rejection, question, vendor, last, sources,
   }
+}
+
+export function delayWarning(v: TripView, item: Item): string | undefined {
+  if (v.delayImpact?.at_risk.includes(item.id)) {
+    if (item.type === 'hotel') return '마감 초과 위험'
+    if (item.type === 'rental') return '픽업 위험'
+    return '지각 예상'
+  }
+  if (v.delayImpact?.unconfirmed.includes(item.id)) return '이동 시간 확인 필요'
 }
 
 export const altName = (trip: Trip, a: Alternative) =>

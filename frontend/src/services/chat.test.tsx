@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ChatLog } from '../components/chat/ChatLog'
+import type { PageProps } from '../components/common/ui'
+import { ItineraryPage } from '../pages/ItineraryPage'
 import type { ChatMessage, RecordIndex, Run, ServerTrip, StateRecord } from '../types/records'
 import { ApiError, confirmCard, mergeTrip } from './api'
 import { parseLog } from './records'
@@ -64,6 +66,49 @@ describe('mergeTrip: 챗봇이 바꾼 것을 다른 화면에', () => {
     expect(v.items.find((i) => i.id === 'APT-1')).toMatchObject({ at: late.after, chat_edited: true })
     expect(v.openRisks).toEqual(['CAR-1'])
     expect(v.stage).toBe('intervene')
+  })
+
+  it('재계산으로 위험이 해소되면 최신 일정과 판단을 쓰고 녹화된 승인을 이어 붙이지 않는다', () => {
+    const steps = [{
+      ...server().steps[0], decision: 'silent_no_impact' as const, reason: '위험 해소',
+      shown: { impact: null, alternatives: [], drafts: [] },
+      personalized: { budget: null, decide_style: 'compare' as const },
+    }]
+    const trip = server({
+      items: moved, schedule_log: [late], steps,
+      proposals: first.proposals.map((p) => ({ ...p, status: 'withdrawn' })),
+    })
+    const merged = mergeTrip(s1, 1, trip)!
+    const v = deriveView(merged.run, merged.pos, index.trip)
+    expect(v.items.find((i) => i.id === 'APT-1')?.at).toBe(late.after)
+    expect(v.offer).toBeNull()
+    expect(v.openRisks).toEqual([])
+    expect(merged.run.log[0].decision).toBe('silent_no_impact')
+    expect(merged.run.record.steps).toHaveLength(1)
+  })
+
+  it('같은 공지의 이전 제안이 철회되면 새 제안 ID로 추천과 승인을 연결한다', () => {
+    const source = first.after_event
+    const withdrawn = { ...first.proposals[0], source_event_id: source, status: 'withdrawn' as const }
+    const fresh = { ...first.proposals[0], source_event_id: source, proposal_id: 'PRP-recalculated' }
+    const steps = [{ ...server().steps[0], personalized: { budget: null, decide_style: 'compare' as const } }]
+    const v = viewOf(server({ items: moved, schedule_log: [late], steps, proposals: [withdrawn, fresh] }))
+    expect(v.offer?.proposal).toMatchObject({ proposal_id: fresh.proposal_id, status: 'pending_approval' })
+  })
+
+  it('내 일정은 신고 이후 재계산한 체크인 위험과 이동 시간 미확인을 보여 준다', () => {
+    const render = (delay_impact: ServerTrip['delay_impact']) => {
+      const view = viewOf(server({ items: moved, schedule_log: [late], delay_impact }))
+      return renderToStaticMarkup(<ItineraryPage r={{ view } as PageProps['r']} trip={index.trip}
+        go={() => undefined} toast={() => undefined} demo={false} />)
+    }
+
+    const lateHotel = render({ at_risk: ['HTL-1'], unconfirmed: [] })
+    expect(lateHotel).toContain('마감 초과 위험')
+    expect(lateHotel).not.toContain('분 여유')
+    const unknownHotel = render({ at_risk: [], unconfirmed: ['HTL-1'] })
+    expect(unknownHotel).toContain('이동 시간 확인 필요')
+    expect(unknownHotel).not.toContain('분 여유')
   })
 
   it('승인하면 다음 소식(업체 회신)도 이어지고, 바꾼 약속은 그대로 남는다', () => {

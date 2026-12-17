@@ -244,6 +244,8 @@ def _trip(s: dict) -> dict:
     extra = {}
     if "instance_id" in s:
         extra = {"instance_id": s["instance_id"], "options": trip_memory.Memory.capture(state).options}
+    if "delay_impact" in s:
+        extra["delay_impact"] = s["delay_impact"]
     if "slack_watch" in s or "slack_replay" in s:
         extra["slack"] = slack_cards.panel(s, _now(s))
     return {"scenario_id": s["scenario_id"], "mode": s["mode"], "trip_id": state.trip_id, "tz": state.tz,
@@ -359,6 +361,13 @@ class ConfirmIn(BaseModel):
 
 def _say(s: dict, role: str, text: str, **extra) -> None:
     s["chat"].append({"role": role, "text": text, "at": datetime.now(UTC).isoformat(), **extra})
+
+
+def _save_chat_card(s: dict, card: dict | None, delay: dict | None) -> None:
+    if card is not None:
+        # reset 뒤에도 겹치지 않게 한다. 지각 재계산용 기준 시각은 서버에만 둔다.
+        card["card_id"] = f"CARD-{uuid.uuid4().hex[:12]}"
+        s["cards"][card["card_id"]] = {**card, "_delay": delay}
 
 
 class SlackIn(BaseModel, extra="forbid"):
@@ -529,9 +538,12 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
         _say(s, "user", body.text)
         if "options" in out:
             s["chat_options"] = out["options"]
-        if out["card"]:
-            out["card"]["card_id"] = f"CARD-{uuid.uuid4().hex[:12]}"  # reset 뒤에도 겹치지 않게(순번은 reset마다 0부터)
-            s["cards"][out["card"]["card_id"]] = out["card"]
+        if out.pop("_delay_impact", None) is not None:
+            # 새 지각 신고가 이전 신고의 대기 카드와 표시를 대체한다.
+            s.pop("active_delay", None)
+            s.pop("delay_impact", None)
+            s["cards"] = {k: c for k, c in s["cards"].items() if not c.get("_delay")}
+        _save_chat_card(s, out["card"], out.pop("_delay", None))
         status = 200
         if out["action"]:  # 질문 답: 바꾸는 명령이 아니라 바로 기존 경로로
             action = dict(out["action"])
@@ -565,7 +577,7 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
         card = s["cards"].get(body.card_id)
         if card is None:
             raise HTTPException(404, "없거나 이미 처리한 카드")
-        status = 200
+        status, next_card = 200, None
         if not body.ok:
             text = "취소했어요. 바뀐 것은 없어요."
         elif (action := dict(card["action"])).pop("type") == "set_option":
@@ -582,12 +594,27 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
                     text += f" 바뀐 설정으로는 대기 중인 제안 {', '.join(stale)}이(가) 조건에 맞지 않아요."
         elif card["action"]["type"] in ("edit_item", "add_item"):
             # 그새 상태·시각이 바뀌었을 수 있어 확인 때 다시 검사한다
-            r = (schedule.edit_item(s["state"], action["item_id"], action["changes"], _now(s), action.get("revision"))
+            before, now = s["state"], _now(s)
+            r = (schedule.edit_item(before, action["item_id"], action["changes"], now, action.get("revision"))
                  if card["action"]["type"] == "edit_item"
-                 else schedule.add_item(s["state"], action["item"], _now(s)))
+                 else schedule.add_item(before, action["item"], now))
+            text, status = (f"바꿨어요. {r.message}" if r.ok else r.message), 200 if r.ok else 409
             if r.ok:
                 s["state"] = r.state
-            text, status = (f"바꿨어요. {r.message}" if r.ok else r.message), 200 if r.ok else 409
+                revised = _recalculate_after_chat_edit(s, before)
+                s["chat_options"] = []
+                if revised:
+                    text += "\n" + "\n".join(revised)
+                if delay := (card.get("_delay") or s.get("active_delay")):
+                    out = chat.delay_followup(s["state"], delay["reported_at"], delay["minutes"],
+                                              {"reply": "", "card": None, "action": None},
+                                              arrival=delay["arrival"], now=now)
+                    s["active_delay"] = delay
+                    s["delay_impact"] = out["_delay_impact"]
+                    text += "\n" + out["reply"]
+                    next_card = out["card"]
+                    _save_chat_card(s, next_card, out.get("_delay"))
+                    s["chat_options"] = out.get("options", [])
         elif card["action"]["type"] == "vendor_request":
             # 실제 발송은 없다(#69는 해커톤 이후): 시연용 모의 발송 기록만 남긴다
             s["state"].vendor_requests = [*getattr(s["state"], "vendor_requests", []), {
@@ -598,7 +625,7 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
             text, status = d.reason, 409 if d.decision == "hold" else 200
         # 실행이 끝난 뒤에만 지운다: 하루 상한(429) 등으로 막히면 카드가 남아 cached로 다시 확인 가능
         s["cards"].pop(body.card_id, None)  # 한 카드는 한 번만
-        _say(s, "assistant", text)
+        _say(s, "assistant", text, **({"card": next_card} if next_card else {}))
         return JSONResponse({"reply": text, "trip": _trip(s)}, status_code=status)
 
 
@@ -647,13 +674,43 @@ def _taste(state) -> dict:
     return {"budget": state.traveler.get("max_extra_cost"), "decide_style": state.traveler.get("decide_style", "compare")}
 
 
-def _recalculate(s: dict) -> None:
+def _recalculate_after_chat_edit(s: dict, before) -> list[str]:
+    """이미 평가한 운항 변경 중 일정 수정으로 영향이 바뀐 것만 다시 판단한다."""
+    pending = {p.source_event_id for p in before.proposals if p.status == "pending_approval"}
+    candidates = pending | s.get("unavailable", set())
+    after, affected = s["state"], set()
+    edited = after.schedule_log[-1]["item_id"]
+    required = set(after.traveler.get("must_keep", []))
+
+    def candidate_terms(state, impact, event):
+        options = find_alternatives(state, impact, state.traveler, event=event)
+        return [(a.id, a.passed, a.arrive, a.depart, a.airport_arrive, a.cost, a.transfers,
+                 a.at_risk, required.intersection(a.unconfirmed or [])) for a in options]
+
+    for source in candidates:
+        if not (event := s["events"].get(source)):
+            continue
+        old, new = calc.propagate_delay(before, event), calc.propagate_delay(after, event)
+        # 무관한 장소 미정 안내는 기존 제안을 교체할 근거가 아니다.
+        if (edited in old.at_risk or edited in new.at_risk or old.at_risk != new.at_risk
+                or old.new_times != new.new_times or old.transfer_time_unknown != new.transfer_time_unknown
+                or candidate_terms(before, old, event) != candidate_terms(after, new, event)):
+            affected.add(source)
+    if not affected:
+        return []
+    _recalculate(s, affected)
+    return [f"기존 이동 제안 재계산: {step['reason']}" for step in s["steps"] if step["after_event"] in affected]
+
+
+def _recalculate(s: dict, affected: set[str] | None = None) -> None:
     """설정·기억·일정 변경 후 대기 중이거나 조건 때문에 숨긴 제안만 다시 계산한다."""
     state = s["state"].model_copy(deep=True)
     _transport_modes(state)
     pending = {p.source_event_id: p for p in state.proposals if p.status == "pending_approval"}
     # 저장된 예산으로 처음부터 추천이 없었어도 조건을 풀면 다시 비교한다.
     sources = set(pending) | s.get("unavailable", set())
+    if affected is not None:
+        sources &= affected
     for step in s["steps"]:
         source = step["after_event"]
         event = s["events"].get(source)
@@ -661,30 +718,37 @@ def _recalculate(s: dict) -> None:
             continue
         previous = pending.get(source)
         if previous:
-            state.proposals.remove(previous)
+            if affected is None:
+                state.proposals.remove(previous)
+            else:
+                previous.status = "withdrawn"
         private = "instance_id" in s
-        if private and previous:
+        if (private or affected is not None) and previous:
             s["cards"] = {k: c for k, c in s["cards"].items()
                           if c["action"].get("proposal_ref") != previous.proposal_id}
         base = next((n for n in state.notified if n["event_id"] == source), None)
         if base:
             base.pop("flight_offer", None)
-        # 개인화 지상 이동은 원문·거절 이력 검증을 거친다. 항공편은 기존 예약 검사를 유지한다.
-        d = agent.personalized_ground(event, state) if private else None
-        if d is None:
-            d = _unrecorded(event, state)
-            choice = next((a for a in d.alternatives if d.proposal and a.id == d.proposal.alternative_id), None)
-            if choice is None or (choice.kind == "flight" and not user_events.remember_flight(state, event, choice)):
-                impact = calc.propagate_delay(state, event)
-                d = Decision(decision="intervene", reason="고른 취향에 맞는 이동 방법 없음", impact=impact,
-                             alternatives=find_alternatives(state, impact, state.traveler, event=event))
-            else:
-                d.reason += f" · {choice.reason}"
-                d.proposal.source_event_id = source
-                d.proposal.rental_item_ids = [x.item_id for x in d.drafts if x.kind == "vendor_request"]
+        impact = calc.propagate_delay(state, event) if affected is not None else None
+        if impact is not None and not impact.at_risk and not impact.transfer_time_unknown:
+            d = Decision(decision="silent_no_impact", reason="일정 변경 후 남은 위험이 없어요.", impact=impact)
+        else:
+            # 개인화 지상 이동은 원문·거절 이력 검증을 거친다. 항공편은 기존 예약 검사를 유지한다.
+            d = agent.personalized_ground(event, state) if private else None
+            if d is None:
+                d = _unrecorded(event, state)
+                choice = next((a for a in d.alternatives if d.proposal and a.id == d.proposal.alternative_id), None)
+                if choice is None or (choice.kind == "flight" and not user_events.remember_flight(state, event, choice)):
+                    impact = impact or calc.propagate_delay(state, event)
+                    d = Decision(decision="intervene", reason="고른 취향에 맞는 이동 방법 없음", impact=impact,
+                                 alternatives=find_alternatives(state, impact, state.traveler, event=event))
+                else:
+                    d.reason += f" · {choice.reason}"
+                    d.proposal.source_event_id = source
+                    d.proposal.rental_item_ids = [x.item_id for x in d.drafts if x.kind == "vendor_request"]
         unavailable = s.setdefault("unavailable", set())
         if d.proposal:
-            if private:
+            if private or affected is not None or any(p.proposal_id == d.proposal.proposal_id for p in state.proposals):
                 d.proposal.proposal_id = f"PRP-{uuid.uuid4().hex}"
             state.proposals.append(d.proposal)
             unavailable.discard(source)

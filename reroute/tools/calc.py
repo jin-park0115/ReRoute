@@ -156,7 +156,7 @@ def _start(item: Item) -> str | None:
     return getattr(item, "pickup_at", None) or getattr(item, "at", None) or getattr(item, "checkin_until", None)
 
 
-def person_delay(state: TripState, now: datetime, minutes: int) -> Impact:
+def person_delay(state: TripState, now: datetime, minutes: int, *, arrival: datetime | None = None) -> Impact:
     """사람이 늦는 경우(#167): 지금 이후 첫 일정부터 minutes만큼 늦게 도착한다고 보고 이어지는 일정을 계산한다.
 
     다음 일정 도착 = 앞 일정이 끝난 시각(+알려진 이동 시간). 일정 사이 여유가 있으면 지연이 거기서 흡수된다.
@@ -165,7 +165,11 @@ def person_delay(state: TripState, now: datetime, minutes: int) -> Impact:
     zone = ZoneInfo(state.tz)
     items = {i.id: i for i in state.items if i.status != "cancelled"}
     plan = [items[i] for i in state.plan if i in items]
-    upcoming = [i for i in plan if (s := _start(i)) and as_utc(parse_aware(s)) >= as_utc(now)]
+    plan.extend(i for i in items.values() if i.id not in state.plan and getattr(i, "added_by", None) == "chat")
+    upcoming = sorted(
+        (i for i in plan if (start := _start(i)) and as_utc(parse_aware(start)) >= as_utc(now)),
+        key=lambda i: as_utc(parse_aware(_start(i))),
+    )
     result = Impact(at_risk=[], calc_steps=[])
     if not upcoming:
         result.calc_steps.append("지금 이후 남은 일정 없음")
@@ -176,8 +180,12 @@ def person_delay(state: TripState, now: datetime, minutes: int) -> Impact:
     first = upcoming[0]
     # 숙소는 정해진 도착 시각이 없어 '지금 + 지연'으로 본다
     base = now.astimezone(zone) if first.type == "hotel" else parse_aware(_start(first)).astimezone(zone)
-    ready = add_minutes(base, minutes)
-    result.calc_steps.append(f"{getattr(first, 'name', first.id)} {base:%H:%M} + 지연 {minutes}분 = {ready:%H:%M} 도착")
+    ready = arrival.astimezone(zone) if arrival is not None else add_minutes(base, minutes)
+    result.new_times["delay_arrival"] = ready
+    if arrival is None:
+        result.calc_steps.append(f"{getattr(first, 'name', first.id)} {base:%H:%M} + 지연 {minutes}분 = {ready:%H:%M} 도착")
+    else:
+        result.calc_steps.append(f"신고한 도착 예정 시각 {ready:%H:%M} 기준으로 다시 계산했어요.")
     prev, unknown = None, False
     for item in upcoming:
         if item.type == "flight":  # 그 뒤 항공편은 탑승 시각이 따로라 여기서 멈춘다
@@ -186,10 +194,12 @@ def person_delay(state: TripState, now: datetime, minutes: int) -> Impact:
         if prev is not None:
             leg = next((g for g in state.legs if g["from"] == prev.id and g["to"] == item.id), None)
             travel = (leg or {}).get("travel_min")
-            if travel:
+            if travel is not None:
                 ready = add_minutes(ready, travel)
             else:
                 unknown = True
+        if unknown:
+            result.unconfirmed.append(item.id)
         maybe = f" → {UNKNOWN_TRAVEL}" if unknown else ""
         name = getattr(item, "name", item.id)
         if item.type == "rental":
@@ -198,24 +208,28 @@ def person_delay(state: TripState, now: datetime, minutes: int) -> Impact:
             step = f"{name} {start:%H:%M} + 인수 {item.duration_min}분 = {done:%H:%M}"
             if item.closes and as_utc(done) > as_utc(local_time(start.date(), item.closes, state.tz)):
                 result.at_risk.append(item.id)
-                step += f" > {item.closes} 마감 → 당일 픽업 위험"
+                step += f" > {item.closes} 마감 → 당일 픽업 위험" + maybe
             elif item.closes:
                 step += f" ≤ {item.closes} 마감" + (maybe or " → 픽업 가능")
             result.new_times[f"pickup_done.{item.id}"] = done
             result.calc_steps.append(step)
             ready = done
         elif item.type == "appointment":
+            if not unknown:
+                result.new_times[f"arrival.{item.id}"] = ready
             at = parse_aware(item.at).astimezone(zone)
             late = as_utc(ready) > as_utc(at)
             if late:
                 result.at_risk.append(item.id)
-            result.calc_steps.append(f"{name} {ready:%H:%M} 도착 {'>' if late else '≤'} {at:%H:%M} 약속" + (" → 지각" if late else maybe))
+            result.calc_steps.append(f"{name} {ready:%H:%M} 도착 {'>' if late else '≤'} {at:%H:%M} 약속" + (" → 지각" if late else "") + maybe)
             ready = add_minutes(max(ready, at, key=as_utc), getattr(item, "duration_min", None) or 0)
         elif item.type == "hotel":
+            if not unknown:
+                result.new_times[f"arrival.{item.id}"] = ready
             deadline = parse_aware(item.checkin_until).astimezone(zone)
             late = as_utc(ready) > as_utc(deadline)
             if late:
                 result.at_risk.append(item.id)
-            result.calc_steps.append(f"{name} {ready:%H:%M} 도착 {'>' if late else '≤'} {deadline:%H:%M} 체크인 마감" + ("" if late else maybe))
+            result.calc_steps.append(f"{name} {ready:%H:%M} 도착 {'>' if late else '≤'} {deadline:%H:%M} 체크인 마감" + maybe)
         prev = item
     return result
