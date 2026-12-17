@@ -143,3 +143,79 @@ def impact_for_flight(state: TripState, flight: Item, after: str | datetime) -> 
             for key, value in result.new_times.items() if key != flight.id
         }},
     )
+
+
+FLIGHT_NEXT = "다음 일정이 항공편이에요. 항공편은 탑승 시각 기준이라 항공사에 확인해 주세요."
+UNKNOWN_TRAVEL = "이동 시간을 몰라 확인 필요"  # 이 구간 뒤로는 '괜찮다'고 하지 않는다(#164와 같은 규칙)
+
+
+def _start(item: Item) -> str | None:
+    """일정의 기준 시각. 항공편은 출발(없으면 도착), 숙소는 체크인 마감."""
+    if item.type == "flight":
+        return getattr(item, "depart", None) or getattr(item, "arrive", None)
+    return getattr(item, "pickup_at", None) or getattr(item, "at", None) or getattr(item, "checkin_until", None)
+
+
+def person_delay(state: TripState, now: datetime, minutes: int) -> Impact:
+    """사람이 늦는 경우(#167): 지금 이후 첫 일정부터 minutes만큼 늦게 도착한다고 보고 이어지는 일정을 계산한다.
+
+    다음 일정 도착 = 앞 일정이 끝난 시각(+알려진 이동 시간). 일정 사이 여유가 있으면 지연이 거기서 흡수된다.
+    이동 시간을 모르는 구간 뒤로는 이동 시간 0분으로도 늦을 때만 위험이고, 아니면 '확인 필요'로 남긴다(0분은 가장 낙관적인 가정).
+    """
+    zone = ZoneInfo(state.tz)
+    items = {i.id: i for i in state.items if i.status != "cancelled"}
+    plan = [items[i] for i in state.plan if i in items]
+    upcoming = [i for i in plan if (s := _start(i)) and as_utc(parse_aware(s)) >= as_utc(now)]
+    result = Impact(at_risk=[], calc_steps=[])
+    if not upcoming:
+        result.calc_steps.append("지금 이후 남은 일정 없음")
+        return result
+    if upcoming[0].type == "flight":
+        result.calc_steps.append(FLIGHT_NEXT)
+        return result
+    first = upcoming[0]
+    # 숙소는 정해진 도착 시각이 없어 '지금 + 지연'으로 본다
+    base = now.astimezone(zone) if first.type == "hotel" else parse_aware(_start(first)).astimezone(zone)
+    ready = add_minutes(base, minutes)
+    result.calc_steps.append(f"{getattr(first, 'name', first.id)} {base:%H:%M} + 지연 {minutes}분 = {ready:%H:%M} 도착")
+    prev, unknown = None, False
+    for item in upcoming:
+        if item.type == "flight":  # 그 뒤 항공편은 탑승 시각이 따로라 여기서 멈춘다
+            result.calc_steps.append(FLIGHT_NEXT)
+            break
+        if prev is not None:
+            leg = next((g for g in state.legs if g["from"] == prev.id and g["to"] == item.id), None)
+            travel = (leg or {}).get("travel_min")
+            if travel:
+                ready = add_minutes(ready, travel)
+            else:
+                unknown = True
+        maybe = f" → {UNKNOWN_TRAVEL}" if unknown else ""
+        name = getattr(item, "name", item.id)
+        if item.type == "rental":
+            start = max(ready, parse_aware(item.pickup_at).astimezone(zone), key=as_utc)
+            done = add_minutes(start, item.duration_min)
+            step = f"{name} {start:%H:%M} + 인수 {item.duration_min}분 = {done:%H:%M}"
+            if item.closes and as_utc(done) > as_utc(local_time(start.date(), item.closes, state.tz)):
+                result.at_risk.append(item.id)
+                step += f" > {item.closes} 마감 → 당일 픽업 위험"
+            elif item.closes:
+                step += f" ≤ {item.closes} 마감" + (maybe or " → 픽업 가능")
+            result.new_times[f"pickup_done.{item.id}"] = done
+            result.calc_steps.append(step)
+            ready = done
+        elif item.type == "appointment":
+            at = parse_aware(item.at).astimezone(zone)
+            late = as_utc(ready) > as_utc(at)
+            if late:
+                result.at_risk.append(item.id)
+            result.calc_steps.append(f"{name} {ready:%H:%M} 도착 {'>' if late else '≤'} {at:%H:%M} 약속" + (" → 지각" if late else maybe))
+            ready = add_minutes(max(ready, at, key=as_utc), getattr(item, "duration_min", None) or 0)
+        elif item.type == "hotel":
+            deadline = parse_aware(item.checkin_until).astimezone(zone)
+            late = as_utc(ready) > as_utc(deadline)
+            if late:
+                result.at_risk.append(item.id)
+            result.calc_steps.append(f"{name} {ready:%H:%M} 도착 {'>' if late else '≤'} {deadline:%H:%M} 체크인 마감" + ("" if late else maybe))
+        prev = item
+    return result

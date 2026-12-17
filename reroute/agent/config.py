@@ -7,6 +7,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from langchain_core.tracers.base import BaseTracer
+from langsmith.run_helpers import get_tracing_context
 
 from reroute.config import models
 from reroute.tools.calc import pickup_done
@@ -96,6 +97,8 @@ def trace_tags() -> list[str]:
 
 
 def trace_callbacks() -> list:
+    if get_tracing_context().get("enabled") is False:
+        return []  # 개인 여행은 로컬에도 남기지 않는다.
     """LangSmith가 켜져 있으면 자동 추적되므로 추가 콜백 없음, 아니면 로컬 기록."""
     if langsmith_enabled():
         os.environ.setdefault("LANGSMITH_PROJECT", LANGSMITH_PROJECT)

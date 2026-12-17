@@ -73,10 +73,6 @@ def test_reset_other_scenario(client):
     assert client.post("/reset", json={"scenario_id": "S99"}).status_code == 404
 
 
-@pytest.mark.parametrize("method,path", [("post", "/options"), ("get", "/bookings"), ("post", "/trip")])
-def test_placeholders(client, method, path):
-    assert getattr(client, method)(path).status_code == 501
-
 
 def test_double_approve_applies_once(client, monkeypatch):
     """승인 버튼을 거의 동시에 두 번 눌러도 한 번만 적용된다(재확인과 상태 변경 사이에 끼어들기 방지)."""

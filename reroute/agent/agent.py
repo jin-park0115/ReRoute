@@ -159,7 +159,7 @@ def make_tools(event: Event, state: TripState) -> list[StructuredTool]:
 
 
 def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatModel | None = None,
-        *, compare_memory: bool = False) -> Decision:
+        *, compare_memory: bool = False, personalize_ground: bool = False) -> Decision:
     """runner가 부르는 입구(#3 계약). Deep Agent가 도구로 읽고 계산한 뒤 결정한다."""
     # 승인·거절·정정은 코드 규칙으로 끝낸다(#9): AI 호출 0회
     if d := user_events.handle(event, state) or user_events.correction(event, state):
@@ -177,6 +177,8 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
     tools_read.register_event(event)
     alts = alternatives.find_alternatives(state, impact, state.traveler, event=event)
     has_flights = any(a.kind == "flight" for a in alts)
+    if personalize_ground and not has_flights:
+        return _ground_result(event, state, impact, alts)
     reasons = config.ambiguity(state, impact, alts)
     agent = build_agent(make_tools(event, state), response_format=AgentOutput, mode=mode,
                         model=model or make_model(mode, ambiguous=bool(reasons)))
@@ -204,6 +206,30 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
     if not isinstance(o, AgentOutput):
         return Decision(decision="hold", reason=f"결정 없음: {out['detail']}", **shown)
 
+    return _checked(event, state, impact, alts, o, shown)
+
+
+def personalized_ground(event: Event, state: TripState) -> Decision | None:
+    """조건 변경 후 지상 대안만 재계산한다. 항공편은 별도 검증을 거친다."""
+    impact = calc.propagate_delay(state, event)
+    alts = alternatives.find_alternatives(state, impact, state.traveler, event=event)
+    if any(a.kind == "flight" for a in alts):
+        return None
+    return _ground_result(event, state, impact, alts)
+
+
+def _ground_result(event, state, impact, alts):
+    # 개인별로 달라진 입력에는 일치하는 녹화가 없다. 계산한 후보도 같은 검증과 초안 절차를 거친다.
+    shown = {"impact": impact, "alternatives": alts, "llm_calls": 0, "tool_calls": ["propagate_delay", "find_alternatives"]}
+    best = next((a for a in alts if a.passed), None)
+    if not best or not impact.at_risk or impact.transfer_time_unknown:
+        return Decision(decision="hold", reason="개인 설정으로 추천 가능한 이동편 확인 필요", **shown)
+    choice = AgentOutput(decision="intervene", reason=f"개인 설정으로 다시 계산 · {best.reason}", alternative_id=best.id)
+    return _checked(event, state, impact, alts, choice, shown)
+
+
+def _checked(event, state, impact, alts, o, shown):
+    has_flights = any(a.kind == "flight" for a in alts)
     # 위험 여부는 계산이 정한다: 계산상 위험이 없는데 개입하겠다면 지어낸 것이므로 보류(E04)
     if o.decision == "intervene" and not impact.at_risk:
         return Decision(decision="hold", reason="검증 실패: 계산상 위험 없음인데 개입 결정", **shown)

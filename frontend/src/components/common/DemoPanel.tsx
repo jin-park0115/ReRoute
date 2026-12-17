@@ -3,6 +3,7 @@ import { RotateCcw, Server, SkipForward, X } from 'lucide-react'
 import { useState } from 'react'
 import type { Replay } from '../../hooks/useReplay'
 import { API_URL, ping } from '../../services/api'
+import { personal } from '../../services/session'
 import { won } from '../../services/tripView'
 
 const USER_EVENT: Record<string, string> = {
@@ -11,7 +12,7 @@ const USER_EVENT: Record<string, string> = {
 
 type ServerState = 'unknown' | 'checking' | 'up' | 'down'
 const SERVER_TEXT: Record<ServerState, string> = {
-  unknown: '확인 전', checking: '확인 중… (잠들어 있으면 1분쯤 걸려요)', up: '깨어 있음', down: '응답 없음 · 기록으로 재생해요',
+  unknown: '확인 전', checking: '확인 중… (잠들어 있으면 1분쯤 걸려요)', up: '깨어 있음', down: personal ? '응답 없음 · 변경을 저장할 수 없어요' : '응답 없음 · 기록으로 재생해요',
 }
 
 /** 서버(#125) 상태와 깨우기. 무료 요금제는 15분 쉬면 잠들어서 촬영 전에 한 번 깨운다 */
@@ -28,7 +29,7 @@ function ServerBox({ by }: { by?: 'server' | 'record' }) {
         <b className="flex items-center gap-1.5 text-sm"><Server size={15} aria-hidden /> 서버 · {SERVER_TEXT[state]}</b>
         <button type="button" className="link" disabled={state === 'checking'} onClick={wake}>깨우기</button>
       </div>
-      <p className="sub">승인·거절은 서버가 처리하고, 안 되면 기록으로 이어 가요. 서버도 녹화 재생이라 AI 비용이 없어요.</p>
+      <p className="sub">{personal ? '승인·거절은 연결된 여행에서만 처리해요. 처음부터 다시 시작해도 설정과 선호를 유지해요.' : '승인·거절은 서버가 처리하고, 안 되면 기록으로 이어 가요. 서버도 녹화 재생이라 AI 비용이 없어요.'}</p>
       {by && <p className="sub">마지막 승인·거절: {by === 'server' ? '서버가 처리' : '기록 재생'}</p>}
     </div>
   )

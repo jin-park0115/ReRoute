@@ -38,6 +38,14 @@ const viewOf = (trip: ServerTrip) => {
 }
 
 describe('mergeTrip: 챗봇이 바꾼 것을 다른 화면에', () => {
+  it('예약으로 새 여행을 만들면 예제의 제안이나 다음 소식을 이어 쓰지 않는다', () => {
+    const items = first.items.filter((i) => i.id === 'HTL-1')
+    const trip = server({ instance_id: 'new', scenario_id: 'custom', items, proposals: [], notified: [], steps: [] })
+    const m = mergeTrip(s1, 1, trip)!
+    expect(m.run.record.steps).toEqual([])
+    expect(viewOf(trip)).toMatchObject({ items, offer: null, stage: 'normal' })
+  })
+
   it('바꾼 약속 시각을 보여 주고 옛 시각 기준 위험은 세지 않는다', () => {
     const v = viewOf(server({ items: moved, schedule_log: [late] }))
     expect(v.items.find((i) => i.id === 'APT-1')).toMatchObject({ at: late.after, chat_edited: true })
@@ -64,6 +72,29 @@ describe('mergeTrip: 챗봇이 바꾼 것을 다른 화면에', () => {
     }))!
     expect(deriveView(m.run, m.pos, index.trip)).toMatchObject({ stage: 'rejected', chosen: { id: 'ALT-LIMO' } })
     expect(m.run.record.steps).toHaveLength(2)
+  })
+
+  it('취향으로 다시 계산한 추천을 보여 주고, 승인 뒤 소식에도 이어진다(#167)', () => {
+    const proposals = first.proposals.map((p) => ({ ...p, alternative_id: 'ALT-LIMO' }))
+    const alternatives = first.shown.alternatives.map((a) => (a.id === 'ALT-TAXI' ? { ...a, pass: false, reason: '예산 초과' } : a))
+    const steps = [{ ...server().steps[0], shown: { ...first.shown, alternatives }, personalized: { budget: 10000, decide_style: 'compare' as const } }]
+    const before = viewOf(server({ proposals, steps }))
+    expect(before).toMatchObject({ stage: 'intervene', budget: 10000, chosen: { id: 'ALT-LIMO' } })
+    expect(before.offer?.alternatives.find((a) => a.id === 'ALT-TAXI')?.reason).toBe('예산 초과')
+    const m = mergeTrip(s1, 1, server({ proposals: proposals.map((p) => ({ ...p, status: 'approved' as const })), steps: [...steps, step('apply_approved')] }))!
+    expect(deriveView(m.run, 3, index.trip)).toMatchObject({ vendor: { status: 'confirmed' }, chosen: { id: 'ALT-LIMO' } })
+  })
+
+  it('지운 약속은 위험·지각 연락 초안에서 빠지고 다음 소식 뒤에도 지워진 채다(#167)', () => {
+    const items = first.items.map((i) => (i.id === 'APT-1' ? { ...i, status: 'cancelled' as const } : i))
+    const proposals = decided('approved')
+    const m = mergeTrip(s1, 1, server({ items, proposals, steps: [...server().steps, step('apply_approved')], schedule_log: [{ ...late, after: null }] }))!
+    for (const pos of [2, 3]) {
+      const v = deriveView(m.run, pos, index.trip)
+      expect(v.items.find((i) => i.id === 'APT-1')?.status).toBe('cancelled')
+      expect(v.openRisks).not.toContain('APT-1')
+      expect(v.offer?.drafts.map((d) => d.kind)).not.toContain('late_notice')
+    }
   })
 
   it('적용되지 않은 행동(hold)은 단계로 세지 않는다', () => {
@@ -117,5 +148,22 @@ describe('서버 응답', () => {
     expect(await confirmCard('CARD-1', true)).toMatchObject({ held: true, reply: '이미 지난 시각이에요.' })
     answer(404, { detail: '없거나 이미 처리한 카드' })
     await expect(confirmCard('CARD-1', true)).rejects.toEqual(new ApiError(404, '없거나 이미 처리한 카드'))
+  })
+})
+
+
+describe('사용자 여행 기록', () => {
+  it('저장한 예산과 서버가 다시 계산한 제안으로 택시 기록을 교체한다', () => {
+    const proposal = { ...first.proposals[0], proposal_id: 'PRP-instance', source_event_id: first.after_event, alternative_id: 'ALT-LIMO' }
+    const latest = server({
+      instance_id: 'private-trip', options: { max_extra_cost: 45000, max_transfers: 0 },
+      proposals: [proposal],
+    })
+    const v = viewOf(latest)
+    expect(v.offer?.proposal?.proposal_id).toBe('PRP-instance')
+    expect(v.chosen?.id).toBe('ALT-LIMO')
+    expect(v.budget).toBe(45000)
+    expect(v.maxTransfers).toBe(0)
+    expect(first.proposals[0].alternative_id).toBe('ALT-TAXI')
   })
 })

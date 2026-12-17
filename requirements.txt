@@ -29,3 +29,8 @@ uvicorn==0.57.0
 # 지메일 읽기 전용 (#112). --gmail 모드에서만 불러오고, 예제 메일 모드·pytest에는 필요 없음
 google-api-python-client==2.204.1
 google-auth-oauthlib==1.5.0
+
+# (선택) 로컬 모델 Gemma 4 E4B를 Ollama로 부를 때. 서버·pytest·CI에는 필요 없음
+# 쓰는 법: docs/manual/local-model.md
+langchain-ollama==1.2.0
+ollama==0.6.5

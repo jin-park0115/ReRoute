@@ -70,12 +70,10 @@ CLUE_WORDS = [
     "공항", "버스", "비행기", "택시", "렌터카", "식당", "숙소", "체크인",
 ]
 # 약속은 동행자와 함께 정하는 일정이라 지시가 아니라 일정 변화로 본다(#119)
-COMMAND = re.compile(r"(렌터카|숙소|호텔|항공|비행기|예약).*(취소해|변경해|바꿔|예약해)")
-# "비행기 10시로 바꾸자": 예약 자체를 바꾸자는 말도 지시로 본다. 사이에 약속 이야기가 끼면("비행기 늦어서 저녁 약속 9시로
-# 바꾸자") 약속 변경이라 빼고 일정 변화 감지로 넘긴다
-COMMAND_SUGGEST = re.compile(r"(?:렌터카|숙소|호텔|항공|비행기)(?:(?!약속|저녁|밥|식사|박물관|입장|전시|보자|만나)[^.!?\n]){0,12}?"
-                             r"(?:바꾸자|변경하자|취소하자|옮기자|당기자|미루자|바꿀까|취소할까)")
-SHARED_PLAN = re.compile(r"약속|저녁|밥|식사|박물관|입장|전시")  # 함께 정하는 일정 이야기가 섞이면 일정 변화 감지에 맡긴다
+# 루티에게 시키는 말("…바꿔줘", "취소해")만 지시로 본다. 오타·줄임말("렌트카", "렌카")도 같은 예약이다
+COMMAND = re.compile(r"(렌터카|렌트카|렌트|렌카|숙소|호텔|항공|비행기|예약).*(취소해|변경해|바꿔|예약해)(?!서|도|야|봤|보)")
+# 동행자끼리의 제안("렌터카 픽업 7시반으로 미루자", "비행기 9시꺼로 바꿀까?")은 지시가 아니라 대화로 바꾼 예약이다.
+# 예약은 메일이 먼저지만, 대화로 조정한 것은 대화에서 잡는다(#119, 희주 결정). 바로 바꾸지 않고 알림·확인만 한다
 # 항공편은 항공사 메일(공식 이벤트)이 기준이다. 대화의 항공 소식은 "바뀔 수도 있다"는 단서로만 남긴다(#119)
 FLIGHT_TALK = re.compile(r"비행기|항공편|항공기|(?<![A-Za-z])[A-Z]{2}\s?\d{3,4}(?!\d)")  # "KTX 123"의 TX 123은 아님
 FLIGHT_NEWS = {
@@ -198,7 +196,7 @@ def _handle(event: Event, state: TripState) -> Decision:
     if any(w in text for w in EMOTION_WORDS) or not (clue or schedule_change.has_schedule_words(text)):
         return _ignore(event, state, "ignore_private", "private")
     slack = event.source == "slack"
-    command = COMMAND.search(text) or (COMMAND_SUGGEST.search(text) if not SHARED_PLAN.search(text) else None)
+    command = COMMAND.search(text)
     if command:
         # 슬랙 대화는 원문 전체 대신 지시 부분만 인용한다(실제 대화방이라 섞인 사적 이야기를 남기지 않게, #119)
         cite = _cite(event, _command_quote(command.group(0))) if slack else [

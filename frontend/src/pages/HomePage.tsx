@@ -34,11 +34,11 @@ function itemLine(i: Item, v: TripView, trip: Trip, base: string): LineProps | n
         : `${i.name} · ${i.closes} 마감${t.pickup_done && !i.vendor_status ? ` · ${hhmm(t.pickup_done, v.tz)} 인수 완료 예상` : ''}`
     return { icon, time: when(i.pickup_at, v.tz, base), title: '렌터카 픽업', detail, badge: card ?? (risk ? { text: '변경 필요', tone: 'warn' } : undefined) }
   }
-  if (i.type === 'appointment' && i.at) {
+  if (i.type === 'appointment' && i.at && i.status !== 'cancelled') {
     const detail = `${i.location ?? '장소 미정'}${risk && t.airport_exit ? ` · 공항 출발은 ${hhmm(t.airport_exit, v.tz)}` : ''}`
     const late = i.chat_edited && v.impact?.at_risk.includes(i.id) // 옛 시각 기준 위험: 새 시각의 판단은 챗봇 답에만 있다
     return { icon, time: when(i.at, v.tz, base || i.at), title: i.name, detail: late ? '지각 여부는 루티에게 확인해 주세요' : detail,
-      badge: risk ? { text: '지각 예상', tone: 'warn' } : i.chat_edited ? { text: '루티가 변경', tone: 'neutral' } : undefined }
+      badge: risk ? { text: '지각 예상', tone: 'warn' } : i.chat_edited && !i.added_by ? { text: '루티가 변경', tone: 'neutral' } : undefined }
   }
   if (i.type === 'hotel' && i.checkin_until) {
     const late = v.offer && v.impact?.at_risk.includes(i.id)

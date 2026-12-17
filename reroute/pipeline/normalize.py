@@ -36,7 +36,10 @@ class Normalized(BaseModel):
 
 
 MAIL_HOLD = {"flight_cancelled": "항공편 결항 · 직접 확인 필요",
-             "flight_change_unclear": "출발 변경일 수 있음 · 직접 확인 필요"}
+             "flight_change_unclear": "출발 변경일 수 있음 · 직접 확인 필요",
+             "flight_rebooked": "다른 편으로 변경 · 직접 확인 필요",  # 모델로 읽은 메일(#157)
+             "booking_cancelled": "항공권 예약 취소 · 직접 확인 필요",
+             "flight_mail_unread": "항공사 메일 · 직접 확인 필요"}
 
 
 def normalize(raw: dict[str, Any] | Event, state: TripState) -> Normalized:
