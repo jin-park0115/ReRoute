@@ -4,7 +4,8 @@ import { ChatLog, UserBubble } from '../components/chat/ChatLog'
 import { myRoutie, Routie } from '../components/chat/Routie'
 import { airport } from '../components/common/labels'
 import { Badge, BottomBar, type PageProps } from '../components/common/ui'
-import { API_URL, ApiError, confirmCard, controlSlack, getTrip, resetTrip, sendChat, type ChatResult, type OnboardingTrip } from '../services/api'
+import { API_URL, ApiError, confirmCard, controlSlack, getTrip, replayReply, resetTrip, sendChat, type ChatResult, type OnboardingTrip } from '../services/api'
+import { VendorReplies } from '../components/chat/VendorReplies'
 import { SlackPanel } from '../components/chat/SlackPanel'
 import { TripPicker } from '../components/chat/TripPicker'
 import { chooseTrip, type TripSummary } from '../services/api'
@@ -197,6 +198,10 @@ export function ChatPage({ r, go, askBooking, onReselect, onConnect, onAdd, onRe
           items={trip.items} tz={trip.tz} busy={busy || !!r.weather.saving} onChange={r.weather.change} />}
         {trip && !trip.expires_at && <SlackPanel key={trip.instance_id} initial={trip.slack} busy={busy} onConfirm={confirm}
           onAction={(action, value, lookback, consent) => void run(() => controlSlack(action, value, lookback, consent))} />}
+
+        {trip && <VendorReplies items={trip.items} tz={trip.tz} busy={busy} onReplay={async (id, outcome) => {
+          if (!(await run(() => replayReply(id, outcome)))) await getTrip().then(show, () => undefined)
+        }} />}
 
         {!!trip?.vendor_requests.length && (
           <details className="box">

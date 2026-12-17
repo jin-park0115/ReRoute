@@ -83,6 +83,7 @@ export interface Item {
   closes?: string
   at?: IsoTime
   checkin_until?: IsoTime
+  demo_request_id?: string
   vendor_status?: VendorStatus
   reply_deadline?: IsoTime
   home_card?: string
@@ -147,14 +148,35 @@ export interface Alternative {
 
 export interface Draft { kind: DraftKind; text: string; citations: Citation[]; needs_vendor_confirmation: boolean }
 
+export interface DelayImpact { at_risk: string[]; unconfirmed: string[] }
+
 export interface Snapshot {
+  delay_impact?: DelayImpact
   proposals: Proposal[]
   items: Item[]
   notified: { event_id: string; revision: number | null }[]
 }
 
 /** reroute/api.py의 trip.chat 한 줄과 확인 카드. 카드의 명령은 서버가 실행하므로 화면은 종류만 본다 */
-export interface ChatCard { card_id: string; text: string; buttons: string[]; action: { type: string } }
+export interface HotelCheckin {
+  deadline: IsoTime | null
+  estimated_arrival: IsoTime | null
+  inquiry: string
+}
+export interface ChatCard {
+  card_id: string
+  text: string
+  buttons: string[]
+  action: { type: string }
+  travel?: {
+    cost: number
+    arrive: IsoTime
+    kept: string[] | null
+    deadline: IsoTime | null
+    destination: string | null
+  }
+  hotel_checkin?: HotelCheckin
+}
 export interface ChatMessage {
   historical_card?: boolean
   role: 'user' | 'assistant'

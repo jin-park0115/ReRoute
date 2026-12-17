@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from pydantic import AwareDatetime, BaseModel
 
 from reroute.agent.chat import mask
+from reroute.tools.timeutil import parse_aware
 from reroute.types import Item, Proposal, TripState
 
 RETENTION = timedelta(days=30)
@@ -47,6 +48,7 @@ ITEM_FIELDS = {
     "vendor_proposal_id",
     "home_card",
     "reply_deadline",
+    "demo_request_id",
 }
 _SECRET = re.compile(
     r"비밀번호|인증번호|계좌번호|주민등록|비밀키|password|authorization|bearer\s|api[_ -]?key|"
@@ -100,6 +102,23 @@ def transcript(chat: list[dict]) -> list[dict]:
     return result
 
 
+class Delay(BaseModel, extra="forbid"):
+    reported_at: AwareDatetime
+    minutes: int
+    arrival: AwareDatetime
+
+
+class Change(BaseModel, extra="forbid"):
+    item_id: str
+    before: AwareDatetime | None
+    after: AwareDatetime | None
+
+
+class RequestRecord(BaseModel, extra="forbid"):
+    item_id: str
+    at: AwareDatetime
+
+
 class Itinerary(BaseModel, extra="forbid"):
     trip_id: str
     tz: str
@@ -109,6 +128,9 @@ class Itinerary(BaseModel, extra="forbid"):
     scenario_time: AwareDatetime
     label: str
     approved: bool = False  # 초기 버전은 승인 여부만 저장했다.
+    schedule_log: list[Change] = []
+    vendor_requests: list[RequestRecord] = []
+    delay: Delay | None = None
     settled: list[Proposal] | None = None
     clock: Literal["live", "demo", "gmail"] | None = None
 
@@ -134,6 +156,9 @@ class Itinerary(BaseModel, extra="forbid"):
             name = f"제주 {name}"
         day = session.get("scenario_time") or session["created_at"]
         return cls(
+            schedule_log=getattr(state, "schedule_log", []),
+            vendor_requests=[{"item_id": r["item_id"], "at": r["at"]} for r in getattr(state, "vendor_requests", [])],
+            delay=session.get("active_delay"),
             trip_id=state.trip_id,
             tz=state.tz,
             items=items,
@@ -155,12 +180,24 @@ class Itinerary(BaseModel, extra="forbid"):
 
     def restore(self, state: TripState):
         ZoneInfo(self.tz)
+        for row in self.items:
+            for field in ("at", "arrive", "depart", "pickup_at", "checkin_at", "checkin_until",
+                          "vendor_requested_at", "reply_deadline"):
+                if row.get(field) is not None:
+                    if not isinstance(row[field], str):
+                        raise ValueError("저장된 일정 시각 오류")
+                    parse_aware(row[field])
         state.trip_id, state.tz = self.trip_id, self.tz
         state.proposals = [p.model_copy(deep=True) for p in self.settled or [] if p.status != "pending_approval"]
         state.items = [
             Item.model_validate({k: v for k, v in row.items() if k in ITEM_FIELDS})
             for row in self.items
         ]
+        if self.schedule_log:
+            state.schedule_log = [change.model_dump(mode="json") for change in self.schedule_log]
+        if self.vendor_requests:
+            state.vendor_requests = [dict(r.model_dump(mode="json"), simulated=True, text="업체 변경 요청 (원문 미저장)")
+                                     for r in self.vendor_requests]
         state.plan, state.legs = self.plan.copy(), [dict(leg) for leg in self.legs]
         if not any(i.type == "flight" for i in state.items):
             state.alternatives = []

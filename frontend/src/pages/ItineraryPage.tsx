@@ -4,7 +4,7 @@ import { FlightBooking } from '../components/flight/FlightBooking'
 import { airport, iconFor, VENDOR } from '../components/common/labels'
 import { BottomBar, Line, type LineProps, type PageProps } from '../components/common/ui'
 import { API_URL, ApiError, deleteItem } from '../services/api'
-import { altCost, altName, altTravelMin, dayKey, dayLabel, hhmm, minutesBetween, won } from '../services/tripView'
+import { altCost, altName, altTravelMin, dayKey, dayLabel, delayWarning, hhmm, minutesBetween, won } from '../services/tripView'
 
 type Row = LineProps & { at: string; key: string }
 
@@ -40,7 +40,20 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
   for (const i of v.items) {
     const risk = v.openRisks.includes(i.id)
     const icon = iconFor(i.type)
-    if (i.type === 'flight' && i.arrive) {
+    const warning = delayWarning(v, i)
+    const at = i.at ?? i.pickup_at ?? i.checkin_until
+    const deleteAction = canDelete && i.type === 'appointment' && (
+      <button type="button" aria-label={i.name + ' 지우기'} onClick={() => setAsking(i.id)}
+        className="-mr-2.5 grid size-11 flex-none place-items-center rounded-full text-mute"><Trash2 size={18} aria-hidden /></button>
+    )
+    if (warning && at) {
+      rows.push({
+        key: i.id, at, icon, time: hhmm(at, tz), title: i.type === 'hotel' ? i.name + ' 체크인 마감' : i.name,
+        detail: warning === '이동 시간 확인 필요' ? i.location : '루티에서 다음 조치를 확인해 주세요.',
+        badge: { text: warning, tone: 'warn' },
+        action: deleteAction,
+      })
+    } else if (i.type === 'flight' && i.arrive) {
       if (appliedFlight && c.depart && c.airport_arrive && i.flight === c.flight) {
         rows.push({ key: i.id + '-depart', at: c.depart, icon, time: hhmm(c.depart, tz),
           title: `${c.flight} 출발`, detail: i.vendor_status === 'confirmed' ? '항공사 변경 확인' : '항공권 변경 여부 확인 필요' })
@@ -79,10 +92,7 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
       rows.push({ key: i.id, at: i.at, icon, time: hhmm(i.at, tz), title: i.name,
         detail: risk ? '새 시간 정하기 · 약속 상대에게 연락' : i.location ?? '장소 미정',
         badge: risk ? { text: '연락 필요', tone: 'warn' } : i.chat_edited && !i.added_by ? { text: '루티가 변경', tone: 'neutral' } : undefined,
-        action: canDelete && (
-          <button type="button" aria-label={`${i.name} 지우기`} onClick={() => setAsking(i.id)}
-            className="-mr-2.5 grid size-11 flex-none place-items-center rounded-full text-mute"><Trash2 size={18} aria-hidden /></button>
-        ) })
+        action: deleteAction })
     } else if (i.type === 'hotel' && i.checkin_until) {
       const late = offer && v.impact?.at_risk.includes(i.id)
       if (appliedFlight && c.kept?.some((id) => v.items.find((item) => item.id === id)?.type === 'rental')) {
