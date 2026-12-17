@@ -76,7 +76,7 @@ export function BookingsPage({ go, toast, onCreate }: { onCreate: (t: Onboarding
   return (
     <>
       <button type="button" className="link flex items-center gap-1" onClick={() => go('home')}>
-        <ArrowLeft size={18} aria-hidden /> 오늘로
+        <ArrowLeft size={18} aria-hidden /> 홈으로
       </button>
       <h1>이번 여행에 함께 가져올 예약을 확인해 주세요</h1>
       <p className="sub">메일에서 읽은 예약이에요. 원문에서 근거를 찾은 값만 채웠어요.</p>

@@ -47,7 +47,7 @@ export interface RunLogLine {
 /** Event: 입력 데이터라 정해지지 않은 필드도 그대로 들어온다 */
 export interface TripEvent {
   event_id: string
-  source: 'email' | 'sms' | 'user' | 'vendor_reply' | 'slack'
+  source: 'email' | 'sms' | 'user' | 'vendor_reply' | 'slack' | 'kac'
   source_record_id: string
   sender_verified?: boolean
   trip_id: string
@@ -151,7 +151,7 @@ export interface ChatMessage {
 }
 
 /** reroute/api.py _trip(): 지금 상태, 처리한 이벤트들, 대화 기록 */
-export interface ServerStep { personalized?: Step['personalized']; after_event: string; decision: DecisionKind; reason: string; llm_calls: number; shown: Step['shown'] }
+export interface ServerStep { personalized?: Step['personalized']; after_event: string; decision: DecisionKind; reason: string; llm_calls: number; shown: Step['shown']; event?: TripEvent }
 export interface ServerTrip extends Snapshot {
   instance_id?: string
   options?: Partial<UserOptions>

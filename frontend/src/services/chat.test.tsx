@@ -46,6 +46,18 @@ describe('mergeTrip: 챗봇이 바꾼 것을 다른 화면에', () => {
     expect(viewOf(trip)).toMatchObject({ items, offer: null, stage: 'normal' })
   })
 
+  it('Gmail로 만든 여행은 서버가 처리한 소식을 질문·제안으로 보여 준다', () => {
+    const news = { ...first.event, source: 'email' as const }
+    const asked = { after_event: first.after_event, decision: 'hold' as const, reason: '질문: 렌터카 지점은 몇 시까지 차량을 인수할 수 있나요?',
+      llm_calls: 0, shown: { impact: null, alternatives: [], drafts: [] }, event: news }
+    const base = { instance_id: 'gmail', scenario_id: 'custom' }
+    expect(viewOf(server({ ...base, proposals: [], steps: [asked] }))).toMatchObject({ stage: 'question' })
+    const offered = server({ ...base, steps: [{ ...server().steps[0], event: news }] })
+    expect(viewOf(offered).stage).toBe('intervene')
+    expect(viewOf(server({ ...base, proposals: decided('approved'), steps: [{ ...server().steps[0], event: news }, step('apply_approved')] })).stage)
+      .toBe('approved')
+  })
+
   it('녹화 파일 없는 Slack 여행의 내 일정에는 서버가 승인한 시각만 보인다', () => {
     const trip = { ...server({ scenario_id: 'S20', items: moved, schedule_log: [late], proposals: [], notified: [] }),
       slack: { phase: 'replay' } }
