@@ -7,6 +7,14 @@ import { changedOptions, personality, pickedOptions, SCREENS, toggleCard, type T
 
 afterEach(() => vi.unstubAllGlobals())
 
+it('첫 화면만 공통 취향, 둘째 화면은 이번 여행의 짐과 이동 수단을 고른다', () => {
+  const keys = SCREENS.map(screen => [...new Set(screen.cards.flatMap(c => Object.keys(c.set)))].sort())
+  expect(keys).toEqual([
+    ['allow_flight_change', 'buffer_min', 'decide_style', 'max_extra_cost'],
+    ['checked_bag', 'heavy_luggage', 'preferred_transport'],
+  ])
+})
+
 it('4축 조합 16개에 서로 다른 성향 이름이 있다', () => {
   const all = [50000, 0].flatMap((max_extra_cost) => (['pick', 'compare'] as const).flatMap((decide_style) =>
     [30, 0].flatMap((buffer_min) => [true, false].map((allow_flight_change) =>

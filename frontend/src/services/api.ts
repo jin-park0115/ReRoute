@@ -254,7 +254,10 @@ export const getSlackWatch = () => call<SlackStatus>('/slack/watch')
 export const controlSlack = (action: SlackAction, value = '', lookback?: string, consent?: boolean) =>
   chat('/slack/watch', { action, value, consent, lookback: action === 'start' ? lookback : undefined })
 
-export interface OnboardingTrip extends ServerTrip { traveler: Traveler; onboarded: boolean; slack?: SlackStatus }
+export interface OnboardingTrip extends ServerTrip {
+  traveler: Traveler; onboarded: boolean; slack?: SlackStatus
+  shared?: Traveler; shared_revision?: number; overrides?: string[]
+}
 let lastOpen = 0
 const opening = new Map<string, Promise<OnboardingTrip>>()
 
@@ -307,7 +310,9 @@ export async function actOnServer(event: TripEvent): Promise<ServerTrip> {
 
 export const setOption = async (name: OptionName, value: unknown) =>
   (await call<{ traveler: Traveler }>('/options', postBody({ name, value }))).traveler
-export const finishOnboarding = () => call<OnboardingTrip>('/onboarding/done', postBody({}))
+export const finishOnboarding = (options?: Traveler, shared_revision?: number) =>
+  call<OnboardingTrip>('/onboarding/done', postBody(options ? { options, shared_revision } : {}))
+export const followCommon = (name: string) => call<OnboardingTrip>('/options/' + name, { method: 'DELETE' })
 /** 직접 추가(#167). at은 여행지 시각(2027-05-25T10:00) */
 export const addItem = (name: string, at: string) => call<{ message: string; trip: OnboardingTrip }>('/items', postBody({ name, at }))
 

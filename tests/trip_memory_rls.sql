@@ -10,6 +10,7 @@ grant usage on schema auth to authenticated;
 insert into auth.users values ('00000000-0000-4000-8000-000000000001'), ('00000000-0000-4000-8000-000000000002');
 \ir ../supabase/migrations/202612160001_trip_memory.sql
 \ir ../supabase/migrations/20261217043021_booking_review.sql
+\ir ../supabase/migrations/20261217061426_travel_preferences.sql
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-000000000001';
 insert into public.trip_memory (scenario_id, memory) values ('S5','{}') returning id as trip_a \gset
@@ -48,6 +49,30 @@ begin
     exception when insufficient_privilege then null;
     end;
 end $$;
+select id from public.save_travel_onboarding(:'trip_a', 1, '{"options":{"preferred_transport":"taxi"}}', -1,
+    '{"max_extra_cost":45000,"buffer_min":0,"decide_style":"pick","allow_flight_change":false}');
+select id from public.save_travel_onboarding(:'trip_a', 2, '{"options":{"preferred_transport":"taxi"}}', 0,
+    '{"max_extra_cost":30000}');
+do $$
+declare
+    mine uuid := (select id from public.trip_memory where revision = 3);
+begin
+    if mine is null or not exists (select from public.travel_preferences where revision = 1
+        and options = '{"max_extra_cost":30000,"buffer_min":0,"decide_style":"pick","allow_flight_change":false}')
+        then raise exception '일부 선택 시 공통 취향 손실'; end if;
+    begin
+        perform public.save_travel_onboarding(mine, 3, '{}', 0, '{"buffer_min":15}');
+        raise exception '이전 버전 저장 허용';
+    exception when sqlstate 'PT412' then null;
+    end;
+    begin
+        perform public.save_travel_onboarding(mine, 3, '{}', 1, '{"preferred_transport":"taxi"}');
+        raise exception '여행별 항목의 공통 저장 허용';
+    exception when check_violation then null;
+    end;
+    if not exists (select from public.trip_memory where id = mine and revision = 3
+        and memory->'options'->>'preferred_transport' = 'taxi') then raise exception '여행만 부분 저장'; end if;
+end $$;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-000000000002';
 select set_config('test.other_trip', :'custom_a', true);
 do $$
@@ -69,6 +94,16 @@ begin
     exception when insufficient_privilege then null;
     end;
     if exists (select from public.trip_memory) then raise exception '타인 조회 허용'; end if;
+    if exists (select from public.travel_preferences) then raise exception '다른 계정의 공통 취향 노출'; end if;
+    update public.travel_preferences set options = '{}';
+    if found then raise exception '다른 계정의 공통 취향 수정'; end if;
+    begin
+        perform public.save_travel_onboarding(current_setting('test.other_trip')::uuid, 0, '{}', -1, '{"buffer_min":15}');
+        raise exception '타인 여행에 온보딩 저장 허용';
+    exception when sqlstate 'PT412' then null;
+    end;
+    if exists (select from public.user_onboarding) or exists (select from public.travel_preferences)
+        then raise exception '권한 오류 후 온보딩 부분 저장'; end if;
     update public.trip_memory set memory = '{}';
     if found then raise exception '타인 수정 허용'; end if;
     begin
@@ -83,6 +118,8 @@ set local role anon;
 do $$
 begin
     if has_function_privilege('public.create_reviewed_trip(uuid,jsonb,jsonb)', 'execute')
+        or has_function_privilege('public.save_travel_onboarding(uuid,bigint,jsonb,integer,jsonb)', 'execute')
+        or has_table_privilege('public.travel_preferences', 'select')
         or has_table_privilege('public.booking_review', 'select')
         or has_table_privilege('public.user_onboarding', 'select') then
         raise exception '미인증 접근 허용';

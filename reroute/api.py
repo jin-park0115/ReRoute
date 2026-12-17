@@ -24,6 +24,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StringConstraints
 
 from reroute import flight_monitor, gmail_push, trip_memory
+from reroute import travel_preferences as prefs
 from reroute.agent import agent, chat, tools_read, user_events
 from reroute.config import resolve_mode
 from reroute.gates import channel_filter
@@ -159,7 +160,8 @@ def _initialize(s: dict, scenario_id: str, demo_key: str | None, memory: trip_me
     if memory is not None:
         initial = trip_memory.Memory.capture(state)
         memory.restore(state)
-        s["personalized"] = bool(memory.rejections or memory.cleared or (memory.options and memory.options != initial.options))
+        prefs.apply_preferences(state, prefs.defaults(scenario_id), s["shared"], s["overrides"])
+        s["personalized"] = bool(memory.rejections or memory.cleared or trip_memory.Memory.capture(state) != initial)
         _transport_modes(state)
     cards, mails, trip_id = _booking_records()
     s.update(scenario_id=scenario_id, mode=_mode(demo_key), state=state, steps=[], seq=0,
@@ -215,6 +217,8 @@ def _session(request: Request, demo_key: str | None, reset_id: str | None = None
             _initialize(s, sid, demo_key, memory)
 
         with trip_memory.journey(store, request, reset_id, None if require_open else initialize) as s:
+            if s.pop("refresh_preferences", False):
+                _refresh_preferences(s)
             yield s
         if previous_trip_id and reset_id and str(previous_trip_id) != s["instance_id"]:
             trip_memory.release_custom_watch(store, previous_trip_id)
@@ -244,7 +248,8 @@ def _trip(s: dict) -> dict:
     state = s["state"]
     extra = {}
     if "instance_id" in s:
-        extra = {"instance_id": s["instance_id"], "options": trip_memory.Memory.capture(state).options}
+        extra = {"instance_id": s["instance_id"], "options": trip_memory.Memory.capture(state).options,
+                 "shared": s["shared"], "shared_revision": s["shared_revision"], "overrides": sorted(s["overrides"])}
     if "slack_watch" in s or "slack_replay" in s:
         extra["slack"] = slack_cards.panel(s, _now(s))
     return {"scenario_id": s["scenario_id"], "mode": s["mode"], "trip_id": state.trip_id, "tz": state.tz,
@@ -331,12 +336,35 @@ def post_options(request: Request, body: OptionIn | dict, demo_key: str | None =
             if error:
                 return JSONResponse({"error": error}, status_code=400 if single else 422)
         s["state"] = state
+        if "instance_id" in s:
+            for key in prefs.SHARED.intersection(changes):
+                s["overrides"].add(key)
+                state.traveler[key] = changes[key]
         if single:
             if "instance_id" in s:
                 _recalculate(s)
             return JSONResponse({"traveler": state.traveler})
         _recalculate(s)
         return JSONResponse(_trip(s))
+
+
+def _refresh_preferences(s):
+    state = s["state"]
+    previous = state.traveler.copy()
+    prefs.apply_preferences(state, prefs.defaults(s["scenario_id"]), s["shared"], s["overrides"])
+    if previous != state.traveler:
+        s["cards"].clear()
+        _recalculate(s)
+
+
+@app.delete("/options/{name}")
+def remove_override(request: Request, name: str):
+    with _session(request, None) as s:
+        if "instance_id" not in s or name not in prefs.SHARED:
+            raise HTTPException(422, "공통 취향으로 지정할 수 없는 항목이에요.")
+        s["overrides"].discard(name)
+        _refresh_preferences(s)
+        return _trip(s)
 
 
 @app.delete("/memory")
@@ -576,6 +604,9 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
             else:
                 s["state"] = new
                 if "instance_id" in s:
+                    if action["name"] in prefs.SHARED:
+                        s["overrides"].add(action["name"])
+                        new.traveler[action["name"]] = action["value"]
                     _recalculate(s)
                 text = chat.option_done_text(action["name"], action["value"])
                 stale = [r["proposal_id"] for r in policy.recheck_after_options(s["state"]) if not r["valid"]]
@@ -696,10 +727,44 @@ def _recalculate(s: dict) -> None:
     s["state"] = state
 
 
+class OnboardingIn(BaseModel, extra="forbid"):
+    options: dict = {}
+    shared_revision: int = Field(default=-1, ge=-1)
+
+
+def _apply_onboarding(s, body: OnboardingIn):
+    """선택한 카드만 반영한다. 기존 여행의 명시적인 지정값은 공통값보다 우선한다."""
+    if "instance_id" not in s or body.options.keys() - prefs.SHARED - prefs.TRIP_ONLY:
+        raise HTTPException(422, "온보딩에서 선택할 수 없는 항목이에요.")
+    common = {k: v for k, v in body.options.items() if k in prefs.SHARED}
+    prefs.check_preferences(common)
+    if common and body.shared_revision != s["shared_revision"]:
+        raise HTTPException(412, "다른 화면에서 공통 취향이 바뀌었어요. 다시 열어 주세요.")
+    previous = s["state"].traveler.copy()
+    for key in prefs.TRIP_ONLY.intersection(body.options):
+        value = body.options[key]
+        if isinstance(value, (list, dict)) or (key == "checked_bag" and type(value) is not bool):
+            raise HTTPException(422, "선택한 값을 확인해 주세요.")
+        if error := policy._check_option(s["state"], key, value):
+            raise HTTPException(422, error)
+        s["state"].traveler[key] = value
+    s["onboarding_changes"] = (s["shared_revision"], common)
+    if common:
+        s["shared"].update(common)
+        s["shared_revision"] += 1
+    prefs.apply_preferences(s["state"], prefs.defaults(s["scenario_id"]), s["shared"], s["overrides"])
+    if previous != s["state"].traveler:
+        s["cards"].clear()
+        _recalculate(s)
+
+
 @app.post("/onboarding/done")
-def post_onboarding_done(request: Request, demo_key: str | None = DemoKey) -> dict:
+def post_onboarding_done(request: Request, body: OnboardingIn | None = None,
+                         demo_key: str | None = DemoKey) -> dict:
     """개인 여행은 계정 단위로, 로컬 시연은 현재 세션에만 완료를 표시한다."""
     with _session(request, demo_key) as s:
+        if body and body.options:
+            _apply_onboarding(s, body)
         if "instance_id" not in s and getattr(s["state"], "options_log", None):  # 모두 건너뛰면 처음 추천 그대로
             _recalculate(s)
         s["onboarded"] = True
@@ -748,7 +813,6 @@ def create_trip(request: Request, body: CreateTripIn, demo_key: str | None = Dem
         previous = None
         if store and "X-Trip-Id" in request.headers:
             with trip_memory.journey(store, request) as current:
-                template.traveler = dict(current["state"].traveler)
                 onboarded = current["onboarded"]
                 previous = current["instance_id"]
             choices = store.booking_choices(uuid.UUID(previous))
@@ -760,6 +824,8 @@ def create_trip(request: Request, body: CreateTripIn, demo_key: str | None = Dem
             _check_local_owner(request)
             template.traveler = dict(_S["state"].traveler)
             onboarded = _S["onboarded"]
+        if store:
+            template.traveler["must_keep"] = []
         try:
             state = build_trip(template, [Card.model_validate(c) for c in cards], body.selected)
         except ValueError as e:

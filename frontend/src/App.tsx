@@ -62,6 +62,7 @@ function ReplayHome({ onGmail, startOnboarding }: { onGmail: () => void; startOn
   // 온보딩(#167): 서버가 처음이라고 하면 취향부터 고른다. 값은 고르기 전 설정
   const [taste, setTaste] = useState<Traveler | 'checking' | null>(startOnboarding ? (API_URL ? 'checking' : {}) : demo && API_URL ? 'checking' : null)
   const [askBooking, setAskBooking] = useState(false)
+  const [sharedRevision, setSharedRevision] = useState<number>()
   const [filling, setFilling] = useState<'connect' | 'add' | null>(null) // 루티 탭 안에서 일정을 채우는 중: 읽을 곳 고르기·직접 추가
   const { toast, node: toastNode } = useToast()
   const go = (p: Page) => {
@@ -92,6 +93,7 @@ function ReplayHome({ onGmail, startOnboarding }: { onGmail: () => void; startOn
     ])
     tripRequest.then((t) => {
       if (!active) return
+      setSharedRevision(t?.shared_revision)
       if (startOnboarding) setTaste(t?.traveler ?? {})
       else if (demo) setTaste(t?.onboarded === false && !t.chat.length ? t.traveler : null)
       if (t?.onboarded && !demo) setResumed(t)
@@ -134,7 +136,7 @@ function ReplayHome({ onGmail, startOnboarding }: { onGmail: () => void; startOn
           : page === 'chat' && filling === 'connect' ? <ConnectPage go={go} onGmail={onGmail} onSample={() => { setAskBooking(false); go('bookings') }} />
           : page === 'chat' ? <ChatPage key={r.session} {...props} askBooking={askBooking} onConnect={() => { setFilling('connect'); window.scrollTo(0, 0) }}
             onAdd={() => { setFilling('add'); window.scrollTo(0, 0) }}
-            onRestart={(t) => { setAskBooking(false); setTaste(t.traveler) }} />
+            onRestart={(t) => { setAskBooking(false); setSharedRevision(t.shared_revision); setTaste(t.traveler) }} />
           : page === 'settings' ? <SettingsPage key={r.session} {...props} toast={toast} />
           : <HomePage {...props} />
   }
@@ -145,7 +147,7 @@ function ReplayHome({ onGmail, startOnboarding }: { onGmail: () => void; startOn
       <main className="mx-auto min-h-dvh max-w-[440px] bg-white px-[21px] min-[600px]:shadow-[0_0_55px_#173c431a] max-[370px]:px-3.5">
         {!demo && <a className="link block py-3" href={flightHome}>← 항공편 홈</a>}
         {taste === 'checking' ? <Busy text="여행 준비를 하고 있어요" />
-          : <OnboardingPage r={r} base={taste} onDone={(saved) => {
+          : <OnboardingPage r={r} base={taste} sharedRevision={sharedRevision} onDone={(saved) => {
             setTaste(null)
             setAskBooking(saved)
             if (!demo) window.history.replaceState(null, '', saved && personal ? '?view=routie&resume=itinerary' : '?view=routie')

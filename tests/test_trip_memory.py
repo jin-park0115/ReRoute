@@ -21,6 +21,7 @@ def db(monkeypatch):
     rows = {}
     reviews = {}
     completed = set()
+    preferences = {}
     flags = {"fail": False, "conflict": False, "reviews": reviews}
 
     def request(method, url, *, headers, params=None, json=None, **kwargs):
@@ -30,6 +31,24 @@ def db(monkeypatch):
             return httpx.Response(401)
         if url.endswith("/auth/v1/user"):
             return httpx.Response(200, json={"id": owner})
+        if url.endswith("/rest/v1/travel_preferences"):
+            assert method == "GET" and params == {"user_id": f"eq.{owner}"}
+            return httpx.Response(200, json=[preferences[owner]] if owner in preferences else [])
+        if url.endswith("/rest/v1/rpc/save_travel_onboarding"):
+            assert method == "POST" and set(json) == {"p_trip", "p_revision", "p_memory", "p_shared_revision", "p_shared"}
+            if flags["fail"]:
+                raise httpx.ConnectError("private failure")
+            row = rows[json["p_trip"]]
+            current = preferences.get(owner, {"revision": -1, "options": {}})
+            if (flags["conflict"] or row["user_id"] != owner or row["revision"] != json["p_revision"]
+                    or (json["p_shared"] and current["revision"] != json["p_shared_revision"])):
+                return httpx.Response(412)
+            if json["p_shared"]:
+                preferences[owner] = {"user_id": owner, "revision": current["revision"] + 1,
+                                      "options": {**current["options"], **json["p_shared"]}}
+            row.update(memory=json["p_memory"], revision=row["revision"] + 1)
+            completed.add(owner)
+            return httpx.Response(200, json=[row])
         if url.endswith("/rest/v1/user_onboarding"):
             if method == "POST":
                 assert json == {"onboarding_done": True} and "resolution=ignore-duplicates" in headers["Prefer"]
@@ -83,9 +102,9 @@ def db(monkeypatch):
     return rows, flags
 
 
-def start(user="A"):
+def start(user="A", scenario="S5"):
     c = TestClient(api.app, headers={"Authorization": f"Bearer {user}"})
-    r = c.post("/reset", json={"scenario_id": "S5"})
+    r = c.post("/reset", json={"scenario_id": scenario})
     assert r.status_code == 200, r.text
     c.headers["X-Trip-Id"] = r.json()["instance_id"]
     return c
@@ -149,7 +168,8 @@ def test_s5_persistence_is_idempotent_and_deletable(db):
     assert data["options"]["max_extra_cost"] == 45000
     assert data["proposals"][0]["alternative_id"] == "ALT-TAXI"
     saved = rows[c.headers["X-Trip-Id"]]["memory"]
-    assert set(saved) == {"rejections", "options", "cleared"}
+    assert set(saved) == {"rejections", "options", "cleared", "overrides"}
+    assert saved["overrides"] == ["max_extra_cost"]
     assert not saved["rejections"] and len(saved["cleared"]) == 2
     trip_memory._active.clear()
     assert trip(c)["proposals"][0]["alternative_id"] == "ALT-TAXI"
@@ -285,6 +305,84 @@ def test_onboarding_is_per_user_and_options_are_per_trip(db):
     assert trip(start())["onboarded"]
 
 
+def onboard(c, options, revision=-1):
+    return c.post("/onboarding/done", json={"options": options, "shared_revision": revision})
+
+
+def test_first_screen_inherits_second_screen_stays_local_after_restart(db):
+    a, b = start(), start("B")
+    common = {"decide_style": "pick", "buffer_min": 0, "max_extra_cost": 45000, "allow_flight_change": False}
+    this_trip = {"preferred_transport": "taxi", "checked_bag": False, "heavy_luggage": False}
+    response = onboard(a, {**common, **this_trip})
+    assert response.is_success and response.json()["shared"] == common
+    assert response.json()["overrides"] == []
+    assert {**common, **this_trip}.items() <= trip(a)["traveler"].items()
+    assert not trip(b)["shared"] and not trip(b)["onboarded"]
+    local = {"max_extra_cost": 10000, "decide_style": "compare", "buffer_min": 30,
+             "allow_flight_change": True, "max_transfers": 0, "can_drive": False, "must_keep": []}
+    assert a.post("/options", json=local).is_success
+    other = start(scenario="S1")
+    assert trip(other)["onboarded"] and common.items() <= trip(other)["traveler"].items()
+    assert trip(other)["traveler"].get("preferred_transport", "any") == "any"
+    assert trip(other)["traveler"]["checked_bag"] and trip(other)["traveler"]["heavy_luggage"]
+    assert trip(other)["traveler"]["max_transfers"] == 1 and "can_drive" not in trip(other)["traveler"]
+    trip_memory._active.clear()
+    restored = trip(a)
+    assert restored["shared"] == common and set(restored["overrides"]) == set(common)
+    assert {**local, **this_trip}.items() <= restored["traveler"].items()
+    assert common.items() <= trip(other)["traveler"].items()
+    assert common.items() <= trip(start())["traveler"].items()
+    assert a.delete("/options/max_extra_cost").json()["traveler"]["max_extra_cost"] == 45000
+    assert a.delete("/options/preferred_transport").status_code == 422
+    trip_memory._active.clear()
+    assert trip(a)["traveler"]["max_extra_cost"] == 45000
+    assert trip(a)["traveler"]["buffer_min"] == 30
+
+
+def test_skipped_cards_and_shared_edits_respect_older_trips(db):
+    a, other = start(), start()
+    assert onboard(a, {"buffer_min": 0, "allow_flight_change": False}).is_success
+    assert trip(other)["traveler"]["allow_flight_change"] is False
+    assert a.post("/options", json={"max_extra_cost": 50000}).is_success
+    assert onboard(other, {"max_extra_cost": 10000, "allow_flight_change": True}, 0).is_success
+    assert onboard(a, {"preferred_transport": "public"}, 1).is_success
+    assert onboard(a, {}, 1).is_success
+    assert trip(a)["traveler"]["max_extra_cost"] == 50000
+    assert trip(a)["traveler"]["allow_flight_change"] is True
+    assert trip(a)["shared"] == {"buffer_min": 0, "allow_flight_change": True, "max_extra_cost": 10000}
+    assert trip(other)["traveler"].get("preferred_transport") != "public"
+    assert trip(start())["proposals"][0]["alternative_id"] == "ALT-LIMO"
+    assert onboard(a, {"decide_style": "pick"}, 0).status_code == 412
+    assert onboard(a, {"can_drive": True}, 1).status_code == 422
+    assert onboard(a, {"max_transfers": 2}, 1).status_code == 422
+    assert "decide_style" not in trip(a)["shared"]
+
+
+def test_legacy_memory_keeps_own_options_without_promoting_them(db):
+    rows, _ = db
+    a = start()
+    memory = rows[a.headers["X-Trip-Id"]]["memory"]
+    memory.pop("overrides")
+    memory["options"].update(max_extra_cost=35000, buffer_min=0)
+    trip_memory._active.clear()
+    assert trip(a)["shared"] == {}
+    assert onboard(start(), {"max_extra_cost": 10000, "buffer_min": 30}).is_success
+    assert trip(a)["traveler"]["max_extra_cost"] == 35000
+    assert trip(a)["traveler"]["buffer_min"] == 0
+    assert trip(start())["traveler"]["max_extra_cost"] == 10000
+
+
+def test_failed_onboarding_does_not_publish_partial_preferences(db):
+    _, flags = db
+    a = start()
+    for flag, status in (("fail", 503), ("conflict", 412)):
+        flags[flag] = True
+        assert onboard(a, {"max_extra_cost": 10000, "checked_bag": False}).status_code == status
+        flags[flag] = False
+        assert not trip(a)["onboarded"] and not trip(a)["shared"]
+        assert trip(a)["traveler"]["checked_bag"] and trip(a)["traveler"]["max_extra_cost"] == 50000
+
+
 def test_reviews_restore_only_in_the_selected_trip(db):
     rows, flags = db
     a, b, other = start(), start("B"), start()
@@ -333,9 +431,10 @@ def test_checked_uncertain_card_and_stale_selection(db):
     assert a.post("/trip", json={"selected": {cards[0]["id"]: {}}}).status_code == 412
 
 
-def test_created_booking_trip_keeps_taste_but_has_its_own_identity(db):
+def test_created_booking_trip_inherits_only_shared_taste(db):
     a, b = start(), start("B")
     original = a.headers["X-Trip-Id"]
+    assert onboard(a, {"max_extra_cost": 48000, "buffer_min": 15, "preferred_transport": "taxi"}).is_success
     assert a.post("/options", json={"max_extra_cost": 45000}).is_success
     assert a.post("/onboarding/done").is_success
     assert reject(a, trip(a)["proposals"][0]["proposal_id"]).is_success
@@ -345,7 +444,8 @@ def test_created_booking_trip_keeps_taste_but_has_its_own_identity(db):
     assert result.is_success, result.text
     new = result.json()
     assert new["scenario_id"] == "custom" and new["instance_id"] != original
-    assert new["onboarded"] and new["traveler"]["max_extra_cost"] == 45000
+    assert new["onboarded"] and new["traveler"]["max_extra_cost"] == 48000
+    assert new["traveler"]["buffer_min"] == 15 and new["traveler"].get("preferred_transport") != "taxi"
     assert not new["preferences_log"] and not new["proposals"] and not new["chat"]
     assert len(trip(a)["preferences_log"]) == 1
     a.headers["X-Trip-Id"] = new["instance_id"]
