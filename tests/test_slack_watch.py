@@ -29,6 +29,33 @@ def offline(monkeypatch):
     monkeypatch.delenv("SUPABASE_PUBLISHABLE_KEY", raising=False)
 
 
+@pytest.mark.parametrize("failure", [None, "gmail", "airport"])
+def test_shutdown_releases_all_watchers(monkeypatch, failure):
+    local, personal = watch.Watch(), watch.Watch()
+    signals = [threading.Event(), threading.Event()]
+    local.signal, personal.signal = signals
+    monkeypatch.setattr(api, "_S", {"slack_watch": local, "slack_lease": object()})
+    monkeypatch.setattr(api.trip_memory, "_active", {"trip": {"slack_watch": personal}})
+    stopped = []
+
+    def stop(name):
+        assert not api._LOCK.locked()
+        stopped.append(name)
+        if failure == name:
+            raise RuntimeError(name)
+
+    monkeypatch.setattr(api.gmail_push, "stop", lambda: stop("gmail"))
+    monkeypatch.setattr(api.flight_monitor, "shutdown", lambda: stop("airport"))
+    if failure:
+        with pytest.raises(RuntimeError, match=failure):
+            api.stop_gmail_push()
+    else:
+        api.stop_gmail_push()
+    assert stopped == ["gmail", "airport"]
+    assert all(signal.is_set() for signal in signals)
+    assert "slack_lease" not in api._S
+
+
 @pytest.fixture
 def client(monkeypatch):
     with TestClient(api.app) as c:

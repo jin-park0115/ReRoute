@@ -8,7 +8,7 @@ import hmac
 import json
 import os
 import uuid
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from threading import Timer
@@ -22,7 +22,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StringConstraints
 
-from reroute import gmail_push, trip_memory
+from reroute import flight_monitor, gmail_push, trip_memory
 from reroute.agent import agent, chat, tools_read, user_events
 from reroute.config import resolve_mode
 from reroute.gates import channel_filter
@@ -51,20 +51,31 @@ DEFAULT_SCENARIO = "S1"
 app = FastAPI(title="ReRoute (localhost)")
 app.include_router(gmail_router)
 app.include_router(gmail_push.router)
+app.include_router(flight_monitor.router)
 
 
 @app.on_event("startup")
 def start_gmail_push():
     load_dotenv()
+    flight_monitor.start()
     gmail_push.start()
 
 
 @app.on_event("shutdown")
 def stop_gmail_push():
-    gmail_push.stop()
+    # 한 작업이 종료에 실패해도 나머지 작업을 정리한다. 외부 작업 대기는 잠금 밖에서 한다.
+    with ExitStack() as cleanup:
+        cleanup.callback(_stop_slack)
+        cleanup.callback(flight_monitor.shutdown)
+        gmail_push.stop()
+
+
+def _stop_slack():
     with _LOCK:
-        slack_watch.release(_S)
+        _expire_slack()
         trip_memory.stop_watches()
+
+
 # 화면 개발 서버(vite 기본 5173)에서 부를 수 있게. localhost만 허용
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "https://reroute-demo.vercel.app"],
                    allow_methods=["*"], allow_headers=["*"])

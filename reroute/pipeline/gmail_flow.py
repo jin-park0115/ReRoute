@@ -22,6 +22,8 @@ ROUTES = {"vendor_request": ("rental", "email"), "late_notice": ("appointment", 
 
 def analyze(event: Event, state: TripState) -> Decision:
     """녹화 조회에는 시각 구간만 전달한다. 메일 본문은 별도 원문 검증에만 사용한다."""
+    if event.source == "kac":
+        return _unrecorded(event, state)
     times = re.search(r"\d{1,2}:\d{2}\s*(?:에서|to)\s*\d{1,2}:\d{2}", event.body)
     if not times:
         return Decision(decision="hold", reason="도착 변경 시각 원문 확인 필요")
