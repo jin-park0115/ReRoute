@@ -406,8 +406,8 @@ def public_flight() -> JSONResponse:
         inbox.sync()
         itinerary = inbox.test_trip.snapshot()
         if itinerary:
-            # 테스트 여행은 예전 항공편의 지연 기록과 분리한다.
-            return JSONResponse({"booking": itinerary["outbound"], "arrival": None, "itinerary": itinerary},
+            return JSONResponse({"booking": itinerary["outbound"], "arrival": itinerary["outbound_arrival"],
+                                 "itinerary": itinerary},
                                 headers={"Cache-Control": "no-store"})
         inbox = inbox.current()
         inbox.reflect()

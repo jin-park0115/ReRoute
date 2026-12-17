@@ -7,22 +7,36 @@ import { API_URL } from '../services/api'
 import { dayKey, dayLabel, hhmm } from '../services/tripView'
 
 type Booking = { flight: string; departure_airport: string; location: string; depart: string; arrive: string }
+type ReservationImpact = { status: 'conflict' | 'review'; reason: string; proposal?: string }
 type Itinerary = {
   outbound: Booking; inbound: Booking
-  items: { kind: 'rental' | 'hotel' | 'restaurant'; name: string; detail: string; at: string; end: string | null; notices: string[] }[]
+  outbound_arrival?: string | null; inbound_arrival?: string | null
+  items: { kind: 'rental' | 'hotel' | 'restaurant'; name: string; detail: string; at: string; end: string | null; notices: string[]; impact?: ReservationImpact | null }[]
 }
 type PublicFlight = { itinerary?: Itinerary; arrival_source?: 'kac'; airport_check?: AirportResult; booking: Booking | null; arrival: string | null }
 const GMAIL_TZ = 'Asia/Seoul'
 
 export function MailItinerary({ itinerary }: { itinerary: Itinerary }) {
   const { outbound, inbound, items } = itinerary
+  const flights = [
+    { booking: outbound, changed: itinerary.outbound_arrival, route: '김포 → 제주' },
+    { booking: inbound, changed: itinerary.inbound_arrival, route: '제주 → 김포' },
+  ]
   const rows = [
-    { at: outbound.depart, title: `김포 → 제주 · ${outbound.flight}`, kind: 'flight', detail: `${hhmm(outbound.arrive, GMAIL_TZ)} 도착 예정`, notices: [] },
-    { at: inbound.depart, title: `제주 → 김포 · ${inbound.flight}`, kind: 'flight', detail: `${hhmm(inbound.arrive, GMAIL_TZ)} 도착 예정`, notices: [] },
+    ...flights.map(({ booking, changed, route }) => ({
+      at: booking.depart, title: `${route} · ${booking.flight}`, kind: 'flight',
+      detail: changed
+        ? `도착 예정 ${hhmm(booking.arrive, GMAIL_TZ)} → ${hhmm(changed, GMAIL_TZ)} · Gmail 변경 메일`
+        : `${hhmm(booking.arrive, GMAIL_TZ)} 도착 예정`,
+      notices: [], impact: null,
+    })),
     ...items.flatMap(item => {
       const action = { rental: '렌터카 픽업', hotel: '숙소 체크인', restaurant: '스시 오마카세 런치' }[item.kind]
-      const row = { at: item.at, title: action, detail: [item.name, item.detail].filter(Boolean).join(' · '), kind: item.kind === 'restaurant' ? 'appointment' : item.kind, notices: item.notices }
-      return item.end ? [row, { ...row, at: item.end, title: item.kind === 'rental' ? '렌터카 반납' : '숙소 체크아웃', notices: [] }] : [row]
+      const row = {
+        at: item.at, title: action, detail: [item.name, item.detail].filter(Boolean).join(' · '),
+        kind: item.kind === 'restaurant' ? 'appointment' : item.kind, notices: item.notices, impact: item.impact,
+      }
+      return item.end ? [row, { ...row, at: item.end, title: item.kind === 'rental' ? '렌터카 반납' : '숙소 체크아웃', notices: [], impact: null }] : [row]
     }),
   ].sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
 
@@ -32,7 +46,12 @@ export function MailItinerary({ itinerary }: { itinerary: Itinerary }) {
     return <section key={day} aria-label={`${day + 1}일차`}>
       <h2 className="mt-6 mb-2">{day + 1}일차 · {dayLabel(date, GMAIL_TZ)}</h2>
       {rows.filter(row => row.at.slice(0, 10) === key).map(row => <div key={row.title + row.at}>
-        <Line icon={iconFor(row.kind)} time={hhmm(row.at, GMAIL_TZ)} title={row.title} detail={row.detail} />
+        <Line icon={iconFor(row.kind)} time={hhmm(row.at, GMAIL_TZ)} title={row.title} detail={row.detail}
+          badge={row.impact ? { text: row.impact.status === 'conflict' ? '시간 조정 필요' : '이동 시간 확인', tone: 'warn' } : undefined} />
+        {row.impact && <div className="ml-14 mb-3 rounded-2xl bg-warn-bg p-3 text-sm">
+          <p>{row.impact.reason}</p>
+          {row.impact.proposal && <p className="mt-1 font-semibold">{row.impact.proposal}</p>}
+        </div>}
         {row.notices.length > 0 && <details className="ml-14 mb-3 text-sm text-sub">
           <summary>메일 이용 안내</summary>
           <ul className="my-2 space-y-1">{row.notices.map(notice => <li key={notice}>{notice}</li>)}</ul>
@@ -136,7 +155,7 @@ export function GmailPage({ onBack, onRoutie, onboardingHref }: {
           {page === 'home' && !cancelled && <FlightHero scheduledLabel="예약 메일 기준" v={{
             flight: { id: 'gmail-flight', type: 'flight', status: 'booked', flight: booking.flight,
               location: booking.location, arrive: booking.arrive },
-            arrival, openRisks: [], tz: GMAIL_TZ,
+            arrival, openRisks: itinerary?.items.filter(item => item.impact?.status === 'conflict').map(item => item.kind) ?? [], tz: GMAIL_TZ,
           }} />}
         </div>
         <AirportCheck result={check} />
