@@ -50,7 +50,7 @@ export function BookingsPage({ go, toast, onCreate }: { onCreate: (t: Onboarding
 
   const make = async () => {
     if (!API_URL) {
-      toast('서버가 없어 미리 만든 시연 일정을 열어요.')
+      toast('준비된 제주 예제 여행을 보여 드려요')
       go('itinerary')
       return
     }
@@ -88,10 +88,10 @@ export function BookingsPage({ go, toast, onCreate }: { onCreate: (t: Onboarding
       <BottomBar page="bookings" go={go} cta={
         <>
           <button type="button" className="primary" disabled={count === 0 || busy} onClick={make}>
-            {busy ? '여행 만드는 중' : count ? `예약 ${count}건으로 여행 만들기　→` : '가져올 예약을 골라 주세요'}
+            {busy ? '여행 만드는 중' : count ? (API_URL ? `예약 ${count}건으로 여행 만들기　→` : '제주 예제 여행 보기　→') : '가져올 예약을 골라 주세요'}
           </button>
           {error && <p role="alert" className="sub">{error}</p>}
-          {!API_URL && <p className="sub text-center">서버 미연결 시 미리 만든 시연 여행을 열어요.</p>}
+          {!API_URL && <p className="sub text-center">지금은 고른 예약 대신 준비된 제주 예제 여행을 보여 드려요.</p>}
         </>
       } />
     </>
