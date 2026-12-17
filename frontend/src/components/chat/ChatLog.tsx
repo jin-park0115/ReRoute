@@ -21,6 +21,7 @@ export function ChatLog({ chat, tz, heldAt, busy, onConfirm }: Props) {
     const rejectId = card?.action.type === 'user_approved' && card.reject_card_id
     return (
       <div key={i} className="box mr-8 rounded-tl-md">
+        {m.historical_card && <Badge tone="neutral">지난 카드 · 다시 실행할 수 없어요</Badge>}
         {m.card && (
           <div className="mb-2 flex flex-wrap gap-1.5">
             <Badge tone={open ? 'warn' : 'neutral'}>{open ? '확인 필요' : chat[i + 1].role === 'assistant' ? '처리한 카드' : '지난 카드'}</Badge>

@@ -53,6 +53,10 @@ export function remember(scope: Scope, id: string) {
   localStorage.setItem(tripKey(scope), id)
 }
 
+export function forget(scope: Scope) {
+  if (localStorage.getItem(tripKey(scope)) === scope.id) localStorage.removeItem(tripKey(scope))
+}
+
 export async function authHeaders(scope: Scope) {
   const current = await session()
   if (current.user.id !== scope.owner) throw new Error('여행 계정이 변경됐어요.')

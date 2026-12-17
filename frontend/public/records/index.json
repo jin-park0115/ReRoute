@@ -267,6 +267,26 @@
    },
    "log": "E14.jsonl",
    "state": "E14.state.json"
+  },
+  {
+   "id": "S25",
+   "scenario_id": "S25",
+   "title": "야외 산책 시간의 비 예보와 강수 확률이 낮은 대안 비교",
+   "budget": null,
+   "options": {
+    "max_extra_cost": 50000,
+    "max_transfers": 1,
+    "checked_bag": true,
+    "heavy_luggage": true,
+    "must_keep": [
+     "TKT-1"
+    ],
+    "preferred_transport": "any",
+    "notify_by": "app",
+    "allow_flight_change": true
+   },
+   "log": "S25.jsonl",
+   "state": "S25.state.json"
   }
  ]
 }

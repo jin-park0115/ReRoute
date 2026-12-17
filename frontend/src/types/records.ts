@@ -47,7 +47,7 @@ export interface RunLogLine {
 /** Event: 입력 데이터라 정해지지 않은 필드도 그대로 들어온다 */
 export interface TripEvent {
   event_id: string
-  source: 'email' | 'sms' | 'user' | 'vendor_reply' | 'slack'
+  source: 'email' | 'sms' | 'user' | 'vendor_reply' | 'slack' | 'kac' | 'weather'
   source_record_id: string
   sender_verified?: boolean
   trip_id: string
@@ -70,6 +70,7 @@ export interface TripEvent {
 }
 
 export interface Item {
+  outdoor?: boolean
   id: string
   type: string
   status: ItemStatus
@@ -93,6 +94,19 @@ export interface Item {
 export interface Proposal { source_event_id?: string; proposal_id: string; alternative_id: string; status: ProposalStatus }
 
 export interface Impact { at_risk: string[]; calc_steps: string[]; new_times: Record<string, IsoTime> }
+export interface WeatherAdvice {
+  item_id: string
+  name: string
+  area: string
+  start: IsoTime
+  end: IsoTime
+  peak_pct: number
+  suggested_start: IsoTime | null
+  suggested_pct: number | null
+  source_record_id: string
+  issued_at: IsoTime
+  comparisons: string[]
+}
 
 /** B 트랙 새 옵션(#105). 기록에 없으면 기본값: preferred_transport 'any', notify_by 'app', allow_flight_change true */
 export interface TravelerOptions { preferred_transport?: string; notify_by?: string; allow_flight_change?: boolean }
@@ -166,6 +180,7 @@ export interface ChatCard {
   hotel_checkin?: HotelCheckin
 }
 export interface ChatMessage {
+  historical_card?: boolean
   role: 'user' | 'assistant'
   text: string
   at: IsoTime
@@ -175,8 +190,27 @@ export interface ChatMessage {
 }
 
 /** reroute/api.py _trip(): 지금 상태, 처리한 이벤트들, 대화 기록 */
-export interface ServerStep { personalized?: Step['personalized']; after_event: string; decision: DecisionKind; reason: string; llm_calls: number; shown: Step['shown'] }
+export interface ServerStep { personalized?: Step['personalized']; after_event: string; decision: DecisionKind; reason: string; llm_calls: number; shown: Step['shown']; event?: TripEvent }
+export interface WeatherPanelStatus {
+  trip_key: string
+  areas: string[]
+  now: string
+  watches: {
+    item_id: string
+    area: string
+    status: 'checking' | 'waiting' | 'ok' | 'missing' | 'error'
+    checked: string | null
+    next_check: string | null
+    peak_pct: number | null
+    advice: WeatherAdvice | null
+  }[]
+  history: { event_id: string; at: string; reason: string; body: string }[]
+}
 export interface ServerTrip extends Snapshot {
+  label?: string
+  expires_at?: string | null
+  weather?: WeatherPanelStatus
+  trip_id?: string
   instance_id?: string
   options?: Partial<UserOptions>
   scenario_id: string
@@ -194,7 +228,7 @@ export interface Step extends Snapshot {
   personalized?: { budget: number | null; decide_style: 'pick' | 'compare' } // 고른 취향으로 다시 계산함(#167)
   after_event: string
   event: TripEvent
-  shown: { impact: Impact | null; alternatives: Alternative[]; drafts: Draft[] }
+  shown: { impact: Impact | null; alternatives: Alternative[]; drafts: Draft[]; weather_area?: string; weather?: WeatherAdvice[] }
 }
 
 export interface StateRecord { scenario_id: string; budget: number | null; initial: Snapshot; steps: Step[] }

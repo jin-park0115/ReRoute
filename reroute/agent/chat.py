@@ -19,7 +19,7 @@ from reroute.agent import agent, tools_read
 from reroute.agent.cache import CacheMiss
 from reroute.gates.citations import verify_citations
 from reroute.knowledge.search import search_failure_knowledge
-from reroute.tools import calc, policy, resolve, schedule
+from reroute.tools import calc, policy, resolve, schedule, weather
 from reroute.tools.timeutil import add_minutes, parse_aware
 from reroute.types import TripState
 
@@ -163,7 +163,17 @@ def _is_booking_card(text: str, state: TripState) -> bool:
             and _last_alternative(text, state) is None)
 
 
+def _outdoor_named(text: str, state: TripState) -> list[str]:
+    """예보 카드에 표시한 야외 일정의 전체 이름을 그대로 말한 경우만 찾는다."""
+    target = text.split("말고")[-1]
+    named = [i for i in state.items if i.status != "cancelled" and getattr(i, "name", None) and i.name in target]
+    return [i.id for i in named] if any(getattr(i, "outdoor", False) is True or getattr(i, "weather_area", None)
+                                        for i in named) else []
+
+
 def _item_by_words(text: str, state: TripState) -> str | None:
+    if named := _outdoor_named(text, state):
+        return named[0] if len(named) == 1 else None
     words = {"rental": r"렌터카|차", "appointment": r"약속", "hotel": r"숙소|호텔", "flight": r"항공|비행", "ticket": r"입장권|박물관"}
     for kind, pattern in words.items():
         if re.search(pattern, text):
@@ -315,6 +325,8 @@ def _guard(intent: Intent, text: str, state: TripState, now: datetime | None = N
     if intent.kind in ("reject", "edit", "option") and re.search(COND, text):
         return Intent(kind="unclear")  # '비싸지 않으면', '시간 되면'
     if intent.kind in ("edit", "option"):  # 분·금액·횟수는 규칙이 말에서 읽은 값이 있으면 그것
+        if intent.kind == "edit" and (named := _outdoor_named(text, state)):
+            intent = intent.model_copy(update={"item_id": named[0] if len(named) == 1 else None})
         ruled = by_rules(text, state, now)
         if ruled.kind == intent.kind:
             return intent.model_copy(update={k: v for k, v in ruled.model_dump(include={"minutes", "at", "name", "value"}).items()
@@ -507,11 +519,14 @@ ORDINAL = r"(첫|두|세|1|2|3)\s*(?:번째|번)"
 
 
 def pick_option(text: str, options: list[dict]) -> dict[str, Any] | None:
-    """'첫 번째 걸로'·'2번으로': 직전에 보여 준 후보의 카드. 모델을 부르지 않는다(후보가 없으면 None)."""
+    """'첫 번째 걸로'·'2번으로': 직전에 보여 준 후보의 카드. 실행할 후보가 없으면 재조회를 안내한다."""
     # 말 전체가 고르는 말일 때만('환승 2번까지' 같은 다른 말을 고르기로 읽지 않게)
     m = re.fullmatch(ORDINAL + r"\s*(?:안|후보|거|걸)?\s*(?:으로|로)?\s*(?:해\s*줘|할게|해요|요)?\s*[.!]?", text.strip())
-    if not options or not m:
+    if not m:
         return None
+    if not options:
+        return {"reply": "지금 선택할 수 있는 후보가 없어요. 원래 요청을 다시 보내 최신 후보를 확인해 주세요.",
+                "card": None, "action": None}
     n = "첫두세".find(m[1]) if m[1] in "첫두세" else int(m[1]) - 1
     out: dict[str, Any] = {"reply": "", "card": None, "action": None}
     if n >= len(options):
@@ -658,7 +673,9 @@ def respond(intent: Intent, state: TripState, now: datetime | None = None,
                 # 카드에는 미리 본 절대 시각과 그때의 버전을 담는다: 확인 시 '지금 + 분'으로 다시 계산하지 않게
                 seen = next(i for i in state.items if i.id == intent.item_id)
                 shown = next(i for i in r.state.items if i.id == intent.item_id)
-                out["card"] = {"text": f"{r.message} 이렇게 바꿀까요?",
+                note = weather.option_note(state, seen, parse_aware(shown.at), now or datetime.now(UTC))
+                message = f"{r.message} {note}." if note else r.message
+                out["card"] = {"text": f"{message} 이렇게 바꿀까요?",
                                "action": {"type": "edit_item", "item_id": intent.item_id, "changes": {"at": shown.at},
                                           "revision": seen.revision}}
                 if offer_options:

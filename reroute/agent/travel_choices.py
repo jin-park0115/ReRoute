@@ -94,6 +94,8 @@ def reply(s, text):
         return answer("어떤 후보를 원하시나요? 선택할 번호나 이동 수단을 하나만 알려 주세요.")
     state = s["state"]
     proposal, choices = _options(s)
+    if isinstance(query, int) and not proposal:
+        return answer("선택할 후보가 없어요. 원래 요청을 다시 보내 최신 후보를 확인해 주세요.")
     if not proposal:
         return answer("지금 비교할 수 있는 이동 제안이 없어요. 최신 일정과 대기 중인 제안을 확인해 주세요.")
     selected = proposal.alternative_id
@@ -104,7 +106,7 @@ def reply(s, text):
         previous = s["cards"].get(key)
         if (not previous or "_choice_ids" not in previous or (not previous["_choice_ids"] and query != "cheaper")
                 or not _matches(s, previous, proposal, choices)):
-            return answer("어떤 이동 대안인지 확인이 필요해요. ‘이동 대안 보여줘’로 최신 후보를 확인해 주세요.")
+            return answer("원래 요청을 다시 보내 최신 후보를 확인해 주세요. 이동편은 ‘이동 대안 보여줘’로 비교할 수 있어요.")
         ids = previous["_choice_ids"]
         by_id = {a["id"]: a for a in choices}
         if not set(ids) <= by_id.keys():

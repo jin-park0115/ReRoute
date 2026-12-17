@@ -9,6 +9,7 @@ os.environ["KAC_MONITOR_ENABLED"] = "0"
 # 로컬 .env의 실제 Supabase 계정은 격리한다. DB 테스트는 자체 모의 서버를 설정한다.
 os.environ["SUPABASE_URL"] = ""
 os.environ["SUPABASE_PUBLISHABLE_KEY"] = ""
+os.environ["REROUTE_GMAIL_TRIP"] = "0"  # 로컬 .env의 시연 Gmail 여행도 격리한다
 
 import pytest
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel

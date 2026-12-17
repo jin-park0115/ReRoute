@@ -12,6 +12,13 @@ insert into auth.users values ('00000000-0000-4000-8000-000000000001'), ('000000
 \ir ../supabase/migrations/20261217043021_booking_review.sql
 \ir ../supabase/migrations/20261217061426_travel_preferences.sql
 \ir ../supabase/migrations/20261217072700_onboarding_defaults.sql
+-- 로컬에는 pg_cron이 없어 등록된 SQL을 그대로 트랜잭션 안에서 실행한다.
+create schema cron;
+create table cron.jobs(command text);
+create function cron.schedule(text,text,text) returns void language sql as $$
+    insert into cron.jobs values ($3)
+$$;
+\ir ../supabase/migrations/20261217081115_persist_trip_history.sql
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-000000000001';
 insert into public.trip_memory (scenario_id, memory) values ('S5','{}') returning id as trip_a \gset
@@ -85,6 +92,23 @@ begin
     if not exists (select from public.trip_memory where id = mine and revision = 3
         and memory->'options'->>'preferred_transport' = 'taxi') then raise exception '여행만 부분 저장'; end if;
 end $$;
+select id as archived_a from public.create_trip_with_history(null, '{}',
+    '[{"source":"gmail","source_record_id":"saved","picked":true}]','{"label":"제주"}') \gset
+update public.trip_memory set chat_log = '[{"text":"일정"}]', finished_at = now() - interval '40 days'
+    where id = :'archived_a';
+do $$
+begin
+    if not exists (select from public.trip_memory where itinerary->>'label' = '제주'
+        and jsonb_array_length(chat_log) = 1 and finished_at = now()) then raise exception '종료 시각 변조'; end if;
+    begin
+        update public.trip_memory set itinerary = '{}' where finished_at is not null;
+        raise exception '종료된 일정 수정 허용';
+    exception when raise_exception then
+        if sqlerrm <> 'finished trip is read-only' then raise; end if;
+    end;
+    update public.trip_memory set chat_log = '[]', revision = revision + 1 where finished_at is not null;
+    if not found then raise exception '종료된 여행 대화 삭제 실패'; end if;
+end $$;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-000000000002';
 select set_config('test.other_trip', :'custom_a', true);
 do $$
@@ -116,6 +140,8 @@ begin
     end;
     if exists (select from public.user_onboarding) or exists (select from public.travel_preferences)
         then raise exception '권한 오류 후 온보딩 부분 저장'; end if;
+    update public.trip_memory set chat_log = '[]', finished_at = now();
+    if found then raise exception '타인 대화 삭제 또는 종료 허용'; end if;
     update public.trip_memory set memory = '{}';
     if found then raise exception '타인 수정 허용'; end if;
     begin
@@ -131,6 +157,7 @@ do $$
 begin
     if has_function_privilege('public.create_reviewed_trip(uuid,jsonb,jsonb)', 'execute')
         or has_function_privilege('public.save_travel_onboarding(uuid,bigint,jsonb,integer,jsonb)', 'execute')
+        or has_function_privilege('public.create_trip_with_history(uuid,jsonb,jsonb,jsonb)', 'execute')
         or has_table_privilege('public.travel_preferences', 'select')
         or has_table_privilege('public.booking_review', 'select')
         or has_table_privilege('public.user_onboarding', 'select') then
@@ -148,6 +175,35 @@ do $$
 begin
     if (select count(distinct user_id) from public.trip_memory) <> 2 then
         raise exception '서로 다른 사용자 저장 실패';
+    end if;
+end $$;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-000000000001';
+insert into public.trip_memory(scenario_id, finished_at) values
+    ('before',now() - interval '720 hours' + interval '1 second'),
+    ('active',null);
+insert into public.trip_memory(scenario_id, finished_at) values
+    ('expired',now() - interval '720 hours') returning id as expired_id \gset
+insert into public.booking_review(user_id,trip_id,source,source_record_id,picked)
+    values (auth.uid(),:'expired_id','gmail','expired',true);
+set local role authenticated;
+do $$
+begin
+    if exists(select from public.trip_memory where scenario_id = 'expired')
+        or exists(select from public.booking_review where source_record_id = 'expired') then
+        raise exception '만료된 여행 또는 예약 선택 조회 허용';
+    end if;
+end $$;
+reset role;
+do $$
+begin
+    execute (select command from cron.jobs);
+    execute (select command from cron.jobs);
+    if exists (select from public.trip_memory where scenario_id = 'expired')
+        or exists (select from public.booking_review where source_record_id = 'expired')
+        or (select count(*) from public.trip_memory where scenario_id in ('before','active')) <> 2
+        or not exists (select from public.travel_preferences where options->>'checked_bag' = 'false')
+        or not exists (select from public.booking_review where source_record_id = 'saved') then
+        raise exception '30일 자동 삭제 범위 오류';
     end if;
 end $$;
 rollback;
