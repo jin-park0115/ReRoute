@@ -1,7 +1,7 @@
 // 기록 → 화면 데이터. 판단(위험 여부, 대안 통과, 추천, 상태 전환)은 기록 값을 그대로 쓰고 다시 계산하지 않는다.
 // 화면에서 하는 계산은 시각 표시와 두 시각의 차이(지연 몇 분, 여유 몇 분)뿐이다.
 import type {
-  Alternative, Citation, Draft, Impact, Item, Proposal, RecordIndex, Run, RunLogLine, Snapshot, Step, TripEvent, UserOptions,
+  Alternative, Citation, Draft, Impact, Item, Proposal, RecordIndex, Run, RunLogLine, Snapshot, Step, TripEvent, UserOptions, WeatherAdvice, WeatherPanelStatus,
 } from '../types/records'
 
 export type Trip = RecordIndex['trip']
@@ -23,6 +23,7 @@ export interface Vendor {
 }
 
 export interface TripView {
+  weather?: WeatherAdvice[]
   tz: string
   budget: number | null
   maxTransfers: number
@@ -142,9 +143,37 @@ function findLast<T>(arr: T[], ok: (x: T) => unknown): T | undefined {
 }
 
 function sourceLabel(e: TripEvent) {
+  if (e.source === 'weather') return '시간별 강수 확률'
   if (e.source === 'user') return '내 답변'
   const who = e.type === 'vendor_reply' || e.type === 'reply_timeout' ? '업체' : '항공사'
   return `${who} ${e.source === 'sms' ? '문자' : '메일'}`
+}
+
+/** 새 예보가 해당 지역의 이전 알림을 대체한다. 중복·보류는 기존 알림을 지우지 않는다. */
+export function weatherNotices(steps: Pick<Step, 'shown'>[], items: Item[]) {
+  const latest = new Map<string, WeatherAdvice[]>()
+  for (const { shown } of steps) {
+    if (!shown.weather_area) continue
+    const previous = latest.get(shown.weather_area)
+    const incoming = shown.weather ?? []
+    // 같은 발표에서 새로 추가된 야외 일정만 따로 알린 경우 기존 알림도 유지한다.
+    if (previous?.length && incoming.length && previous[0].issued_at === incoming[0].issued_at) {
+      latest.set(shown.weather_area, [...previous, ...incoming])
+    } else latest.set(shown.weather_area, incoming)
+  }
+  return [...latest.values()].flat().filter((w) => items.some((i) =>
+    i.id === w.item_id && i.outdoor && i.status !== 'cancelled' && i.location === w.area &&
+    i.at && Date.parse(i.at) === Date.parse(w.start)))
+}
+
+/** 실시간 감지에는 입력한 장소 대신 사용자가 따로 고른 지역을 쓴다. 지난 판단 기록은 알림이 아니다. */
+export function activeWeather(items: Item[], data?: WeatherPanelStatus, recorded: WeatherAdvice[] = []) {
+  if (!data || (!data.watches.length && !data.history.length)) return recorded
+  return data.watches.flatMap(({ item_id, area, status, advice }) => {
+    if (status !== 'ok' || !advice || advice.item_id !== item_id || advice.area !== area) return []
+    const item = items.find(i => i.id === item_id)
+    return item?.at && item.status !== 'cancelled' && Date.parse(item.at) === Date.parse(advice.start) ? [advice] : []
+  })
 }
 
 export function deriveView(run: Run, pos: number, trip: Trip): TripView {
@@ -156,7 +185,7 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
   const flight = snap.items.find((i) => i.type === 'flight')
 
   const flightStep = findLast(steps, (s) => s.event.type === 'flight_arrival_changed' && logOf(s)?.decision !== 'silent_duplicate')
-  const analysis = findLast(steps, (s) => s.shown.impact)
+  const analysis = findLast(steps, (s) => s.event.source !== 'weather' && s.shown.impact)
   const offerIdx = steps.findLastIndex((s) => logOf(s)?.decision === 'intervene' && (s.shown.alternatives.length || s.shown.drafts.length))
   const offerStep = offerIdx >= 0 ? steps[offerIdx] : undefined
 
@@ -233,7 +262,7 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
     arrival: appliedFlight ? flight?.arrive : flightStep?.event.after ?? flight?.arrive ?? undefined,
     arrivalSource: !appliedFlight && flightStep?.event.body ? { source_record_id: flightStep.event.source_record_id, quote: flightStep.event.body } : undefined,
     impact, impactCitations: analysis ? logOf(analysis)?.citations ?? [] : [],
-    openRisks, delayImpact, offer, chosen, rejection, question, vendor, last, sources,
+    openRisks, delayImpact, offer, chosen, rejection, question, vendor, last, sources, weather: weatherNotices(steps, snap.items),
   }
 }
 

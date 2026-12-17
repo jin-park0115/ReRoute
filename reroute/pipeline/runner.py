@@ -9,6 +9,7 @@ from typing import Any
 from reroute.agent import agent, tools_read
 from reroute.gates import channel_filter
 from reroute.gates.prefilter import gate_in
+from reroute.tools import weather
 from reroute.tools.loader import load_all_scenarios, load_scenario_inputs
 from reroute.tools.presentation import shown
 from reroute.types import Decision, Mode, RunLogLine, TripState
@@ -38,7 +39,9 @@ def replay(scenario_id: str, mode: Mode = "replay", runs_dir: Path | None = None
             # 시나리오에서 재시작을 모의한다. 저장 가능한 여행 상태만 복구하며 원문은 복원하지 않는다.
             state = TripState.model_validate_json(state.model_dump_json())
             tools_read._RECORDS.clear()
-        if event.source == "slack":  # 동행 채널은 코드 규칙으로만 거른다(#28). AI에 넘기지 않음
+        if event.source == "weather":
+            d = weather.handle(event, state)
+        elif event.source == "slack":  # 동행 채널은 코드 규칙으로만 거른다(#28). AI에 넘기지 않음
             d = channel_filter.handle(event, state)
         else:
             gate = gate_in(event, state)
