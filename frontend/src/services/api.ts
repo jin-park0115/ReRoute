@@ -2,7 +2,7 @@
 // 시연 암호(X-Demo-Key)는 화면 코드에 넣지 않는다: 화면에서 부르는 서버는 항상 녹화 재생(cached)이다.
 import { authHeaders, personal, remember, withTripScope, type Scope } from './session'
 import type { OptionName, Traveler } from './onboarding'
-import type { BookingRecord, Proposal, Run, RunLogLine, ServerStep, ServerTrip, Step, TripEvent } from '../types/records'
+import type { BookingRecord, Proposal, Run, RunLogLine, ServerStep, ServerTrip, Step, TripEvent, WeatherPanelStatus } from '../types/records'
 
 export const API_URL = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '')
 
@@ -147,7 +147,7 @@ export function mergeTrip(run: Run, pos: number, trip: ServerTrip, serverSchedul
   const edited = new Set(trip.schedule_log.map((l) => l.item_id))
   const now: ServerTrip = { ...trip, items: trip.items.map((i) => (edited.has(i.id) ? { ...i, chat_edited: true } : i)) }
   // 선택한 예약과 녹화 파일 없는 Slack·날씨 여행은 서버 일정만 사용한다. 이전 예제의 이벤트를 섞지 않는다.
-  if (trip.scenario_id === 'custom' || trip.scenario_id === 'weather-live' || (serverSchedule && 'slack' in trip && trip.slack)) {
+  if (trip.scenario_id === 'custom' || trip.scenario_id === 'weather-live' || (serverSchedule && (trip.weather || ('slack' in trip && trip.slack)))) {
     // Gmail로 만든 여행: 서버가 처리한 소식(이벤트 요약이 붙은 단계)과 그 뒤 사용자 행동을 그대로 보여 준다.
     // 예약으로 만든 여행은 제안 없이 시작하므로, 처음 상태에는 제안·알림을 비워 둬야 어느 소식이 제안을 냈는지 찾는다
     const served = trip.steps.some((s) => s.event) ? trip.steps : []
@@ -263,26 +263,11 @@ export const controlSlack = (action: SlackAction, value = '', lookback?: string,
 
 export interface OnboardingTrip extends ServerTrip {
   traveler: Traveler; onboarded: boolean; slack?: SlackStatus
-  weather?: WeatherPanelStatus
   shared?: Traveler; shared_revision?: number; overrides?: string[]
 }
-export interface WeatherPanelStatus {
-  areas: string[]
-  now: string
-  watches: {
-    item_id: string
-    area: string
-    status: 'checking' | 'waiting' | 'ok' | 'missing' | 'error'
-    checked: string | null
-    next_check: string | null
-    peak_pct: number | null
-    advice: import('../types/records').WeatherAdvice | null
-  }[]
-  history: { event_id: string; at: string; reason: string; body: string }[]
-}
 export const readWeather = () => call<WeatherPanelStatus>('/weather/watch')
-export const watchWeather = (action: 'start' | 'stop', item_id: string, area = '') =>
-  call<WeatherPanelStatus>('/weather/watch', postBody({ action, item_id, area }))
+export const watchWeather = (action: 'start' | 'stop', item_id: string, area: string, trip_key: string) =>
+  call<WeatherPanelStatus>('/weather/watch', postBody({ action, item_id, area, trip_key }))
 let lastOpen = 0
 const opening = new Map<string, Promise<OnboardingTrip>>()
 

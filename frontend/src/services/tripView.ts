@@ -1,7 +1,7 @@
 // 기록 → 화면 데이터. 판단(위험 여부, 대안 통과, 추천, 상태 전환)은 기록 값을 그대로 쓰고 다시 계산하지 않는다.
 // 화면에서 하는 계산은 시각 표시와 두 시각의 차이(지연 몇 분, 여유 몇 분)뿐이다.
 import type {
-  Alternative, Citation, Draft, Impact, Item, Proposal, RecordIndex, Run, RunLogLine, Snapshot, Step, TripEvent, UserOptions, WeatherAdvice,
+  Alternative, Citation, Draft, Impact, Item, Proposal, RecordIndex, Run, RunLogLine, Snapshot, Step, TripEvent, UserOptions, WeatherAdvice, WeatherPanelStatus,
 } from '../types/records'
 
 export type Trip = RecordIndex['trip']
@@ -163,6 +163,16 @@ export function weatherNotices(steps: Pick<Step, 'shown'>[], items: Item[]) {
   return [...latest.values()].flat().filter((w) => items.some((i) =>
     i.id === w.item_id && i.outdoor && i.status !== 'cancelled' && i.location === w.area &&
     i.at && Date.parse(i.at) === Date.parse(w.start)))
+}
+
+/** 실시간 감지에는 입력한 장소 대신 사용자가 따로 고른 지역을 쓴다. 지난 판단 기록은 알림이 아니다. */
+export function activeWeather(items: Item[], data?: WeatherPanelStatus, recorded: WeatherAdvice[] = []) {
+  if (!data || (!data.watches.length && !data.history.length)) return recorded
+  return data.watches.flatMap(({ item_id, area, status, advice }) => {
+    if (status !== 'ok' || !advice || advice.item_id !== item_id || advice.area !== area) return []
+    const item = items.find(i => i.id === item_id)
+    return item?.at && item.status !== 'cancelled' && Date.parse(item.at) === Date.parse(advice.start) ? [advice] : []
+  })
 }
 
 export function deriveView(run: Run, pos: number, trip: Trip): TripView {

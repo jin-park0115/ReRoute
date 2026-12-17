@@ -642,3 +642,45 @@ def test_slack_oauth_isolated_by_user_and_trip(db, monkeypatch):
         assert not other.get("/slack/watch").json()["connected"]
     assert "xoxp-only-here" not in str(rows) + a.get("/trip").text
     assert state not in str(rows)
+
+
+def test_authenticated_trip_weather_panel_follows_watch_and_correction(db, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from reroute import weather_monitor as wm
+    from reroute.pipeline import open_meteo as meteo
+    from reroute.tools.weather import Forecast
+
+    monkeypatch.setenv("REROUTE_WEATHER_LIVE", "1")
+    for key in ("CI", "REROUTE_PUBLIC", "RENDER_EXTERNAL_URL"):
+        monkeypatch.delenv(key, raising=False)
+    a, b = start(), start("B")
+    before = trip(a)
+    item = next(i for i in before["items"] if i["type"] == "appointment")
+    now = datetime.fromisoformat(item["at"]).astimezone(UTC).replace(minute=0) - timedelta(hours=2)
+    pct = 80
+    monkeypatch.setattr(wm, "clock", lambda: now)
+    monkeypatch.setattr(api, "_S", {})
+    monkeypatch.setattr(api, "_weather", wm.Monitor(api._LOCK, api._weather_sessions, api._process))
+    monkeypatch.setattr(meteo, "fetch", lambda area: Forecast(area, now, {
+        now.replace(minute=0) + timedelta(hours=h): pct for h in range(1, 10)
+    }))
+    initial = trip(a)
+    assert "제주 애월" in initial["weather"]["areas"] and not initial["weather"]["watches"]
+    assert initial["instance_id"] == before["instance_id"] and initial["options"] == before["options"]
+    watch = {"action": "start", "item_id": item["id"], "area": "제주 애월"}
+    watch["trip_key"] = initial["weather"]["trip_key"]
+    assert watch["trip_key"] == initial["instance_id"]
+    assert b.post("/weather/watch", json=watch).status_code == 412
+    assert a.post("/weather/watch", json=watch).is_success
+    for pct in (80, 20, 90):
+        api._weather.tick()
+        current = trip(a)
+        assert current["weather"] == a.get("/weather/watch").json()
+        assert current["steps"] == before["steps"] and current["proposals"] == before["proposals"]
+        row, = current["weather"]["watches"]
+        assert row["peak_pct"] == pct and bool(row["advice"]) == (pct >= 60)
+        assert not trip(b)["weather"]["watches"] and not trip(b)["weather"]["history"]
+        now += meteo.INTERVAL
+    assert a.post("/weather/watch", json={**watch, "action": "stop"}).is_success
+    assert not trip(a)["weather"]["watches"] and len(trip(a)["weather"]["history"]) == 3

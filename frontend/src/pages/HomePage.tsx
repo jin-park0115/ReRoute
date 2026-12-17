@@ -1,7 +1,8 @@
 import { iconFor, VENDOR } from '../components/common/labels'
 import { BottomBar, Evidence, Line, type LineProps, type PageProps } from '../components/common/ui'
-import { FlightHero } from '../components/flight/FlightHero'
-import { altName, dayLabel, hhmm, minutesBetween, ro, when, type Trip, type TripView } from '../services/tripView'
+import { HeroCarousel } from '../components/home/HeroCarousel'
+import { deriveAlerts, nextItem, openAlerts } from '../services/alerts'
+import { activeWeather, altName, dayLabel, hhmm, minutesBetween, ro, when, type Trip, type TripView } from '../services/tripView'
 import type { Item } from '../types/records'
 import { WeatherNotice } from '../components/common/WeatherNotice'
 
@@ -56,10 +57,16 @@ function itemLine(i: Item, v: TripView, trip: Trip, base: string): LineProps | n
 export function HomePage({ r, trip, go }: PageProps) {
   const v = r.view!
   const base = v.flight?.arrive ?? ''
-  const weatherOnly = v.stage === 'normal' && !!v.weather?.length
+  const live = r.weather.linked ? r.weather.data : undefined
+  const weather = activeWeather(v.items, live, v.weather)
+  const weatherOnly = v.stage === 'normal' && weather.length > 0
   const [title, sub] = weatherOnly
     ? ['야외 일정에\n비 예보가 있어요', '시간대별 강수 확률과 다른 일정을 함께 확인했어요.']
     : HEAD[v.stage](v, trip)
+  const run = r.run!
+  const alerts = openAlerts(deriveAlerts(run, r.pos, v.tz))
+  // 시연의 '지금'은 마지막으로 받은 소식의 시각(처음이면 첫 소식 직전)
+  const now = (r.pos ? run.record.steps[r.pos - 1] : run.record.steps[0])?.event.occurred_at ?? live?.now ?? base
   const lines = v.items.map((i) => itemLine(i, v, trip, base)).filter((l): l is LineProps => !!l)
   const q = v.question
   const answers = [true, false].map((value) => ({
@@ -77,8 +84,8 @@ export function HomePage({ r, trip, go }: PageProps) {
       <div className="fade-in">
         <h1 className="whitespace-pre-line">{title}</h1>
         <p className="sub">{sub}</p>
-        {v.weather?.map((w) => <WeatherNotice key={w.item_id} advice={w} tz={v.tz} />)}
-        {!weatherOnly && <FlightHero v={v} />}
+        {weather.map((w) => <WeatherNotice key={w.item_id} advice={w} tz={v.tz} />)}
+        <HeroCarousel alerts={alerts} next={nextItem(v.items, now, v.arrival, v.impact?.at_risk)} v={v} base={now} go={go} />
 
         {q && (
           <div className="box">

@@ -8,7 +8,7 @@ import { API_URL, ApiError, confirmCard, controlSlack, getTrip, resetTrip, sendC
 import { SlackPanel } from '../components/chat/SlackPanel'
 import { WeatherPanel } from '../components/chat/WeatherPanel'
 import { WeatherNotice } from '../components/common/WeatherNotice'
-import { weatherNotices } from '../services/tripView'
+import { activeWeather, weatherNotices } from '../services/tripView'
 
 const QUICK = ['오늘 일정에 변동 있어?', '호텔 체크인 괜찮아?', '렌터카는 어떻게 됐어?']
 
@@ -90,6 +90,8 @@ export function ChatPage({ r, go, askBooking, onConnect, onAdd, onRestart }: Pag
     }
   }
 
+  const live = trip && r.weather.data?.trip_key === (trip.instance_id ?? trip.trip_id) ? r.weather.data : undefined
+  const notices = trip ? activeWeather(trip.items, live, trip.schedule_log.length ? [] : weatherNotices(trip.steps, trip.items)) : []
   const asking = askBooking && !trip?.chat.length // 답 대신 말을 걸면 버튼은 접는다
   const place = airport(r.view?.flight?.location) || '내'
   const last = trip?.chat.at(-1)
@@ -127,8 +129,11 @@ export function ChatPage({ r, go, askBooking, onConnect, onAdd, onRestart }: Pag
               )}
             </>
           )}
-          {trip && !trip.schedule_log.length && weatherNotices(trip.steps, trip.items).map((w) =>
-            <WeatherNotice key={w.item_id} advice={w} tz={trip.tz} />)}
+          {trip && notices.map(w => live?.watches.length
+            ? <a key={w.item_id} className="box block text-sm font-semibold text-primary" href={`#weather-${w.item_id}`}>
+              {w.name} · 강수 확률 최대 {w.peak_pct}% · 예보 보기 ↓
+            </a>
+            : <WeatherNotice key={w.item_id} advice={w} tz={trip.tz} />)}
           {trip && <ChatLog chat={trip.chat} tz={trip.tz} heldAt={heldAt} busy={busy} onConfirm={confirm} />}
           {sending && <UserBubble text={sending} />}
           {(busy || (API_URL && !trip && !error)) && (
@@ -144,8 +149,8 @@ export function ChatPage({ r, go, askBooking, onConnect, onAdd, onRestart }: Pag
           </div>
         )}
 
-        {trip?.weather && <WeatherPanel key={trip.instance_id ?? trip.trip_id} initial={trip.weather}
-          items={trip.items} tz={trip.tz} busy={busy} />}
+        {trip && live && <WeatherPanel key={live.trip_key} data={live} error={r.weather.error}
+          items={trip.items} tz={trip.tz} busy={busy || !!r.weather.saving} onChange={r.weather.change} />}
         {trip && <SlackPanel initial={trip.slack} busy={busy} onConfirm={confirm}
           onAction={(action, value, lookback, consent) => void run(() => controlSlack(action, value, lookback, consent))} />}
 

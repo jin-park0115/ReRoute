@@ -104,7 +104,8 @@ def panel(session):
                      "checked": watch.checked.isoformat() if watch.checked else None,
                      "peak_pct": watch.peak if status == "ok" else None,
                      "advice": watch.advice if status == "ok" else None})
-    return {"areas": list(open_meteo.AREAS), "watches": rows,
+    return {"trip_key": session.get("instance_id") or session["state"].trip_id,
+            "areas": list(open_meteo.AREAS), "watches": rows,
             "history": session.get("weather_log", []), "now": now.isoformat()}
 
 

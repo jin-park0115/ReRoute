@@ -4,6 +4,9 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { Replay } from '../hooks/useReplay'
+import { HomePage } from '../pages/HomePage'
+import type { WeatherPanelStatus } from '../types/records'
 import { ChatLog } from '../components/chat/ChatLog'
 import { WeatherPanel } from '../components/chat/WeatherPanel'
 import type { ChatMessage, RecordIndex, Run, ServerTrip, StateRecord } from '../types/records'
@@ -27,8 +30,8 @@ it('실시간 예보는 조회 출처와 대안을 보이고 오류가 나면 �
   const row = { item_id: advice.item_id, area: advice.area, checked: advice.issued_at,
     next_check: null, peak_pct: 70, advice }
   const render = (status: 'ok' | 'error') => renderToStaticMarkup(
-    <WeatherPanel items={items} tz="Asia/Tokyo" busy={false}
-      initial={{ watches: [{ ...row, status }], now: advice.issued_at, areas: ['제주 애월', '일본 도쿄'], history: [] }} />)
+    <WeatherPanel onChange={async () => true} items={items} tz="Asia/Tokyo" busy={false}
+      data={{ trip_key: 'example', watches: [{ ...row, status }], now: advice.issued_at, areas: ['제주 애월', '일본 도쿄'], history: [] }} />)
   const html = render('ok')
   for (const part of ['일본 도쿄', '감지 중지', '조회 · Open-Meteo', 'CC BY 4.0', '12:00', '30%']) {
     expect(html).toContain(part)
@@ -40,10 +43,38 @@ it('실시간 예보는 조회 출처와 대안을 보이고 오류가 나면 �
 
 it('대기 중인 야외 일정은 일정과 지역을 선택해야 감지할 수 있다', () => {
   const { items } = load('S25').record.steps[0]
-  const html = renderToStaticMarkup(<WeatherPanel items={items} tz="Asia/Seoul" busy={false}
-    initial={{ watches: [], now: '2027-05-25T08:00:00+09:00', areas: ['제주 애월', '일본 도쿄'], history: [] }} />)
+  const html = renderToStaticMarkup(<WeatherPanel onChange={async () => true} items={items} tz="Asia/Seoul" busy={false}
+    data={{ trip_key: 'example', watches: [], now: '2027-05-25T08:00:00+09:00', areas: ['제주 애월', '일본 도쿄'], history: [] }} />)
   for (const part of ['애월 해안 산책', '일본 도쿄', '제주 애월', '자동 감지 시작', 'disabled']) expect(html).toContain(part)
 })
+it('홈은 실시간 감지 결과만 표시하고 정정·오류·중지 후에는 지난 예보를 숨긴다', () => {
+  const run = load('S25')
+  const advice = { ...run.record.steps[0].shown.weather![0], source_record_id: 'OPEN-METEO-live', area: '일본 도쿄' }
+  const view = deriveView(run, 0, index.trip)
+  const target = view.items.find(i => i.id === advice.item_id)!
+  target.outdoor = false
+  target.location = '공원'
+  const watch = { item_id: advice.item_id, area: advice.area, status: 'ok' as const, advice,
+    next_check: null, checked: advice.issued_at, peak_pct: advice.peak_pct }
+  function render(watches: WeatherPanelStatus['watches'], linked = true) {
+    const data: WeatherPanelStatus = { trip_key: 'trip-A', now: advice.issued_at, areas: [advice.area],
+      watches, history: [{ event_id: 'past', at: advice.issued_at, reason: '비', body: '과거 예보' }] }
+    const r = { view, run, pos: 0, actions: [] as Replay['actions'], weather: { data, linked } } as Replay
+    return renderToStaticMarkup(<HomePage r={r} go={() => {}} trip={index.trip} demo={false} />)
+  }
+  const html = render([watch])
+  expect(html).toContain('일본 도쿄')
+  expect(html).toContain('조회 · Open-Meteo')
+  expect(html).toContain('70%')
+  expect(html).toContain('30%')
+  expect(render([{ ...watch, advice: null, peak_pct: 20 }])).not.toContain('일본 도쿄')
+  expect(render([{ ...watch, status: 'error' }])).not.toContain('일본 도쿄')
+  expect(render([])).not.toContain('일본 도쿄')
+  expect(render([watch], false)).not.toContain('일본 도쿄')
+  target.at = advice.suggested_start!
+  expect(render([watch])).not.toContain('일본 도쿄')
+})
+
 const AT = '2027-05-24T15:00:00+09:00'
 
 /** S1 첫 소식까지 처리한 서버 상태 */

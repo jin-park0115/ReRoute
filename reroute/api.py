@@ -23,7 +23,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StringConstraints
 
-from reroute import flight_monitor, gmail_api, gmail_push, trip_memory, weather_monitor
+from reroute import (
+    alerts,
+    flight_monitor,
+    gmail_api,
+    gmail_push,
+    trip_memory,
+    weather_monitor,
+)
 from reroute import travel_preferences as prefs
 from reroute.agent import agent, chat, tools_read, user_events
 from reroute.config import resolve_mode
@@ -187,6 +194,7 @@ def _process(s: dict, event: Event) -> Decision:
                                                              "flight", "before", "after", "tz", "occurred_at", "item"})}
            if s.get("gmail") and event.source != "user" else {}),
     })
+    alerts.update(s.setdefault("alerts", []), state, event, d)
     return d
 
 
@@ -331,14 +339,15 @@ def _trip(s: dict) -> dict:
     if _weather is not None and weather_monitor.enabled():
         extra["weather"] = weather_monitor.panel(s)
     if "instance_id" in s:
-        extra = {"instance_id": s["instance_id"], "options": trip_memory.Memory.capture(state).options,
-                 "shared": s["shared"], "shared_revision": s["shared_revision"], "overrides": sorted(s["overrides"])}
+        extra.update(instance_id=s["instance_id"], options=trip_memory.Memory.capture(state).options,
+                     shared=s["shared"], shared_revision=s["shared_revision"], overrides=sorted(s["overrides"]))
     if "slack_watch" in s or "slack_replay" in s:
         extra["slack"] = slack_cards.panel(s, _now(s))
     return {"scenario_id": s["scenario_id"], "mode": s["mode"], "trip_id": state.trip_id, "tz": state.tz,
             "onboarded": s["onboarded"], "traveler": state.traveler,
             **snapshot(state), **extra, "steps": s["steps"], "chat": s["chat"],
-            "schedule_log": getattr(state, "schedule_log", []), "vendor_requests": getattr(state, "vendor_requests", [])}
+            "schedule_log": getattr(state, "schedule_log", []), "vendor_requests": getattr(state, "vendor_requests", []),
+            "alerts": s.get("alerts", [])}
 
 
 def _answer(s: dict, d: Decision) -> JSONResponse:
@@ -375,6 +384,7 @@ class WeatherIn(BaseModel, extra="forbid"):
     action: Literal["start", "stop"]
     item_id: str
     area: str = ""
+    trip_key: str | None = None
 
 
 @app.get("/weather/watch")
@@ -391,6 +401,8 @@ def post_weather_watch(request: Request, body: WeatherIn):
     if monitor is None or not weather_monitor.enabled():
         raise HTTPException(404, "실시간 날씨 감지가 꺼져 있어요.")
     with _session(request, None, require_open=True) as s:
+        if body.trip_key and body.trip_key != (s.get("instance_id") or s["state"].trip_id):
+            raise HTTPException(412, "여행이 바뀌었어요. 현재 여행의 일정을 다시 확인해 주세요.")
         if body.action == "stop":
             weather_monitor.stop(s, body.item_id)
         else:

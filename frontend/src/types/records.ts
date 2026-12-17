@@ -166,7 +166,23 @@ export interface ChatMessage {
 
 /** reroute/api.py _trip(): 지금 상태, 처리한 이벤트들, 대화 기록 */
 export interface ServerStep { personalized?: Step['personalized']; after_event: string; decision: DecisionKind; reason: string; llm_calls: number; shown: Step['shown']; event?: TripEvent }
+export interface WeatherPanelStatus {
+  trip_key: string
+  areas: string[]
+  now: string
+  watches: {
+    item_id: string
+    area: string
+    status: 'checking' | 'waiting' | 'ok' | 'missing' | 'error'
+    checked: string | null
+    next_check: string | null
+    peak_pct: number | null
+    advice: WeatherAdvice | null
+  }[]
+  history: { event_id: string; at: string; reason: string; body: string }[]
+}
 export interface ServerTrip extends Snapshot {
+  weather?: WeatherPanelStatus
   trip_id?: string
   instance_id?: string
   options?: Partial<UserOptions>

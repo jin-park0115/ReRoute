@@ -1,8 +1,7 @@
 import { CloudRain } from 'lucide-react'
-import { useEffect, useState } from 'react'
-import { readWeather, watchWeather, type WeatherPanelStatus } from '../../services/api'
+import { useState } from 'react'
 import { dayLabel, hhmm } from '../../services/tripView'
-import type { Item } from '../../types/records'
+import type { Item, WeatherPanelStatus } from '../../types/records'
 import { WeatherNotice } from '../common/WeatherNotice'
 
 const STATUS = {
@@ -12,46 +11,18 @@ const STATUS = {
   error: '예보를 가져오지 못했어요. 잠시 뒤 자동으로 다시 확인해요.',
 }
 
-export function WeatherPanel({ initial, items, tz, busy }: {
-  initial: WeatherPanelStatus; items: Item[]; tz: string; busy: boolean
+export function WeatherPanel({ data, items, tz, busy, error, onChange }: {
+  data: WeatherPanelStatus; items: Item[]; tz: string; busy: boolean; error?: string
+  onChange: (action: 'start' | 'stop', id: string, area: string) => Promise<boolean>
 }) {
-  const [data, setData] = useState(initial)
   const [selected, setSelected] = useState('')
   const [area, setArea] = useState('')
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState('')
-  useEffect(() => { setData(initial) }, [initial])
-
-  // 서버에서 감지한 결과만 읽는다. 브라우저에서 날씨 API를 호출하지 않는다.
-  useEffect(() => {
-    if (busy || saving || !data.watches.length) return
-    let cancelled = false
-    let reading = false
-    const refresh = async () => {
-      if (reading) return
-      reading = true
-      try {
-        const latest = await readWeather()
-        if (!cancelled) { setData(latest); setError('') }
-      } catch {
-        if (!cancelled) setError('최근 감지 상태를 확인하지 못했어요.')
-      } finally { reading = false }
-    }
-    const delay = data.watches.some((w) => w.status === 'checking') && !error ? 2500 : 30000
-    const timer = window.setInterval(refresh, delay)
-    return () => { cancelled = true; window.clearInterval(timer) }
-  }, [data, busy, saving, error])
 
   async function change(action: 'start' | 'stop', id: string) {
-    setSaving(true)
-    setError('')
-    try {
-      setData(await watchWeather(action, id, action === 'start' ? area : ''))
+    if (await onChange(action, id, action === 'start' ? area : '')) {
       setSelected('')
       setArea('')
-    } catch (e) {
-      setError(e instanceof Error ? e.message : '감지 설정을 저장하지 못했어요.')
-    } finally { setSaving(false) }
+    }
   }
 
   const candidates = items.filter((i) => ['appointment', 'ticket'].includes(i.type) &&
@@ -68,10 +39,10 @@ export function WeatherPanel({ initial, items, tz, busy }: {
         {data.watches.map((w) => {
           const item = items.find((i) => i.id === w.item_id)
           if (!item?.at) return null
-          return <div key={w.item_id} className="mt-3 border-t border-field pt-3 text-sm">
+          return <div key={w.item_id} id={`weather-${w.item_id}`} className="mt-3 scroll-mt-20 border-t border-field pt-3 text-sm">
             <div className="flex items-center justify-between gap-3">
               <b>{item.name} · {w.area}</b>
-              <button type="button" className="link shrink-0" disabled={busy || saving}
+              <button type="button" className="link shrink-0" disabled={busy}
                 onClick={() => void change('stop', w.item_id)}>감지 중지</button>
             </div>
             <p>{dayLabel(item.at, tz)} {hhmm(item.at, tz)}</p>
@@ -99,7 +70,7 @@ export function WeatherPanel({ initial, items, tz, busy }: {
             </select>
           </label>
           <p className="sub">지역의 대표 좌표만 Open-Meteo에 보내요. 이 서버에서 여행이 열려 있는 동안 감지해요.</p>
-          <button type="button" className="primary mt-3" disabled={busy || saving || !area || !candidates.some((i) => i.id === selected)}
+          <button type="button" className="primary mt-3" disabled={busy || !area || !candidates.some((i) => i.id === selected)}
             onClick={() => void change('start', selected)}>자동 감지 시작</button>
         </details>
       ) : !data.watches.length && <p className="sub">먼저 앞으로의 야외 일정을 추가해 주세요.</p>}
@@ -110,11 +81,11 @@ export function WeatherPanel({ initial, items, tz, busy }: {
           <p className="sub whitespace-pre-line">{row.body}</p>
         </div>)}
       </details>}
-      <p className="mt-3 text-xs text-sub">
+      {!data.watches.some(w => w.status === 'ok' && w.advice) && <p className="mt-3 text-xs text-sub">
         <a className="underline" href="https://open-meteo.com/" target="_blank" rel="noreferrer">Open-Meteo</a>
         {' · '}<a className="underline" href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>
         {' · 시간대별 예보에서 최댓값 계산'}
-      </p>
+      </p>}
     </section>
   )
 }

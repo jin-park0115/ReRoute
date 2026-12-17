@@ -19,6 +19,11 @@ export function WeatherNotice({ advice: w, tz }: { advice: WeatherAdvice; tz: st
         </div>
       ) : <p className="my-3">조건에 맞는 다른 시간을 찾지 못했어요.</p>}
       <p className="sub">기존 일정은 그대로예요. 이동 시간은 따로 확인해 주세요.</p>
+      {live && <p className="sub mt-2">
+        <a className="underline" href="https://open-meteo.com/" target="_blank" rel="noreferrer">Open-Meteo</a>
+        {' · '}<a className="underline" href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>
+        {' · 시간대별 강수 확률 최댓값'}
+      </p>}
       <details className="mt-3 border-t border-field pt-3 text-sm">
         <summary className="cursor-pointer font-semibold">예보와 시간대별 비교</summary>
         <p className="sub">{dayLabel(w.issued_at, tz)} {hhmm(w.issued_at, tz)} {live ? '조회 · Open-Meteo' : '기준 · 예제 예보'}</p>
