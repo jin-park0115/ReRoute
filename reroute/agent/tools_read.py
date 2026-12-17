@@ -43,7 +43,9 @@ def make_read_tools(state: TripState, current_event_id: str | None = None) -> li
         """현재 여행 상태: 일정 항목·리비전·이동 구간·이전 제안·이미 받은 소식(notified). 이번 이벤트는 notified에 없다."""
         data = state.model_dump(mode="json")
         # 관문(#17)이 이번 이벤트를 먼저 notified에 적어 둔다. 보여 주면 모델이 자기 자신을 중복으로 오해한다
-        data["notified"] = [n for n in data["notified"] if n.get("event_id") != current_event_id]
+        # 실시간 날씨의 시간별 원자료는 코드가 대안별로 비교한다. 모델 입력에는 넣지 않는다.
+        data["notified"] = [n for n in data["notified"]
+                            if n.get("event_id") != current_event_id and not n.get("weather_item")]
         return data
 
     def get_user_policy() -> dict:

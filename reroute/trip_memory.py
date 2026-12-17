@@ -257,6 +257,11 @@ def connect(request: Request) -> Store | None:
     return Store(url, key, auth)
 
 
+def weather_sessions():
+    """호출자가 agent_lock을 잡고 있는 동안에만 현재 여행을 순회한다."""
+    return (s for s in _active.values() if s.get("weather_watches"))
+
+
 def stop_watches():
     for session in _active.values():
         slack_watch.release(session)
