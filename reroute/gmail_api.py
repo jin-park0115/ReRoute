@@ -17,10 +17,12 @@ from pydantic import BaseModel
 
 from reroute import flight_monitor as monitor
 from reroute.agent import agent, user_events
+from reroute.agent import gmail_trip as gmail_trip_agent
 from reroute.gates.prefilter import gate_in
 from reroute.kac import KST
 from reroute.pipeline import gmail
 from reroute.pipeline.gmail_flow import analyze, dry_run
+from reroute.pipeline.gmail_test_trip import TestTrip
 from reroute.pipeline.state import approve, withdraw
 from reroute.tools import calc
 from reroute.tools.loader import load_trip_state
@@ -69,6 +71,7 @@ class Inbox:
         self.state = load_trip_state()
         self.bookings = bookings
         self.public_test_only = public_test_only
+        self.test_trip = TestTrip() if public_test_only else None
         self.booking: dict | None = None
         if bookings:
             self.state.items = []
@@ -114,6 +117,8 @@ class Inbox:
         for mail in sorted((m for m in mails if m.verified and m.received_at.tzinfo),
                            key=lambda m: m.received_at):
             try:
+                if self.test_trip:
+                    self.test_trip.receive(mail, self.state.tz)
                 if self.bookings or monitor.active:
                     booking = gmail.flight_booking(mail, self.state.tz, read=reader)
                     if booking:
@@ -384,6 +389,8 @@ def receive_push(mails: list[gmail.Mail]):
         _inbox.receive(mails)
         _booking_inbox.receive(mails)
         _public_flight_inbox.receive(mails)
+        if itinerary := _public_flight_inbox.test_trip.snapshot():
+            gmail_trip_agent.request(_public_flight_inbox.test_trip.outbound_change(), itinerary)
 
 
 _inbox: Inbox | None = None
@@ -400,6 +407,13 @@ def public_flight() -> JSONResponse:
             _public_flight_inbox = Inbox(bookings=True, public_test_only=True)
         inbox = _public_flight_inbox
         inbox.sync()
+        itinerary = inbox.test_trip.snapshot()
+        if itinerary:
+            if recommendation := gmail_trip_agent.request(inbox.test_trip.outbound_change(), itinerary):
+                itinerary["recommendation"] = recommendation
+            return JSONResponse({"booking": itinerary["outbound"], "arrival": itinerary["outbound_arrival"],
+                                 "itinerary": itinerary},
+                                headers={"Cache-Control": "no-store"})
         inbox = inbox.current()
         inbox.reflect()
         booking = inbox.booking
