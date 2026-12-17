@@ -17,18 +17,38 @@ def confirmed_pickup(car: Item) -> bool:
     return car.type == "rental" and car.status == "rescheduled" and getattr(car, "vendor_status", None) == "confirmed"
 
 
-def after_pickup(state: TripState, car: Item, done: datetime) -> tuple[list[str], list[str]]:
-    """회신 직후와 추가 지연 모두 인수 완료부터 같은 필수 일정까지 계산한다."""
-    risks, steps = [], []
+PICKUP_TRAVEL_UNKNOWN = "픽업 확정 · 이동 시간 확인 필요"
+
+
+def _required_stops(state: TripState, car: Item):
     for item in state.items:
         if item.type == "rental" or item.status == "cancelled" or not getattr(item, "at", None):
             continue
         if item.id not in state.traveler.get("must_keep", []):
             continue
-        at = parse_aware(item.at).astimezone(ZoneInfo(state.tz))
         travel = next((leg.get("travel_min") for leg in state.legs
                        if leg["from"] == car.id and leg["to"] == item.id), None)
-        if as_utc(add_minutes(done, travel or 0)) > as_utc(at):
+        yield item, travel
+
+
+def pickup_card(state: TripState, car: Item, risks: list[str]) -> str:
+    """픽업이 확정돼도 필수 일정까지 걸리는 시간을 모르면 확인 안내를 남긴다."""
+    unknown = False
+    for item, travel in _required_stops(state, car):
+        if item.id in risks:
+            return "후속 일정 확인 필요"
+        if travel is None:
+            unknown = True
+    return PICKUP_TRAVEL_UNKNOWN if unknown else "해결됨"
+
+
+def after_pickup(state: TripState, car: Item, done: datetime) -> tuple[list[str], list[str]]:
+    """회신 직후와 추가 지연 모두 인수 완료부터 같은 필수 일정까지 계산한다."""
+    risks, steps = [], []
+    for item, travel in _required_stops(state, car):
+        at = parse_aware(item.at).astimezone(ZoneInfo(state.tz))
+        # 이동 시간이 없어도 인수 완료만으로 이미 늦는 경우는 확실한 위험이다.
+        if as_utc(done) > as_utc(at) or (travel is not None and as_utc(add_minutes(done, travel)) > as_utc(at)):
             risks.append(item.id)
         steps.append(f"{at:%H:%M} {item.name}" + (" (이동 시간 미확인)" if travel is None else ""))
     return risks, steps

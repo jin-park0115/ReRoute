@@ -49,8 +49,7 @@ def review_pickups(state: TripState, impact: Impact, event: Event) -> set[str]:
         if car.id in impact.at_risk:
             car.home_card = "픽업 재확인 필요"
         else:
-            downstream = set(impact.at_risk).intersection(state.traveler.get("must_keep", []))
-            car.home_card = "후속 일정 확인 필요" if downstream else "해결됨"
+            car.home_card = calc.pickup_card(state, car, impact.at_risk)
 
     current = _record(state, event)
     if not current:

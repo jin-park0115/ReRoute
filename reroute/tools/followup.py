@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 
 from reroute.gates.recheck import source_record
 from reroute.pipeline.state import find_proposal, move
-from reroute.tools.calc import after_pickup, confirmed_pickup
+from reroute.tools.calc import after_pickup, confirmed_pickup, pickup_card
 from reroute.tools.timeutil import add_minutes, as_utc, local_time, parse_aware
 from reroute.types import Citation, Decision, Event, Item, Proposal, TripState
 
@@ -164,7 +164,7 @@ def handle_followup(state: TripState, event: Event) -> Decision:
         move(car, "vendor_status", "confirmed")
         car.pickup_at = pickup.isoformat()
         car.revision += 1
-        car.home_card = "후속 일정 확인 필요" if risks else "해결됨"
+        car.home_card = pickup_card(state, car, risks)
         return Decision(decision="intervene" if risks else "resume_resolved",
                         reason=" → ".join(steps), at_risk=risks,
                         citations=[Citation(source_record_id=event.source_record_id, quote=text)])

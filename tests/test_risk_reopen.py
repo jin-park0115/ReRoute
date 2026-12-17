@@ -79,9 +79,26 @@ def test_again_only_after_recovery():
         d = process(state, e)
         assert (d.decision, d.llm_calls, d.proposal) == (expected, 0, None)
     assert [p.status for p in state.proposals] == ["approved", "withdrawn"]
-    assert state.items[1].home_card == "해결됨"
+    assert state.items[1].home_card == "픽업 확정 · 이동 시간 확인 필요"
+    assert "다음 필수 일정" in status_text(state, "CAR-1")
     again = process(state, change("08:26", 5))
     assert again.decision == "intervene" and again.proposal.proposal_id != first.proposal.proposal_id
+
+
+@pytest.mark.parametrize("update", ["known", "cancelled", "optional"])
+def test_pickup_check_clears_when_travel_no_longer_unknown(update):
+    state = resolved()
+    assert state.items[1].home_card == "픽업 확정 · 이동 시간 확인 필요"
+    if update == "known":
+        state.legs.append({"from": "CAR-1", "to": "TKT-1", "travel_min": 25})
+    elif update == "cancelled":
+        next(i for i in state.items if i.id == "TKT-1").status = "cancelled"
+    else:
+        state.traveler["must_keep"] = []
+    result = process(state, change("08:25"))
+    assert result.decision == "silent_no_impact" and not result.llm_calls
+    assert state.items[1].home_card == "해결됨"
+    assert "이동 시간" not in status_text(state, "CAR-1")
 
 
 def test_another_risk_does_not_reopen_a_safe_car():
@@ -302,7 +319,7 @@ def test_late_answer_does_not_replay_an_obsolete_delay(source):
     state = TripState.model_validate_json(state.model_dump_json())
     result = process(state, _answered(asked))
     assert not result.proposal and not result.drafts and result.llm_calls == 0
-    assert len(state.proposals) == 1 and state.items[1].home_card == "해결됨"
+    assert len(state.proposals) == 1 and state.items[1].home_card == "픽업 확정 · 이동 시간 확인 필요"
 
 
 @pytest.mark.parametrize("missing", ["bag", "close", "shuttle", "pickup"])
@@ -357,7 +374,7 @@ def test_airport_recovery_withdraws_pickup_proposal(monkeypatch, with_mail):
     box.reflect()
     assert box.state.proposals[-1].status == "withdrawn"
     assert box.latest["decision"] == "correct" and not box.latest["card"] and not box.offer
-    assert box.state.items[1].home_card == "해결됨"
+    assert box.state.items[1].home_card == "픽업 확정 · 이동 시간 확인 필요"
     assert not box.deliveries and box.state.proposals[0].status == "approved"
     if with_mail:
         assert box.latest["after"] == box.notice == first.after.isoformat()
