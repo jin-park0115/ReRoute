@@ -23,7 +23,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StringConstraints
 
-from reroute import flight_monitor, gmail_api, gmail_push, trip_history, trip_memory
+from reroute import (
+    alerts,
+    flight_monitor,
+    gmail_api,
+    gmail_push,
+    trip_history,
+    trip_memory,
+)
 from reroute import travel_preferences as prefs
 from reroute.agent import agent, chat, tools_read, user_events
 from reroute.config import resolve_mode
@@ -167,6 +174,7 @@ def _process(s: dict, event: Event) -> Decision:
                                                              "flight", "before", "after", "tz", "occurred_at", "item"})}
            if s.get("gmail") and event.source != "user" else {}),
     })
+    alerts.update(s.setdefault("alerts", []), state, event, d)
     return d
 
 
@@ -360,7 +368,8 @@ def _trip(s: dict) -> dict:
     return {"scenario_id": s["scenario_id"], "mode": s["mode"], "trip_id": state.trip_id, "tz": state.tz,
             "onboarded": s["onboarded"], "traveler": state.traveler,
             **snapshot(state), **extra, "steps": s["steps"], "chat": s["chat"],
-            "schedule_log": getattr(state, "schedule_log", []), "vendor_requests": getattr(state, "vendor_requests", [])}
+            "schedule_log": getattr(state, "schedule_log", []), "vendor_requests": getattr(state, "vendor_requests", []),
+            "alerts": s.get("alerts", [])}
 
 
 def _answer(s: dict, d: Decision) -> JSONResponse:
