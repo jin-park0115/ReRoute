@@ -79,6 +79,21 @@ def start(session, item_id: str, area: str, now: datetime):
     watches[item_id] = Watch(uuid4().hex, area)
 
 
+def restore(session):
+    """여행을 다시 열 때 유효한 일정·지역만 새 감시로 복원한다. 예보는 다시 조회한다."""
+    if session.get("finished_at") or not enabled():
+        return
+    now = clock()
+    for item in session["state"].items:
+        if not (area := getattr(item, "weather_area", None)):
+            continue
+        try:
+            start(session, item.id, area, now)
+        except (ValueError, TypeError):
+            # 지난 일정, 취소한 일정, 더 이상 제공하지 않는 지역은 건너뛴다.
+            del item.weather_area
+
+
 def _active(session, now):
     watches = session.get("weather_watches", {})
     for item_id, watch in list(watches.items()):

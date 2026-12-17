@@ -190,7 +190,8 @@ def test_airport_report_becomes_trip_news_once(worker, monkeypatch):
     assert gmail_api._airport(s) == []
     monkeypatch.setattr(kac, "lookup", lambda key, f, now: kac.parse(response(None, "결항"), f, now))
     worker.tick(worker.read(F).due)
-    assert [e.type for e in gmail_api._airport(s)] == ["flight_cancelled"]
+    [cancel] = gmail_api._airport(s)
+    assert (cancel.type, cancel.before) == ("flight_cancelled", F.arrive)
     monkeypatch.setattr(fm, "clock", lambda: NOW + timedelta(days=1))
     assert gmail_api._airport(s) == []  # 출발 당일만
 

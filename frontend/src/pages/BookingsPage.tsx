@@ -3,11 +3,11 @@ import { useEffect, useState } from 'react'
 import { BookingCard } from '../components/bookings/BookingCard'
 import { BottomBar, Centered, ErrorState, type Page } from '../components/common/ui'
 import { loadBookings } from '../services/records'
-import { API_URL, createTrip, type OnboardingTrip } from '../services/api'
+import { API_URL, createTrip, getBookings, type OnboardingTrip } from '../services/api'
 import type { BookingRecord, Snapshot } from '../types/records'
 
 /** 예약 확인(#113). 예약 메일에서 읽은 카드를 고른다. 값·분류는 기록(booking_extract) 그대로 보여 준다 */
-export function BookingsPage({ go, toast, onCreate }: { onCreate: (t: OnboardingTrip) => void; go: (p: Page) => void; toast: (t: string) => void }) {
+export function BookingsPage({ go, toast, onCreate, legacyId }: { legacyId?: string; onCreate: (t: OnboardingTrip) => void; go: (p: Page) => void; toast: (t: string) => void }) {
   const [data, setData] = useState<BookingRecord | 'error' | null>(null)
   const [picked, setPicked] = useState<Record<string, boolean>>({})
   const [edits, setEdits] = useState<Record<string, Record<string, string>>>({})
@@ -18,13 +18,14 @@ export function BookingsPage({ go, toast, onCreate }: { onCreate: (t: Onboarding
 
   useEffect(() => {
     let live = true
-    loadBookings().then((d) => {
+    const request = legacyId ? getBookings(legacyId) : loadBookings()
+    request.then((d) => {
       if (!live) return
       setData(d)
-      setPicked(Object.fromEntries(d.cards.map((c) => [c.id, c.status === 'sure' || !!d.picked?.includes(c.id)])))
+      setPicked(Object.fromEntries(d.cards.map((c) => [c.id, (!legacyId && c.status === 'sure') || !!d.picked?.includes(c.id)])))
     }, () => { if (live) setData('error') })
     return () => { live = false }
-  }, [attempt])
+  }, [attempt, legacyId])
 
   if (data === 'error') return <ErrorState onRetry={() => { setData(null); setAttempt(attempt + 1) }} />
   if (!data) return <Centered><LoaderCircle size={36} className="animate-spin text-primary" aria-hidden /></Centered>
@@ -63,7 +64,7 @@ export function BookingsPage({ go, toast, onCreate }: { onCreate: (t: Onboarding
     setError('')
     try {
       const selected = Object.fromEntries(data.cards.filter((c) => picked[c.id]).map((c) => [c.id, edits[c.id] ?? {}]))
-      const trip = await createTrip(selected)
+      const trip = await createTrip(selected, legacyId)
       setCreated(trip)
       onCreate(trip)
     } catch (e) {
@@ -79,6 +80,7 @@ export function BookingsPage({ go, toast, onCreate }: { onCreate: (t: Onboarding
         <ArrowLeft size={18} aria-hidden /> 홈으로
       </button>
       <h1>이번 여행에 함께 가져올 예약을 확인해 주세요</h1>
+      {legacyId && <p className="box">이전 버전에는 일정이 저장되지 않았어요. 남아 있는 예약을 다시 선택하면 새 여행을 만들어요. 기존 여행은 그대로 유지돼요.</p>}
       <p className="sub">메일에서 읽은 예약이에요. 원문에서 근거를 찾은 값만 채웠어요.</p>
 
       <section className="box">{sure.map(card)}</section>

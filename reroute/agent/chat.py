@@ -487,11 +487,14 @@ ORDINAL = r"(첫|두|세|1|2|3)\s*(?:번째|번)"
 
 
 def pick_option(text: str, options: list[dict]) -> dict[str, Any] | None:
-    """'첫 번째 걸로'·'2번으로': 직전에 보여 준 후보의 카드. 모델을 부르지 않는다(후보가 없으면 None)."""
+    """'첫 번째 걸로'·'2번으로': 직전에 보여 준 후보의 카드. 실행할 후보가 없으면 재조회를 안내한다."""
     # 말 전체가 고르는 말일 때만('환승 2번까지' 같은 다른 말을 고르기로 읽지 않게)
     m = re.fullmatch(ORDINAL + r"\s*(?:안|후보|거|걸)?\s*(?:으로|로)?\s*(?:해\s*줘|할게|해요|요)?\s*[.!]?", text.strip())
-    if not options or not m:
+    if not m:
         return None
+    if not options:
+        return {"reply": "지금 선택할 수 있는 후보가 없어요. 원래 요청을 다시 보내 최신 후보를 확인해 주세요.",
+                "card": None, "action": None}
     n = "첫두세".find(m[1]) if m[1] in "첫두세" else int(m[1]) - 1
     out: dict[str, Any] = {"reply": "", "card": None, "action": None}
     if n >= len(options):

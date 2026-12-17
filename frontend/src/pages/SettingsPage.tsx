@@ -2,7 +2,8 @@ import { ArrowLeft } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { BottomBar, Busy, ErrorState, type PageProps } from '../components/common/ui'
 import { Choice, Field, Toggle } from '../components/settings/controls'
-import { API_URL, clearMemory, finishOnboarding, followCommon, saveOptions, setOption, type OnboardingTrip } from '../services/api'
+import { TravelMemory } from '../components/settings/TravelMemory'
+import { API_URL, clearMemory, finishOnboarding, saveOptions, setOption, type OnboardingTrip } from '../services/api'
 import { changedOptions, type Traveler } from '../services/onboarding'
 import { altArrival, altCost, altName, deriveView, optionVariants, ro, sameOptions, won, type Trip } from '../services/tripView'
 import { personal } from '../services/session'
@@ -30,13 +31,9 @@ function outcome(run: Run, trip: Trip) {
 }
 
 type Draft = UserOptions & Traveler
-const commonLabels: Record<string, string> = {
-  max_extra_cost: '추가 비용 상한', decide_style: '추천 방식', buffer_min: '일정 여유', allow_flight_change: '대체 항공편',
-  checked_bag: '위탁 수하물', heavy_luggage: '무거운 짐', preferred_transport: '선호 이동 수단',
-}
-
-function settingsFor(recorded: UserOptions, t: OnboardingTrip): Draft {
-  return { ...recorded, decide_style: 'compare', buffer_min: 0, allow_flight_change: true, ...t.traveler }
+function settingsFor(base: UserOptions, server: OnboardingTrip): Draft {
+  return { ...base, preferred_transport: 'any', allow_flight_change: true, notify_by: 'app',
+    decide_style: 'compare', buffer_min: 0, ...server.traveler }
 }
 
 /** 서버가 지금 추천하는 이동 방법과 상태 */
@@ -68,15 +65,24 @@ export function SettingsPage(props: Props) {
 function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server: OnboardingTrip | null; onSaved: (t: OnboardingTrip) => void }) {
   const v = r.view!
   const recorded = r.run?.entry.options
-  const current: Draft | undefined = recorded && server
-    ? settingsFor(recorded, server) : recorded
+  const current: Draft | undefined = recorded && server ? settingsFor(recorded, server) : recorded
   const [draft, setDraft] = useState<Draft | undefined>(current)
   const [saving, setSaving] = useState<'saving' | 'failed' | null>(null)
   const [askClear, setAskClear] = useState(false)
+  const unsaved = !!(current && draft && changedOptions(current, draft).length)
+  const memory = server?.instance_id && <TravelMemory trip={server} disabled={saving === 'saving' || unsaved}
+    onSaved={t => {
+      onSaved(t)
+      r.sync(t)
+      if (recorded) setDraft(settingsFor(recorded, t))
+      toast('저장했어요.')
+    }} />
+  if (server?.expires_at) return <><h1>여행 설정</h1>{memory}<BottomBar page="settings" go={go} /></>
   if (!current || !draft) {
     return (
       <>
         <h1>여행 설정</h1>
+        {memory}
         <p className="sub">이 장면에는 설정 정보가 없어요.</p>
         <BottomBar page="settings" go={go} />
       </>
@@ -85,7 +91,7 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
   const set = <K extends keyof Draft>(k: K, val: Draft[K]) => setDraft({ ...draft, [k]: val })
   const now = server && nowText(server, trip)
   const edits = changedOptions(current, draft)
-  const changed = server ? edits.length > 0 : !sameOptions(current, draft)
+  const changed = server ? unsaved : !sameOptions(current, draft)
   const match = changed && !server ? optionVariants(r.runs, r.runId).find((x) => sameOptions(x.entry.options!, draft)) : undefined
   const before = r.run && outcome(r.run, trip)
   const after = match && outcome(match, trip)
@@ -98,12 +104,11 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
   }
 
   /** 저장하면 승인 전인 추천을 서버가 다시 계산한다. 여행을 초기화하지 않아 대화와 넣은 일정은 남는다 */
-  const save = async (clear = false, release?: string) => {
+  const save = async (clear = false) => {
     setSaving('saving')
     try {
       let t: OnboardingTrip
-      if (release) t = await followCommon(release)
-      else if (clear) t = await clearMemory()
+      if (clear) t = await clearMemory()
       else if (personal) t = await saveOptions(Object.fromEntries(edits))
       else {
         for (const [name, value] of edits) await setOption(name, value)
@@ -114,7 +119,6 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
       const synced = r.sync(t)
       toast(clear ? '이번 여행의 선호 기억을 지웠어요.' : synced ? `저장했어요 · ${label}: ${name}` : '저장했어요 · 지금 보는 화면의 추천은 그대로예요')
       onSaved(t)
-      if (release && recorded) setDraft(settingsFor(recorded, t))
       setSaving(null)
     } catch {
       setSaving('failed')
@@ -128,14 +132,9 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
       </button>
       <h1>여행 설정</h1>
       {server && <a className="link inline-flex min-h-11 items-center" href="?view=onboarding">여행 취향 다시 고르기</a>}
-      {server?.instance_id && <section className="box">
-        <h2>이번 여행에만 적용</h2>
-        <p className="sub">여기서 바꾼 값은 다른 여행에 영향을 주지 않아요. 지정을 해제하면 공통 취향이나 서비스 기본값을 따라요.</p>
-        {server.overrides?.some(name => ['checked_bag', 'heavy_luggage', 'preferred_transport'].includes(name)) &&
-          <p className="sub mt-2">짐이나 이동 수단을 다른 여행에도 적용하려면 위의 ‘여행 취향 다시 고르기’에서 골라 주세요.</p>}
-        {server.overrides?.map(name => <button key={name} className="link mr-3 mt-2" disabled={changed || saving === 'saving'}
-          onClick={() => save(false, name)}>{commonLabels[name]} 지정 해제</button>)}
-      </section>}
+      {memory}
+      {server?.instance_id && <h2 className="mt-6">이번 여행에만 적용</h2>}
+      {server?.instance_id && unsaved && <p className="sub">여행별 변경을 저장한 뒤 공통 취향을 바꿀 수 있어요.</p>}
       {server?.instance_id && (
         <section className="box">
           <h2>이번 여행의 선호 기억</h2>
@@ -197,6 +196,7 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
             <Field label="일정 사이 여유" hint="일정을 넣거나 옮길 때 이보다 빠듯하면 알려 드려요.">
               <Choice name="일정 사이 여유" value={draft.buffer_min!} items={BUFFER} onChange={(n) => set('buffer_min', n)} />
             </Field>
+            {server.instance_id && <Toggle label="운전할 수 있어요" checked={draft.can_drive ?? false} onChange={b => set('can_drive', b)} />}
           </>
         )}
         <Field label="꼭 지킬 일정">
@@ -242,7 +242,7 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
         <>
           {saving === 'failed' && <p role="alert" className="mb-2 text-center text-sm text-warn">저장하지 못했어요. 다시 눌러 주세요.</p>}
           <button type="button" className="primary" disabled={!changed || saving === 'saving'} onClick={() => save()}>
-            {saving === 'saving' ? '저장하고 있어요' : changed ? '저장하기' : '저장된 설정이에요'}
+            {saving === 'saving' ? '저장하고 있어요' : changed ? personal ? '이번 여행에만 저장' : '저장하기' : '저장된 설정이에요'}
           </button>
         </>
       ) : (
