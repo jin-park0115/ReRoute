@@ -13,7 +13,9 @@ from httplib2 import HttpLib2Error
 from reroute import flight_monitor as monitor
 from reroute.agent import agent, booking_extract
 from reroute.pipeline import gmail
+from reroute.tools.flight_match import matching_flights
 from reroute.tools.loader import load_trip_state
+from reroute.tools.timeutil import parse_aware
 from reroute.types import Event, TripState
 
 log = logging.getLogger(__name__)
@@ -130,10 +132,20 @@ def news(s: dict) -> list[Event]:
             event, _ = gmail.to_event(mail, state, read=_read)
         except (ValueError, OverflowError):
             event = None
-        if event and accept(event, state):
-            events.append(event)
-        else:
+        if not event or not accept(event, state):
             seen.add(mail.record_id)
+            continue
+        if event.type == "flight_cancelled" and event.sender_verified:
+            day = gmail.cancellation_day(mail, event.flight, state.tz)
+            if day:
+                matches = matching_flights(state, event, day=day)
+                if not matches:  # 같은 편명의 다른 운항일
+                    seen.add(mail.record_id)
+                    continue
+                if len(matches) == 1:
+                    event.before = parse_aware(matches[0].arrive)
+            # 날짜가 없거나 예약이 여럿이면 before를 비워 관문에서 보류만 한다.
+        events.append(event)
     return [*events, *_airport(s), *_timeouts(state, seen)]
 
 
@@ -165,7 +177,7 @@ def _airport(s: dict) -> list[Event]:
     common = {"event_id": "EVT-" + rid, "source": "kac", "source_record_id": rid, "sender_verified": True,
               "trip_id": s["state"].trip_id, "flight": f.number, "occurred_at": r.checked}
     if cancelled:
-        return [Event(**common, type="flight_cancelled", body=f"{f.number}편 공항 운항정보: 결항")]
+        return [Event(**common, type="flight_cancelled", before=f.arrive, body=f"{f.number}편 공항 운항정보: 결항")]
     return [Event(**common, type="flight_arrival_changed", before=f.arrive, after=r.arrival,
                   body=f"{f.number}편 공항 도착 시각 {f.arrive:%H:%M}에서 {r.arrival:%H:%M}로 변경")]
 

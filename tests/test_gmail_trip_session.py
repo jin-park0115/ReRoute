@@ -6,10 +6,11 @@ from fastapi.testclient import TestClient
 
 from reroute import api, gmail_api
 from reroute.agent import booking_extract as bx
+from reroute.gates.prefilter import gate_in
 from reroute.pipeline import gmail
 from reroute.tools.booking_trip import build_trip
 from reroute.tools.loader import load_trip_state
-from reroute.types import Event
+from reroute.types import Event, Proposal
 
 HEAD = "[ReRoute 연동 테스트]\n예약이 확정되었습니다.\n"
 FLIGHT = "편명: RR901 김포(GMP) → 제주(CJU)"
@@ -106,3 +107,74 @@ def test_mail_news_enters_the_same_trip_once(gmail_trip):
     assert (steps[0]["decision"], steps[0]["llm_calls"]) == ("silent_no_impact", 0)  # 21:00 마감 전에 인수할 수 있다
     assert steps[0]["event"]["type"] == "flight_arrival_changed" and "body" not in steps[0]["event"]  # 화면용 요약, 원문 제외
     assert len(client.get("/trip").json()["steps"]) == 1  # 같은 메일은 한 번만
+
+
+def pending_trip():
+    state = build_trip(load_trip_state(), cards(), {c.id: {} for c in cards()})
+    flight = next(i for i in state.items if i.type == "flight")
+    state.items.extend([
+        flight.model_copy(update={"id": "NEXT", "arrive": "2027-01-16T10:40:00+09:00"}),
+        flight.model_copy(update={"id": "OTHER", "flight": "KE1209"}),
+    ])
+    original = event()
+    for i, (number, offset) in enumerate([("RR901", 0), ("RR901", 1), ("KE1209", 0)]):
+        delta = timedelta(days=offset)
+        delay = event(trip_id=state.trip_id, event_id=f"E{i}", source_record_id=f"r{i}", sender_verified=True,
+                      flight=number, before=original.before + delta, after=original.after + delta)
+        gate_in(delay, state)
+        state.proposals.append(Proposal(proposal_id=f"P{i}", alternative_id="ALT-TAXI", source_event_id=delay.event_id))
+    state.proposals.append(Proposal(proposal_id="missing", alternative_id="ALT-TAXI", source_event_id="unknown"))
+    state.proposals.append(Proposal(proposal_id="done", alternative_id="ALT-TAXI", source_event_id="E0", status="approved"))
+    return {"state": state, "gmail": True, "steps": [], "events": {}}
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("2027년 1월 15일 RR901편이 결항되었습니다.", "P0"),
+    ("운항일: 2027-01-16\nRR901편이 결항되었습니다.", "P1"),
+    ("2027년 1월 17일 RR901편이 결항되었습니다.", "unrelated"),
+    ("RR901편이 결항되었습니다.", None),
+    ("RR901편이 결항되었습니다.\n2027년 1월 15일 기준 정보", None),
+    ("RR901편이 결항되었습니다. 환불 기한은 2027년 1월 15일입니다.", None),
+    ("2027년 1월 15일 RR901편과 KE1209편이 결항되었습니다.", None),
+    ("Flight RR901 on January 15, 2027 was cancelled.", "P0"),
+    ("2027년 1월 15일 및 1월 16일 RR901편이 결항되었습니다.", None),
+    ("2027년 2월 30일 RR901편이 결항되었습니다.", None),
+])
+def test_cancellation_only_withdraws_the_matching_days_proposal(monkeypatch, text, expected):
+    s = pending_trip()
+    monkeypatch.setenv("REROUTE_MODE", "cached")
+    monkeypatch.setattr(gmail_api, "received", lambda: [mail("cancel", "결항", text, 4)])
+    api._gmail_news(s, None)
+    api._gmail_news(s, None)
+    for p in s["state"].proposals:
+        if p.proposal_id == "done":
+            assert p.status == "approved"
+        else:
+            assert p.status == ("withdrawn" if p.proposal_id == expected else "pending_approval")
+    if expected == "unrelated":
+        assert not s["steps"]  # 다른 운항일
+    else:
+        assert [(step["decision"], step["llm_calls"]) for step in s["steps"]] == [("hold", 0)]
+
+
+def test_cancellation_with_ambiguous_booking_keeps_proposals(monkeypatch):
+    s = pending_trip()
+    flight = next(i for i in s["state"].items if i.type == "flight")
+    s["state"].items.append(flight.model_copy(update={"id": "DUPLICATE"}))
+    notice = mail("cancel", "결항", "2027년 1월 15일 RR901편이 결항되었습니다.", 4)
+    monkeypatch.setattr(gmail_api, "received", lambda: [notice])
+    monkeypatch.setenv("REROUTE_MODE", "cached")
+    api._gmail_news(s, None)
+    assert s["steps"][0]["decision"] == "hold"
+    assert all(p.status != "withdrawn" for p in s["state"].proposals)
+
+
+@pytest.mark.parametrize(("verified", "expected"), [(True, ["P0"]), (False, [])])
+def test_airport_cancellation_checks_source_and_local_flight_day(monkeypatch, verified, expected):
+    s = pending_trip()
+    cancellation = event(source="kac", type="flight_cancelled", trip_id=s["state"].trip_id,
+                         before=datetime(2027, 1, 14, 16, tzinfo=UTC), after=None, sender_verified=verified)
+    monkeypatch.setattr(gmail_api, "news", lambda _: [cancellation])
+    monkeypatch.setenv("REROUTE_MODE", "cached")
+    api._gmail_news(s, None)
+    assert [p.proposal_id for p in s["state"].proposals if p.status == "withdrawn"] == expected
