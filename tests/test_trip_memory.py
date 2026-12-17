@@ -144,6 +144,24 @@ def test_identity_and_trip_boundaries(db):
     assert reject(b, pid).status_code == 404
 
 
+@pytest.mark.parametrize("onboarded", [True, False])
+def test_rejected_proposal_stays_closed_after_restart(db, onboarded):
+    c = start()
+    if onboarded:
+        assert c.post("/onboarding/done").is_success
+    pid = trip(c)["proposals"][0]["proposal_id"]
+    assert reject(c, pid).is_success
+    before = trip(c)
+    trip_memory._active.clear()
+    restored = trip(c)
+    assert restored["proposals"] == before["proposals"]
+    assert restored["proposals"][0]["status"] == "rejected"
+    assert restored["preferences_log"][0]["proposal_id"] == pid
+    assert c.post("/approve", json={"proposal_id": pid}).status_code == 409
+    assert reject(c, pid).status_code == 409
+    assert trip(c)["preferences_log"] == before["preferences_log"]
+
+
 def test_s5_persistence_is_idempotent_and_deletable(db):
     rows, _ = db
     c = start()
@@ -156,9 +174,12 @@ def test_s5_persistence_is_idempotent_and_deletable(db):
         assert reject(c, pid).is_success
         assert reject(c, pid).status_code == 409
         assert len(trip(c)["preferences_log"]) == count
-        trip_memory._active.clear()  # 새 서버에서는 DB의 설정과 거절 기록만 남는다.
+        trip_memory._active.clear()
         assert reject(c, pid).status_code == 412
         assert trip(c)["options"]["max_extra_cost"] == 45000
+        assert reject(c, pid).status_code == 409
+        # 같은 여행을 명시적으로 초기화한 경우에만 선호를 반영한 새 제안을 받는다.
+        assert c.post("/reset", json={"scenario_id": "S5"}).is_success
         assert reject(c, pid).status_code == 404
     assert trip(c)["proposals"][0]["alternative_id"] == "ALT-LIMO"
     assert trip(c)["chat"] == []
