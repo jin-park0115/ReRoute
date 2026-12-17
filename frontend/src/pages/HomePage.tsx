@@ -3,6 +3,7 @@ import { BottomBar, Evidence, Line, type LineProps, type PageProps } from '../co
 import { FlightHero } from '../components/flight/FlightHero'
 import { altName, dayLabel, hhmm, minutesBetween, ro, when, type Trip, type TripView } from '../services/tripView'
 import type { Item } from '../types/records'
+import { WeatherNotice } from '../components/common/WeatherNotice'
 
 const HEAD: Record<TripView['stage'], (v: TripView, trip: Trip) => [string, string]> = {
   normal: (v) => ['오늘 일정은\n예정대로예요', v.impact ? '다시 계산해 보니 오늘 일정을 모두 지킬 수 있어요.' : '변경 소식이 오면 영향을 바로 확인해 드릴게요.'],
@@ -55,7 +56,10 @@ function itemLine(i: Item, v: TripView, trip: Trip, base: string): LineProps | n
 export function HomePage({ r, trip, go }: PageProps) {
   const v = r.view!
   const base = v.flight?.arrive ?? ''
-  const [title, sub] = HEAD[v.stage](v, trip)
+  const weatherOnly = v.stage === 'normal' && !!v.weather?.length
+  const [title, sub] = weatherOnly
+    ? ['야외 일정에\n비 예보가 있어요', '시간대별 강수 확률과 다른 일정을 함께 확인했어요.']
+    : HEAD[v.stage](v, trip)
   const lines = v.items.map((i) => itemLine(i, v, trip, base)).filter((l): l is LineProps => !!l)
   const q = v.question
   const answers = [true, false].map((value) => ({
@@ -73,7 +77,8 @@ export function HomePage({ r, trip, go }: PageProps) {
       <div className="fade-in">
         <h1 className="whitespace-pre-line">{title}</h1>
         <p className="sub">{sub}</p>
-        <FlightHero v={v} />
+        {v.weather?.map((w) => <WeatherNotice key={w.item_id} advice={w} tz={v.tz} />)}
+        {!weatherOnly && <FlightHero v={v} />}
 
         {q && (
           <div className="box">
@@ -91,8 +96,8 @@ export function HomePage({ r, trip, go }: PageProps) {
         )}
 
         <div className="flex items-end justify-between gap-2.5">
-          <h2>오늘의 일정</h2>
-          {base && <small className="mb-1.5 text-[13px] text-sub">{dayLabel(base, v.tz)}</small>}
+          <h2>{weatherOnly ? '여행 일정' : '오늘의 일정'}</h2>
+          {base && !weatherOnly && <small className="mb-1.5 text-[13px] text-sub">{dayLabel(base, v.tz)}</small>}
         </div>
         {lines.map((l, k) => <Line key={k} {...l} />)}
 

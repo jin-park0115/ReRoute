@@ -6,7 +6,9 @@ from reroute.types import Decision, Event, TripState
 
 def shown(state: TripState, event: Event, d: Decision) -> dict:
     """화면·챗봇용 정보만 더한다. 모델 입력과 채점용 로그는 유지한다."""
-    result = d.model_dump(mode="json", by_alias=True, include={"impact", "alternatives", "drafts"})
+    result = d.model_dump(mode="json", by_alias=True, include={"impact", "alternatives", "drafts", "weather"})
+    if event.source == "weather" and d.decision in ("intervene", "silent_no_impact"):
+        result["weather_area"] = event.forecast["area"]
     if d.decision == "intervene" and d.proposal:
         for option, data in zip(d.alternatives, result["alternatives"], strict=True):
             if card := booking_card(state, event, option):

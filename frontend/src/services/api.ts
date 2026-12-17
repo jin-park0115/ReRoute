@@ -147,7 +147,7 @@ export function mergeTrip(run: Run, pos: number, trip: ServerTrip, serverSchedul
   const edited = new Set(trip.schedule_log.map((l) => l.item_id))
   const now: ServerTrip = { ...trip, items: trip.items.map((i) => (edited.has(i.id) ? { ...i, chat_edited: true } : i)) }
   // 선택한 예약과 녹화 파일 없는 Slack 여행은 서버 일정만 사용한다. 이전 예제의 이벤트를 섞지 않는다.
-  if (trip.scenario_id === 'custom' || (serverSchedule && 'slack' in trip && trip.slack)) {
+  if (trip.scenario_id === 'custom' || trip.scenario_id === 'weather-live' || (serverSchedule && 'slack' in trip && trip.slack)) {
     const initial = { items: now.items, proposals: trip.proposals, notified: trip.notified }
     const record = { scenario_id: trip.scenario_id, budget: trip.options?.max_extra_cost ?? null, initial, steps: [] }
     return { run: { ...run, record, log: [] }, pos: 0 }
@@ -256,8 +256,26 @@ export const controlSlack = (action: SlackAction, value = '', lookback?: string,
 
 export interface OnboardingTrip extends ServerTrip {
   traveler: Traveler; onboarded: boolean; slack?: SlackStatus
+  weather?: WeatherPanelStatus
   shared?: Traveler; shared_revision?: number; overrides?: string[]
 }
+export interface WeatherPanelStatus {
+  areas: string[]
+  now: string
+  watches: {
+    item_id: string
+    area: string
+    status: 'checking' | 'waiting' | 'ok' | 'missing' | 'error'
+    checked: string | null
+    next_check: string | null
+    peak_pct: number | null
+    advice: import('../types/records').WeatherAdvice | null
+  }[]
+  history: { event_id: string; at: string; reason: string; body: string }[]
+}
+export const readWeather = () => call<WeatherPanelStatus>('/weather/watch')
+export const watchWeather = (action: 'start' | 'stop', item_id: string, area = '') =>
+  call<WeatherPanelStatus>('/weather/watch', postBody({ action, item_id, area }))
 let lastOpen = 0
 const opening = new Map<string, Promise<OnboardingTrip>>()
 

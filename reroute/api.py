@@ -23,7 +23,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StringConstraints
 
-from reroute import flight_monitor, gmail_push, trip_memory
+from reroute import flight_monitor, gmail_push, trip_memory, weather_monitor
 from reroute import travel_preferences as prefs
 from reroute.agent import agent, chat, tools_read, user_events
 from reroute.config import resolve_mode
@@ -41,7 +41,7 @@ from reroute.pipeline.gmail import read_folder
 from reroute.pipeline.gmail_flow import _unrecorded
 from reroute.pipeline.gmail_flow import agent_lock as _LOCK
 from reroute.pipeline.runner import snapshot
-from reroute.tools import calc, policy, schedule
+from reroute.tools import calc, policy, schedule, weather
 from reroute.tools.alternatives import find_alternatives
 from reroute.tools.booking_trip import build_trip
 from reroute.tools.loader import ROOT, load_scenario_inputs, load_trip_state
@@ -58,17 +58,25 @@ app.include_router(flight_monitor.router)
 
 @app.on_event("startup")
 def start_gmail_push():
+    global _weather
     load_dotenv()
     flight_monitor.start()
     gmail_push.start()
+    if weather_monitor.enabled() and _weather is None:
+        _weather = weather_monitor.Monitor(_LOCK, _weather_sessions, _process)
+        _weather.thread.start()
 
 
 @app.on_event("shutdown")
 def stop_gmail_push():
+    global _weather
     # 한 작업이 종료에 실패해도 나머지 작업을 정리한다. 외부 작업 대기는 잠금 밖에서 한다.
     with ExitStack() as cleanup:
         cleanup.callback(_stop_slack)
         cleanup.callback(flight_monitor.shutdown)
+        if _weather:
+            cleanup.callback(_weather.shutdown)
+            _weather = None
         gmail_push.stop()
 
 
@@ -82,6 +90,15 @@ def _stop_slack():
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "https://reroute-demo.vercel.app"],
                    allow_methods=["*"], allow_headers=["*"])
 _S: dict[str, Any] = {}  # scenario_id, mode, state, steps, seq, scenario_time, started
+_weather: weather_monitor.Monitor | None = None
+
+
+def _weather_sessions():
+    if _S.get("weather_watches"):
+        yield _S
+    yield from trip_memory.weather_sessions()
+
+
 # 공개 서버 보호(#40): 공개 서버면 시연 암호(REROUTE_DEMO_KEY)가 맞을 때만 실제 모델. 하루 상한은 어디서나
 DAILY_LLM_CALLS = 100
 _USED: dict[str, Any] = {"day": None, "calls": 0}  # 실제 모델 호출 수(UTC 날짜별). shortcut: 프로세스 메모리라 서버 재시작 때 0으로, 여러 대로 늘리면 공유 저장소로
@@ -110,10 +127,27 @@ def _process(s: dict, event: Event) -> Decision:
     """runner.replay의 이벤트 한 건 처리와 같은 순서: 동행 채널 필터 / 관문 → 에이전트."""
     # shortcut: runner.replay 루프 안의 분기를 옮겨 둠, runner에 '이벤트 한 건 처리' 함수가 생기면 그걸 부른다
     state = s["state"]
-    paid = s["mode"] != "cached"
+    paid = s["mode"] != "cached" and event.source != "weather"
     if paid and _used_today() >= DAILY_LLM_CALLS:  # 이벤트마다 호출 전에 본다: 넘쳐도 이벤트 하나(최대 12회)까지
         raise HTTPException(429, f"오늘 실제 모델 호출 상한({DAILY_LLM_CALLS}회)에 닿았습니다. 시연 암호 없이 부르면 녹화 재생으로 동작합니다.")
-    if event.source == "slack":
+    if event.source == "weather":
+        d = weather.handle(event, state)
+        if getattr(event, "weather_item", None):
+            # 실시간 예보는 시연 녹화의 단계 번호와 승인 순서를 바꾸지 않는다.
+            history = s.setdefault("weather_log", [])
+            last = next((row for row in reversed(history) if row["item_id"] == event.weather_item), None)
+            if (last and last["source_record_id"] == event.source_record_id
+                    and last["reason"] == d.reason and last["decision"] == d.decision):
+                # 다른 일정으로 충돌을 재검사했어도 같은 예보·같은 추천을 다시 알리지 않는다.
+                return d
+            history.append({"event_id": event.event_id, "item_id": event.weather_item,
+                            "source_record_id": event.source_record_id, "source": "Open-Meteo",
+                            "checked": event.forecast["issued_at"], "at": event.occurred_at.isoformat(),
+                            "decision": d.decision, "reason": d.reason, "tool_calls": d.tool_calls,
+                            "llm_calls": d.llm_calls, "body": event.body, "shown": shown(state, event, d)})
+            del history[:-24]
+            return d
+    elif event.source == "slack":
         d = channel_filter.handle(event, state)
         if channel_filter.changes(state) and getattr(event, "channel", None):
             replay = s.setdefault("slack_replay", {"channel": event.channel, "proofs": {}})
@@ -187,7 +221,16 @@ def reset(scenario_id: str = DEFAULT_SCENARIO, demo_key: str | None = None) -> N
     old = dict(tools_read._RECORDS)
     tools_read._RECORDS.clear()
     try:
-        _initialize(s, scenario_id, demo_key)
+        if scenario_id == "weather-live" and weather_monitor.enabled():
+            # 고정 날짜인 S25와 별개로 실제 시계에서 확인하는 로컬용 여행이다.
+            state = load_trip_state()
+            state.trip_id = f"TRIP-{uuid.uuid4().hex}"
+            state.items, state.plan, state.legs, state.alternatives = [], [], [], []
+            state.traveler["must_keep"] = []
+            s.update(scenario_id=scenario_id, mode="cached", state=state, steps=[], seq=0, events={},
+                     onboarded=True, chat_options=[], chat=[], cards={}, bookings=[], started=monotonic())
+        else:
+            _initialize(s, scenario_id, demo_key)
     except Exception:
         tools_read._RECORDS.clear()
         tools_read._RECORDS.update(old)
@@ -247,6 +290,8 @@ def _user_event(s: dict, type_: str, **fields) -> Decision:
 def _trip(s: dict) -> dict:
     state = s["state"]
     extra = {}
+    if _weather is not None and weather_monitor.enabled():
+        extra["weather"] = weather_monitor.panel(s)
     if "instance_id" in s:
         extra = {"instance_id": s["instance_id"], "options": trip_memory.Memory.capture(state).options,
                  "shared": s["shared"], "shared_revision": s["shared_revision"], "overrides": sorted(s["overrides"])}
@@ -286,6 +331,38 @@ DemoKey = Header(None, alias="X-Demo-Key")
 def get_trip(request: Request, demo_key: str | None = DemoKey) -> dict:
     with _session(request, demo_key) as s:
         return _trip(s)
+
+
+class WeatherIn(BaseModel, extra="forbid"):
+    action: Literal["start", "stop"]
+    item_id: str
+    area: str = ""
+
+
+@app.get("/weather/watch")
+def get_weather_watch(request: Request):
+    if _weather is None or not weather_monitor.enabled():
+        raise HTTPException(404, "실시간 날씨 감지가 꺼져 있어요.")
+    with _session(request, None, require_open=True) as s:
+        return weather_monitor.panel(s)
+
+
+@app.post("/weather/watch")
+def post_weather_watch(request: Request, body: WeatherIn):
+    monitor = _weather
+    if monitor is None or not weather_monitor.enabled():
+        raise HTTPException(404, "실시간 날씨 감지가 꺼져 있어요.")
+    with _session(request, None, require_open=True) as s:
+        if body.action == "stop":
+            weather_monitor.stop(s, body.item_id)
+        else:
+            try:
+                weather_monitor.start(s, body.item_id, body.area, weather_monitor.clock())
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from None
+        result = weather_monitor.panel(s)
+    monitor.wake.set()
+    return result
 
 
 @app.post("/approve")

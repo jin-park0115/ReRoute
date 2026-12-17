@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ChatLog } from '../components/chat/ChatLog'
+import { WeatherPanel } from '../components/chat/WeatherPanel'
 import type { ChatMessage, RecordIndex, Run, ServerTrip, StateRecord } from '../types/records'
 import { ApiError, confirmCard, mergeTrip } from './api'
 import { parseLog } from './records'
@@ -19,6 +20,30 @@ const load = (id: string): Run => {
 }
 const s1 = load('S1')
 const first = s1.record.steps[0]
+
+it('실시간 예보는 조회 출처와 대안을 보이고 오류가 나면 과거 대안은 숨긴다', () => {
+  const { items, shown } = load('S25').record.steps[0]
+  const advice = { ...shown.weather![0], source_record_id: 'OPEN-METEO-example', area: '일본 도쿄' }
+  const row = { item_id: advice.item_id, area: advice.area, checked: advice.issued_at,
+    next_check: null, peak_pct: 70, advice }
+  const render = (status: 'ok' | 'error') => renderToStaticMarkup(
+    <WeatherPanel items={items} tz="Asia/Tokyo" busy={false}
+      initial={{ watches: [{ ...row, status }], now: advice.issued_at, areas: ['제주 애월', '일본 도쿄'], history: [] }} />)
+  const html = render('ok')
+  for (const part of ['일본 도쿄', '감지 중지', '조회 · Open-Meteo', 'CC BY 4.0', '12:00', '30%']) {
+    expect(html).toContain(part)
+  }
+  expect(html).not.toContain('예제 예보')
+  expect(render('error')).not.toContain('30%')
+  expect(render('error')).toContain('자동으로 다시 확인')
+})
+
+it('대기 중인 야외 일정은 일정과 지역을 선택해야 감지할 수 있다', () => {
+  const { items } = load('S25').record.steps[0]
+  const html = renderToStaticMarkup(<WeatherPanel items={items} tz="Asia/Seoul" busy={false}
+    initial={{ watches: [], now: '2027-05-25T08:00:00+09:00', areas: ['제주 애월', '일본 도쿄'], history: [] }} />)
+  for (const part of ['애월 해안 산책', '일본 도쿄', '제주 애월', '자동 감지 시작', 'disabled']) expect(html).toContain(part)
+})
 const AT = '2027-05-24T15:00:00+09:00'
 
 /** S1 첫 소식까지 처리한 서버 상태 */

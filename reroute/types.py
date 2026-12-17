@@ -30,7 +30,7 @@ class _Open(BaseModel):
 
 class Event(_Open):
     event_id: str
-    source: Literal["kac", "email", "sms", "user", "vendor_reply", "slack"]
+    source: Literal["kac", "email", "sms", "user", "vendor_reply", "slack", "weather"]
     source_record_id: str
     sender_verified: bool = False
     trip_id: str
@@ -138,6 +138,21 @@ class ScheduleChange(BaseModel):
     quote: str
 
 
+class WeatherAdvice(BaseModel):
+    """원래 일정과 대안의 시간대별 강수 확률. 일정 변경은 별도 확인이 필요하다."""
+    item_id: str
+    name: str
+    area: str
+    start: datetime
+    end: datetime
+    peak_pct: int
+    suggested_start: datetime | None = None
+    suggested_pct: int | None = None
+    source_record_id: str
+    issued_at: datetime
+    comparisons: list[str]
+
+
 class Decision(BaseModel):
     decision: DecisionKind
     reason: str
@@ -150,6 +165,7 @@ class Decision(BaseModel):
     # 시연 화면(#32)이 다시 계산하지 않고 보여 주도록 코드가 낸 계산·대안을 그대로 싣는다. jsonl에는 안 들어감
     impact: Impact | None = None
     alternatives: list[Alternative] = []
+    weather: list[WeatherAdvice] = Field(default_factory=list, exclude_if=lambda v: not v)
     # 동행 채널 일정 변화(#119). 값이 없으면 출력에서 빼서 기존 기록 형식이 그대로다
     schedule_change: ScheduleChange | None = Field(default=None, exclude_if=lambda v: v is None)
 
