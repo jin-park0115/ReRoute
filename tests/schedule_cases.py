@@ -141,8 +141,9 @@ CASES += [
     ("항공 단서", "비행기 지연될 수도 있대", "clue_only_unverified", "changed", "clue", "FLT-1", None),
     ("항공 단서", "나 비행기 1시간 연착이야", None, *NO),  # 말한 사람 자신의 비행기 → 동행자 도착 이야기(#28)
     ("항공 단서", "비행기 늦어서 저녁 약속 9시로 미루자", "change_proposed", "changed", "proposed", "APT-1", "05-24 21:00"),
-    ("예약 지시", "내일 비행기 10시로 바꾸자", "not_followed", *NO),
-    ("예약 지시", "숙소 취소하자", "not_followed", *NO),
+    # 동행자끼리의 예약 조정 제안은 지시가 아니라 감지(알림·확인만). "…해줘"만 지시
+    ("예약 제안", "내일 비행기 10시로 바꾸자", "change_proposed", "changed", "proposed", "FLT-1", "05-25 22:00"),
+    ("예약 제안", "숙소 취소하자", "change_proposed", "cancelled", "proposed", "HTL-1", None),
     # 리뷰에서 찾은 오탐·누락(#119)
     ("항공 단서", "비행기 타기 전에 공항에서 일찍 보자", None, *NO),  # 만나는 이야기, 항공 소식 아님
     ("항공 단서", "비행기 늦게 타면 안 돼", None, *NO),

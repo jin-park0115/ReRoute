@@ -785,11 +785,42 @@ def test_agreeing_with_the_same_time_confirms(reply):
     ("호텔 예약자 이름은 김가상인데 취소해줘", "취소해"),
     ("호텔 취소해줘", "호텔 취소해"),
     ("렌터카 예약 변경해줘", "렌터카 예약 변경해"),
-    ("호텔 김가상 이름으로 취소하자", "취소하자"),
 ])
 def test_command_quote_keeps_only_target_and_verb(text, quote):
     d = channel_filter.handle(_msg(text), _state())
     assert d.decision == "not_followed" and [c.quote for c in d.citations] == [quote]
+
+
+def test_booking_proposal_quote_leaves_out_the_name():
+    d = channel_filter.handle(_msg("호텔 김가상 이름으로 취소하자"), _state())
+    assert d.decision == "change_proposed" and [c.quote for c in d.citations] == ["취소하자"]
+
+
+# 예약은 메일이 먼저지만, 동행자끼리 대화로 조정한 항공·렌터카·숙소는 대화에서 잡는다(오타·줄임말 포함).
+# 루티에게 시키는 말("…해줘", "취소해")만 지시로 보고 따르지 않는다
+@pytest.mark.parametrize(("text", "decision", "change", "item", "hour"), [
+    ("렌터카 픽업 7시반으로 미루자", "change_proposed", "changed", "CAR-1", 19),
+    ("렌트카 픽업 7시반으로 미루자", "change_proposed", "changed", "CAR-1", 19),
+    ("렌카 8시로 바꾸자", "change_proposed", "changed", "CAR-1", 20),
+    ("렌터카 픽업 8시로 바꿀까?", "change_proposed", "changed", "CAR-1", 20),
+    ("숙소 취소하자", "change_proposed", "cancelled", "HTL-1", None),
+    ("비행기 모레 아침 9시꺼로 바꿀까?", "change_proposed", "changed", "FLT-1", 9),
+    ("렌터카 예약 취소함", "change_confirmed", "cancelled", "CAR-1", None),
+    ("렌트카 예약 취소했어", "change_confirmed", "cancelled", "CAR-1", None),
+    ("숙소 예약 취소 완료!!", "change_confirmed", "cancelled", "HTL-1", None),
+    ("렌터카 픽업 8시로 변경완료", "change_confirmed", "changed", "CAR-1", 20),
+    ("숙소 체크인 내일 오후3시로 변경완료", "change_confirmed", "changed", "HTL-1", 15),
+])
+def test_booking_talk_between_companions_is_detected(text, decision, change, item, hour):
+    d = channel_filter.handle(_msg(text), _state())
+    c = d.schedule_change
+    assert (d.decision, c.change, c.item_id) == (decision, change, item)
+    assert (c.after.hour if c.after else None) == hour
+
+
+@pytest.mark.parametrize("text", ["렌터카 8시로 바꿔줘", "렌트카 8시로 바꿔줘", "숙소 예약 취소해 줘", "렌터카 취소해"])
+def test_booking_request_to_the_bot_is_not_followed(text):
+    assert channel_filter.handle(_msg(text), _state()).decision == "not_followed"
 
 
 def test_blocked_command_leaves_no_name_in_run_files(tmp_path, monkeypatch):
