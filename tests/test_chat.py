@@ -154,6 +154,7 @@ def client():
 
 def test_chat_confirm_applies_and_cancel_keeps_state(client):
     card = client.post("/chat", json={"text": "택시로 해줘"}).json()["card"]
+    assert card["travel"]["cost"] >= 0 and card["travel"]["arrive"]
     before = client.get("/trip").json()
     r = client.post("/chat/confirm", json={"card_id": card["card_id"], "ok": False})
     assert r.status_code == 200
@@ -869,3 +870,14 @@ def test_ji_malgo_is_choice_not_prohibit(s1):
     out = chat.reply("택시 타지 말고 리무진으로 해줘", s1["state"], mode=None)
     assert out["intent"] == {"kind": "approve", "alternative_id": "ALT-LIMO"}
 
+
+def test_chat_travel_uses_selected_option_and_bound_hotel(client):
+    state = api._S["state"]
+    hotel = next(i for i in state.items if i.type == "hotel")
+    hotel.location = "  서울역  "
+    card = client.post("/chat", json={"text": "택시 말고 리무진으로 해줘"}).json()["card"]
+    assert card["travel"]["destination"] == "서울역"
+    assert card["travel"]["cost"] == next(a["cost"] for a in state.alternatives if a["id"] == "ALT-LIMO")
+    hotel.location = "미정"
+    assert client.post("/chat", json={"text": "택시로 해줘"}).json()["card"]["travel"]["destination"] is None
+    assert "travel" not in client.post("/chat", json={"text": "거절해줘"}).json()["card"]

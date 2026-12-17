@@ -153,6 +153,13 @@ export interface ChatCard {
   text: string
   buttons: string[]
   action: { type: string }
+  travel?: {
+    cost: number
+    arrive: IsoTime
+    kept: string[] | null
+    deadline: IsoTime | null
+    destination: string | null
+  }
   hotel_checkin?: HotelCheckin
 }
 export interface ChatMessage {

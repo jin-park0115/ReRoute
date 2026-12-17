@@ -174,6 +174,19 @@ describe('ChatLog', () => {
     role: 'assistant', text: '문자를 보낼게요', at: AT,
     card: { card_id: 'CARD-1', text: '문자를 보낼게요', buttons: ['바꾸기', '취소'], action: { type: 'vendor_request' } },
   }
+  it('이동 제안의 현지 시각, 비용, 일정과 현재 카드의 지도만 표시한다', () => {
+    const travel = { arrive: '2027-05-24T15:15:00Z', cost: 12000, kept: ['저녁 약속'], deadline: null, destination: 'A & B' }
+    const proposal = { ...card, card: { ...card.card!, action: { type: 'user_approved' }, travel } }
+    const html = draw([proposal])
+    for (const text of ['00:15', '12,000원', '저녁 약속', '확인 필요', '앱 일정에 반영', 'query=A%20%26%20B']) {
+      expect(html).toContain(text)
+    }
+    expect(draw([proposal, user])).not.toContain('google.com/maps')
+    travel.destination = ''
+    expect(draw([proposal])).not.toContain('google.com/maps')
+    expect(draw([{ ...card, card: { ...card.card!, action: { type: 'edit_item' } } }])).toContain('앱 일정에 반영')
+  })
+
   const done: ChatMessage = { role: 'assistant', text: '그새 바뀌어서 바꾸지 않았어요', at: AT }
 
   it('확인 카드는 마지막 말일 때만 누를 수 있고, 업체 요청은 모의 발송이라고 쓴다', () => {

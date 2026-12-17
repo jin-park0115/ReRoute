@@ -44,7 +44,7 @@ from reroute.tools.alternatives import find_alternatives
 from reroute.tools.booking_trip import build_trip
 from reroute.tools.loader import ROOT, load_scenario_inputs, load_trip_state
 from reroute.tools.policy import Reason
-from reroute.tools.presentation import active_booking_cards, shown
+from reroute.tools.presentation import active_booking_cards, shown, travel_details
 from reroute.types import Decision, Event
 
 DEFAULT_SCENARIO = "S1"
@@ -366,6 +366,8 @@ def _say(s: dict, role: str, text: str, **extra) -> None:
 def _save_chat_card(s: dict, card: dict | None, delay: dict | None) -> None:
     if card is not None:
         # reset 뒤에도 겹치지 않게 한다. 지각 재계산용 기준 시각은 서버에만 둔다.
+        if details := travel_details(s["state"], s["steps"], card["action"]):
+            card["travel"] = details
         card["card_id"] = f"CARD-{uuid.uuid4().hex[:12]}"
         s["cards"][card["card_id"]] = {**card, "_delay": delay}
 
