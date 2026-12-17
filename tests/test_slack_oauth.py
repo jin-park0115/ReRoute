@@ -62,7 +62,8 @@ def _connect(client, monkeypatch):
     return api._S["slack_watch"].account
 
 
-def test_group_selection_read_and_disconnect(local, monkeypatch):
+@pytest.mark.parametrize("stop_action", ["stop", "disconnect"])
+def test_group_selection_read_and_disconnect(local, monkeypatch, stop_action):
     account = _connect(local, monkeypatch)
     pages = []
 
@@ -96,7 +97,12 @@ def test_group_selection_read_and_disconnect(local, monkeypatch):
     assert not tasks and "alpha" not in ready.text and TOKEN not in ready.text
     panel = ready.json()["trip"]["slack"]
     assert panel["connected"] and panel["ticket"]
-    assert local.post("/slack/watch", json={"action": "start", "value": panel["ticket"]}).is_success
+    assert TOKEN.encode() not in account._token
+    payload = {"action": "start", "value": panel["ticket"]}
+    assert local.post("/slack/watch", json=payload).status_code == 412
+    assert local.post("/slack/watch", json={**payload, "consent": "false"}).status_code == 422
+    assert not tasks
+    assert local.post("/slack/watch", json={**payload, "consent": True}).is_success
     (signal, channel, *_), = tasks
     assert channel.id == "G123" and channel.account.token_for(channel.id) == TOKEN
     assert TOKEN not in repr(channel) and TOKEN not in local.get("/trip").text
@@ -106,7 +112,7 @@ def test_group_selection_read_and_disconnect(local, monkeypatch):
         return httpx.Response(200, json={"ok": True, "revoked": True})
 
     monkeypatch.setattr(httpx, "post", revoke)
-    assert local.post("/slack/watch", json={"action": "disconnect"}).is_success
+    assert local.post("/slack/watch", json={"action": stop_action}).is_success
     assert signal.is_set() and not account.connected
     with pytest.raises(source.ReadError):
         account.token_for("G123")
@@ -129,6 +135,19 @@ def test_wrong_tab_state_expiry_denial_and_reset(local, monkeypatch):
     data = _start(local)
     assert local.post("/reset", json={"scenario_id": "S1"}).is_success
     assert local.post("/slack/oauth/finish", json=data).status_code == 412
+
+
+def test_implicit_slack_identify_does_not_enable_other_scopes(local, monkeypatch):
+    def exchange(url, **kwargs):
+        data = _exchange(url, **kwargs).json()
+        data["authed_user"]["scope"] = "identify,mpim:history,mpim:read"
+        return httpx.Response(200, json=data)
+
+    monkeypatch.setattr(httpx, "post", exchange)
+    assert local.post("/slack/oauth/finish", json=_start(local)).json() == {"connected": True}
+    assert not oauth.valid_scopes("identify,mpim:history")
+    assert not oauth.valid_scopes("identify,mpim:history,mpim:read,users:read")
+    assert not oauth.valid_scopes("identify,mpim:history,mpim:read,chat:write")
 
 
 @pytest.mark.parametrize("payload", [

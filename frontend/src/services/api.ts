@@ -224,8 +224,8 @@ export const finishSlack = (state: string, code: string) =>
   call<{ connected: boolean }>('/slack/oauth/finish', postBody({ state, code }))
 export const getSlackGroups = () => call<SlackGroup[]>('/slack/groups', postBody({}), 30000)
 export const getSlackWatch = () => call<SlackStatus>('/slack/watch')
-export const controlSlack = (action: SlackAction, value = '', lookback?: string) =>
-  chat('/slack/watch', { action, value, lookback: action === 'start' ? lookback : undefined })
+export const controlSlack = (action: SlackAction, value = '', lookback?: string, consent?: boolean) =>
+  chat('/slack/watch', { action, value, consent, lookback: action === 'start' ? lookback : undefined })
 
 export interface OnboardingTrip extends ServerTrip { traveler: Traveler; onboarded: boolean; slack?: SlackStatus }
 let lastOpen = 0

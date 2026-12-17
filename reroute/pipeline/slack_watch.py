@@ -209,7 +209,8 @@ def control(session, action, value="", scenario_time=None, lookback="now"):
     if "slack_watch" not in session:
         session["slack_watch"] = Watch()
     watch = session["slack_watch"]
-    if action == "disconnect":
+    # 미리보기 취소는 방만 바꿀 수 있게 한다. 실제 감지를 중지할 때는 권한도 해제한다.
+    if action == "disconnect" or (action == "stop" and watch.account.connected and not watch.ticket):
         watch.stop()
         session.pop("slack_pending", None)
         session.pop("slack_watch")

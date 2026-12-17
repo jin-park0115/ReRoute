@@ -140,7 +140,7 @@ export function ChatPage({ r, go, askBooking, onConnect, onAdd, onRestart }: Pag
         )}
 
         {trip && <SlackPanel initial={trip.slack} busy={busy} onConfirm={confirm}
-          onAction={(action, value, lookback) => void run(() => controlSlack(action, value, lookback))} />}
+          onAction={(action, value, lookback, consent) => void run(() => controlSlack(action, value, lookback, consent))} />}
 
         {!!trip?.vendor_requests.length && (
           <details className="box">

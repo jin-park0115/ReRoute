@@ -7,12 +7,23 @@ from time import monotonic
 from urllib.parse import urlencode
 
 import httpx
+from cryptography.fernet import Fernet
 
 from reroute.pipeline.slack_source import ReadError, _failure, _rate_limit, live_enabled
 
 ORIGINS = ("https://localhost:5173", "https://127.0.0.1:5173")
 SCOPES = ("mpim:read", "mpim:history")
 BASE = "https://slack.com/api/"
+# 프로세스 수명 동안만 보관한다. 디스크·DB에는 키와 암호문 모두 저장하지 않는다.
+_CIPHER = Fernet(Fernet.generate_key())
+
+
+def valid_scopes(scopes):
+    """Slack이 사용자 토큰에 자동으로 붙이는 identify만 예외로 허용한다."""
+    if not isinstance(scopes, str):
+        return False
+    granted = {scope.strip() for scope in scopes.split(",")}
+    return granted - {"identify"} == set(SCOPES)
 
 
 def _credentials():
@@ -83,10 +94,16 @@ class Account:
         scopes = user.get("scope")
         if (not isinstance(token, str) or not token or not token.isascii() or token.startswith("xoxb-")
                 or any(c.isspace() for c in token) or user.get("token_type", "user") != "user"
-                or not isinstance(scopes, str) or set(scopes.split(",")) != set(SCOPES)
+                or not valid_scopes(scopes)
                 or result.get("access_token") or result.get("bot_user_id")):
             raise ReadError("Slack 앱의 사용자 권한을 mpim:read와 mpim:history 두 개로 설정해 주세요.")
-        self._token = token
+        self._token = _CIPHER.encrypt(token.encode("ascii"))
+
+    def _access_token(self):
+        sealed = self._token
+        if not sealed:
+            raise ReadError("내 Slack 계정을 다시 연결해 주세요.")
+        return _CIPHER.decrypt(sealed).decode("ascii")
 
     def groups(self):
         if not live_enabled() or not self.connected:
@@ -99,7 +116,7 @@ class Account:
         while True:
             try:
                 page = _request("users.conversations", params=dict(params),
-                                headers={"Authorization": "Bearer " + self._token})
+                                headers={"Authorization": "Bearer " + self._access_token()})
             except ReadError as exc:
                 if exc.retry:
                     self._retry_at = monotonic() + exc.retry
@@ -129,7 +146,7 @@ class Account:
     def token_for(self, cid):
         if not live_enabled() or not self.connected or cid not in self._allowed:
             raise ReadError("연결한 계정의 그룹 DM 목록에서 한 곳을 선택해 주세요.")
-        return self._token
+        return self._access_token()
 
     def clear(self):
         self._token = self._pending = None
@@ -137,7 +154,7 @@ class Account:
         self._retry_at = 0.0
 
     def disconnect(self):
-        token = self._token
+        token = self._access_token() if self.connected else None
         self.clear()
         if not token:
             return True

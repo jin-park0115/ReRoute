@@ -343,6 +343,7 @@ def _say(s: dict, role: str, text: str, **extra) -> None:
 
 
 class SlackIn(BaseModel, extra="forbid"):
+    consent: bool = Field(default=False, strict=True)
     action: Literal["select", "start", "stop", "status", "disconnect"]
     value: str = Field(default="", max_length=500)
     lookback: str = Field(default="now", pattern=r"^(now|24h|3d|7d|[0-9]{4}-[0-9]{2}-[0-9]{2})$")
@@ -435,6 +436,9 @@ def get_slack_watch(request: Request) -> dict:
 @app.post("/slack/watch")
 def post_slack_watch(request: Request, body: SlackIn) -> JSONResponse:
     with _session(request, None, require_open=True) as s:
+        if body.action == "start" and slack_source.live_enabled() and not body.consent:
+            _check_slack_access(request)
+            raise HTTPException(412, "그룹 DM 참여자의 동의를 먼저 확인해 주세요.")
         return _slack(request, s, body.action, body.value, body.lookback)
 
 

@@ -6,7 +6,7 @@ import { SlackAccount } from './SlackAccount'
 interface Props {
   initial?: SlackStatus
   busy: boolean
-  onAction: (action: SlackAction, value?: string, lookback?: string) => void
+  onAction: (action: SlackAction, value?: string, lookback?: string, consent?: boolean) => void
   onConfirm: (id: string, ok: boolean) => void
 }
 
@@ -47,12 +47,13 @@ function StartWatch({ status, busy, offline, onAction }: Pick<Props, 'busy' | 'o
 }) {
   const [range, setRange] = useState('now')
   const [date, setDate] = useState('')
+  const [consent, setConsent] = useState(false)
   const custom = range === 'date'
-  const invalid = custom && (!date || date < '1970-01-01' || !!status.today && date > status.today)
+  const invalid = (status.live && !consent) || (custom && (!date || date < '1970-01-01' || !!status.today && date > status.today))
   return (
     <form className="mt-3" onSubmit={e => {
       e.preventDefault()
-      if (status.ticket && !busy && !offline && !invalid) onAction('start', status.ticket, custom ? date : range)
+      if (status.ticket && !busy && !offline && !invalid) onAction('start', status.ticket, custom ? date : range, status.live ? consent : undefined)
     }}>
       <p className="break-words text-sm"><b>{!status.live && '#'}{status.channel}</b> ({status.channel_id})
         {!status.live && ' · 실제 Slack은 읽지 않아요.'}</p>
@@ -73,14 +74,23 @@ function StartWatch({ status, busy, offline, onAction }: Pick<Props, 'busy' | 'o
           시작일 · {status.timezone} 기준 00시부터
           <input type="date" className={button + ' mt-1 block w-full min-w-0'} required min="1970-01-01"
             max={status.today} value={date} onChange={e => setDate(e.currentTarget.value)} />
-          {invalid && date && <span className="text-warn">1970년부터 여행지의 오늘까지 선택해 주세요.</span>}
+          {date && (date < '1970-01-01' || !!status.today && date > status.today) && <span className="text-warn">1970년부터 여행지의 오늘까지 선택해 주세요.</span>}
         </label>}
       </fieldset>
       <p className="mt-2 text-sm" aria-live="polite">
         {range === 'now' ? '시작 후 새로 온 글과 수정·답글만 처리해요.'
           : '선택한 기간의 대화를 한 번 확인한 뒤 새 글과 수정·답글을 감지해요.'}
       </p>
-      {status.live && <p className="sub">감지 중에는 최근 24시간의 글과 스레드를 다시 조회해요.</p>}
+      {status.live && <div className="mt-3 rounded-xl bg-slate-50 p-3 text-sm">
+        <p>동행자에게 먼저 알려 주세요. 루티가 이 방의 일정 이야기를 읽고 짧은 인용을 보여 줘요.</p>
+        <p className="sub mt-1">지금부터를 골라도 수정·답글 확인을 위해 최근 24시간의 글과 스레드를 조회해요.
+          Slack에 안내를 자동으로 보내지 않아요. 감지를 중지하면 연결도 해제돼요.</p>
+        <label className="mt-2 flex min-h-11 items-center gap-2">
+          <input type="checkbox" required checked={consent} disabled={busy}
+            onChange={e => setConsent(e.currentTarget.checked)} />
+          참여자에게 알리고 동의를 받았어요
+        </label>
+      </div>}
       <p className="sub">화면을 나가도 계속돼요. 일정은 승인해야 바뀌어요.</p>
       <div className="mt-3 flex gap-2">
         <button type="button" disabled={busy} className={button} onClick={() => onAction('stop')}>취소</button>
@@ -142,7 +152,7 @@ export function SlackPanel({ initial, busy, onAction, onConfirm }: Props) {
           {!pending && !status?.error && <ChevronDown size={16} aria-hidden className={open ? 'rotate-180' : ''} />}
         </button>
         {status?.active && <button type="button" disabled={busy} onClick={() => onAction('stop')}
-          className="flex min-h-11 items-center gap-1 text-sm text-primary"><Square size={13} aria-hidden />중지</button>}
+          className="flex min-h-11 items-center gap-1 text-sm text-primary"><Square size={13} aria-hidden />{status.live ? '중지 및 해제' : '중지'}</button>}
       </div>
       <div aria-live="polite" aria-relevant="additions text">
         {status?.notices?.map(n => (
@@ -177,7 +187,7 @@ export function SlackPanel({ initial, busy, onAction, onConfirm }: Props) {
           {pending ? (
             <StartWatch key={pending} status={status} busy={busy} offline={offline} onAction={onAction} />
           ) : status.active ? (
-            <p className="sub">화면을 나가도 계속돼요. {status.live ? '그룹 DM' : '채널'}을 바꾸려면 먼저 중지해 주세요.</p>
+            <p className="sub">화면을 나가도 계속돼요. {status.live ? '중지하면 Slack 연결도 해제돼요.' : '채널을 바꾸려면 먼저 중지해 주세요.'}</p>
           ) : status.live ? null : (
             <form className="mt-2" onSubmit={e => {
               e.preventDefault()

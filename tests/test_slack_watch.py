@@ -162,7 +162,7 @@ def test_error_retries_only_after_delay_and_success(monkeypatch):
 
 def _account():
     account = oauth.Account()
-    account._token = "fake"
+    account._token = oauth._CIPHER.encrypt(b"fake")
     account._allowed = {"C123"}
     return account
 

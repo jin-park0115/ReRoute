@@ -72,7 +72,7 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/reset -ContentType 'ap
 
 ### 한 번 준비할 것
 
-1. 승인받은 Slack 앱의 **OAuth & Permissions**에서 **User Token Scopes**에 `mpim:read`와 `mpim:history`만 등록한다. Bot Token Scopes는 비워 둔다. 앱 설치가 제한된 워크스페이스라면 관리자 승인이 필요할 수 있다.
+1. 승인받은 Slack 앱의 **OAuth & Permissions**에서 **User Token Scopes**에 `mpim:read`와 `mpim:history`만 등록한다. Bot Token Scopes는 비워 둔다. Slack이 사용자 토큰에 자동으로 붙이는 [identify](https://docs.slack.dev/reference/scopes/identify/)는 별도로 요청하지 않는다. 서버는 이 값 외에 추가 권한이 있는 토큰을 거부한다. 앱 설치가 제한된 워크스페이스라면 관리자 승인이 필요할 수 있다.
 2. Redirect URLs에 `https://127.0.0.1:5173/slack-callback.html`을 등록한다. [Slack OAuth](https://docs.slack.dev/authentication/installing-with-oauth/)는 HTTPS를 요구한다. 개발 PC가 신뢰하는 127.0.0.1용 인증서와 개인 키를 저장소 밖에 준비한다.
 3. 서버에서만 `SLACK_CLIENT_ID`와 `SLACK_CLIENT_SECRET`을 설정한다. 브라우저 환경변수나 채팅에 비밀값을 넣지 않는다. 사용자에게 토큰을 복사해 달라고 요청하지 않는다.
 
@@ -99,8 +99,8 @@ npm run dev
 1. [로컬 루티](https://127.0.0.1:5173/?view=routie)에서 여행을 열고 **Slack → 내 Slack 계정 연결**을 누른다. 팝업에서 사용할 워크스페이스와 권한을 확인한다. 5분 안에 같은 여행에서 한 번만 연결할 수 있다.
 2. [users.conversations](https://docs.slack.dev/reference/methods/users.conversations/)로 참여 중인 그룹 DM의 이름과 ID를 불러온다. 일반 채널, 일대일 DM, 보관된 방은 제외한다. 이 단계에서 대화 내용은 읽지 않는다. 목록이 비었다면 워크스페이스를 확인한다.
 3. 대화 참여자들이 동의한 기존 그룹 DM 한 곳을 고른다. 방 ID와 조회 범위를 확인하고 **감지 시작**을 누른다. Slack이 부여한 읽기 권한은 참여 중인 그룹 DM 전체에 적용되며, 실제 메시지 요청은 앱에서 선택한 방 하나로 제한한다. 메시지 전송이나 방 생성은 하지 않는다.
-4. **중지**하면 감지만 멈춘다. 다른 방을 선택해 다시 시작할 수 있다. **연결 해제**는 감지를 멈추고 서버에서 토큰을 지운 뒤 [Slack 권한 해제](https://docs.slack.dev/reference/methods/auth.revoke/)도 요청한다. 실패 안내가 나오면 Slack에서 직접 앱 접근 권한을 해제한다.
+4. 시작 전에는 **취소**로 다른 방을 고를 수 있다. 참여자에게 읽기 범위를 알리고 동의를 확인해야 감지를 시작할 수 있다. 실제 감지 중 **중지 및 해제**를 누르거나 슬랙 감지 중지 명령을 보내면 **연결 해제**와 마찬가지로 감지를 멈추고 서버에서 토큰을 지운 뒤 [Slack 권한 해제](https://docs.slack.dev/reference/methods/auth.revoke/)도 요청한다. 실패 안내가 나오면 Slack에서 직접 앱 접근 권한을 해제한다.
 
-사용자 토큰은 서버의 해당 여행 메모리에만 둔다. 연결 해제는 이미 승인한 앱 일정과 여행의 대화 기록을 지우지 않는다. Supabase 사용 시 계정과 여행별로 구분한다. 단일 여행 로컬 모드에서는 연결한 탭에서만 여행을 볼 수 있다. 여행 초기화·세션 정리·서버 종료 시 로컬 연결이 사라지므로 다시 연결해야 한다. 토큰이 만료되면 연결 해제 후 다시 동의한다.
+사용자 토큰은 서버의 해당 여행 메모리에 암호화해 두고 Slack 요청 시에만 복호화한다. 암호화 키도 같은 서버 프로세스 메모리에 있으므로 서버 자체가 노출되는 경우까지 보호하지는 않는다. 연결 해제는 이미 승인한 앱 일정과 여행의 대화 기록을 지우지 않는다. Supabase 사용 시 계정과 여행별로 구분한다. 단일 여행 로컬 모드에서는 연결한 탭에서만 여행을 볼 수 있다. 여행 초기화·세션 정리·서버 종료 시 로컬 연결이 사라지므로 다시 연결해야 한다. 토큰이 만료되면 연결 해제 후 다시 동의한다.
 
 감지 작업은 여행당 한 개다. 기본 30초마다 확인하고 [요청 제한](https://docs.slack.dev/apis/web-api/rate-limits/)이 오면 Retry-After만큼 기다린다. 인증·권한 오류 시 감지를 중지한다. 처리에 성공한 묶음까지만 읽은 위치를 갱신하며 CLI와 공유하지 않는다.

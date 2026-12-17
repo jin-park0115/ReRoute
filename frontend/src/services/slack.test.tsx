@@ -19,7 +19,11 @@ it('시작 전에 채널과 읽기 범위를 보여 주고 확인값을 노출�
   expect(preview).toContain('C-TRIP-JEJU')
   expect(preview).toContain('실제 Slack은 읽지 않아요')
   expect(preview).not.toContain('private-ticket')
-  expect(render({ ...pending, live: true })).toContain('최근 24시간')
+  const live = render({ ...pending, live: true, connected: true })
+  expect(live).toContain('최근 24시간')
+  expect(live).toContain('참여자에게 알리고 동의를 받았어요')
+  expect(live).toMatch(/type="submit" disabled/)
+  expect(preview).not.toContain('동의를 받았어요')
 })
 
 it('실행 중에는 확인 시각과 중지 버튼이 보이고 다시 시작할 수 없다', () => {
