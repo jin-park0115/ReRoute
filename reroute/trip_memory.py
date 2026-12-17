@@ -4,7 +4,7 @@ import os
 from collections import OrderedDict
 from contextlib import contextmanager
 from copy import deepcopy
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 import httpx
@@ -15,7 +15,8 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationErro
 from reroute.agent import tools_read
 from reroute.pipeline import slack_watch
 from reroute.tools import policy
-from reroute.types import TripState
+from reroute.tools.timeutil import parse_aware
+from reroute.types import Item, Proposal, TripState
 
 # 여행 도중에만 쓰는 원문·카드·대화. API의 agent_lock 안에서만 다룬다.
 _active: OrderedDict[tuple[str, UUID, UUID], dict] = OrderedDict()
@@ -32,8 +33,119 @@ class Rejection(BaseModel):
     at: AwareDatetime
 
 
+class Delay(BaseModel, extra="forbid"):
+    reported_at: AwareDatetime
+    minutes: int
+    arrival: AwareDatetime
+
+
+class VendorHistory(BaseModel, extra="forbid"):
+    proposal_id: str
+    status: str
+    pickup_at: AwareDatetime
+    revision: int
+
+
+class Change(BaseModel, extra="forbid"):
+    item_id: str
+    before: AwareDatetime | None
+    after: AwareDatetime | None
+
+
+class RequestRecord(BaseModel, extra="forbid"):
+    item_id: str
+    at: AwareDatetime
+
+
+# 원문, 채널 증거, 모델 출력, 카드 및 임의 확장 필드는 저장하지 않는다.
+_ITEM_FIELDS = {
+    "id", "type", "revision", "status", "name", "location", "at", "flight", "arrive", "depart",
+    "added_by", "opens", "pickup_at", "closes", "checkin_at", "checkin_until", "duration_min", "vendor_status",
+    "vendor_proposal_id", "vendor_requested_at", "reply_deadline", "home_card",
+}
+
+
+class Itinerary(BaseModel, extra="forbid"):
+    version: Literal[1] = 1
+    trip_id: str
+    items: list[Item]
+    plan: list[str]
+    proposals: list[Proposal]
+    pending_sources: list[str]
+    changes: list[Change]
+    requests: list[RequestRecord]
+    history: dict[str, list[VendorHistory]] = {}
+    delay: Delay | None = None
+    onboarded: bool
+    seq: int = Field(ge=0)
+    scenario_time: AwareDatetime
+    started_at: AwareDatetime
+
+    @classmethod
+    def capture(cls, s: dict):
+        state = s["state"]
+        changes = getattr(state, "schedule_log", [])
+        requests = getattr(state, "vendor_requests", [])
+        closed = [p.model_copy(deep=True) for p in state.proposals if p.status not in ("pending_approval", "rejected")]
+        if not (s["scenario_id"] == "custom" or changes or requests or s["onboarded"] or closed):
+            return None  # 설정·거절만 바뀐 예제는 기존 선호 기반 재추천을 유지
+        sources = {p.source_event_id for p in state.proposals if p.status == "pending_approval" and p.source_event_id}
+        return cls(
+            trip_id=state.trip_id, items=[i.model_dump(include=_ITEM_FIELDS) for i in state.items],
+            plan=state.plan, proposals=closed, pending_sources=sorted(sources | s.get("unavailable", set())),
+            changes=changes, requests=[{"item_id": r["item_id"], "at": r["at"]} for r in requests],
+            history={i.id: i.vendor_history for i in state.items if getattr(i, "vendor_history", None)},
+            delay=s.get("active_delay"),
+            onboarded=s["onboarded"], seq=s["seq"], scenario_time=s["scenario_time"], started_at=s["started_at"],
+        )
+
+    def apply(self, state: TripState, custom: bool):
+        template = {i.id: i for i in state.items}
+        ids = {i.id for i in self.items}
+        if len(ids) != len(self.items) or (not custom and self.trip_id != state.trip_id):
+            raise HTTPException(503, _ERROR)
+        if not set(self.plan).issubset(ids) or (not custom and not template.keys() <= ids):
+            raise HTTPException(503, _ERROR)
+        items = []
+        for item in self.items:
+            original = template.get(item.id)
+            if (original and original.type != item.type) or set(item.model_extra or {}) - _ITEM_FIELDS:
+                raise HTTPException(503, _ERROR)
+            if not original and item.type not in ("appointment", "ticket"):
+                raise HTTPException(503, _ERROR)
+            for field, value in (item.model_extra or {}).items():
+                if value is None:
+                    continue
+                if field == "duration_min":
+                    if type(value) is not int or value < 0:
+                        raise HTTPException(503, _ERROR)
+                elif not isinstance(value, str):
+                    raise HTTPException(503, _ERROR)
+                elif field in {"at", "arrive", "depart", "pickup_at", "checkin_at", "checkin_until",
+                               "vendor_requested_at", "reply_deadline"}:
+                    try:
+                        parse_aware(value)
+                    except ValueError:
+                        raise HTTPException(503, _ERROR) from None
+            items.append(original.model_copy(update=item.model_dump()) if original else item.model_copy())
+            if item.id in self.history:
+                items[-1].vendor_history = [v.model_dump(mode="json") for v in self.history[item.id]]
+        state.trip_id, state.items, state.plan = self.trip_id, items, self.plan.copy()
+        if custom:
+            state.legs = [leg for leg in state.legs if leg.get("from") in ids and leg.get("to") in ids]
+        if custom and not any(i.type == "flight" for i in items):
+            state.alternatives = []
+        if any(p.status in ("pending_approval", "rejected") for p in self.proposals):
+            raise HTTPException(503, _ERROR)
+        state.proposals = [p.model_copy(deep=True) for p in self.proposals]
+        state.schedule_log = [c.model_dump(mode="json") for c in self.changes]
+        state.vendor_requests = [dict(r.model_dump(mode="json"), text="업체 변경 요청 (원문 미저장)", simulated=True)
+                                 for r in self.requests]
+
+
 class Memory(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    itinerary: Itinerary | None = Field(default=None, exclude_if=lambda v: v is None)
     options: dict = {}
     rejections: list[Rejection] = []
     cleared: list[ProposalKey] = []
@@ -47,9 +159,15 @@ class Memory(BaseModel):
             cleared=getattr(state, "cleared_preference_ids", []),
         )
 
+    @classmethod
+    def from_session(cls, session: dict) -> "Memory":
+        memory = cls.capture(session["state"])
+        memory.itinerary = Itinerary.capture(session)
+        return memory
+
     def restore(self, state: TripState) -> None:
-        # 직접 추가한 일정은 서버 재시작 후 사라진다. 같은 번호의 새 일정에 제한을 옮기지 않는다.
-        if isinstance(self.options.get("must_keep"), list):
+        # 구버전 행과 초기화한 여행에는 직접 추가한 일정이 없다.
+        if not self.itinerary and isinstance(self.options.get("must_keep"), list):
             self.options["must_keep"] = [i for i in self.options["must_keep"]
                                          if not isinstance(i, str) or not i.startswith("USR-")]
         # 저장소에서 읽은 값도 사용자 입력과 똑같이 검사한다. 횟수는 행 순서로 다시 센다.
@@ -175,8 +293,8 @@ def release_custom_watch(store: Store, trip_id: UUID) -> None:
 
 
 def start_custom(store: Store, session: dict) -> None:
-    """새 예약 여행은 예제와 별도 ID를 쓴다. 선택한 메일과 일정 자체는 메모리에만 둔다."""
-    row = store.create("custom", Memory.capture(session["state"]))
+    """새 예약 여행은 예제와 별도 ID를 쓴다. 선택한 메일 원문은 세션에만 둔다."""
+    row = store.create("custom", Memory.from_session(session))
     session.update(instance_id=str(row.id), records={})
     _remember(store, row, session)
 
@@ -207,17 +325,22 @@ def journey(store: Store, request: Request, reset_id: str | None = None, initial
     try:
         with tracing_context(enabled=False):
             if "state" not in session:
-                if row and row.scenario_id == "custom":
+                if row and row.scenario_id == "custom" and (not row.memory.itinerary or reset_id):
                     raise HTTPException(410, "예약으로 만든 여행이 만료됐어요. 예약을 다시 선택해 주세요.")
                 if initialize is None or (reset_id is None and request.method != "GET"):
                     raise HTTPException(412, "여행을 다시 열고 최신 제안을 확인해 주세요.")
-                initialize(session, row.scenario_id if row else reset_id, row.memory if row else Memory())
+                memory = row.memory.model_copy(deep=True) if row else Memory()
+                if reset_id:
+                    memory.itinerary = None
+                if row:
+                    session["instance_id"] = str(row.id)
+                initialize(session, row.scenario_id if row else reset_id, memory)
                 if not row:
                     row = store.create(reset_id, Memory.capture(session["state"]))
                 session["instance_id"] = str(row.id)
-            before = Memory.capture(session["state"])
+            before = row.memory if reset_id else Memory.from_session(session)
             yield session
-            after = Memory.capture(session["state"])
+            after = Memory.from_session(session)
             if after != before:
                 row = store.save(row, after)
             _remember(store, row, session)

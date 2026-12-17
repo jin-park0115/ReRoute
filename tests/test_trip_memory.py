@@ -188,6 +188,80 @@ def test_clear_keeps_approval_and_budget(db):
     assert result["options"]["max_extra_cost"] == 50000
 
 
+def test_restored_schedule_rebuilds_approval_and_preserves_vendor_deadline(db):
+    rows, flags = db
+    c = start()
+    old = trip(c)["proposals"][0]["proposal_id"]
+    pending = c.post("/chat", json={"text": "택시로 해줘"}).json()["card"]
+    item = {"name": "카페", "at": "2027-05-25T10:00"}
+    flags["conflict"] = True
+    assert c.post("/items", json=item).status_code == 412
+    assert all(i["id"] != "USR-1" for i in trip(c)["items"])
+    flags["conflict"] = False
+    assert c.post("/items", json=item).is_success
+    before = trip(c)
+    row = rows[c.headers["X-Trip-Id"]]
+    assert pending["card_id"] not in str(row) and "택시로 해줘" not in str(row)
+    trip_memory._active.clear()
+    restored = trip(c)
+    assert restored["items"] == before["items"] and restored["schedule_log"] == before["schedule_log"]
+    assert not restored["chat"]
+    assert c.post("/chat/confirm", json={"card_id": pending["card_id"]}).status_code == 404
+    assert c.post("/approve", json={"proposal_id": old}).status_code == 404
+    pid = restored["proposals"][0]["proposal_id"]
+    approved = c.post("/approve", json={"proposal_id": pid})
+    assert approved.status_code == 200, approved.json().get("reason")
+    before = trip(c)
+    assert any(i.get("reply_deadline") and i.get("vendor_proposal_id") == pid for i in before["items"])
+    trip_memory._active.clear()
+    restored = trip(c)
+    assert restored["items"] == before["items"] and restored["proposals"] == before["proposals"]
+    assert c.post("/approve", json={"proposal_id": pid}).status_code == 409
+    assert c.delete("/items/USR-1").is_success
+    trip_memory._active.clear()
+    assert next(i for i in trip(c)["items"] if i["id"] == "USR-1")["status"] == "cancelled"
+    assert c.post("/reset", json={"scenario_id": "S5"}).is_success
+    trip_memory._active.clear()
+    assert not trip(c)["schedule_log"] and trip(c)["proposals"][0]["status"] == "pending_approval"
+
+
+def test_chat_edit_and_simulated_request_restore_without_messages(db):
+    rows, flags = db
+    c = start()
+    original = trip(c)
+    card = c.post("/chat", json={"text": "약속 30분 늦춰줘"}).json()["card"]
+    flags["fail"] = True
+    assert c.post("/chat/confirm", json={"card_id": card["card_id"]}).status_code == 503
+    assert trip(c)["items"] == original["items"]
+    flags["fail"] = False
+    assert c.post("/chat/confirm", json={"card_id": card["card_id"]}).is_success
+    card = c.post("/chat", json={"text": "렌터카 픽업 내일 10시로 바꿔줘"}).json()["card"]
+    assert c.post("/chat/confirm", json={"card_id": card["card_id"]}).is_success
+    edited = trip(c)
+    assert edited["items"] != original["items"]
+    saved = rows[c.headers["X-Trip-Id"]]["memory"]
+    assert card["action"]["text"] not in str(saved) and "약속 30분" not in str(saved)
+    trip_memory._active.clear()
+    restored = trip(c)
+    assert restored["items"] == edited["items"] and not restored["chat"]
+    assert restored["vendor_requests"][0]["at"] == edited["vendor_requests"][0]["at"]
+    assert restored["vendor_requests"][0]["simulated"]
+
+
+def test_restore_recalculates_delay_and_rejects_malformed_saved_times(db):
+    rows, _ = db
+    c = start()
+    assert c.post("/onboarding/done").is_success
+    saved = rows[c.headers["X-Trip-Id"]]["memory"]["itinerary"]
+    saved["delay"] = {"reported_at": "2027-05-24T20:00:00+09:00", "minutes": 60,
+                      "arrival": "2027-05-24T21:45:00+09:00"}
+    trip_memory._active.clear()
+    assert set(trip(c)["delay_impact"]) == {"at_risk", "unconfirmed"}
+    saved["items"][0]["arrive"] = "bad time"
+    trip_memory._active.clear()
+    assert c.get("/trip").status_code == 503
+
+
 def test_restore_blocks_deleted_duplicates_and_bad_rows(db):
     rows, _ = db
     c = start()
@@ -235,7 +309,8 @@ def test_onboarding_settings_and_items_are_private(db):
     restored = trip(a)
     assert answers.items() <= restored["traveler"].items()
     assert restored["steps"][0]["personalized"]["decide_style"] == "pick"
-    assert "USR-1" not in restored["traveler"]["must_keep"]
+    assert "USR-1" in restored["traveler"]["must_keep"]
+    assert restored["onboarded"] and any(i["id"] == "USR-1" for i in restored["items"])
 
 
 def test_created_booking_trip_keeps_taste_but_has_its_own_identity(db):
@@ -261,7 +336,15 @@ def test_created_booking_trip_keeps_taste_but_has_its_own_identity(db):
     assert b.post("/trip", json=selection).status_code == 404
     assert b.get("/trip").status_code == 404
     trip_memory._active.clear()
-    assert a.get("/trip").status_code == 410
+    restored = trip(a)
+    assert restored["items"] == new["items"] and restored["trip_id"] == new["trip_id"]
+    assert restored["traveler"]["max_extra_cost"] == 20000
+    assert restored["onboarded"] and not restored["chat"]
+    assert b.get("/trip").status_code == 404
+    rows, _ = db
+    rows[new["instance_id"]]["memory"].pop("itinerary")
+    trip_memory._active.clear()
+    assert a.get("/trip").status_code == 410  # 구버전 예약 여행은 재구성할 데이터가 없다
     a.headers["X-Trip-Id"] = original
     assert trip(a)["traveler"]["max_extra_cost"] == 45000
 

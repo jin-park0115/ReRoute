@@ -154,6 +154,9 @@ def _booking_records() -> tuple[list[dict], list, str | None]:
 
 
 def _initialize(s: dict, scenario_id: str, demo_key: str | None, memory: trip_memory.Memory | None = None):
+    if memory and memory.itinerary:
+        _restore_itinerary(s, scenario_id, demo_key, memory)
+        return
     state, events = load_scenario_inputs(scenario_id)
     if memory is not None:
         initial = trip_memory.Memory.capture(state)
@@ -175,6 +178,44 @@ def _initialize(s: dict, scenario_id: str, demo_key: str | None, memory: trip_me
             if step["proposal_status"]:
                 step["personalized"] = _taste(state)
     s["started"] = monotonic()
+    s["started_at"] = datetime.now(UTC)
+
+
+def _restore_itinerary(s: dict, scenario_id: str, demo_key: str | None, memory: trip_memory.Memory):
+    saved = memory.itinerary
+    custom = scenario_id == "custom"
+    state, events = (load_trip_state(), []) if custom else load_scenario_inputs(scenario_id)
+    saved.apply(state, custom)
+    memory.restore(state)
+    _transport_modes(state)
+    elapsed = max(0, (datetime.now(UTC) - saved.started_at).total_seconds())
+    s.update(scenario_id=scenario_id, mode=_mode(demo_key), state=state, seq=saved.seq,
+             onboarded=saved.onboarded, chat=[], cards={}, chat_options=[], bookings={},
+             scenario_time=saved.scenario_time, started_at=saved.started_at, started=monotonic() - elapsed,
+             events={e.event_id: e for e in events}, steps=[], personalized=True)
+    if saved.delay:
+        s["active_delay"] = saved.delay.model_dump()
+        impact = calc.person_delay(state, saved.delay.reported_at, saved.delay.minutes, arrival=saved.delay.arrival)
+        s["delay_impact"] = {"at_risk": impact.at_risk, "unconfirmed": impact.unconfirmed}
+    if custom:
+        return
+    cards, mails, trip_id = _booking_records()
+    s["bookings"] = chat.booking_sources(cards, mails, trip_id, state.trip_id)
+    # 원본 이벤트로만 다시 계산한다. 이전 카드·승인 요청을 재실행하지 않는다.
+    sources = set(saved.pending_sources)
+    for event in events:
+        if event.source == "user":
+            break
+        if event.type != "flight_arrival_changed":
+            continue
+        gate = gate_in(event, state)
+        if gate["pass"]:
+            tools_read.register_event(event)
+        if event.event_id in sources and gate["pass"]:
+            s["steps"].append({"after_event": event.event_id, "llm_calls": 0})
+    s["unavailable"] = {step["after_event"] for step in s["steps"]}
+    if s["unavailable"]:
+        _recalculate(s, s["unavailable"].copy())
 
 
 def reset(scenario_id: str = DEFAULT_SCENARIO, demo_key: str | None = None) -> None:
@@ -823,7 +864,7 @@ def create_trip(request: Request, body: CreateTripIn, demo_key: str | None = Dem
         s = {"scenario_id": "custom", "mode": _mode(demo_key), "state": state, "steps": [], "seq": 0, "events": {},
              "onboarded": onboarded, "chat": [], "cards": {}, "chat_options": [],
              "bookings": chat.booking_sources(picked, mails, booking_trip, booking_trip),  # 고른 예약 메일만 근거로
-             "scenario_time": min(times, default=datetime.now(UTC)), "started": monotonic()}
+             "scenario_time": min(times, default=datetime.now(UTC)), "started": monotonic(), "started_at": datetime.now(UTC)}
         if store:
             trip_memory.start_custom(store, s)
             slack_watch.release(current)
