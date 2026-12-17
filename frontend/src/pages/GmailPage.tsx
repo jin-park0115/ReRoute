@@ -5,7 +5,7 @@ import { BottomBar, Header, Line, type Page } from '../components/common/ui'
 import { AirportCheck, type AirportResult } from '../components/flight/AirportCheck'
 import { FlightHero } from '../components/flight/FlightHero'
 import { API_URL } from '../services/api'
-import { dayLabel, hhmm } from '../services/tripView'
+import { dayKey, dayLabel, hhmm } from '../services/tripView'
 
 const draftLabels = {
   schedule_diff: '변경 일정표', vendor_request: '렌터카 픽업 변경 요청',
@@ -32,8 +32,40 @@ type Update = {
 type Action = 'approve' | 'reject'
 type Booking = { flight: string; departure_airport: string; location: string; depart: string; arrive: string }
 type Inbox = { airport_risks?: string[]; airport_check?: AirportResult; latest: Update | null; deliveries: Delivery[]; followup: Followup | null; booking?: Booking | null }
-type PublicFlight = { arrival_source?: 'kac'; airport_check?: AirportResult; booking: Booking | null; arrival: string | null }
+type Itinerary = {
+  outbound: Booking; inbound: Booking
+  items: { kind: 'rental' | 'hotel' | 'restaurant'; name: string; detail: string; at: string; end: string | null; notices: string[] }[]
+}
+type PublicFlight = { itinerary?: Itinerary; arrival_source?: 'kac'; airport_check?: AirportResult; booking: Booking | null; arrival: string | null }
 const GMAIL_TZ = 'Asia/Seoul'
+
+export function MailItinerary({ itinerary }: { itinerary: Itinerary }) {
+  const { outbound, inbound, items } = itinerary
+  const rows = [
+    { at: outbound.depart, title: `김포 → 제주 · ${outbound.flight}`, kind: 'flight', detail: `${hhmm(outbound.arrive, GMAIL_TZ)} 도착 예정`, notices: [] },
+    { at: inbound.depart, title: `제주 → 김포 · ${inbound.flight}`, kind: 'flight', detail: `${hhmm(inbound.arrive, GMAIL_TZ)} 도착 예정`, notices: [] },
+    ...items.flatMap(item => {
+      const action = { rental: '렌터카 픽업', hotel: '숙소 체크인', restaurant: '스시 오마카세 런치' }[item.kind]
+      const row = { at: item.at, title: action, detail: [item.name, item.detail].filter(Boolean).join(' · '), kind: item.kind === 'restaurant' ? 'appointment' : item.kind, notices: item.notices }
+      return item.end ? [row, { ...row, at: item.end, title: item.kind === 'rental' ? '렌터카 반납' : '숙소 체크아웃', notices: [] }] : [row]
+    }),
+  ].sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+
+  return [0, 1, 2].map(day => {
+    const date = new Date(Date.parse(outbound.depart) + day * 86_400_000).toISOString()
+    const key = dayKey(date, GMAIL_TZ)
+    return <section key={day} aria-label={`${day + 1}일차`}>
+      <h2 className="mt-6 mb-2">{day + 1}일차 · {dayLabel(date, GMAIL_TZ)}</h2>
+      {rows.filter(row => row.at.slice(0, 10) === key).map(row => <div key={row.title + row.at}>
+        <Line icon={iconFor(row.kind)} time={hhmm(row.at, GMAIL_TZ)} title={row.title} detail={row.detail} />
+        {row.notices.length > 0 && <details className="ml-14 mb-3 text-sm text-sub">
+          <summary>메일 이용 안내</summary>
+          <ul className="my-2 space-y-1">{row.notices.map(notice => <li key={notice}>{notice}</li>)}</ul>
+        </details>}
+      </div>)}
+    </section>
+  })
+}
 
 function DeliveryHistory({ deliveries, followup }: Pick<Inbox, 'deliveries' | 'followup'>) {
   return <>
@@ -163,6 +195,7 @@ export function GmailPage({ bookings = false, home = false, onBack, onRoutie, on
   )
 
   if (home) {
+    const itinerary = publicFlight?.itinerary
     const booking = publicFlight?.booking
     const check = publicFlight?.airport_check
     const cancelled = check?.mail_cancelled || check?.status === 'cancelled'
@@ -186,6 +219,7 @@ export function GmailPage({ bookings = false, home = false, onBack, onRoutie, on
           <span className="sub">Gmail 테스트 항공편{checked && ` · ${checked} 확인`}</span>
           <button className="link" type="button" disabled={busy || !API_URL} onClick={() => void sync()}>새로고침</button>
         </div>
+        {itinerary && <p className="sub mb-3">제주 2박 3일 · Gmail 테스트 예약</p>}
         {onboardingHref && <a className="link mb-4 inline-flex min-h-11 items-center" href={onboardingHref}>여행 취향 설정</a>}
         {error && <p role="alert" className="mb-4 text-warn">{error}</p>}
         {!booking || !arrival ? <>
@@ -203,14 +237,14 @@ export function GmailPage({ bookings = false, home = false, onBack, onRoutie, on
             }} />}
           </div>
           <AirportCheck result={check} />
-          <section aria-label="항공편 일정">
+          {itinerary ? <MailItinerary itinerary={itinerary} /> : <section aria-label="항공편 일정">
             {page === 'home' && <h2>항공편 일정</h2>}
             <Line icon={iconFor('flight')} time={hhmm(booking.depart, GMAIL_TZ)}
               title={`${airport(booking.departure_airport)} 출발`} detail={dayLabel(booking.depart, GMAIL_TZ)} />
             <Line icon={iconFor('flight')} time={hhmm(cancelled ? booking.arrive : arrival, GMAIL_TZ)}
               title={`${destination} 도착`} detail={dayLabel(cancelled ? booking.arrive : arrival, GMAIL_TZ)}
               badge={cancelled ? { text: '결항 안내', tone: 'warn' } : changed ? { text: '시각 변경', tone: 'warn' } : undefined} />
-          </section>
+          </section>}
         </>}
         <BottomBar page={page} go={go} showChat={!!onRoutie} />
       </main>
