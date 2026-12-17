@@ -8,8 +8,11 @@ import { Badge } from '../common/ui'
 
 const ART = { jeju: [jejuDay, jejuNight], japan: [japanDay, japanNight] }
 
-/** 목업의 노을 카드: 항공편, 원래 도착 → 바뀐 도착, 지연 시간. 그림은 도착지·도착 시각(낮/밤)에 따라 바뀜 */
-export function FlightHero({ v }: { v: TripView }) {
+/** 항공편의 예약 시각과 최신 도착 시각을 같은 카드에 표시한다. */
+export function FlightHero({ v, scheduledLabel = '예정대로 도착' }: {
+  v: Pick<TripView, 'flight' | 'arrival' | 'openRisks' | 'tz'>
+  scheduledLabel?: string
+}) {
   const f = v.flight
   if (!f?.arrive) return null
   const now = v.arrival ?? f.arrive
@@ -31,7 +34,7 @@ export function FlightHero({ v }: { v: TripView }) {
           ? <Badge tone={f.vendor_status === 'confirmed' ? 'ok' : 'warn'}>
             {f.vendor_status === 'confirmed' ? '항공사 확인 완료' : f.vendor_status === 'waiting' ? '앱 일정 반영 · 항공권 변경 필요' : '항공권 재확인 필요'}
           </Badge>
-          : <Badge tone="ok">예정대로 도착</Badge>)}
+          : <Badge tone="ok">{scheduledLabel}</Badge>)}
       </div>
     </div>
   )

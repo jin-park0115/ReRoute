@@ -63,7 +63,8 @@ def test_vendor_source_must_match_current_booking(monkeypatch, mismatch):
     tools_read.register_event(reply.model_copy(update=fields))
     response = _call("AgentOutput", {
         "decision": "intervene", "reason": "지연", "alternative_id": "ALT-TAXI",
-        "citations": [{"source_record_id": reply.source_record_id, "quote": "픽업을"}],
+        "citations": [{"source_record_id": reply.source_record_id, "quote": "픽업을"},
+                      {"source_record_id": flight.source_record_id, "quote": "20:30"}],  # 알림 인용은 필수(#152)
     })
     decision = agent.run(flight, state, model=ScriptedModel(messages=iter([response])))
     assert {d.kind for d in decision.drafts} >= {"schedule_diff", "late_notice"}

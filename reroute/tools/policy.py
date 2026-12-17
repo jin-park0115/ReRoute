@@ -73,7 +73,8 @@ def record_rejection(
 
 
 def clear_memory(trip_id: str, *, state: TripState) -> int:
-    """선호만 지운다. 이미 거절한 제안은 다시 승인 대기로 바꾸지 않는다."""
+    """선호 기억과 동행 채널 감지 목록(#119)을 지운다. 이미 거절한 제안은 다시 승인 대기로 바꾸지 않는다.
+    돌려주는 값은 지운 선호 건수. 슬랙 실행의 저장 파일은 python -m reroute.pipeline.slack --forget으로 지운다."""
     if trip_id != state.trip_id:
         raise ValueError("다른 여행의 기억은 지울 수 없습니다")
     count = len(state.preferences_log)
@@ -84,6 +85,7 @@ def clear_memory(trip_id: str, *, state: TripState) -> int:
             *(row["proposal_id"] for row in state.preferences_log if "proposal_id" in row),
         ]
     state.preferences_log.clear()
+    state._channel_changes.clear()
     return count
 
 
@@ -121,6 +123,13 @@ def _check_option(state: TripState, name: str, value: Any) -> str | None:
             if value in NOTIFY_READY:
                 return None
             return "메일·문자 알림은 준비 중이에요" if value in NOTIFY_ALL else "알림 방식은 앱 알림만 고를 수 있어요"
+        # 온보딩 설문(#167)만 쓰는 값. OPTION_NAMES에 넣으면 챗봇 프롬프트와 시연 기록(export_demo)이 바뀌어 여기서만 받는다
+        case "decide_style":
+            return None if value in ("pick", "compare") else "추천 방식은 골라 주기·직접 비교 중 하나예요"
+        case "buffer_min":
+            return None if is_int and value in (0, 15, 30) else "여유 시간은 0·15·30분 중 하나예요"
+        case "can_drive":
+            return None if isinstance(value, bool) else "예 또는 아니오로 골라 주세요"
     return f"알 수 없는 옵션: {name}"
 
 
