@@ -21,7 +21,7 @@ export function BookingsPage({ go, toast, onCreate }: { onCreate: (t: Onboarding
     loadBookings().then((d) => {
       if (!live) return
       setData(d)
-      setPicked(Object.fromEntries(d.cards.map((c) => [c.id, c.status === 'sure'])))  // 확실만 미리 체크
+      setPicked(Object.fromEntries(d.cards.map((c) => [c.id, c.status === 'sure' || !!d.picked?.includes(c.id)])))
     }, () => { if (live) setData('error') })
     return () => { live = false }
   }, [attempt])
@@ -35,7 +35,12 @@ export function BookingsPage({ go, toast, onCreate }: { onCreate: (t: Onboarding
       <b>{item.name ?? item.flight ?? item.id}</b>
       <p className="sub">{item.at ?? item.pickup_at ?? item.arrive ?? item.checkin_until ?? '시각 미정'}</p>
     </div>)}</section>
-    <button className="link" onClick={() => setCreated(null)}>예약 선택으로 돌아가기</button>
+    <button className="link" onClick={() => {
+      setCreated(null)
+      setData(null)
+      setEdits({})
+      setAttempt(attempt + 1)
+    }}>예약 선택으로 돌아가기</button>
     <BottomBar page="bookings" go={go} />
   </>
 
@@ -71,7 +76,7 @@ export function BookingsPage({ go, toast, onCreate }: { onCreate: (t: Onboarding
   return (
     <>
       <button type="button" className="link flex items-center gap-1" onClick={() => go('home')}>
-        <ArrowLeft size={18} aria-hidden /> 오늘로
+        <ArrowLeft size={18} aria-hidden /> 홈으로
       </button>
       <h1>이번 여행에 함께 가져올 예약을 확인해 주세요</h1>
       <p className="sub">메일에서 읽은 예약이에요. 원문에서 근거를 찾은 값만 채웠어요.</p>

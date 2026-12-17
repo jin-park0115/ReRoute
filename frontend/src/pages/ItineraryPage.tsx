@@ -132,7 +132,7 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
           : vs === 'confirmed' ? `${i.name} · 업체가 확인했어요`
             : vs === 'declined' || vs === 'timeout' ? '다른 방법을 정해야 해요'
               : moved ? '업체에 시간과 추가 비용 문의 필요'
-                : appliedFlight && t.pickup_done ? `${i.name} · ${hhmm(t.pickup_done, tz)} 인수 완료 예상` : `${i.name} · ${i.closes} 마감`,
+                : appliedFlight && t.pickup_done ? `${i.name} · ${hhmm(t.pickup_done, tz)} 인수 완료 예상` : `${i.name} · ${i.closes ? `${i.closes} 마감` : '마감 시각 확인 필요'}`,
         badge: vs && vs !== 'not_requested' ? VENDOR[vs] : moved ? { text: '미확정', tone: 'neutral' } : undefined,
       })
     } else if (i.type === 'appointment' && i.status === 'cancelled') {

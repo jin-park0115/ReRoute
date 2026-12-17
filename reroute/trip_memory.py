@@ -4,7 +4,7 @@ import os
 from collections import OrderedDict
 from contextlib import contextmanager
 from copy import deepcopy
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 import httpx
@@ -12,6 +12,7 @@ from fastapi import HTTPException, Request
 from langsmith import tracing_context
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
+from reroute import travel_preferences as prefs
 from reroute.agent import tools_read
 from reroute.pipeline import slack_watch
 from reroute.tools import policy
@@ -21,7 +22,9 @@ from reroute.types import TripState
 _active: OrderedDict[tuple[str, UUID, UUID], dict] = OrderedDict()
 MAX_ACTIVE = 64
 _ERROR = "여행 기억을 읽거나 저장하지 못했어요. 연결을 확인한 뒤 다시 열어 주세요."
+_STALE = "다른 화면에서 변경됐어요. 여행을 다시 열어 주세요."
 ProposalKey = Annotated[str, Field(pattern=r"^PRP-[a-f0-9]{32}$")]
+_FORMER_TRIP_ONLY = frozenset({"checked_bag", "heavy_luggage", "preferred_transport"})
 
 
 class Rejection(BaseModel):
@@ -37,6 +40,26 @@ class Memory(BaseModel):
     options: dict = {}
     rejections: list[Rejection] = []
     cleared: list[ProposalKey] = []
+    overrides: list[str] | None = None
+    overrides_version: Literal[1, 2] = 1
+
+    def explicit_keys(self):
+        if self.overrides is None:
+            # 최초 형식에는 지정 목록이 없어 저장된 설정을 해당 여행에서만 보존한다.
+            return set(self.options).intersection(prefs.SHARED)
+        keys = set(self.overrides).intersection(prefs.SHARED)
+        if self.overrides_version == 1 and keys.isdisjoint(_FORMER_TRIP_ONLY):
+            # 4개만 추적하던 형식에서는 빈 목록이어도 짐·교통수단이 따로 저장돼 있다.
+            # 7개를 추적한 초기 버전에서 세 항목 중 하나가 이미 표시됐다면 그 목록을 따른다.
+            keys.update(_FORMER_TRIP_ONLY.intersection(self.options))
+        return keys
+
+    @classmethod
+    def from_session(cls, session):
+        memory = cls.capture(session["state"])
+        memory.overrides = sorted(session["overrides"])
+        memory.overrides_version = 2
+        return memory
 
     @classmethod
     def capture(cls, state: TripState) -> "Memory":
@@ -90,12 +113,14 @@ class Store:
         except (KeyError, ValueError, TypeError, AttributeError):
             raise HTTPException(401, "사용자를 확인할 수 없어요.") from None
 
-    def _request(self, method, path, **kwargs):
+    def _request(self, method, path, *, prefer="return=representation", **kwargs):
         try:
-            res = httpx.request(method, self.url + path, headers={**self.headers, "Prefer": "return=representation"},
+            res = httpx.request(method, self.url + path, headers={**self.headers, "Prefer": prefer},
                                 timeout=8, follow_redirects=False, **kwargs)
             if res.status_code in (401, 403):
                 raise HTTPException(401, "인증이 만료됐어요. 다시 연결해 주세요.")
+            if res.status_code in (409, 412):
+                raise HTTPException(412, _STALE)
             if not res.is_success:
                 raise HTTPException(503, _ERROR)
             return res.json()
@@ -113,6 +138,9 @@ class Store:
             raise HTTPException(404, "이 여행을 찾을 수 없어요.")
         if rows == [] and method == "PATCH":
             raise HTTPException(412, "다른 화면에서 기억이 바뀌었어요. 여행을 다시 열어 주세요.")
+        return self._validate_row(rows, trip_id)
+
+    def _validate_row(self, rows, trip_id=None) -> TripRow:
         try:
             row = TripRow.model_validate(rows[0])
         except (ValidationError, TypeError, IndexError, KeyError):
@@ -131,6 +159,57 @@ class Store:
         return self._row("PATCH", row.id, row.revision,
                          json={"revision": row.revision + 1, "memory": memory.model_dump(mode="json")})
 
+    def preferences(self):
+        rows = self._request("GET", "/rest/v1/travel_preferences", params={"user_id": f"eq.{self.owner}"})
+        if not rows:
+            return {}, -1
+        if rows[0]["user_id"] != str(self.owner):
+            raise HTTPException(503, _ERROR)
+        prefs.check_preferences(rows[0]["options"])
+        return rows[0]["options"], rows[0]["revision"]
+
+    def save_onboarding(self, row, memory, changes):
+        revision, shared = changes
+        rows = self._request("POST", "/rest/v1/rpc/save_travel_onboarding",
+                             json={"p_trip": str(row.id), "p_revision": row.revision,
+                                   "p_memory": memory.model_dump(mode="json"),
+                                   "p_shared_revision": revision, "p_shared": shared})
+        return self._validate_row(rows, row.id)
+
+    def onboarded(self) -> bool:
+        rows = self._request("GET", "/rest/v1/user_onboarding",
+                             params={"user_id": f"eq.{self.owner}", "select": "user_id,onboarding_done"})
+        if rows == []:
+            return False
+        if rows != [{"user_id": str(self.owner), "onboarding_done": True}]:
+            raise HTTPException(503, _ERROR)
+        return True
+
+    def finish_onboarding(self):
+        # 다른 탭에서 이미 완료했다면 최초 완료 시각을 유지한다.
+        self._request("POST", "/rest/v1/user_onboarding", json={"onboarding_done": True},
+                      prefer="resolution=ignore-duplicates,return=representation")
+
+    def booking_choices(self, trip_id: UUID) -> dict[tuple[str, str], bool]:
+        rows = self._request("GET", "/rest/v1/booking_review",
+                             params={"user_id": f"eq.{self.owner}", "trip_id": f"eq.{trip_id}",
+                                     "select": "user_id,trip_id,source,source_record_id,picked"})
+        choices = {}
+        try:
+            for r in rows:
+                if r["user_id"] != str(self.owner) or r["trip_id"] != str(trip_id) or type(r["picked"]) is not bool:
+                    raise ValueError
+                choices[r["source"], r["source_record_id"]] = r["picked"]
+        except (KeyError, TypeError, ValueError):
+            raise HTTPException(503, _ERROR) from None
+        return choices
+
+    def create_reviewed(self, memory: Memory, previous: str | None, reviews: list[dict]) -> TripRow:
+        rows = self._request("POST", "/rest/v1/rpc/create_reviewed_trip",
+                             json={"p_previous": previous, "p_memory": memory.model_dump(mode="json"),
+                                   "p_reviews": reviews})
+        return self._validate_row(rows)
+
 
 def connect(request: Request) -> Store | None:
     url = os.getenv("SUPABASE_URL", "").rstrip("/")
@@ -143,6 +222,11 @@ def connect(request: Request) -> Store | None:
     if not auth.startswith("Bearer ") or not auth[7:].strip() or not auth.isascii():
         raise HTTPException(401, "로그인이 필요해요.")
     return Store(url, key, auth)
+
+
+def weather_sessions():
+    """호출자가 agent_lock을 잡고 있는 동안에만 현재 여행을 순회한다."""
+    return (s for s in _active.values() if s.get("weather_watches"))
 
 
 def stop_watches():
@@ -174,11 +258,21 @@ def release_custom_watch(store: Store, trip_id: UUID) -> None:
         session.pop("slack_pending", None)
 
 
-def start_custom(store: Store, session: dict) -> None:
+def start_custom(store: Store, session: dict, previous: str | None, reviews: list[dict]) -> None:
     """새 예약 여행은 예제와 별도 ID를 쓴다. 선택한 메일과 일정 자체는 메모리에만 둔다."""
-    row = store.create("custom", Memory.capture(session["state"]))
+    shared, revision = store.preferences()
+    session.update(shared=shared, shared_revision=revision, overrides=set())
+    prefs.apply_preferences(session["state"], prefs.defaults("custom"), shared, set())
+    row = store.create_reviewed(Memory.from_session(session), previous, reviews)
     session.update(instance_id=str(row.id), records={})
     _remember(store, row, session)
+
+
+def requested_trip(request: Request) -> UUID:
+    try:
+        return UUID(request.headers.get("X-Trip-Id", ""))
+    except ValueError:
+        raise HTTPException(400, "여행 ID가 필요해요.") from None
 
 
 @contextmanager
@@ -189,10 +283,7 @@ def journey(store: Store, request: Request, reset_id: str | None = None, initial
         row = None
         current = None
     else:
-        try:
-            trip_id = UUID(raw or "")
-        except ValueError:
-            raise HTTPException(400, "여행 ID가 필요해요.") from None
+        trip_id = requested_trip(request)
         row = store.load(trip_id)
         if reset_id is not None and reset_id != row.scenario_id:
             raise HTTPException(400, "다른 시나리오는 새 여행으로 시작해 주세요.")
@@ -211,15 +302,31 @@ def journey(store: Store, request: Request, reset_id: str | None = None, initial
                     raise HTTPException(410, "예약으로 만든 여행이 만료됐어요. 예약을 다시 선택해 주세요.")
                 if initialize is None or (reset_id is None and request.method != "GET"):
                     raise HTTPException(412, "여행을 다시 열고 최신 제안을 확인해 주세요.")
-                initialize(session, row.scenario_id if row else reset_id, row.memory if row else Memory())
+                shared, revision = store.preferences()
+                memory = row.memory if row else Memory()
+                session.update(shared=shared, shared_revision=revision, overrides=memory.explicit_keys())
+                initialize(session, row.scenario_id if row else reset_id, memory)
+                session["onboarded"] = store.onboarded()
                 if not row:
-                    row = store.create(reset_id, Memory.capture(session["state"]))
+                    row = store.create(reset_id, Memory.from_session(session))
                 session["instance_id"] = str(row.id)
-            before = Memory.capture(session["state"])
+            elif not session["onboarded"] and request.method == "GET":
+                session["onboarded"] = store.onboarded()
+            if current and reset_id is None and initialize is not None:
+                shared, revision = store.preferences()
+                if session["shared_revision"] != revision:
+                    session.update(shared=shared, shared_revision=revision, refresh_preferences=True)
+            was_done = session["onboarded"]
+            before = Memory.from_session(session)
             yield session
-            after = Memory.capture(session["state"])
-            if after != before:
-                row = store.save(row, after)
+            after = Memory.from_session(session)
+            if changes := session.pop("onboarding_changes", None):
+                row = store.save_onboarding(row, after, changes)
+            else:
+                if request.method != "GET" and after != before:
+                    row = store.save(row, after)
+                if not was_done and session["onboarded"]:
+                    store.finish_onboarding()
             _remember(store, row, session)
     finally:
         tools_read._RECORDS = previous

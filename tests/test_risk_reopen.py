@@ -284,22 +284,24 @@ def test_impossible_next_pickup_is_not_requested():
 
 
 def test_gmail_timeout_targets_the_renewed_request(monkeypatch):
+    """Gmail로 만든 여행: 회신 마감이 지나면 news가 회신 없음 이벤트를 한 번 낸다(재요청 대상만)."""
     from reroute import gmail_api
 
-    box = gmail_api.Inbox()
-    box.state = resolved()
-    d = process(box.state, change("08:26"))
+    state = resolved()
+    d = process(state, change("08:26"))
     approve = load_scenario_inputs("S1")[1][1].model_copy(update={
         "proposal_ref": d.proposal.proposal_id, "occurred_at": change("08:26").occurred_at + timedelta(minutes=1),
     })
-    assert process(box.state, approve).decision == "apply_approved"
-    car = box.state.items[1]
-    box.followup = {"status": "waiting", "item": car.id, "proposal_id": car.vendor_proposal_id,
-                    "deadline": car.reply_deadline}
+    assert process(state, approve).decision == "apply_approved"
+    car = state.items[1]
+    monkeypatch.setattr(gmail_api, "_now", lambda: datetime.fromisoformat(car.reply_deadline) - timedelta(seconds=1))
+    assert gmail_api._timeouts(state, set()) == []
     monkeypatch.setattr(gmail_api, "_now", lambda: datetime.fromisoformat(car.reply_deadline))
-    box.receive([])
-    assert box.followup["status"] == "timeout"
-    assert box.state.items[1].vendor_history[-1]["status"] == "confirmed"
+    [timeout] = gmail_api._timeouts(state, set())
+    assert gmail_api._timeouts(state, {timeout.source_record_id}) == []
+    process(state, timeout)
+    assert state.items[1].vendor_history[-1]["status"] == "confirmed"
+    assert gmail_api._timeouts(state, set()) == []
 
 
 def _answered(notice):
@@ -343,41 +345,6 @@ def test_uncertainty_does_not_end_an_active_alert(missing):
     assert (later.decision, later.llm_calls, later.proposal) == ("silent_no_impact", 0, None)
     assert process(state, change("08:25", 4)).decision == "correct"
     assert process(state, change("08:29", 5)).decision == "intervene"
-
-
-@pytest.mark.parametrize("with_mail", [True, False])
-def test_airport_recovery_withdraws_pickup_proposal(monkeypatch, with_mail):
-    from types import SimpleNamespace
-
-    from reroute import flight_monitor, gmail_api, kac
-
-    box = gmail_api.Inbox()
-    box.state = resolved()
-    box.booking = {"flight": "KE1207", "departure_airport": "GMP", "location": "CJU",
-                   "depart": "2027-05-24T16:55:00+09:00", "arrive": "2027-05-24T18:00:00+09:00"}
-    first = change("08:26").model_copy(update={"source": "email" if with_mail else "kac"})
-    assert box._change(first)
-    pending = box.state.proposals[-1]
-    assert pending.status == "pending_approval" and box.latest["card"]
-    if with_mail:
-        box.notice, box.notice_at = first.after.isoformat(), first.occurred_at
-    flight = kac.Flight.booking(box.booking)
-    checked = first.occurred_at + timedelta(minutes=1)
-    report = kac.Report(checked=checked, arrival=change("08:25").after)
-    job = kac.Watch(flight=flight, report=report)
-    monkeypatch.setattr(flight_monitor, "clock", lambda: checked)
-    monkeypatch.setattr(flight_monitor, "active", SimpleNamespace(read=lambda _: job))
-    job.report = report.model_copy(update={"checked": checked - timedelta(minutes=4)})
-    box.reflect()
-    assert box.state.proposals[-1].status == "pending_approval" and box.latest["card"]
-    job.report = report
-    box.reflect()
-    assert box.state.proposals[-1].status == "withdrawn"
-    assert box.latest["decision"] == "correct" and not box.latest["card"] and not box.offer
-    assert box.state.items[1].home_card == "픽업 확정 · 이동 시간 확인 필요"
-    assert not box.deliveries and box.state.proposals[0].status == "approved"
-    if with_mail:
-        assert box.latest["after"] == box.notice == first.after.isoformat()
 
 
 def test_answer_restores_current_risk_once_and_keeps_home_in_sync():

@@ -2,7 +2,7 @@ import { ArrowLeft } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { BottomBar, Busy, ErrorState, type PageProps } from '../components/common/ui'
 import { Choice, Field, Toggle } from '../components/settings/controls'
-import { API_URL, clearMemory, finishOnboarding, saveOptions, setOption, type OnboardingTrip } from '../services/api'
+import { API_URL, clearMemory, finishOnboarding, followCommon, saveOptions, setOption, type OnboardingTrip } from '../services/api'
 import { changedOptions, type Traveler } from '../services/onboarding'
 import { altArrival, altCost, altName, deriveView, optionVariants, ro, sameOptions, won, type Trip } from '../services/tripView'
 import { personal } from '../services/session'
@@ -30,6 +30,14 @@ function outcome(run: Run, trip: Trip) {
 }
 
 type Draft = UserOptions & Traveler
+const commonLabels: Record<string, string> = {
+  max_extra_cost: '추가 비용 상한', decide_style: '추천 방식', buffer_min: '일정 여유', allow_flight_change: '대체 항공편',
+  checked_bag: '위탁 수하물', heavy_luggage: '무거운 짐', preferred_transport: '선호 이동 수단',
+}
+
+function settingsFor(recorded: UserOptions, t: OnboardingTrip): Draft {
+  return { ...recorded, decide_style: 'compare', buffer_min: 0, allow_flight_change: true, ...t.traveler }
+}
 
 /** 서버가 지금 추천하는 이동 방법과 상태 */
 function nowText(t: OnboardingTrip, trip: Trip) {
@@ -61,7 +69,7 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
   const v = r.view!
   const recorded = r.run?.entry.options
   const current: Draft | undefined = recorded && server
-    ? { ...recorded, decide_style: 'compare', buffer_min: 0, ...server.traveler } : recorded
+    ? settingsFor(recorded, server) : recorded
   const [draft, setDraft] = useState<Draft | undefined>(current)
   const [saving, setSaving] = useState<'saving' | 'failed' | null>(null)
   const [askClear, setAskClear] = useState(false)
@@ -90,11 +98,12 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
   }
 
   /** 저장하면 승인 전인 추천을 서버가 다시 계산한다. 여행을 초기화하지 않아 대화와 넣은 일정은 남는다 */
-  const save = async (clear = false) => {
+  const save = async (clear = false, release?: string) => {
     setSaving('saving')
     try {
       let t: OnboardingTrip
-      if (clear) t = await clearMemory()
+      if (release) t = await followCommon(release)
+      else if (clear) t = await clearMemory()
       else if (personal) t = await saveOptions(Object.fromEntries(edits))
       else {
         for (const [name, value] of edits) await setOption(name, value)
@@ -105,6 +114,7 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
       const synced = r.sync(t)
       toast(clear ? '이번 여행의 선호 기억을 지웠어요.' : synced ? `저장했어요 · ${label}: ${name}` : '저장했어요 · 지금 보는 화면의 추천은 그대로예요')
       onSaved(t)
+      if (release && recorded) setDraft(settingsFor(recorded, t))
       setSaving(null)
     } catch {
       setSaving('failed')
@@ -114,9 +124,18 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
   return (
     <>
       <button type="button" className="link flex items-center gap-1" onClick={() => go('home')}>
-        <ArrowLeft size={18} aria-hidden /> 오늘로
+        <ArrowLeft size={18} aria-hidden /> 홈으로
       </button>
       <h1>여행 설정</h1>
+      {server && <a className="link inline-flex min-h-11 items-center" href="?view=onboarding">여행 취향 다시 고르기</a>}
+      {server?.instance_id && <section className="box">
+        <h2>이번 여행에만 적용</h2>
+        <p className="sub">여기서 바꾼 값은 다른 여행에 영향을 주지 않아요. 지정을 해제하면 공통 취향이나 서비스 기본값을 따라요.</p>
+        {server.overrides?.some(name => ['checked_bag', 'heavy_luggage', 'preferred_transport'].includes(name)) &&
+          <p className="sub mt-2">짐이나 이동 수단을 다른 여행에도 적용하려면 위의 ‘여행 취향 다시 고르기’에서 골라 주세요.</p>}
+        {server.overrides?.map(name => <button key={name} className="link mr-3 mt-2" disabled={changed || saving === 'saving'}
+          onClick={() => save(false, name)}>{commonLabels[name]} 지정 해제</button>)}
+      </section>}
       {server?.instance_id && (
         <section className="box">
           <h2>이번 여행의 선호 기억</h2>

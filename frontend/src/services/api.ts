@@ -2,7 +2,7 @@
 // 시연 암호(X-Demo-Key)는 화면 코드에 넣지 않는다: 화면에서 부르는 서버는 항상 녹화 재생(cached)이다.
 import { authHeaders, personal, remember, withTripScope, type Scope } from './session'
 import type { OptionName, Traveler } from './onboarding'
-import type { Proposal, Run, RunLogLine, ServerStep, ServerTrip, Step, TripEvent } from '../types/records'
+import type { BookingRecord, Proposal, Run, RunLogLine, ServerStep, ServerTrip, Step, TripEvent, WeatherPanelStatus } from '../types/records'
 
 export const API_URL = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '')
 
@@ -59,6 +59,17 @@ export function keepSlackTab() {
     }
   }, 30000)
   return () => window.clearInterval(timer)
+}
+
+/** 여행을 연 계정과 동일한 범위에서만 예약 확인 기록을 읽는다. */
+export async function getBookings() {
+  if (personal && !active) await getTrip()
+  const scope = active
+  const data = await call<BookingRecord & { picked?: string[] }>('/bookings')
+  if (personal && (active?.owner !== scope?.owner || active?.id !== scope?.id)) {
+    throw new ApiError(412, '여행이 바뀌었어요. 예약 목록을 다시 열어 주세요.')
+  }
+  return data
 }
 
 /** 고른 예약 카드로 새 여행(#166). selected: 카드 ID → 고친 값 */
@@ -135,11 +146,18 @@ const USER_TYPE: Partial<Record<ServerStep['decision'], string>> = { apply_appro
 export function mergeTrip(run: Run, pos: number, trip: ServerTrip, serverSchedule = false): { run: Run; pos: number } | null {
   const edited = new Set(trip.schedule_log.map((l) => l.item_id))
   const now: ServerTrip = { ...trip, items: trip.items.map((i) => (edited.has(i.id) ? { ...i, chat_edited: true } : i)) }
-  // 선택한 예약과 녹화 파일 없는 Slack 여행은 서버 일정만 사용한다. 이전 예제의 이벤트를 섞지 않는다.
-  if (trip.scenario_id === 'custom' || (serverSchedule && 'slack' in trip && trip.slack)) {
-    const initial = { items: now.items, proposals: trip.proposals, notified: trip.notified }
-    const record = { scenario_id: trip.scenario_id, budget: trip.options?.max_extra_cost ?? null, initial, steps: [] }
-    return { run: { ...run, record, log: [] }, pos: 0 }
+  // 선택한 예약과 녹화 파일 없는 Slack·날씨 여행은 서버 일정만 사용한다. 이전 예제의 이벤트를 섞지 않는다.
+  if (trip.scenario_id === 'custom' || trip.scenario_id === 'weather-live' || (serverSchedule && (trip.weather || ('slack' in trip && trip.slack)))) {
+    // Gmail로 만든 여행: 서버가 처리한 소식(이벤트 요약이 붙은 단계)과 그 뒤 사용자 행동을 그대로 보여 준다.
+    // 예약으로 만든 여행은 제안 없이 시작하므로, 처음 상태에는 제안·알림을 비워 둬야 어느 소식이 제안을 냈는지 찾는다
+    const served = trip.steps.some((s) => s.event) ? trip.steps : []
+    const initial = { items: now.items, proposals: served.length ? [] : trip.proposals, notified: served.length ? [] : trip.notified }
+    const steps = served.map((s) => toStep(now, s, s.event ?? {
+      event_id: s.after_event, source: 'user', source_record_id: s.after_event, type: USER_TYPE[s.decision] ?? 'user_answer',
+      trip_id: served.find((x) => x.event)?.event?.trip_id ?? '', tz: trip.tz, occurred_at: new Date().toISOString(),
+    }))
+    const record = { scenario_id: trip.scenario_id, budget: trip.options?.max_extra_cost ?? null, initial, steps }
+    return { run: { ...run, record, log: served.map((s) => toLog(run, trip, s)) }, pos: steps.length }
   }
   if (run.entry.id !== run.record.scenario_id || trip.scenario_id !== run.entry.id) return null
   // 적용되지 않은 사용자 행동(hold)은 바뀐 것이 없어 단계로 세지 않는다. 다시 묻는 질문은 남긴다
@@ -243,7 +261,13 @@ export const getSlackWatch = () => call<SlackStatus>('/slack/watch')
 export const controlSlack = (action: SlackAction, value = '', lookback?: string, consent?: boolean) =>
   chat('/slack/watch', { action, value, consent, lookback: action === 'start' ? lookback : undefined })
 
-export interface OnboardingTrip extends ServerTrip { traveler: Traveler; onboarded: boolean; slack?: SlackStatus }
+export interface OnboardingTrip extends ServerTrip {
+  traveler: Traveler; onboarded: boolean; slack?: SlackStatus
+  shared?: Traveler; shared_revision?: number; overrides?: string[]
+}
+export const readWeather = () => call<WeatherPanelStatus>('/weather/watch')
+export const watchWeather = (action: 'start' | 'stop', item_id: string, area: string, trip_key: string) =>
+  call<WeatherPanelStatus>('/weather/watch', postBody({ action, item_id, area, trip_key }))
 let lastOpen = 0
 const opening = new Map<string, Promise<OnboardingTrip>>()
 
@@ -296,7 +320,9 @@ export async function actOnServer(event: TripEvent): Promise<ServerTrip> {
 
 export const setOption = async (name: OptionName, value: unknown) =>
   (await call<{ traveler: Traveler }>('/options', postBody({ name, value }))).traveler
-export const finishOnboarding = () => call<OnboardingTrip>('/onboarding/done', postBody({}))
+export const finishOnboarding = (options?: Traveler, shared_revision?: number) =>
+  call<OnboardingTrip>('/onboarding/done', postBody(options ? { options, shared_revision } : {}))
+export const followCommon = (name: string) => call<OnboardingTrip>('/options/' + name, { method: 'DELETE' })
 /** 직접 추가(#167). at은 여행지 시각(2027-05-25T10:00) */
 export const addItem = (name: string, at: string) => call<{ message: string; trip: OnboardingTrip }>('/items', postBody({ name, at }))
 
