@@ -4,6 +4,10 @@ import os
 
 # .env를 읽기 전에 끈다(load_dotenv는 이미 있는 값을 덮지 않음): 가짜 모델 실행이 LangSmith로 나가지 않게
 os.environ["LANGSMITH_TRACING"] = "false"
+os.environ["KAC_MONITOR_ENABLED"] = "0"
+# 로컬 .env의 실제 Supabase 계정은 격리한다. DB 테스트는 자체 모의 서버를 설정한다.
+os.environ["SUPABASE_URL"] = ""
+os.environ["SUPABASE_PUBLISHABLE_KEY"] = ""
 
 import pytest
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel

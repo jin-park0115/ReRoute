@@ -123,7 +123,7 @@ def to_event(mail: Mail, state: TripState, *, read=None) -> tuple[Event | None, 
         day = _date(line, received) or _flight_day(state, flight, before, received) or _date(whole, received) or received.date()
         start = local_time(day, before.zfill(5), state.tz)
         end = local_time(day, after.zfill(5), state.tz)
-        if end <= start:  # 자정을 넘긴 도착
+        if start - end > timedelta(hours=12):  # 이전 지연이 줄어든 정정과 자정 통과를 구별
             end = local_time(day + timedelta(days=1), after.zfill(5), state.tz)
         known = _arrivals(state, flight, day)
         if known and start not in known:  # 같은 날 같은 편인데 원래 시각이 도착 시각이 아님: 출발 변경일 수 있다

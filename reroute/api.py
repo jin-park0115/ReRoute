@@ -21,7 +21,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StringConstraints
 
-from reroute import gmail_push, trip_memory
+from reroute import flight_monitor, gmail_push, trip_memory
 from reroute.agent import agent, chat, tools_read, user_events
 from reroute.config import resolve_mode
 from reroute.gates import channel_filter
@@ -43,17 +43,20 @@ DEFAULT_SCENARIO = "S1"
 app = FastAPI(title="ReRoute (localhost)")
 app.include_router(gmail_router)
 app.include_router(gmail_push.router)
+app.include_router(flight_monitor.router)
 
 
 @app.on_event("startup")
 def start_gmail_push():
     load_dotenv()
+    flight_monitor.start()
     gmail_push.start()
 
 
 @app.on_event("shutdown")
 def stop_gmail_push():
     gmail_push.stop()
+    flight_monitor.shutdown()
 # 화면 개발 서버(vite 기본 5173)에서 부를 수 있게. localhost만 허용
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "https://reroute-demo.vercel.app"],
                    allow_methods=["*"], allow_headers=["*"])
