@@ -3,7 +3,7 @@
 from typing import Any
 
 from reroute.gates.recheck import pending_for_flight
-from reroute.gates.recurrence import review_pickups
+from reroute.gates.recurrence import preserve_pickups, review_pickups
 from reroute.pipeline.dedupe import dedupe
 from reroute.pipeline.normalize import normalize
 from reroute.tools import calc
@@ -45,14 +45,16 @@ def _pickup_gate(event: Event, state: TripState, impacts: list[Impact]) -> dict 
     impact = impacts[0]
     missing = next((s for s in impact.calc_steps if "확정 픽업" in s and any(u in s for u in UNKNOWN)), None)
     if missing:
+        preserve_pickups(state)
         if pending or "소요 시간" in missing:
             return {"pass": False, "decision": "hold", "reason": missing}
         return None  # 마감 시각은 기존 질문으로 확인
     if len(impacts) == 2 and set(impact.at_risk) != set(impacts[1].at_risk):
+        preserve_pickups(state)
         if pending:
             return {"pass": False, "decision": "hold", "reason": "정정 전 위탁 수하물 확인 필요"}
         return None
-    repeated = review_pickups(state, impact)
+    repeated = review_pickups(state, impact, event)
     if repeated and set(impact.at_risk) == repeated:
         return {"pass": False, "decision": "silent_no_impact",
                 "reason": f"{', '.join(sorted(repeated))} 픽업 위험 지속 · 동일 조치 재알림 0건"}

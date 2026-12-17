@@ -25,7 +25,23 @@ def _pickup_risks(state: TripState, impact: Impact) -> dict:
     return risks
 
 
-def review_pickups(state: TripState, impact: Impact) -> set[str]:
+def _previous_alerts(state: TripState, current: dict) -> dict:
+    key = current["key"]
+    previous = next((r for r in reversed(state.notified) if r is not current and r.get("key") and all(
+        r["key"][field] == key[field] for field in ("trip_id", "flight", "flight_date")
+    )), {})
+    return previous.get("pickup_alerts", {})
+
+
+def preserve_pickups(state: TripState):
+    """판단이 보류된 통지는 위험이 해소됐다는 근거가 아니다."""
+    current = state.notified[-1]
+    if active := _previous_alerts(state, current):
+        current["pickup_alerts"] = active.copy()
+        current["repeated_pickups"] = sorted(active)
+
+
+def review_pickups(state: TripState, impact: Impact, event: Event) -> set[str]:
     """업체 확정 이력은 유지하고, 현재 위험 표시와 반복 여부만 갱신한다."""
     for car in state.items:
         if not calc.confirmed_pickup(car) or f"confirmed_pickup.{car.id}" not in impact.new_times:
@@ -36,15 +52,16 @@ def review_pickups(state: TripState, impact: Impact) -> set[str]:
             downstream = set(impact.at_risk).intersection(state.traveler.get("must_keep", []))
             car.home_card = "후속 일정 확인 필요" if downstream else "해결됨"
 
+    current = _record(state, event)
+    if not current:
+        return set()
+    # 질문 후 재개할 때는 임시로 이월했던 정보도 실제 계산 결과로 교체한다.
+    current.pop("pickup_alerts", None)
+    current.pop("repeated_pickups", None)
     risks = _pickup_risks(state, impact)
     if not risks:
         return set()
-    current = state.notified[-1]
-    key = current["key"]
-    previous = next((r for r in reversed(state.notified) if r is not current and r.get("key") and all(
-        r["key"][field] == key[field] for field in ("trip_id", "flight", "flight_date")
-    )), {})
-    active = previous.get("pickup_alerts", {})
+    active = _previous_alerts(state, current)
     same = {k: v for k, v in risks.items() if active.get(k) == v}
     if same:
         current["pickup_alerts"] = same

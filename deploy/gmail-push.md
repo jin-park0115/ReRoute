@@ -31,3 +31,5 @@ REROUTE_GMAIL_KEY=SERVER_ONLY_DEMO_KEY
 서버를 시작한 뒤 등록된 발신자로 메일을 보내고 `/gmail` 화면에서 새로고침해 결과를 확인한다. watch 오류는 서버 로그, 푸시 오류는 Pub/Sub 구독의 전달 지표에서 확인한다.
 
 공식 문서: [Gmail push](https://developers.google.com/workspace/gmail/api/guides/push), [Pub/Sub 인증](https://cloud.google.com/pubsub/docs/authenticate-push-subscriptions).
+
+항공편 교차 검증과 감시 작업 설정은 [한국공항공사 운항정보](kac-monitor.md)를 참고한다.

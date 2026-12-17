@@ -24,3 +24,12 @@ services:
         sync: false
       - key: REROUTE_DEMO_KEY
         sync: false
+      # 단일 서버 감시 작업자. 설정 순서와 Supabase Cron은 deploy/kac-monitor.md 참고
+      - key: KAC_SERVICE_KEY
+        sync: false
+      - key: KAC_DB_TOKEN
+        sync: false
+      - key: KAC_TICK_TOKEN
+        sync: false
+      - key: KAC_DAILY_LIMIT
+        value: "5000"

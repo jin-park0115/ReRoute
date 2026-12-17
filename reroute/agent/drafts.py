@@ -68,7 +68,8 @@ def build_drafts(event: Event, state: TripState, impact: Impact,
         return f"confirmed_pickup.{car.id}" in impact.new_times and car.id not in impact.new_times
 
     # 1) 변경 일정표
-    lines = [f"- 항공 {event.flight} 도착: {hm(event.before) + ' → ' if event.before else ''}{after} (항공사 안내)"]
+    source_label = "공항 운항정보" if event.source == "kac" else "항공사 안내"
+    lines = [f"- 항공 {event.flight} 도착: {hm(event.before) + ' → ' if event.before else ''}{after} ({source_label})"]
     for flight in state.items:
         if flight.type == "flight" and flight.id in impact.at_risk:
             ready = impact.new_times.get(f"transfer_ready.{flight.id}")

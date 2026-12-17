@@ -1,5 +1,6 @@
 """Deep Agent 루프 (#5) + 호출 상한 (#10) + cached 모드 (#11)."""
 
+import json
 from typing import Literal
 
 from deepagents import create_deep_agent
@@ -7,12 +8,15 @@ from langchain.agents.middleware import (
     ModelCallLimitMiddleware,
     TodoListMiddleware,
     before_model,
+    wrap_model_call,
 )
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage
 from langchain_core.tools import StructuredTool
+from langchain_core.utils.function_calling import convert_to_openai_tool
 from langchain_openai import ChatOpenAI
+from openai import APIError
 from pydantic import BaseModel
 
 from reroute.agent import config, questions, tools_read, user_events
@@ -20,8 +24,13 @@ from reroute.agent.cache import FileLLMCache
 from reroute.agent.drafts import build_drafts
 from reroute.agent.prompts import SYSTEM_PROMPT
 from reroute.config import key_env
-from reroute.gates.citations import filter_drafts, rental_context, verify_citations
-from reroute.gates.recurrence import notice_impact, remember
+from reroute.gates.citations import (
+    check_model_citations,
+    filter_drafts,
+    rental_context,
+)
+from reroute.gates.recheck import superseded_question
+from reroute.gates.recurrence import notice_impact, remember, review_pickups
 from reroute.knowledge import search
 from reroute.tools import alternatives, calc, policy
 from reroute.types import (
@@ -64,7 +73,7 @@ def input_token_limit(max_tokens: int):
 
     @before_model(can_jump_to=["end"])
     def _limit(state, runtime):
-        used = sum((m.usage_metadata or {}).get("input_tokens", 0) for m in state["messages"] if isinstance(m, AIMessage))
+        used = _input_tokens(state["messages"])
         if used >= max_tokens:
             return {"jump_to": "end", "messages": [AIMessage(content=f"입력 토큰 상한 {max_tokens} 도달 ({used})")]}
         return None
@@ -72,11 +81,41 @@ def input_token_limit(max_tokens: int):
     return _limit
 
 
+class _RetryBudgetExceeded(Exception):
+    pass
+
+
+def _retry_limit(limit):
+    @wrap_model_call
+    def guard(request, handler):
+        payload = {
+            "messages": [m.model_dump(mode="json") for m in [request.system_message, *request.messages] if m],
+            "tools": [convert_to_openai_tool(t) for t in request.tools],
+            "response_format": AgentOutput.model_json_schema(),
+        }
+        # UTF-8 바이트 상계에 공급자 요청 포맷 여유분을 더한다.
+        estimate = len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) + 512
+        if _input_tokens(request.messages) + estimate > limit:
+            raise _RetryBudgetExceeded
+        return handler(request)
+
+    return guard
+
+
+def _provider_errors():
+    try:
+        from anthropic import APIError as AnthropicError
+    except ImportError:
+        return (TimeoutError, APIError)
+    return (TimeoutError, APIError, AnthropicError)
+
+
 def build_agent(
     tools: list,
     response_format=None,
     model: BaseChatModel | None = None,
     mode: Mode = "replay",
+    retry: bool = False,
     max_calls: int = config.MAX_LLM_CALLS_PER_EVENT,
     max_input_tokens: int = config.MAX_INPUT_TOKENS_PER_EVENT,
 ):
@@ -89,6 +128,7 @@ def build_agent(
             TodoListMiddleware(),  # 계획(write_todos): deepagents 0.7.49는 기본으로 넣지 않음
             ModelCallLimitMiddleware(run_limit=max_calls, exit_behavior="end"),
             input_token_limit(max_input_tokens),
+            *([_retry_limit(max_input_tokens)] if retry else []),
         ],
     )
 
@@ -103,9 +143,9 @@ class _CallCounter(BaseCallbackHandler):
         self.n += 1
 
 
-def run_event(agent, event_text: str, metadata: dict | None = None) -> dict:
+def run_event(agent, event_text: str, metadata: dict | None = None, *, counter=None) -> dict:
     """이벤트 하나를 처리. 결정이 안 나오면(호출·토큰 상한 등) hold로 끝낸다."""
-    counter = _CallCounter()
+    counter = counter or _CallCounter()
     result = agent.invoke(
         {"messages": [{"role": "user", "content": event_text}]},
         config={"callbacks": [*config.trace_callbacks(), counter], "tags": config.trace_tags(), "metadata": metadata or {}},
@@ -159,8 +199,22 @@ def make_tools(event: Event, state: TripState) -> list[StructuredTool]:
     ]
 
 
+def _input_tokens(messages) -> int:
+    return sum((m.usage_metadata or {}).get("input_tokens", 0) for m in messages if isinstance(m, AIMessage))
+
+
+def _large_model(mode: Mode, model: BaseChatModel | None, large_model: BaseChatModel | None) -> BaseChatModel | None:
+    """재시도용 상위 모델. 주입한 모델이거나 상위·하위가 같은 모델이면 다시 불러도 의미가 없어 None."""
+    if large_model is not None:
+        return large_model
+    if model is not None or config.pick_model(True) == config.pick_model(False):
+        return None
+    return make_model(mode, ambiguous=True)
+
+
 def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatModel | None = None,
-        *, compare_memory: bool = False, personalize_ground: bool = False) -> Decision:
+        *, compare_memory: bool = False, personalize_ground: bool = False,
+        large_model: BaseChatModel | None = None) -> Decision:
     """runner가 부르는 입구(#3 계약). Deep Agent가 도구로 읽고 계산한 뒤 결정한다."""
     # 승인·거절·정정은 코드 규칙으로 끝낸다(#9): AI 호출 0회
     if d := user_events.handle(event, state) or user_events.correction(event, state):
@@ -207,7 +261,50 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
     if not isinstance(o, AgentOutput):
         return Decision(decision="hold", reason=f"결정 없음: {out['detail']}", **shown)
 
-    return _checked(event, state, impact, alts, o, shown)
+    # 모델 인용 검증(#152): 필수 원문을 빠뜨리거나 틀리면 하위 모델만 상위 모델로 이벤트당 1회 재시도
+    sources, contexts = tools_read.sources(), tools_read.booking_contexts()
+    origin = "large" if reasons and model is None else "small"
+    check = check_model_citations(o.citations, decision=o.decision, origin=origin, event=event, state=state,
+                                  impact=impact, sources=sources, source_contexts=contexts)
+    retried = ""
+    if check.decision.action == "retry":
+        large = _large_model(mode, model, large_model)
+        calls_left = config.MAX_LLM_CALLS_PER_EVENT - out["llm_calls"]
+        tokens_left = config.MAX_INPUT_TOKENS_PER_EVENT - _input_tokens(out["messages"])
+        if large is None or calls_left < 1 or tokens_left < 1:
+            why = "상위 모델 없음" if large is None else "호출·토큰 한도 소진"
+            return Decision(decision="hold", reason=f"근거 인용 검증 실패({check.decision.reason}), 재시도 불가: {why}", **shown)
+        hint = ", ".join(f"{e['source_record_id']}({e['reason']})" for e in check.retry_errors)
+        counter = _CallCounter()
+        try:
+            again = run_event(
+                build_agent(make_tools(event, state), response_format=AgentOutput, model=large,
+                            retry=True, max_calls=calls_left, max_input_tokens=tokens_left),
+                prompt + f"\n이전 응답의 근거 인용을 검증하지 못했습니다: {hint}. 해당 원문을 다시 읽고 문장을 그대로 인용하세요.",
+                counter=counter, metadata={**meta, "model": "retry_large", "citation_retry": check.decision.to_dict()},
+            )
+        except _RetryBudgetExceeded:
+            shown["llm_calls"] += counter.n
+            return Decision(decision="hold", reason="재시도 입력 한도 부족", **shown)
+        except _provider_errors():
+            shown["llm_calls"] += counter.n
+            return Decision(decision="hold", reason="재시도 모델 호출 실패", **shown)
+        called += [c["name"] for m in again["messages"] if isinstance(m, AIMessage)
+                   for c in m.tool_calls if c["name"] != "AgentOutput"]
+        shown["llm_calls"] += again["llm_calls"]
+        if _input_tokens(again["messages"]) > tokens_left:
+            return Decision(decision="hold", reason="재시도 입력 한도 초과", **shown)
+        o = again["decision"]
+        if not isinstance(o, AgentOutput):
+            return Decision(decision="hold", reason="재시도 결정 없음", **shown)
+        check = check_model_citations(o.citations, decision=o.decision, origin="large", event=event, state=state,
+                                      impact=impact, sources=sources, source_contexts=contexts)
+        retried = f" · 근거 인용 재시도 1회({hint})"
+    if check.decision.action != "continue":  # ask는 답할 질문 칸이 아직 없어 hold로 둔다(#156)
+        return Decision(decision="hold", reason=f"근거 인용 검증 실패({check.decision.action}/{check.decision.reason}){retried}",
+                        **shown)
+
+    return _checked(event, state, impact, alts, o, shown, check.verified, retried)
 
 
 def personalized_ground(event: Event, state: TripState) -> Decision | None:
@@ -229,7 +326,8 @@ def _ground_result(event, state, impact, alts):
     return _checked(event, state, impact, alts, choice, shown)
 
 
-def _checked(event, state, impact, alts, o, shown):
+def _checked(event, state, impact, alts, o, shown, verified=(), retried=""):
+    sources, contexts = tools_read.sources(), tools_read.booking_contexts()
     has_flights = any(a.kind == "flight" for a in alts)
     # 위험 여부는 계산이 정한다: 계산상 위험이 없는데 개입하겠다면 지어낸 것이므로 보류(E04)
     if o.decision == "intervene" and not impact.at_risk:
@@ -237,13 +335,13 @@ def _checked(event, state, impact, alts, o, shown):
     passed = {a.id: a for a in alts if a.passed}
     chosen = None
     reason = o.reason
-    if o.alternative_id:
+    if o.decision == "intervene" and o.alternative_id:
         chosen = passed.get(o.alternative_id)
         if chosen is None:  # 모델이 없는 후보나 제외된 후보를 고르면 제안하지 않음
             return Decision(decision="hold", reason=f"검증 실패: 대안 {o.alternative_id}는 통과 후보가 아님", **shown)
         # 반복 선택이 유효할 때만 제안과 초안도 도구의 개인화 순위에 맞춘다.
         preferred = policy.preferred_choice(state.preferences_log)
-        if o.decision == "intervene" and preferred in passed and preferred != chosen.id:
+        if preferred in passed and preferred != chosen.id:
             chosen = passed[preferred]
             name = next((a.get("name", chosen.id) for a in state.alternatives if a["id"] == chosen.id), chosen.id)
             reason = f"항공편 변경에 따른 이동 대안 · {name} · {chosen.reason}"
@@ -256,16 +354,15 @@ def _checked(event, state, impact, alts, o, shown):
         reason = " · ".join(impact.calc_steps)
         if chosen:
             reason += f" · {chosen.reason}"
+    reason += retried
     proposal = Proposal(proposal_id=f"PRP-{event.event_id}", alternative_id=chosen.id,
                         source_event_id=event.event_id, rental_item_ids=[]) if chosen else None
     # 초안은 코드만 쓴다(#7): 같은 입력이면 같은 글, 인용은 원문 부분 문자열
-    sources = tools_read.sources()
     drafts = []
     excluded_sources = set()
     if o.decision == "intervene":
         candidates = build_drafts(event, state, impact, chosen, sources)
         checks = []
-        contexts = tools_read.booking_contexts()
         for draft in candidates:
             accepted, report = filter_drafts(
                 [draft], sources, impact=impact, event_source_id=event.source_record_id,
@@ -296,12 +393,13 @@ def _checked(event, state, impact, alts, o, shown):
             return Decision(decision="hold", reason="항공편 변경 원문 근거 확인 필요", **shown)
         if not user_events.remember_flight(state, event, chosen):
             return Decision(decision="hold", reason="항공편 제안의 원본 알림 없음", **shown)
-    cites = [c for c in o.citations if c.source_record_id not in excluded_sources
-             and verify_citations({"citations": [c]}, sources)["ok"]]
+    cites = [c for c in verified if c.source_record_id not in excluded_sources]
     if len(cites) < len(o.citations):
         reason += f" · 검증 실패 인용 {len(o.citations) - len(cites)}건 제외"
     for draft in drafts:
         for cite in draft.citations:
+            if cite.source_record_id in excluded_sources:
+                continue
             if not any(c.source_record_id == cite.source_record_id and cite.quote in c.quote for c in cites):
                 cites.append(cite)
     decision = Decision(
@@ -327,11 +425,18 @@ def _resume(event: Event, state: TripState, mode: Mode, model: BaseChatModel | N
     asked = next((n for n in reversed(state.notified) if n.get("question") == field), None)
     if asked is None:
         return Decision(decision="hold", reason=f"묻지 않은 항목의 답: {field}")
+    original = Event.model_validate(asked["event"])
+    if asked.get("answered") or superseded_question(original, asked, state):
+        return Decision(decision="hold", reason="이미 답했거나 최신 운항 통지가 있어 이전 질문의 판단을 재개하지 않음")
     tools_read.register_event(event)  # 다시 판단할 때 사용자 답변도 인용할 수 있게(E05)
     group = field.split(".")[0]
     setattr(state, group, getattr(questions.apply_answer(state, event), group))
-    original = Event.model_validate(asked["event"])
+    asked["answered"] = True
     impact = calc.propagate_delay(state, original)
+    repeated = review_pickups(state, impact, original)
+    if repeated and set(impact.at_risk) == repeated:
+        return Decision(decision="resume_silent", reason=f"{', '.join(sorted(repeated))} 답 반영 후 같은 픽업 위험 유지",
+                        impact=impact)
     if not impact.at_risk:  # 답을 넣고 다시 계산하니 문제 없음 → 조용히 재개
         return Decision(decision="resume_silent", reason="답 반영 후 위험 없음: " + " / ".join(impact.calc_steps),
                         impact=impact)

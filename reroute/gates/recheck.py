@@ -27,6 +27,20 @@ def pending_for_flight(event: Event, state: TripState) -> list[Proposal]:
             and _flight(base) == flight]
 
 
+def superseded_question(original: Event, question: dict, state: TripState) -> bool:
+    """질문 이후에 같은 편·현지 운항일의 새 통지가 접수됐으면 과거 입력을 재실행하지 않는다."""
+    key = normalize(original, state).key
+    if not key:
+        return True
+    flight = (key.trip_id, key.flight, key.flight_date.isoformat())
+    for record in reversed(state.notified):
+        if record is question:
+            return False
+        if record.get("key") and _flight(record) == flight:
+            return True
+    return True
+
+
 def recheck(proposal: Proposal, state: TripState) -> dict[str, Any]:
     """ok=승인해도 됨, changed=정정 등으로 근거가 바뀜(대기 제안은 철회 대상)."""
     base = source_record(proposal, state)

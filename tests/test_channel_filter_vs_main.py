@@ -39,6 +39,8 @@ def _check(before: str, d, text: str) -> None:
     detected = d.schedule_change is not None or d.decision == "silent_duplicate"  # 이미 감지한 변화의 반복
     if d.decision == "ignore_private" and _outside_trip(text):
         return  # 여행 기간 밖의 새 약속은 단서로도 남기지 않고 사적 대화로 버린다(#119)
+    if (before, d.decision) == ("clue_only_unverified", "ignore_private") and channel_filter._chatter(text):
+        return  # 지난 일·남의 일·후기·다른 교통수단 잡담은 단서로 알리지 않는다(#119, 더 조용해지는 쪽만)
     if d.decision == "ignore_sensitive" or (before, d.decision) in INTENDED:
         return  # 더 엄격해진 쪽(민감 정보로 버림)과 일부러 바꾼 결정은 허용
     if before == "ignore_sensitive":

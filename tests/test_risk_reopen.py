@@ -283,3 +283,107 @@ def test_gmail_timeout_targets_the_renewed_request(monkeypatch):
     box.receive([])
     assert box.followup["status"] == "timeout"
     assert box.state.items[1].vendor_history[-1]["status"] == "confirmed"
+
+
+def _answered(notice):
+    return load_scenario_inputs("S3")[1][1].model_copy(update={
+        "trip_id": notice.trip_id, "value": True, "occurred_at": notice.occurred_at + timedelta(minutes=5),
+    })
+
+
+@pytest.mark.parametrize("source", ["email", "kac"])
+def test_late_answer_does_not_replay_an_obsolete_delay(source):
+    state = resolved()
+    state.traveler["checked_bag"] = None
+    asked = change("08:26")
+    assert "질문" in process(state, asked).reason
+    newer = change("08:24", 2).model_copy(update={"source": source})
+    assert process(state, newer).decision == "silent_no_impact"
+    state = TripState.model_validate_json(state.model_dump_json())
+    result = process(state, _answered(asked))
+    assert not result.proposal and not result.drafts and result.llm_calls == 0
+    assert len(state.proposals) == 1 and state.items[1].home_card == "해결됨"
+
+
+@pytest.mark.parametrize("missing", ["bag", "close", "shuttle", "pickup"])
+def test_uncertainty_does_not_end_an_active_alert(missing):
+    state = resolved()
+    first = process(state, change("08:26"))
+    assert first.decision == "intervene"
+    prior = state.model_copy(deep=True)
+    if missing == "bag":
+        state.traveler["checked_bag"] = None
+    elif missing == "shuttle":
+        state.legs[0]["travel_min"] = None
+    elif missing == "close":
+        state.items[1].closes = None
+    else:
+        state.items[1].pickup_at = None
+    assert process(state, change("08:27", 2)).decision == "hold"
+    state.traveler, state.legs, state.items = prior.traveler, prior.legs, prior.items
+    state = TripState.model_validate_json(state.model_dump_json())
+    later = process(state, change("08:28", 3))
+    assert (later.decision, later.llm_calls, later.proposal) == ("silent_no_impact", 0, None)
+    assert process(state, change("08:25", 4)).decision == "correct"
+    assert process(state, change("08:29", 5)).decision == "intervene"
+
+
+@pytest.mark.parametrize("with_mail", [True, False])
+def test_airport_recovery_withdraws_pickup_proposal(monkeypatch, with_mail):
+    from types import SimpleNamespace
+
+    from reroute import flight_monitor, gmail_api, kac
+
+    box = gmail_api.Inbox()
+    box.state = resolved()
+    box.booking = {"flight": "KE1207", "departure_airport": "GMP", "location": "CJU",
+                   "depart": "2027-05-24T16:55:00+09:00", "arrive": "2027-05-24T18:00:00+09:00"}
+    first = change("08:26").model_copy(update={"source": "email" if with_mail else "kac"})
+    assert box._change(first)
+    pending = box.state.proposals[-1]
+    assert pending.status == "pending_approval" and box.latest["card"]
+    if with_mail:
+        box.notice, box.notice_at = first.after.isoformat(), first.occurred_at
+    flight = kac.Flight.booking(box.booking)
+    checked = first.occurred_at + timedelta(minutes=1)
+    report = kac.Report(checked=checked, arrival=change("08:25").after)
+    job = kac.Watch(flight=flight, report=report)
+    monkeypatch.setattr(flight_monitor, "clock", lambda: checked)
+    monkeypatch.setattr(flight_monitor, "active", SimpleNamespace(read=lambda _: job))
+    job.report = report.model_copy(update={"checked": checked - timedelta(minutes=4)})
+    box.reflect()
+    assert box.state.proposals[-1].status == "pending_approval" and box.latest["card"]
+    job.report = report
+    box.reflect()
+    assert box.state.proposals[-1].status == "withdrawn"
+    assert box.latest["decision"] == "correct" and not box.latest["card"] and not box.offer
+    assert box.state.items[1].home_card == "해결됨"
+    assert not box.deliveries and box.state.proposals[0].status == "approved"
+    if with_mail:
+        assert box.latest["after"] == box.notice == first.after.isoformat()
+
+
+def test_answer_restores_current_risk_once_and_keeps_home_in_sync():
+    state = resolved()
+    state.traveler["checked_bag"] = None
+    asked = change("08:26")
+    assert "질문" in process(state, asked).reason
+    answer = _answered(asked)
+    assert process(state, answer).decision == "intervene"
+    assert state.items[1].home_card == "픽업 재확인 필요"
+    again = answer.model_copy(update={"event_id": "reply-2", "source_record_id": "reply-2"})
+    assert process(state, again).proposal is None
+    assert len(state.proposals) == 2
+    assert process(state, change("08:27", 2)).decision == "silent_no_impact"
+
+
+def test_same_risk_after_rejected_offer_and_baggage_answer():
+    state = resolved()
+    notice = process(state, change("08:26"))
+    notice.proposal.status = "rejected"
+    state.traveler["checked_bag"] = None
+    asked = change("08:27", 2)
+    assert "질문" in process(state, asked).reason
+    d = process(state, _answered(asked))
+    assert (d.decision, d.proposal, d.llm_calls) == ("resume_silent", None, 0)
+    assert process(state, change("08:28", 3)).decision == "silent_no_impact"
