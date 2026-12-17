@@ -373,6 +373,28 @@ def _rival(event: Event, state: TripState, rec: dict) -> bool:
                for c in changes(state))
 
 
+_OBJECTION = "제안에 반대 의견"
+_HOLDOUT = "의 반대가 남아 있음"
+
+
+def _holdouts(state: TripState, rec: dict, who: str | None) -> list[str]:
+    """rec 제안 뒤 같은 대화에서 반대했고, 그 뒤로 스스로 동의하지 않은 사람들(지금 말하는 사람 제외).
+    참여자마다 마지막 입장만 본다: 반대 → 동의로 바꾼 사람은 풀린 것으로 친다."""
+    seen = changes(state)
+    stance: dict[str, str] = {}
+    for c in seen[next((i for i, c in enumerate(seen) if c is rec), len(seen)) + 1:]:
+        same_talk = c.get("thread") == rec.get("thread") or (c.get("thread") is not None and c.get("thread") == rec.get("root"))
+        if (c.get("item_id"), c.get("after")) != (rec["item_id"], rec.get("after")) or not same_talk:
+            continue
+        if c.get("who") in (None, UNKNOWN_AUTHOR):
+            continue  # 누가 말했는지 모르면 사람별로 셀 수 없다
+        if c.get("why") == _OBJECTION:
+            stance[c["who"]] = "no"
+        elif c.get("status") == "confirmed" or str(c.get("why", "")).endswith(_HOLDOUT):
+            stance[c["who"]] = "yes"  # 확정했거나, 반대가 남아 확정은 못 했지만 동의한 사람
+    return [p for p, s in stance.items() if s == "no" and p != who]
+
+
 def _talk(event: Event) -> dict:
     """감지 기록에 붙이는 대화 위치: 스레드 답글이면 원글, 원글이면 자기 자신(나중에 달릴 스레드의 원글)."""
     return {"thread": getattr(event, "thread", None), "root": event.source_record_id}
@@ -502,10 +524,18 @@ def _reply(event: Event, state: TripState) -> Decision | None:
             shown = ScheduleChange(**base, status="clue", who=who, why=label, quote=yes.group(0))
             return Decision(decision="clue_only_unverified", citations=_cite(event, yes.group(0)), schedule_change=shown,
                             reason=f"{rec['item']} · {label} · 일정 그대로, 사람이 확인")
+        if holdouts := _holdouts(state, rec, who):
+            # A 제안 → B 반대 → C 동의: B의 반대가 풀리지 않았으니 확정하지 않고 사람에게 다시 묻는다
+            label = f"{', '.join(holdouts)}{_HOLDOUT}"
+            changes(state).append({"event_id": event.event_id, **base | {"before": rec.get("before"), "after": rec.get("after")},
+                                   "status": "clue", "who": who, "why": label, "at": str(event.occurred_at), **_talk(event)})
+            shown = ScheduleChange(**base, status="clue", who=who, why=label, quote=yes.group(0))
+            return Decision(decision="clue_only_unverified", citations=_cite(event, yes.group(0)), schedule_change=shown,
+                            reason=f"{rec['item']} · {label} · 일정 그대로, 사람이 확인")
         agreed = ScheduleChange(**base, status="confirmed", who=who, why=rec.get("why"), quote=yes.group(0))
         return _schedule(event, state, agreed, _cite(event, agreed.quote))
     label = ("확정 뒤 반대 의견" if rec["status"] == "confirmed"
-             else "제안을 거둠" if who is not None and who == rec.get("who") else "제안에 반대 의견")
+             else "제안을 거둠" if who is not None and who == rec.get("who") else _OBJECTION)
     changes(state).append({"event_id": event.event_id, **base | {"before": rec.get("before"), "after": rec.get("after")},
                            "status": "clue", "who": who, "why": label, "at": str(event.occurred_at), **_talk(event)})
     shown = ScheduleChange(**base, status="clue", who=who, why=label, quote=quote)
