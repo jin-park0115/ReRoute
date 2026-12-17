@@ -726,7 +726,7 @@ def test_self_delay_many_risks_one_card():
 @pytest.mark.parametrize(("travel", "deadline", "expected", "next_type"), [
     (10, "23:00", "다음 일정은 괜찮아요", None),
     (None, "23:00", "해솔 스테이에 맞는지는 확인이 필요", None),
-    (None, "22:30", "해솔 스테이까지 이동 시간이나 도착 예정 시각을 알려 주세요", None),
+    (None, "22:30", "해솔 스테이까지 이동 시간이나 도착 예정 시각을 확인해 주세요", None),
     (120, "23:00", "해솔 스테이에 문제가 생겨요", "vendor_request"),
 ])
 def test_chat_edit_resumes_delay_without_adding_it_twice(client, monkeypatch, travel, deadline, expected, next_type):
@@ -815,6 +815,18 @@ def test_chat_add_unrelated_appointment_keeps_pending_proposal(client, monkeypat
     assert [(p["proposal_id"], p["status"]) for p in trip["proposals"]] == [
         (old["action"]["proposal_ref"], "pending_approval"),
     ]
+
+
+def test_new_delay_invalidates_the_old_vendor_request_card(client, monkeypatch):
+    monkeypatch.setattr(api, "_now", lambda _: _at(18, 30))
+    monkeypatch.setattr(chat, "interpret", lambda text, state, mode, now: (chat.by_rules(text, state, now), "rules", 0))
+    old = client.post("/chat", json={"text": "늦잠 자서 1시간 늦어"}).json()["card"]
+    assert old["action"]["type"] == "vendor_request"
+
+    reported = client.post("/chat", json={"text": "30분 늦어"}).json()
+    assert reported["card"] is None
+    assert client.post("/chat/confirm", json={"card_id": old["card_id"], "ok": True}).status_code == 404
+    assert not client.get("/trip").json()["vendor_requests"]
 
 
 def test_local_edit_answer_becomes_self_delay(s1, monkeypatch):

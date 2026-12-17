@@ -26,7 +26,7 @@ from reroute import flight_monitor, gmail_push, trip_memory
 from reroute.agent import agent, chat, tools_read, user_events
 from reroute.config import resolve_mode
 from reroute.gates import channel_filter
-from reroute.gates.prefilter import gate_in
+from reroute.gates.prefilter import gate_in, no_impact
 from reroute.gmail_api import router as gmail_router
 from reroute.pipeline import (
     slack_cards,
@@ -370,6 +370,10 @@ def _save_chat_card(s: dict, card: dict | None, delay: dict | None) -> None:
         s["cards"][card["card_id"]] = {**card, "_delay": delay}
 
 
+def _clear_delay_cards(s: dict) -> None:
+    s["cards"] = {key: card for key, card in s["cards"].items() if not card.get("_delay")}
+
+
 class SlackIn(BaseModel, extra="forbid"):
     consent: bool = Field(default=False, strict=True)
     action: Literal["select", "start", "stop", "status", "disconnect"]
@@ -542,7 +546,8 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
             # 새 지각 신고가 이전 신고의 대기 카드와 표시를 대체한다.
             s.pop("active_delay", None)
             s.pop("delay_impact", None)
-            s["cards"] = {k: c for k, c in s["cards"].items() if not c.get("_delay")}
+            _clear_delay_cards(s)
+            s["chat_options"] = []
         _save_chat_card(s, out["card"], out.pop("_delay", None))
         status = 200
         if out["action"]:  # 질문 답: 바꾸는 명령이 아니라 바로 기존 경로로
@@ -606,6 +611,7 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
                 if revised:
                     text += "\n" + "\n".join(revised)
                 if delay := (card.get("_delay") or s.get("active_delay")):
+                    _clear_delay_cards(s)
                     out = chat.delay_followup(s["state"], delay["reported_at"], delay["minutes"],
                                               {"reply": "", "card": None, "action": None},
                                               arrival=delay["arrival"], now=now)
@@ -730,8 +736,12 @@ def _recalculate(s: dict, affected: set[str] | None = None) -> None:
         if base:
             base.pop("flight_offer", None)
         impact = calc.propagate_delay(state, event) if affected is not None else None
-        if impact is not None and not impact.at_risk and not impact.transfer_time_unknown:
-            d = Decision(decision="silent_no_impact", reason="일정 변경 후 남은 위험이 없어요.", impact=impact)
+        if impact is not None and not impact.at_risk:
+            if not impact.unconfirmed and no_impact("flight_change", event, state):
+                d = Decision(decision="silent_no_impact", reason="일정 변경 후 남은 위험이 없어요.", impact=impact)
+            else:
+                d = Decision(decision="hold", reason="일정 변경 후 남은 위험을 판단하려면 일정 정보를 확인해야 해요.",
+                             impact=impact)
         else:
             # 개인화 지상 이동은 원문·거절 이력 검증을 거친다. 항공편은 기존 예약 검사를 유지한다.
             d = agent.personalized_ground(event, state) if private else None

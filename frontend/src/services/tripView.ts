@@ -218,7 +218,8 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
   // 챗봇으로 시각을 바꾼 일정은 기록의 위험 판단이 옛 시각 기준이라 쓰지 않는다
   const offerRisks = offer && impact ? impact.at_risk.filter((id) => !done.has(byId(id)?.status ?? '') && !byId(id)?.chat_edited) : []
   const delayImpact = snap.delay_impact
-  const openRisks = [...new Set([...offerRisks, ...(delayImpact?.at_risk ?? [])])]
+  const reportedRisks = delayImpact?.at_risk.filter((id) => byId(id)?.status !== 'cancelled') ?? []
+  const openRisks = [...new Set([...offerRisks, ...reportedRisks])]
 
   // 지운 약속(#167)의 지각 연락 초안은 보여 주지 않는다
   const late = impact?.at_risk.filter((id) => byId(id)?.type === 'appointment') ?? []
@@ -237,6 +238,7 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
 }
 
 export function delayWarning(v: TripView, item: Item): string | undefined {
+  if (item.status === 'cancelled') return
   if (v.delayImpact?.at_risk.includes(item.id)) {
     if (item.type === 'hotel') return '마감 초과 위험'
     if (item.type === 'rental') return '픽업 위험'

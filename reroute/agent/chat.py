@@ -542,9 +542,9 @@ def delay_followup(state: TripState, reported_at: datetime, minutes: int, out: d
     first = impact.at_risk[0]
     names = ", ".join(getattr(i, "name", i.id) for i in state.items if i.id in impact.at_risk)
     head = f"{minutes}분 늦으면 {names}에 문제가 생겨요.\n{steps}\n"
-    if arrival is not None and first in impact.unconfirmed:
+    if first in impact.unconfirmed:
         first_name = next(getattr(i, "name", None) or i.id for i in state.items if i.id == first)
-        out["reply"] = head + f"{first_name}까지 이동 시간이나 도착 예정 시각을 알려 주세요."
+        out["reply"] = head + f"{first_name}까지 이동 시간이나 도착 예정 시각을 확인해 주세요."
         return out
     target = impact.new_times.get(f"arrival.{first}")
     fix = Intent(kind="edit", item_id=first, at=target.isoformat() if target else None,
@@ -555,9 +555,8 @@ def delay_followup(state: TripState, reported_at: datetime, minutes: int, out: d
     if done["card"]:
         done["card"]["text"] = head + done["card"]["text"]
         done["reply"] = done["card"]["text"]
-        if done["card"]["action"]["type"] == "edit_item":
-            done["_delay"] = {"reported_at": reported_at, "minutes": minutes,
-                              "arrival": impact.new_times["delay_arrival"]}
+        done["_delay"] = {"reported_at": reported_at, "minutes": minutes,
+                          "arrival": impact.new_times["delay_arrival"]}
     else:
         done["reply"] = head + done["reply"]
     done["_delay_impact"] = delay_impact
