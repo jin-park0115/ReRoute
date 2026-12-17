@@ -6,12 +6,13 @@ from datetime import datetime
 
 from langsmith import tracing_context
 
-from reroute.agent import agent, tools_read
+from reroute.agent import agent, tools_read, user_events
 from reroute.agent.cache import CacheMiss
 from reroute.agent.drafts import build_drafts
 from reroute.gates.citations import filter_drafts, rental_context
+from reroute.gates.recurrence import notice_impact, remember
 from reroute.pipeline.state import find_proposal
-from reroute.tools import alternatives, calc
+from reroute.tools import alternatives
 from reroute.types import Decision, Event, Proposal, TripState
 
 # 공개 API와 같은 잠금으로 에이전트의 프로세스 전역 원문 저장소를 격리한다.
@@ -23,7 +24,7 @@ ROUTES = {"vendor_request": ("rental", "email"), "late_notice": ("appointment", 
 def analyze(event: Event, state: TripState) -> Decision:
     """녹화 조회에는 시각 구간만 전달한다. 메일 본문은 별도 원문 검증에만 사용한다."""
     if event.source == "kac":
-        return _unrecorded(event, state)
+        return user_events.correction(event, state) or _unrecorded(event, state)
     times = re.search(r"\d{1,2}:\d{2}\s*(?:에서|to)\s*\d{1,2}:\d{2}", event.body)
     if not times:
         return Decision(decision="hold", reason="도착 변경 시각 원문 확인 필요")
@@ -41,7 +42,7 @@ def analyze(event: Event, state: TripState) -> Decision:
 
 
 def _unrecorded(event: Event, state: TripState) -> Decision:
-    impact = calc.propagate_delay(state, event)
+    impact = notice_impact(state, event)
     options = alternatives.find_alternatives(state, impact, state.traveler, event=event)
     best = next((a for a in options if a.passed), None)
     sources = {event.source_record_id: event.body}
@@ -49,9 +50,11 @@ def _unrecorded(event: Event, state: TripState) -> Decision:
                                    context=rental_context(state, impact), event_source_id=event.source_record_id)
     if not impact.at_risk or not best or not drafts or not all(c["ok"] for c in checks):
         return Decision(decision="hold", reason="위험 일정과 대안 또는 초안 근거 확인 필요")
-    return Decision(decision="intervene", reason=" · ".join(impact.calc_steps), impact=impact,
-                    alternatives=options, at_risk=impact.at_risk, drafts=drafts,
-                    proposal=Proposal(proposal_id=f"PRP-{event.event_id}", alternative_id=best.id))
+    proposal = Proposal(proposal_id=f"PRP-{event.event_id}", alternative_id=best.id, source_event_id=event.event_id,
+                        rental_item_ids=[d.item_id for d in drafts if d.kind == "vendor_request" and d.item_id])
+    decision = Decision(decision="intervene", reason=" · ".join(impact.calc_steps), impact=impact,
+                        alternatives=options, at_risk=impact.at_risk, drafts=drafts, proposal=proposal)
+    return remember(state, event, decision)
 
 
 def dry_run(state: TripState, proposal_id: str, decision: Decision, sources: dict[str, str],

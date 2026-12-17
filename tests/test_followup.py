@@ -33,7 +33,8 @@ def test_vendor_scenarios(sid, status, decision):
     assert car.vendor_status == status
     assert state.proposals[0].status == "approved"
     if status == "confirmed":
-        assert car.status == "rescheduled" and car.home_card == "해결됨"
+        assert car.status == "rescheduled" and car.home_card == "픽업 확정 · 이동 시간 확인 필요"
+        assert not result.at_risk and "이동 시간 미확인" in result.reason
         assert ("09:00" if sid == "S1" else "10:00") in car.pickup_at
         assert "14:00" in result.reason
     elif status in ("declined", "timeout"):
@@ -58,6 +59,18 @@ def test_pending_or_untrusted_or_early_event_cannot_confirm():
     assert state.items[1].vendor_status == "waiting"
     state.proposals[0].status = "withdrawn"
     assert handle_followup(state, reply).decision == "hold"
+
+
+@pytest.mark.parametrize("minutes,expected", [
+    (None, "픽업 확정 · 이동 시간 확인 필요"), (0, "해결됨"), (280, "해결됨"), (281, "후속 일정 확인 필요"),
+])
+def test_required_stop_after_pickup(minutes, expected):
+    state, reply, _ = waiting("S1")
+    state.legs.append({"from": "CAR-1", "to": "TKT-1", "travel_min": minutes})
+    result = handle_followup(state, reply)
+    assert state.items[1].home_card == expected
+    assert result.decision == ("intervene" if minutes == 281 else "resume_resolved")
+    assert result.at_risk == (["TKT-1"] if minutes == 281 else [])
 
 
 def test_recheck_next_day_and_late_reply():
