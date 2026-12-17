@@ -2,10 +2,12 @@
 
 from types import ModuleType
 
+import pytest
 from conftest import S1_SCRIPT, ScriptedModel, _call
 
 from reroute.agent import agent
 from reroute.tools.loader import load_scenario, load_trip_state
+from reroute.types import Event
 
 
 def _run(script):
@@ -66,6 +68,37 @@ def test_wrong_quote_retries_once_on_large_model():
 def test_large_model_failing_again_is_held():
     d = _run_retry(WRONG, WRONG)
     assert d.decision == "hold" and d.proposal is None and "hold/quote_not_found" in d.reason
+
+
+@pytest.mark.parametrize("decision", ["hold", "silent_no_impact"])
+def test_retry_without_intervention_has_no_approvable_proposal(decision):
+    notice = load_scenario("S1")[0]
+    state = load_trip_state()
+    answer = _call("AgentOutput", {
+        "decision": decision,
+        "reason": "근거 불충분",
+        "alternative_id": "ALT-TAXI",
+        "citations": [],
+    })
+    result = agent.run(
+        notice, state, model=ScriptedModel(messages=iter(_script(WRONG))),
+        large_model=ScriptedModel(messages=iter([answer])),
+    )
+    assert result.decision == decision and result.llm_calls == 4
+    assert result.proposal is None and not result.drafts
+
+    approval = Event.model_validate({
+        "event_id": "EVT-APPROVE",
+        "source": "user",
+        "source_record_id": "approval",
+        "trip_id": notice.trip_id,
+        "type": "user_approved",
+        "proposal_ref": f"PRP-{notice.event_id}",
+        "occurred_at": "2027-05-24T15:00:00+09:00",
+    })
+    approved = agent.run(approval, state)
+    assert approved.decision == "hold" and approved.reason == "승인할 제안 없음"
+    assert not state.proposals
 
 
 def test_no_large_model_holds_without_retry():
