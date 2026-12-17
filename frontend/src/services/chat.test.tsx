@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { VendorReplies } from '../components/chat/VendorReplies'
 import { ChatLog } from '../components/chat/ChatLog'
 import type { PageProps } from '../components/common/ui'
 import { ItineraryPage } from '../pages/ItineraryPage'
@@ -164,6 +165,21 @@ describe('mergeTrip: 챗봇이 바꾼 것을 다른 화면에', () => {
     expect(mergeTrip(s1, 2, server())).toBeNull()
     expect(mergeTrip(load('S1-b10000'), 1, server())).toBeNull()
   })
+})
+
+it('승인된 시연 요청만 재생하고 거절 후 녹화된 확정은 이어 붙이지 않는다', () => {
+  const rental = first.items.find((i) => i.type === 'rental')!
+  const waiting = { ...rental, vendor_status: 'waiting' as const, demo_request_id: 'demo', reply_deadline: AT }
+  const draw = (items: ServerTrip['items']) => renderToStaticMarkup(
+    <VendorReplies items={items} tz="Asia/Seoul" busy={false} onReplay={() => undefined} />)
+  expect(draw([waiting])).toContain('마감까지 무응답')
+  expect(draw([{ ...waiting, demo_request_id: undefined }])).not.toContain('<button')
+  const items = [{ ...waiting, vendor_status: 'declined' as const }]
+  expect(draw(items)).not.toContain('<button')
+  const result = mergeTrip(s1, 1, server({ items }))!
+  expect(result.run.record.steps).toHaveLength(result.pos)
+  const restored = mergeTrip(s1, 1, server({ items, steps: [], instance_id: 'saved' }))!
+  expect(restored.run.record.initial.items).toEqual(items)
 })
 
 describe('ChatLog', () => {

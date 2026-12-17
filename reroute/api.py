@@ -39,12 +39,13 @@ from reroute.pipeline.gmail import read_folder
 from reroute.pipeline.gmail_flow import _unrecorded
 from reroute.pipeline.gmail_flow import agent_lock as _LOCK
 from reroute.pipeline.runner import snapshot
-from reroute.tools import calc, policy, schedule
+from reroute.tools import calc, followup, policy, schedule
 from reroute.tools.alternatives import find_alternatives
 from reroute.tools.booking_trip import build_trip
 from reroute.tools.loader import ROOT, load_scenario_inputs, load_trip_state
 from reroute.tools.policy import Reason
 from reroute.tools.presentation import active_booking_cards, shown, travel_details
+from reroute.tools.timeutil import parse_aware
 from reroute.types import Decision, Event
 
 DEFAULT_SCENARIO = "S1"
@@ -277,7 +278,14 @@ def _user_event(s: dict, type_: str, **fields) -> Decision:
     now = _now(s)
     event = Event(event_id=f"API-{s['seq']}", source="user", source_record_id=rid, type=type_,
                   trip_id=s["state"].trip_id, tz=s["state"].tz, occurred_at=now, **fields)
-    return _process(s, event)
+    decision = _process(s, event)
+    if decision.decision == "apply_approved" and s["scenario_id"] in ("S1", "S5"):
+        for item in s["state"].items:
+            if (item.id == "CAR-1" and getattr(item, "vendor_status", None) == "waiting"
+                    and item.vendor_proposal_id == fields.get("proposal_ref") and not getattr(item, "vendor_history", None)):
+                # 로컬 시연은 초기화 뒤 제안 ID가 같을 수 있어 요청마다 별도 ID를 쓴다.
+                item.demo_request_id = uuid.uuid4().hex
+    return decision
 
 
 def _trip(s: dict) -> dict:
@@ -310,6 +318,11 @@ class ApproveIn(BaseModel):
     proposal_id: str = "first_proposal"
 
 
+class DemoReplyIn(BaseModel, extra="forbid"):
+    request_id: str = Field(min_length=32, max_length=32)
+    outcome: Literal["confirmed", "declined", "timeout"]
+
+
 class RejectIn(BaseModel):
     proposal_id: str = "first_proposal"
     reason: Reason = "custom"
@@ -323,6 +336,59 @@ DemoKey = Header(None, alias="X-Demo-Key")
 def get_trip(request: Request, demo_key: str | None = DemoKey) -> dict:
     with _session(request, demo_key) as s:
         return _trip(s)
+
+
+def _fallback_transport(s: dict, proposal, at: datetime) -> str:
+    state = s["state"]
+    notice = s["events"].get(proposal.source_event_id)
+    if notice:
+        impact = calc.propagate_delay(state, notice)
+        if depart := impact.new_times.get("airport_exit"):
+            impact.new_times["airport_exit"] = max(at, depart)
+            options = find_alternatives(state, impact, state.traveler)
+            other = next((a for a in options if a.passed and a.id != proposal.alternative_id), None)
+            if other:
+                name = next(a["name"] for a in state.alternatives if a["id"] == other.id)
+                return (f"공항에서 숙소로 이동할 차선책은 {name}예요. 예상 비용 {other.cost:,}원, "
+                        f"숙소 도착 예상 {other.arrive:%m/%d %H:%M}. 운행 여부는 확인해 주세요.")
+    return "현재 조건에서 확인된 다른 이동편이 없어요. 숙소에 늦은 체크인 가능 여부를 문의해 주세요."
+
+
+@app.post("/chat/demo-reply")
+def demo_reply(request: Request, body: DemoReplyIn) -> JSONResponse:
+    """예제에서만 서버의 고정 회신 기록을 재생한다. 사용자 입력으로 발신자나 본문을 만들지 않는다."""
+    with _session(request, None, require_open=True) as s:
+        state = s["state"]
+        car = next((i for i in state.items if i.id == "CAR-1" and i.type == "rental"
+                    and getattr(i, "demo_request_id", None) == body.request_id), None)
+        if (s["scenario_id"] not in ("S1", "S5") or not car or getattr(car, "vendor_status", None) != "waiting"
+                or getattr(car, "vendor_history", None) or car.status == "cancelled"):
+            raise HTTPException(404, "현재 대기 중인 시연 요청이 없어요.")
+        proposal = next((p for p in state.proposals if p.proposal_id == car.vendor_proposal_id
+                         and p.status == "approved"), None)
+        if not proposal:
+            raise HTTPException(404, "승인된 요청을 찾을 수 없어요.")
+        sid = {"confirmed": "S1", "declined": "E15", "timeout": "E14"}[body.outcome]
+        _, events = load_scenario_inputs(sid)
+        event = events[-1].model_copy(update={"proposal_id": proposal.proposal_id})
+        now = _now(s)
+        if event.item != car.id or event.trip_id != state.trip_id or (
+                body.outcome != "timeout" and now >= parse_aware(car.reply_deadline)):
+            raise HTTPException(422, "회신 대상이나 시각이 현재 요청과 맞지 않아요.")
+        decision = followup.handle_followup(state, event)
+        if car.vendor_status == "waiting":
+            raise HTTPException(422, decision.reason)
+        # 마감 재생 뒤 과거 시각으로 돌아가 승인하지 않도록 시연 시계도 전진시킨다.
+        s.update(scenario_time=max(now, event.occurred_at), started=monotonic(), started_at=datetime.now(UTC))
+        text = "시연 기록 · " + decision.reason
+        if car.vendor_status in ("declined", "timeout"):
+            outcome = ("회신 마감까지 답을 받지 못했어요." if car.vendor_status == "timeout"
+                       else "업체가 픽업 변경을 거절했어요.")
+            text = f"시연 기록 · {outcome} 픽업 시간은 그대로예요.\n" + _fallback_transport(s, proposal, s["scenario_time"])
+        s["cards"] = {k: c for k, c in s["cards"].items()
+                      if c["action"].get("item_id") != car.id and not c.get("_delay")}
+        _say(s, "assistant", text)
+        return JSONResponse({"reply": text, "trip": _trip(s), "llm_calls": 0})
 
 
 @app.post("/approve")

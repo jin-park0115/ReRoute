@@ -152,6 +152,50 @@ def client():
     return c
 
 
+def _waiting_demo(client):
+    def confirm(text):
+        card = client.post("/chat", json={"text": text}).json()["card"]
+        result = client.post("/chat/confirm", json={"card_id": card["card_id"]})
+        assert result.is_success, result.text[:200]
+        return result.json()["trip"]
+
+    edited = confirm("약속 30분 늦춰줘")
+    assert edited["schedule_log"]
+    trip = confirm("택시로 해줘")
+    car = next(i for i in trip["items"] if i["type"] == "rental")
+    assert car["vendor_status"] == "waiting"
+    return car
+
+
+@pytest.mark.parametrize("outcome", ["confirmed", "declined", "timeout"])
+def test_demo_reply_after_chat_edit_once(client, outcome):
+    car = _waiting_demo(client)
+    body = {"request_id": car["demo_request_id"], "outcome": outcome}
+    old = client.post("/chat", json={"text": "렌터카 픽업 내일 10시로 바꿔줘"}).json()["card"]
+    result = client.post("/chat/demo-reply", json=body)
+    assert result.is_success, result.text[:200]
+    data = result.json()
+    item = next(i for i in data["trip"]["items"] if i["id"] == car["id"])
+    assert item["vendor_status"] == outcome and data["llm_calls"] == 0
+    assert (item["pickup_at"] != car["pickup_at"]) == (outcome == "confirmed")
+    assert ("차선책" in data["reply"] or "다른 이동편" in data["reply"]) == (outcome != "confirmed")
+    assert client.post("/chat/confirm", json={"card_id": old["card_id"]}).status_code == 404
+    assert client.post("/chat/demo-reply", json=body).status_code == 404
+    assert client.get("/trip").json()["chat"] == data["trip"]["chat"]
+    status = client.post("/chat", json={"text": "렌터카 어떻게 됐어?"}).json()["reply"]
+    assert "시연 기록" in status
+
+
+def test_demo_reply_cannot_cross_reset(client):
+    old = _waiting_demo(client)
+    assert client.post("/reset").is_success
+    new = _waiting_demo(client)
+    assert new["demo_request_id"] != old["demo_request_id"]
+    body = {"request_id": old["demo_request_id"], "outcome": "confirmed"}
+    assert client.post("/chat/demo-reply", json=body).status_code == 404
+    assert client.post("/chat/demo-reply", json={**body, "sender_verified": True}).status_code == 422
+
+
 def test_chat_confirm_applies_and_cancel_keeps_state(client):
     card = client.post("/chat", json={"text": "택시로 해줘"}).json()["card"]
     assert card["travel"]["cost"] >= 0 and card["travel"]["arrive"]

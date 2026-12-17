@@ -4,7 +4,8 @@ import { ChatLog, UserBubble } from '../components/chat/ChatLog'
 import { myRoutie, Routie } from '../components/chat/Routie'
 import { airport } from '../components/common/labels'
 import { Badge, BottomBar, type PageProps } from '../components/common/ui'
-import { API_URL, ApiError, confirmCard, controlSlack, getTrip, resetTrip, sendChat, type ChatResult, type OnboardingTrip } from '../services/api'
+import { API_URL, ApiError, confirmCard, controlSlack, getTrip, replayReply, resetTrip, sendChat, type ChatResult, type OnboardingTrip } from '../services/api'
+import { VendorReplies } from '../components/chat/VendorReplies'
 import { SlackPanel } from '../components/chat/SlackPanel'
 
 const QUICK = ['오늘 일정에 변동 있어?', '호텔 체크인 괜찮아?', '렌터카는 어떻게 됐어?']
@@ -141,6 +142,10 @@ export function ChatPage({ r, go, askBooking, onConnect, onAdd, onRestart }: Pag
 
         {trip && <SlackPanel initial={trip.slack} busy={busy} onConfirm={confirm}
           onAction={(action, value, lookback, consent) => void run(() => controlSlack(action, value, lookback, consent))} />}
+
+        {trip && <VendorReplies items={trip.items} tz={trip.tz} busy={busy} onReplay={async (id, outcome) => {
+          if (!(await run(() => replayReply(id, outcome)))) await getTrip().then(show, () => undefined)
+        }} />}
 
         {!!trip?.vendor_requests.length && (
           <details className="box">

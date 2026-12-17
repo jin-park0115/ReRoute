@@ -262,6 +262,28 @@ def test_restore_recalculates_delay_and_rejects_malformed_saved_times(db):
     assert c.get("/trip").status_code == 503
 
 
+def test_demo_reply_bound_to_saved_request_and_owner(db):
+    _, flags = db
+    a, b = start(), start("B")
+    pid = trip(a)["proposals"][0]["proposal_id"]
+    assert a.post("/approve", json={"proposal_id": pid}).is_success
+    car = next(i for i in trip(a)["items"] if i["type"] == "rental")
+    body = {"request_id": car["demo_request_id"], "outcome": "declined"}
+    assert b.post("/chat/demo-reply", json=body).status_code == 404
+    trip_memory._active.clear()
+    assert trip(a)["items"]
+    flags["conflict"] = True
+    assert a.post("/chat/demo-reply", json=body).status_code == 412
+    flags["conflict"] = False
+    assert not trip(a)["chat"]
+    response = a.post("/chat/demo-reply", json=body)
+    assert response.is_success and "차선책" in response.json()["reply"]
+    trip_memory._active.clear()
+    restored = trip(a)
+    assert next(i for i in restored["items"] if i["id"] == car["id"])["vendor_status"] == "declined"
+    assert a.post("/chat/demo-reply", json=body).status_code == 404
+
+
 def test_restore_blocks_deleted_duplicates_and_bad_rows(db):
     rows, _ = db
     c = start()

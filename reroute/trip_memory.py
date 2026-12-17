@@ -61,7 +61,7 @@ class RequestRecord(BaseModel, extra="forbid"):
 _ITEM_FIELDS = {
     "id", "type", "revision", "status", "name", "location", "at", "flight", "arrive", "depart",
     "added_by", "opens", "pickup_at", "closes", "checkin_at", "checkin_until", "duration_min", "vendor_status",
-    "vendor_proposal_id", "vendor_requested_at", "reply_deadline", "home_card",
+    "demo_request_id", "vendor_proposal_id", "vendor_requested_at", "reply_deadline", "home_card",
 }
 
 

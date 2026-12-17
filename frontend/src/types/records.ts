@@ -82,6 +82,7 @@ export interface Item {
   closes?: string
   at?: IsoTime
   checkin_until?: IsoTime
+  demo_request_id?: string
   vendor_status?: VendorStatus
   reply_deadline?: IsoTime
   home_card?: string

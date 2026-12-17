@@ -352,6 +352,8 @@ def status_text(state: TripState, item_id: str | None) -> str:
     name = getattr(item, "name", item.id)
     if item.type != "rental":
         return f"{name}: {STATUS_KO.get(item.status, item.status)}" + (f" ({item.home_card})" if getattr(item, "home_card", None) else "")
+    if getattr(item, "demo_request_id", None):
+        name = f"시연 기록 · {name}"
     match getattr(item, "vendor_status", None):
         case "waiting":
             return f"{name}: 업체 확인 대기 중이에요. 픽업 변경을 요청했고 회신 마감은 {_hm(item.reply_deadline, state)}이에요."

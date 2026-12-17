@@ -136,7 +136,9 @@ export function mergeTrip(run: Run, pos: number, trip: ServerTrip, serverSchedul
   const edited = new Set(trip.schedule_log.map((l) => l.item_id))
   const now: ServerTrip = { ...trip, items: trip.items.map((i) => (edited.has(i.id) ? { ...i, chat_edited: true } : i)) }
   // 선택한 예약과 녹화 파일 없는 Slack 여행은 서버 일정만 사용한다. 이전 예제의 이벤트를 섞지 않는다.
-  if (trip.scenario_id === 'custom' || (serverSchedule && 'slack' in trip && trip.slack)) {
+  const replayed = now.items.some((i) => i.demo_request_id && i.vendor_status !== 'waiting')
+  const restored = trip.instance_id && !trip.steps.length && trip.scenario_id === run.entry.id
+  if (restored || trip.scenario_id === 'custom' || (serverSchedule && 'slack' in trip && trip.slack)) {
     const initial = { items: now.items, proposals: trip.proposals, notified: trip.notified, delay_impact: trip.delay_impact }
     const record = { scenario_id: trip.scenario_id, budget: trip.options?.max_extra_cost ?? null, initial, steps: [] }
     return { run: { ...run, record, log: [] }, pos: 0 }
@@ -185,7 +187,7 @@ export function mergeTrip(run: Run, pos: number, trip: ServerTrip, serverSchedul
   steps.push({ ...steps.pop()!, proposals: now.proposals, items: now.items, notified: now.notified, delay_impact: now.delay_impact })
   // 뒤 소식의 기록에는 챗봇이 바꾼 일정이 없어 그 일정만 덮어쓴다
   const mine = now.items.filter((i) => i.chat_edited)
-  const rest = follows ? run.record.steps.slice(served.length) : []
+  const rest = follows && !replayed ? run.record.steps.slice(served.length) : []
   const upcoming = rest.map((s) => {
     if (!trip.instance_id) {
       const proposals = s.proposals.map((p) => ({ ...p, alternative_id:
@@ -311,4 +313,6 @@ async function chat(path: string, body: object): Promise<ChatResult> {
   return { ...res.body, held: res.held }
 }
 export const sendChat = (text: string) => chat('/chat', { text })
+export type DemoOutcome = 'confirmed' | 'declined' | 'timeout'
+export const replayReply = (request_id: string, outcome: DemoOutcome) => chat('/chat/demo-reply', { request_id, outcome })
 export const confirmCard = (card_id: string, ok: boolean) => chat('/chat/confirm', { card_id, ok })
