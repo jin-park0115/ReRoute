@@ -142,6 +142,7 @@ export interface Snapshot {
 /** reroute/api.py의 trip.chat 한 줄과 확인 카드. 카드의 명령은 서버가 실행하므로 화면은 종류만 본다 */
 export interface ChatCard { card_id: string; text: string; buttons: string[]; action: { type: string } }
 export interface ChatMessage {
+  historical_card?: boolean
   role: 'user' | 'assistant'
   text: string
   at: IsoTime
@@ -153,6 +154,8 @@ export interface ChatMessage {
 /** reroute/api.py _trip(): 지금 상태, 처리한 이벤트들, 대화 기록 */
 export interface ServerStep { personalized?: Step['personalized']; after_event: string; decision: DecisionKind; reason: string; llm_calls: number; shown: Step['shown'] }
 export interface ServerTrip extends Snapshot {
+  label?: string
+  expires_at?: string | null
   instance_id?: string
   options?: Partial<UserOptions>
   scenario_id: string

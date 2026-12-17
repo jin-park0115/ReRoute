@@ -81,6 +81,8 @@ function ReplayHome({ onGmail, startOnboarding }: { onGmail: () => void; startOn
     setEdits({})
   }, [entryPage, r.session])
 
+  useEffect(() => { setEdits({}) }, [r.personalTrip?.instance_id])
+
   const [resumed, setResumed] = useState<OnboardingTrip | null>(null) // 온보딩을 끝낸 여행을 다시 열었음
 
   // 서버가 자고 있거나 꺼져 있으면 오래 기다리지 않고 온보딩 없이 연다
@@ -162,7 +164,7 @@ function ReplayHome({ onGmail, startOnboarding }: { onGmail: () => void; startOn
       {demo ? <DemoPanel r={r} /> : <a className="link block py-3" href={flightHome}>← 항공편 홈</a>}
       <button className="link" onClick={onGmail}>Gmail에서 가져온 여행 보기 →</button>
       {demo && <a className="link inline-block" href="?gmail">Gmail 연착 알림 열기 →</a>}
-      <Header trip={`${airport(v?.flight?.location) || '내'} 여행`} onTrip={() => go('itinerary')} onSettings={trip ? () => go('settings') : undefined}
+      <Header trip={r.personalTrip?.label?.split(' · ')[0] || `${airport(v?.flight?.location) || '내'} 여행`} onTrip={() => go('itinerary')} onSettings={trip ? () => go('settings') : undefined}
         onBookings={() => go('bookings')} />
       {r.connectionError && <p role="alert" className="box text-warn">{r.connectionError}</p>}
       {body}

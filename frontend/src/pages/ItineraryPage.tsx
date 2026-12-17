@@ -11,11 +11,11 @@ type Row = LineProps & { at: string; key: string }
 export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast: (t: string) => void }) {
   const [asking, setAsking] = useState<string | null>(null) // 지울지 묻는 일정
   const [deleting, setDeleting] = useState(false)
-  const canDelete = !!API_URL && !demo
+  const canDelete = !!API_URL && !demo && !r.personalTrip?.expires_at
   const remove = async (id: string) => {
     setDeleting(true)
     try {
-      await r.openChat() // 화면과 서버의 여행을 먼저 맞춘다
+      if (!r.personalTrip) await r.openChat()
       const res = await deleteItem(id)
       toast(r.sync(res.trip) ? res.message : `${res.message} 지금 보는 화면에는 아직 남아 있어요.`)
       setAsking(null)
@@ -116,8 +116,10 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
   return (
     <>
       <div className="fade-in">
-        <h1>{airport(v.flight?.location)} 여행 첫날</h1>
-        <p className="sub">{base && dayLabel(base, tz)} · {plan}</p>
+        <h1>{r.personalTrip?.scenario_id === 'custom' && r.personalTrip.label
+          ? r.personalTrip.label : airport(v.flight?.location) + ' 여행 첫날'}</h1>
+        <p className="sub">{base && dayLabel(base, tz) + ' · '}{plan}</p>
+        {!days.length && <p className="box">아직 일정이 없어요. 루티에게 “내일 오후 3시 카페 약속 추가해 줘”처럼 말해 보세요.</p>}
 
         {offer && hotel && (
           <div className="box">

@@ -18,7 +18,7 @@ export function Header({ trip, onTrip, onSettings, onBookings }: {
       </span>
       <span className="flex items-center gap-1">
         <button type="button" onClick={onTrip} className="flex min-h-11 items-center">
-          <span className="rounded-3xl bg-chip px-[13px] py-[9px] text-[13px] font-semibold">{trip}　›</span>
+          <span className="max-w-[30vw] truncate rounded-3xl bg-chip px-[13px] py-[9px] text-[13px] font-semibold" title={trip}>{trip}　›</span>
         </button>
         {onBookings && (
           <button type="button" onClick={onBookings} aria-label="예약 확인" className="grid size-11 place-items-center rounded-full text-icon">

@@ -1,0 +1,61 @@
+import { useEffect, useRef, useState } from 'react'
+import { listTrips, type OnboardingTrip, type TripSummary } from '../../services/api'
+
+export function TripPicker({ trip, suggestion, busy, onPick, onClose, onList }: {
+  trip: OnboardingTrip; suggestion: string; busy: boolean
+  onPick: (target: TripSummary | string | null) => void; onClose: () => void; onList: (labels: string[]) => void
+}) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const [trips, setTrips] = useState<TripSummary[]>([])
+  const [failed, setFailed] = useState(false)
+  const [title, setTitle] = useState('')
+  const [loading, setLoading] = useState(false)
+  const refresh = () => {
+    setLoading(true)
+    setFailed(false)
+    listTrips().then(rows => {
+      setTrips(rows)
+      onList(rows.map(row => row.label || ''))
+    }, () => setFailed(true)).finally(() => setLoading(false))
+  }
+  useEffect(refresh, [trip.instance_id])
+  useEffect(() => {
+    if (suggestion) {
+      setTitle(suggestion)
+      dialog.current?.showModal()
+    }
+  }, [suggestion])
+  const pick = (target: TripSummary | string | null) => {
+    dialog.current?.close()
+    onPick(target)
+  }
+
+  return <>
+    <button type="button" className="mt-2 max-w-full truncate rounded-xl bg-chosen-bg px-4 py-2 text-sm text-chosen"
+      disabled={busy} onClick={() => { setTitle(''); refresh(); dialog.current?.showModal() }}>
+      {trip.label} · {trip.instance_id?.slice(0, 6)} ▾
+    </button>
+    <dialog ref={dialog} onClose={onClose} aria-label="여행 선택"
+      className="fixed inset-0 m-auto max-h-[80dvh] w-[min(92vw,400px)] overflow-y-auto rounded-3xl bg-white p-5 text-left shadow-xl backdrop:bg-black/40">
+      <h2>{suggestion ? '어느 여행 이야기인가요?' : '내 여행'}</h2>
+      <p className="sub">{suggestion ? '아직 보내지 않았어요. 여행을 고르면 그곳에만 보내요.' : '일정과 루티 대화를 함께 불러와요.'}</p>
+      <button className="mt-3 w-full rounded-xl bg-chosen-bg p-3 text-left text-chosen" onClick={() => pick(null)}>
+        {trip.label} · {trip.instance_id?.slice(0, 6)}<br /><b>{suggestion ? '이 여행에 그대로 보내기' : '현재 여행'}</b>
+      </button>
+      {loading && <p className="sub">여행 목록을 불러오고 있어요.</p>}
+      {failed && <button className="link" onClick={refresh}>목록 다시 불러오기</button>}
+      {trips.filter(row => row.id !== trip.instance_id && (!suggestion || !row.finished_at)).map(row =>
+        <button key={row.id} className="w-full border-b border-field py-3 text-left text-sm" onClick={() => pick(row)}>
+          {row.label || row.scenario_id} · {row.id.slice(0, 6)} {row.finished_at ? '· 종료' : ''}
+        </button>)}
+      <form className="mt-4 flex gap-2" onSubmit={e => { e.preventDefault(); if (title.trim()) pick(title.trim()) }}>
+        <input className="min-w-0 flex-1 rounded-xl border border-field px-3" placeholder="새 여행 이름" aria-label="새 여행 이름"
+          maxLength={36} value={title} onChange={e => setTitle(e.target.value)} />
+        <button className="rounded-xl bg-primary p-3 text-sm text-white disabled:opacity-50" disabled={!title.trim()}>
+          {suggestion ? '만들고 보내기' : '새 여행 만들기'}
+        </button>
+      </form>
+      <button className="link mt-4" onClick={() => dialog.current?.close()}>취소</button>
+    </dialog>
+  </>
+}

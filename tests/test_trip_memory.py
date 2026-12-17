@@ -31,9 +31,6 @@ def db(monkeypatch):
             return httpx.Response(401)
         if url.endswith("/auth/v1/user"):
             return httpx.Response(200, json={"id": owner})
-        if url.endswith("/rest/v1/travel_preferences"):
-            assert method == "GET" and params == {"user_id": f"eq.{owner}"}
-            return httpx.Response(200, json=[preferences[owner]] if owner in preferences else [])
         if url.endswith("/rest/v1/rpc/save_travel_onboarding"):
             assert method == "POST" and set(json) == {"p_trip", "p_revision", "p_memory", "p_shared_revision", "p_shared"}
             if flags["fail"]:
@@ -64,8 +61,20 @@ def db(monkeypatch):
                 return httpx.Response(503)
             return httpx.Response(200, json=[r for r in reviews.values()
                                              if r["user_id"] == owner and params["trip_id"] == "eq." + r["trip_id"]])
-        if url.endswith("/rest/v1/rpc/create_reviewed_trip"):
-            assert method == "POST" and set(json) == {"p_reviews", "p_memory", "p_previous"}
+        if url.endswith("/rest/v1/travel_preferences"):
+            if method == "POST":
+                if owner in preferences:
+                    return httpx.Response(409)
+                preferences[owner] = dict(user_id=owner, revision=0, **json)
+            else:
+                assert params["user_id"] == f"eq.{owner}"
+                if method == "PATCH":
+                    if owner not in preferences or params["revision"] != f"eq.{preferences[owner]['revision']}":
+                        return httpx.Response(200, json=[])
+                    preferences[owner].update(json)
+            return httpx.Response(200, json=[preferences[owner]] if owner in preferences else [])
+        if url.endswith("/rest/v1/rpc/create_trip_with_history"):
+            assert method == "POST" and set(json) == {"p_reviews", "p_memory", "p_previous", "p_itinerary"}
             if flags["fail"]:
                 raise httpx.ConnectError("private failure")
             uid = str(uuid4())
@@ -77,12 +86,18 @@ def db(monkeypatch):
                     key = (owner, target, review["source"], review["source_record_id"])
                     reviews[key] = dict(user_id=owner, trip_id=target, **review)
             rows[uid] = {"id": uid, "user_id": owner, "revision": 0, "scenario_id": "custom", "memory": json["p_memory"]}
+            rows[uid]["itinerary"] = json["p_itinerary"]
             return httpx.Response(200, json=[rows[uid]])
         assert url.endswith("/rest/v1/trip_memory")
         if method == "POST":
             uid = str(uuid4())
             rows[uid] = dict(id=uid, user_id=owner, revision=0, **json)
             return httpx.Response(201, json=[rows[uid]])
+        if method == "GET" and "select" in params:
+            assert params["user_id"] == f"eq.{owner}" and params["scenario_id"] == "neq.kac-monitor-v1"
+            return httpx.Response(200, json=[{"id": r["id"], "scenario_id": r["scenario_id"],
+                                                  "finished_at": r.get("finished_at"), "label": r["itinerary"]["label"]}
+                                             for r in rows.values() if r["user_id"] == owner])
         row = rows.get(params["id"].removeprefix("eq."))
         assert params["user_id"] == f"eq.{owner}"
         if not row or row["user_id"] != owner:
@@ -161,7 +176,7 @@ def test_s5_persistence_is_idempotent_and_deletable(db):
         assert trip(c)["options"]["max_extra_cost"] == 45000
         assert reject(c, pid).status_code == 404
     assert trip(c)["proposals"][0]["alternative_id"] == "ALT-LIMO"
-    assert trip(c)["chat"] == []
+    assert len(trip(c)["chat"]) == 3 and trip(c)["chat"][1]["historical_card"]
     assert trip(start())["preferences_log"] == []
     assert trip(c)["preferences_log"][-1]["count"] == 2
     data = c.delete("/memory").json()
@@ -287,7 +302,7 @@ def test_onboarding_settings_and_items_are_private(db):
     restored = trip(a)
     assert answers.items() <= restored["traveler"].items()
     assert restored["steps"][0]["personalized"]["decide_style"] == "pick"
-    assert "USR-1" not in restored["traveler"]["must_keep"]
+    assert "USR-1" in restored["traveler"]["must_keep"]
 
 
 def test_onboarding_is_per_user_and_options_are_per_trip(db):
@@ -474,7 +489,8 @@ def test_reviews_restore_only_in_the_selected_trip(db):
     selected[hotel["id"]] = {"title": "비공개 숙소"}
     created = a.post("/trip", json={"selected": selected})
     assert created.is_success, created.text
-    assert "비공개 숙소" not in str(rows) + str(flags)
+    assert "비공개 숙소" in str(rows[created.json()["instance_id"]]["itinerary"])
+    assert "비공개 숙소" not in str(flags)
     assert len(a.get("/bookings").json()["cards"]) == 4
     a.headers["X-Trip-Id"] = created.json()["instance_id"]
     assert len(trip(a)["items"]) == 4
@@ -540,7 +556,7 @@ def test_created_booking_trip_inherits_only_shared_taste(db):
     assert b.post("/trip", json=selection).status_code == 404
     assert b.get("/trip").status_code == 404
     trip_memory._active.clear()
-    assert a.get("/trip").status_code == 410
+    assert trip(a)["items"][0]["checkin_until"].endswith("22:00:00+09:00")
     a.headers["X-Trip-Id"] = original
     assert trip(a)["traveler"]["max_extra_cost"] == 45000
 
@@ -642,3 +658,142 @@ def test_slack_oauth_isolated_by_user_and_trip(db, monkeypatch):
         assert not other.get("/slack/watch").json()["connected"]
     assert "xoxp-only-here" not in str(rows) + a.get("/trip").text
     assert state not in str(rows)
+
+
+def test_history_switch_and_restore_without_replaying_chat(db, monkeypatch):
+    rows, _ = db
+    a, b = start(), start("B")
+    jeju = a.headers["X-Trip-Id"]
+    response = a.post("/chat", json={"text": "약속 30분 늦춰줘"})
+    card = response.json()["card"]
+    assert a.post("/chat/confirm", json={"card_id": card["card_id"]}).is_success
+    assert a.post("/items", json={"name": "전시", "at": "2027-05-25T10:00"}).is_success
+    assert a.delete("/items/USR-1").is_success
+    before = trip(a)
+    created = a.post("/trips", json={"title": "일본 여행"}).json()
+    assert not created["items"] and not created["chat"] and not created["traveler"]["must_keep"]
+    japan = created["instance_id"]
+    a.headers["X-Trip-Id"] = japan
+    assert a.post("/chat", json={"text": "일본 여행 예산 알려줘"}).is_success
+    assert {r["id"] for r in a.get("/trips").json()} == {jeju, japan}
+    assert "일본" not in b.get("/trips").text
+    b.headers["X-Trip-Id"] = japan
+    assert b.get("/trip").status_code == b.delete("/chat").status_code == 404
+    assert b.post("/trip/finish").status_code == b.post("/chat", json={"text": "테스트"}).status_code == 404
+    assert b.post("/items", json={"name": "수정", "at": "2027-05-25T11:00"}).status_code == 404
+    trip_memory._active.clear()
+    monkeypatch.setattr(api.agent, "run", lambda *a, **kw: pytest.fail("복원 중 에이전트 호출"))
+    monkeypatch.setattr(chat, "reply", lambda *a, **kw: pytest.fail("복원 중 대화 실행"))
+    assert trip(a)["chat"][0]["text"] == "일본 여행 예산 알려줘"
+    assert a.delete("/chat").is_success and not trip(a)["chat"]
+    a.headers["X-Trip-Id"] = jeju
+    restored = trip(a)
+    assert [r["id"] for r in before["chat"]] == [r["id"] for r in restored["chat"]]
+    assert restored["items"] == before["items"]
+    assert next(i for i in restored["items"] if i["id"] == "USR-1")["status"] == "cancelled"
+    assert "21:15" in next(i for i in restored["items"] if i["id"] == "APT-1")["at"]
+    assert card["card_id"] not in str(rows)
+    assert a.post("/chat/confirm", json={"card_id": card["card_id"]}).status_code == 404
+
+
+def test_preference_priority_explicit_zero_false_and_reset(db):
+    a, second, b = start(), start(), start("B")
+    common = {"preferred_transport": "public", "buffer_min": 15, "heavy_luggage": True}
+    assert a.post("/preferences", json={"revision": -1, "options": {"must_keep": []}}).status_code == 422
+    assert a.post("/preferences", json={"revision": -1, "options": common}).is_success
+    assert not trip(b)["shared"]
+    assert common.items() <= trip(second)["traveler"].items()
+    local = {"preferred_transport": "taxi", "buffer_min": 0, "heavy_luggage": False}
+    assert a.post("/options", json=local).is_success
+    common["buffer_min"] = 30
+    assert a.post("/preferences", json={"revision": 0, "options": common}).is_success
+    assert second.post("/preferences", json={"revision": 0, "options": {}}).status_code == 412
+    trip_memory._active.clear()
+    assert local.items() <= trip(a)["traveler"].items()
+    assert common.items() <= trip(second)["traveler"].items()
+    assert common.items() <= a.post("/trips", json={"title": "도쿄"}).json()["traveler"].items()
+    assert a.delete("/options/preferred_transport").json()["traveler"]["preferred_transport"] == "public"
+    assert a.post("/preferences", json={"revision": 1, "options": {}}).is_success
+    assert not trip(second)["shared"]
+    assert trip(a)["traveler"]["buffer_min"] == 0 and trip(a)["traveler"]["heavy_luggage"] is False
+    assert trip(a)["traveler"].get("preferred_transport", "any") == "any"
+
+
+def test_chat_retry_stale_tab_failure_and_redaction(db):
+    rows, flags = db
+    a = start()
+    headers = {"X-Trip-Revision": a.get("/trip").headers["X-Trip-Revision"]}
+    payload = {"text": "인증번호 125625", "request_id": str(uuid4())}
+    flags["fail"] = True
+    assert a.post("/chat", headers=headers, json=payload).status_code == 503
+    flags["fail"] = False
+    assert not trip(a)["chat"]
+    assert a.post("/chat", headers=headers, json=payload).is_success
+    assert "125625" not in str(rows)
+    trip_memory._active.clear()
+    retried = a.post("/chat", headers=headers, json=payload)
+    assert retried.is_success and len(retried.json()["trip"]["chat"]) == 2
+    assert a.post("/options", headers=headers, json={"max_extra_cost": 1}).status_code == 412
+    assert a.delete("/chat", headers=headers).status_code == 412
+    assert trip(a)["options"]["max_extra_cost"] == 50000
+
+
+def test_finished_trip_is_read_only_and_keeps_common(db):
+    from datetime import datetime, timedelta
+
+    rows, _ = db
+    a = start()
+    assert a.post("/preferences", json={"revision": -1, "options": {"buffer_min": 15}}).is_success
+    assert a.post("/chat", json={"text": "예산 알려줘"}).is_success
+    assert a.post("/trip/finish").is_success
+    restored = trip(a)
+    assert all(s["instance_id"] != a.headers["X-Trip-Id"] for s in trip_memory._active.values())
+    end = rows[a.headers["X-Trip-Id"]]["finished_at"]
+    assert datetime.fromisoformat(restored["expires_at"]) - datetime.fromisoformat(end) == timedelta(days=30)
+    assert a.post("/trip/finish").status_code == a.post("/chat", json={"text": "다시"}).status_code == 412
+    assert a.delete("/items/APT-1").status_code == 412
+    assert a.delete("/chat").is_success and not trip(a)["chat"]
+    assert trip(start())["shared"] == {"buffer_min": 15}
+
+
+def test_legacy_trip_freezes_latest_shared_taste_on_finish(db, monkeypatch):
+    rows, _ = db
+    a, other = start(), start()
+    row = rows[a.headers["X-Trip-Id"]]
+    row.pop("itinerary")
+    assert other.post("/preferences", json={"revision": -1, "options": {"buffer_min": 15}}).is_success
+    trip_memory._active.clear()
+    monkeypatch.setattr(api.agent, "run", lambda *a, **kw: pytest.fail("예전 여행 복원 중 모델 실행"))
+    assert trip(a)["traveler"]["buffer_min"] == 15
+    assert a.post("/trip/finish").is_success
+    assert row["itinerary"]["items"]
+    assert other.post("/preferences", json={"revision": 0, "options": {"buffer_min": 30}}).is_success
+    assert trip(a)["traveler"]["buffer_min"] == 15
+    assert trip(other)["traveler"]["buffer_min"] == 30
+
+
+def test_custom_trip_keeps_own_must_keep_without_sample_luggage(db):
+    a = start()
+    created = a.post("/trips", json={"title": "도쿄"}).json()
+    a.headers["X-Trip-Id"] = created["instance_id"]
+    assert a.post("/items", json={"name": "전시", "at": "2027-05-25T10:00"}).is_success
+    assert a.post("/options", json={"must_keep": ["USR-1"]}).is_success
+    trip_memory._active.clear()
+    restored = trip(a)
+    assert restored["items"][0]["name"] == "전시"
+    assert restored["traveler"]["must_keep"] == ["USR-1"]
+    assert restored["traveler"]["checked_bag"] is None
+    assert restored["traveler"]["heavy_luggage"] is False
+
+
+def test_repeated_slack_chat_command_does_not_reread_external_messages(db, monkeypatch):
+    rows, _ = db
+    a = start()
+    calls = []
+    monkeypatch.setattr(api, "_check_slack_access", lambda request: None)
+    monkeypatch.setattr(api.slack_watch, "command", lambda text: ("status", ""))
+    monkeypatch.setattr(api.slack_watch, "control", lambda *args: calls.append(1) or "외부 대화 세부 정보")
+    payload = {"text": "감지 상태", "request_id": str(uuid4())}
+    for _ in range(2):
+        assert a.post("/chat", json=payload).is_success
+    assert calls == [1] and "외부 대화 세부 정보" not in str(rows)
