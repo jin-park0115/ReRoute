@@ -64,7 +64,7 @@ STOP = r"지\s*(마|말(?!고))"  # 금지 명령(하지 마·바꾸지 말아)�
 UNSURE = rf"안\s*(하|해|함|돼|될)|못|없|(으|다|되|하)면|{STOP}"  # 승인처럼 끝나도 이 말이 있으면 애매하다
 # 대체편을 말해도 이 말이 있으면 카드 조회가 아니라 승인·거절·근거 질문·상태 조회다(상재 리뷰 #146)
 NOT_BOOKING_CARD = r"승인|거절|싫|별로|안\s*할|비싸|수수료|규정|요금|비용|얼마|됐어|됐나|됐니|상태"
-CLOCK = r"(오전|오후)?\s*(\d{1,2})\s*시(?!간)\s*(반|(\d{1,2})\s*분)?"  # '1시간'은 시각이 아니다
+CLOCK = r"(오전|오후|저녁|밤|새벽)?\s*(\d{1,2})\s*시(?!간)\s*(반|(\d{1,2})\s*분)?"  # '1시간'은 시각이 아니다
 
 
 def _clock_at(text: str, base: datetime) -> str | None:
@@ -76,7 +76,7 @@ def _clock_at(text: str, base: datetime) -> str | None:
     if m[1] and hour > 12:  # '오후 13시'처럼 맞지 않는 말은 읽지 않는다
         return None
     if m[1]:  # 12시간제: 오전 12시 = 00시, 오후 12시 = 12시
-        hour = hour % 12 + (12 if m[1] == "오후" else 0)
+        hour = hour % 12 + (12 if m[1] in ("오후", "저녁", "밤") and not (m[1] == "밤" and hour == 12) else 0)
     minute = 30 if m[3] == "반" else int(m[4] or 0)
     if hour > 23 or minute > 59:
         return None
@@ -124,7 +124,9 @@ def by_rules(text: str, state: TripState, now: datetime | None = None) -> Intent
         reason = ("cost_over" if re.search(r"비싸|비용|돈|예산|가격", t) else "transfer_inconvenient" if re.search(r"환승|갈아", t)
                   else "time_mismatch" if re.search(r"늦|시간", t) else "custom")
         return Intent(kind="reject", reason=reason, item_id=_flight_said(t, state))
-    if "추가" in t:
+    if explicit := _setting_request(t):
+        return explicit
+    if "추가" in t and not re.search(r"추가\s*(비용|예산|요금)", t):
         title = re.sub(rf"{CLOCK}|오늘|내일|모레|추가.*$|약속|일정", " ", t).split()
         return Intent(kind="add", title=" ".join(title) or None, at=_clock_at(t, _today(state, now)))
     if re.search(r"늦춰|당겨|미뤄|바꿔|옮겨", t) and (re.search(r"\d+\s*(분|시간)", t) or re.search(CLOCK, t)):
@@ -144,14 +146,14 @@ def by_rules(text: str, state: TripState, now: datetime | None = None) -> Intent
         return Intent(kind="option", name="max_extra_cost", value=int(m[1]) * (10000 if m[2] else 1))
     if re.search(r"환승\D*?\d+\s*(번|회)", t) and (m := re.search(r"(\d+)\s*(번|회)", fix)):
         return Intent(kind="option", name="max_transfers", value=int(m[1]))
-    if re.search(r"수하물|짐", t) and re.search(r"있|없", t):
+    if re.search(r"수하물|짐", t) and re.search(r"있|없", t) and not re.search(r"얼마나|몇 분|걸려|걸리", t):
         return Intent(kind="answer", field="traveler.checked_bag", value="없" not in t)
     if re.search(r"\?$|나요|까$|되나|돼$|어떡|어떻게 (돼|해|하)|뭐야|얼마|언제|몇", t) and find_sources(t, state):
         return Intent(kind="ask", query=t)
     if re.search(r"해\s*줘|해 주세요|승인|그걸로|좋아|바꿔|할게", t):
         alt = _last_alternative(t, state)
         # 부정·조건이 섞이거나 '말고' 뒤에 고른 게 없으면 승인으로 넘기지 않고 되묻는다: 틀려도 실행 쪽으로 틀리지 않게
-        if re.search(UNSURE, t) or ("말고" in t and alt is None):
+        if _unsafe_approval(t) or re.search(UNSURE, t) or ("말고" in t and alt is None):
             return Intent(kind="unclear")
         return Intent(kind="approve", alternative_id=alt, item_id=_flight_said(t, state))
     return Intent(kind="unclear")
@@ -174,6 +176,10 @@ def _outdoor_named(text: str, state: TripState) -> list[str]:
 def _item_by_words(text: str, state: TripState) -> str | None:
     if named := _outdoor_named(text, state):
         return named[0] if len(named) == 1 else None
+    named = [i for i in state.items if getattr(i, "name", None) and i.name in text
+             or getattr(i, "flight", None) and i.flight in text]
+    if len(named) == 1:
+        return named[0].id
     words = {"rental": r"렌터카|차", "appointment": r"약속", "hotel": r"숙소|호텔", "flight": r"항공|비행", "ticket": r"입장권|박물관"}
     for kind, pattern in words.items():
         if re.search(pattern, text):
@@ -308,8 +314,27 @@ COND = r"(으|다|되|하)면"
 NO = rf"말고|싫|(?<![가-힣])안\s*[가-힣]|(?<![가-힣])못|{STOP}"  # '제안'·'안내'의 안은 부정이 아니다
 
 
+def _unsafe_approval(text: str) -> bool:
+    return bool(re.search(r"설정|모르겠|고민|(?:싸|저렴하|가능하|괜찮으|빠르)면", text))
+
+
+def _setting_request(text: str) -> Intent | None:
+    amount = re.fullmatch(r"추가\s*(?:비용|예산)(?:은|을)?\s*(?:최대\s*)?(\d+)?\s*(만)?\s*원(?:으로)?\s*"
+                          r"(?:설정해|낮춰|바꿔|올려)\s*줘[.!]?", text)
+    if amount and (amount[1] or amount[2]):
+        value = int(amount[1] or 1) * (10000 if amount[2] else 1)
+        return Intent(kind="option", name="max_extra_cost", value=value)
+    transfers = re.fullmatch(r"(?:딱\s*)?(한|두|세|\d+)\s*번까지(?:만)?\s*갈아타도록\s*설정해\s*줘[.!]?", text)
+    if transfers:
+        count = {"한": 1, "두": 2, "세": 3}.get(transfers[1], transfers[1])
+        return Intent(kind="option", name="max_transfers", value=int(count))
+    return None
+
+
 def _guard(intent: Intent, text: str, state: TripState, now: datetime | None = None) -> Intent:
     """모델 답을 코드가 한 번 더 본다: 틀려도 실행 쪽으로 틀리지 않게, 숫자는 코드가 읽은 값으로(12/16 실측 오류들)."""
+    if intent.kind == "answer" and re.search(r"얼마나|몇 분|걸려|걸리", text):
+        return by_rules(text, state, now)
     if intent.kind in ("edit", "unclear") and (ruled := by_rules(text, state, now)).kind == "self_delay":
         return ruled  # '늦잠 자서 1시간 늦어'는 내가 늦는 신고(#178): 모델이 일정 늦추기로 읽어도 코드 계산으로
     neg = [m.end() for m in re.finditer(NO, text)]
@@ -317,7 +342,7 @@ def _guard(intent: Intent, text: str, state: TripState, now: datetime | None = N
     if intent.kind == "booking_card" and alt and "말고" in text:  # '다른 비행기 말고 택시로'는 택시 승인
         intent = Intent(kind="approve")
     if intent.kind == "approve":
-        if re.search(COND, text) or (neg and not alt):
+        if _unsafe_approval(text) or re.search(COND, text) or (neg and not alt):
             return Intent(kind="unclear")  # 조건·부정이 붙었는데 그 뒤에 고른 대안이 없다
         return intent.model_copy(update={"alternative_id": alt or intent.alternative_id})
     if intent.kind in ("reject", "edit", "add", "option") and re.search(STOP, text):
@@ -336,6 +361,8 @@ def _guard(intent: Intent, text: str, state: TripState, now: datetime | None = N
 
 def _direct_intent(text: str, state: TripState, now: datetime | None) -> Intent | None:
     """전체 문장이 명확한 단일 요청일 때만 모델 해석을 생략한다."""
+    if setting := _setting_request(text.strip()):
+        return setting
     t = text.strip().rstrip(".!")
     if re.fullmatch(r"(?:위탁\s*)?수하물(?:이)?\s*(?:있어|없어)요?\?", t):
         return Intent(kind="unclear")
