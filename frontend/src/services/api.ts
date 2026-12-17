@@ -146,11 +146,18 @@ const USER_TYPE: Partial<Record<ServerStep['decision'], string>> = { apply_appro
 export function mergeTrip(run: Run, pos: number, trip: ServerTrip, serverSchedule = false): { run: Run; pos: number } | null {
   const edited = new Set(trip.schedule_log.map((l) => l.item_id))
   const now: ServerTrip = { ...trip, items: trip.items.map((i) => (edited.has(i.id) ? { ...i, chat_edited: true } : i)) }
-  // 선택한 예약과 녹화 파일 없는 Slack 여행은 서버 일정만 사용한다. 이전 예제의 이벤트를 섞지 않는다.
+  // 선택한 예약과 녹화 파일 없는 Slack·날씨 여행은 서버 일정만 사용한다. 이전 예제의 이벤트를 섞지 않는다.
   if (trip.scenario_id === 'custom' || trip.scenario_id === 'weather-live' || (serverSchedule && 'slack' in trip && trip.slack)) {
-    const initial = { items: now.items, proposals: trip.proposals, notified: trip.notified }
-    const record = { scenario_id: trip.scenario_id, budget: trip.options?.max_extra_cost ?? null, initial, steps: [] }
-    return { run: { ...run, record, log: [] }, pos: 0 }
+    // Gmail로 만든 여행: 서버가 처리한 소식(이벤트 요약이 붙은 단계)과 그 뒤 사용자 행동을 그대로 보여 준다.
+    // 예약으로 만든 여행은 제안 없이 시작하므로, 처음 상태에는 제안·알림을 비워 둬야 어느 소식이 제안을 냈는지 찾는다
+    const served = trip.steps.some((s) => s.event) ? trip.steps : []
+    const initial = { items: now.items, proposals: served.length ? [] : trip.proposals, notified: served.length ? [] : trip.notified }
+    const steps = served.map((s) => toStep(now, s, s.event ?? {
+      event_id: s.after_event, source: 'user', source_record_id: s.after_event, type: USER_TYPE[s.decision] ?? 'user_answer',
+      trip_id: served.find((x) => x.event)?.event?.trip_id ?? '', tz: trip.tz, occurred_at: new Date().toISOString(),
+    }))
+    const record = { scenario_id: trip.scenario_id, budget: trip.options?.max_extra_cost ?? null, initial, steps }
+    return { run: { ...run, record, log: served.map((s) => toLog(run, trip, s)) }, pos: steps.length }
   }
   if (run.entry.id !== run.record.scenario_id || trip.scenario_id !== run.entry.id) return null
   // 적용되지 않은 사용자 행동(hold)은 바뀐 것이 없어 단계로 세지 않는다. 다시 묻는 질문은 남긴다

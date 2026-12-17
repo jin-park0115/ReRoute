@@ -1,6 +1,6 @@
 // 데이터 접근 계층: 화면은 이 파일만 거쳐 기록을 읽는다. API가 생기면 이 파일만 바꾼다.
 import type { BookingRecord, RecordIndex, Run, RunLogLine, ScenarioEntry, StateRecord } from '../types/records'
-import { getBookings } from './api'
+import { API_URL, getBookings } from './api'
 import { personal } from './session'
 
 const BASE = `${import.meta.env.BASE_URL}records/`
@@ -26,8 +26,9 @@ export async function loadAll(): Promise<{ index: RecordIndex; runs: Record<stri
   return { index, runs: Object.fromEntries(runs.map((r) => [r.entry.id, r])) }
 }
 
-/** 키 없는 시연은 정적 기록을 쓴다. 개인 여행 조회 실패 시 예제 카드로 바꾸지 않는다. */
+/** 서버가 있으면 서버가 고른 예약(시연 Gmail 또는 예제 메일)을, 없으면 정적 기록을 쓴다.
+ *  개인 여행 조회 실패 시 예제 카드로 바꾸지 않는다. */
 export async function loadBookings(): Promise<BookingRecord & { picked?: string[] }> {
-  if (personal) return getBookings()
+  if (personal || API_URL) return getBookings()
   return (await (await get('bookings.json')).json()) as BookingRecord
 }
