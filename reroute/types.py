@@ -23,7 +23,7 @@ class _Open(BaseModel):
 
 class Event(_Open):
     event_id: str
-    source: Literal["email", "sms", "user", "vendor_reply", "slack"]
+    source: Literal["kac", "email", "sms", "user", "vendor_reply", "slack"]
     source_record_id: str
     sender_verified: bool = False
     trip_id: str

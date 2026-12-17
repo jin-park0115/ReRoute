@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, Mail, RefreshCw } from 'lucide-react'
 import { airport, iconFor } from '../components/common/labels'
 import { BottomBar, Header, Line, type Page } from '../components/common/ui'
+import { AirportCheck, type AirportResult } from '../components/flight/AirportCheck'
 import { FlightHero } from '../components/flight/FlightHero'
 import { API_URL } from '../services/api'
 import { dayLabel, hhmm } from '../services/tripView'
@@ -30,8 +31,8 @@ type Update = {
 }
 type Action = 'approve' | 'reject'
 type Booking = { flight: string; departure_airport: string; location: string; depart: string; arrive: string }
-type Inbox = { latest: Update | null; deliveries: Delivery[]; followup: Followup | null; booking?: Booking | null }
-type PublicFlight = { booking: Booking | null; arrival: string | null }
+type Inbox = { airport_risks?: string[]; airport_check?: AirportResult; latest: Update | null; deliveries: Delivery[]; followup: Followup | null; booking?: Booking | null }
+type PublicFlight = { arrival_source?: 'kac'; airport_check?: AirportResult; booking: Booking | null; arrival: string | null }
 const GMAIL_TZ = 'Asia/Seoul'
 
 function DeliveryHistory({ deliveries, followup }: Pick<Inbox, 'deliveries' | 'followup'>) {
@@ -163,6 +164,8 @@ export function GmailPage({ bookings = false, home = false, onBack, onRoutie, on
 
   if (home) {
     const booking = publicFlight?.booking
+    const check = publicFlight?.airport_check
+    const cancelled = check?.mail_cancelled || check?.status === 'cancelled'
     const changedArrival = publicFlight?.arrival
     const arrival = changedArrival && Number.isFinite(Date.parse(changedArrival)) ? changedArrival : booking?.arrive
     const changed = !!booking && arrival !== booking.arrive
@@ -191,21 +194,22 @@ export function GmailPage({ bookings = false, home = false, onBack, onRoutie, on
             : publicFlight ? '아직 받은 테스트 항공권이 없어요.' : '항공편을 불러오고 있어요.'}</p>}
         </> : <>
           <div aria-live="polite">
-            <h1>{page === 'itinerary' ? '내 일정' : changed ? '항공편 도착 시각이 바뀌었어요' : '항공편을 가져왔어요'}</h1>
-            <p className="sub mt-2">{airport(booking.departure_airport)} → {destination} · Gmail {changed ? '운항 변경 메일' : '예약 메일'}</p>
-            {page === 'home' && <FlightHero scheduledLabel="예약 메일 기준" v={{
+            <h1>{page === 'itinerary' ? '내 일정' : cancelled ? '결항 안내를 확인해 주세요' : changed ? '항공편 도착 시각이 바뀌었어요' : '항공편을 가져왔어요'}</h1>
+            <p className="sub mt-2">{airport(booking.departure_airport)} → {destination} · {cancelled ? '기존 예약' : changed && publicFlight?.arrival_source === 'kac' ? '공항 운항정보' : changed ? 'Gmail 운항 변경 메일' : 'Gmail 예약 메일'}</p>
+            {page === 'home' && !cancelled && <FlightHero scheduledLabel="예약 메일 기준" v={{
               flight: { id: 'gmail-flight', type: 'flight', status: 'booked', flight: booking.flight,
                 location: booking.location, arrive: booking.arrive },
               arrival, openRisks: [], tz: GMAIL_TZ,
             }} />}
           </div>
+          <AirportCheck result={check} />
           <section aria-label="항공편 일정">
             {page === 'home' && <h2>항공편 일정</h2>}
             <Line icon={iconFor('flight')} time={hhmm(booking.depart, GMAIL_TZ)}
               title={`${airport(booking.departure_airport)} 출발`} detail={dayLabel(booking.depart, GMAIL_TZ)} />
-            <Line icon={iconFor('flight')} time={hhmm(arrival, GMAIL_TZ)}
-              title={`${destination} 도착`} detail={dayLabel(arrival, GMAIL_TZ)}
-              badge={changed ? { text: '시각 변경', tone: 'warn' } : undefined} />
+            <Line icon={iconFor('flight')} time={hhmm(cancelled ? booking.arrive : arrival, GMAIL_TZ)}
+              title={`${destination} 도착`} detail={dayLabel(cancelled ? booking.arrive : arrival, GMAIL_TZ)}
+              badge={cancelled ? { text: '결항 안내', tone: 'warn' } : changed ? { text: '시각 변경', tone: 'warn' } : undefined} />
           </section>
         </>}
         <BottomBar page={page} go={go} showChat={!!onRoutie} />
@@ -213,6 +217,8 @@ export function GmailPage({ bookings = false, home = false, onBack, onRoutie, on
     )
   }
 
+  const review = inbox?.airport_check
+  const needsCheck = review && ['conflict', 'unconfirmed', 'unavailable', 'checking', 'pending'].includes(review.state)
   const card = latest?.card
   return (
     <main className="mx-auto min-h-dvh max-w-[440px] bg-white px-6 pb-12">
@@ -231,6 +237,9 @@ export function GmailPage({ bookings = false, home = false, onBack, onRoutie, on
       </div>}
       {error && <p role="alert" className="mt-4 text-warn">{error}</p>}
       <section aria-live="polite">
+        <AirportCheck result={inbox?.airport_check} />
+        {inbox?.airport_check?.state === 'conflict' && !!inbox.airport_risks?.length &&
+          <p className="mt-2 text-warn">공항 도착 시각 기준으로 영향받는 일정 · {inbox.airport_risks.join(' · ')}</p>}
         {inbox?.booking && <div className="mt-4 rounded-3xl bg-hero p-5">
           <strong>{inbox.booking.flight} · {inbox.booking.departure_airport} → {inbox.booking.location}</strong>
           <p>출발 {inbox.booking.depart.slice(0, 16).replace('T', ' ')}</p>
@@ -268,7 +277,9 @@ export function GmailPage({ bookings = false, home = false, onBack, onRoutie, on
             <p className="mb-3 text-sm text-sub">승인하면 변경 일정표를 제외한 안내를 가상 발송으로 기록해요.</p>
             <div className="flex gap-4">
               <button disabled={busy || !!error} className="link shrink-0" onClick={() => void sync('reject')}>거절</button>
-              <button disabled={busy || !!error} className="primary" onClick={() => void sync('approve')}>승인하고 가상 발송</button>
+              <button disabled={busy || !!error || !!needsCheck} className="primary" onClick={() => void sync('approve')}>
+                {needsCheck ? '운항정보 확인 필요' : '승인하고 가상 발송'}
+              </button>
             </div>
           </div>}
           <p className="mt-4 text-sm leading-6 text-sub">{latest.reason}</p>
