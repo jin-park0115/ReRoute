@@ -32,6 +32,7 @@ function outcome(run: Run, trip: Trip) {
 type Draft = UserOptions & Traveler
 const commonLabels: Record<string, string> = {
   max_extra_cost: '추가 비용 상한', decide_style: '추천 방식', buffer_min: '일정 여유', allow_flight_change: '대체 항공편',
+  checked_bag: '위탁 수하물', heavy_luggage: '무거운 짐', preferred_transport: '선호 이동 수단',
 }
 
 function settingsFor(recorded: UserOptions, t: OnboardingTrip): Draft {

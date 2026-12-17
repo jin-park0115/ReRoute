@@ -117,9 +117,9 @@ export function OnboardingPage({ r, base, sharedRevision, onDone }: Props) {
         <button type="button" className="link min-h-11" onClick={() => { setPicked(picked.filter((x) => !mine.some((c) => c.id === x))); move(step + 1) }}>건너뛰기</button>
       </div>
       <h1>{screen.title}</h1>
-      <p className="sub">{!personal ? '마음에 드는 걸 모두 골라 주세요' : step === 0
+      <p className="sub">{personal
         ? '모든 여행에 쓸 기본 취향이에요. 여행마다 따로 바꿀 수 있어요.'
-        : '여기서 고른 짐과 이동 수단은 이번 여행에만 적용해요.'}</p>
+        : '마음에 드는 걸 모두 골라 주세요'}</p>
       <div role="group" aria-label={screen.title} className="mt-5 mb-4 grid grid-cols-2 gap-3">
         {screen.cards.map((c) => {
           const on = picked.includes(c.id)

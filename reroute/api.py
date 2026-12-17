@@ -734,28 +734,16 @@ class OnboardingIn(BaseModel, extra="forbid"):
 
 def _apply_onboarding(s, body: OnboardingIn):
     """선택한 카드만 반영한다. 기존 여행의 명시적인 지정값은 공통값보다 우선한다."""
-    if "instance_id" not in s or body.options.keys() - prefs.SHARED - prefs.TRIP_ONLY:
+    if "instance_id" not in s:
         raise HTTPException(422, "온보딩에서 선택할 수 없는 항목이에요.")
-    common = {k: v for k, v in body.options.items() if k in prefs.SHARED}
+    common = body.options
     prefs.check_preferences(common)
-    if common and body.shared_revision != s["shared_revision"]:
+    if body.shared_revision != s["shared_revision"]:
         raise HTTPException(412, "다른 화면에서 공통 취향이 바뀌었어요. 다시 열어 주세요.")
-    previous = s["state"].traveler.copy()
-    for key in prefs.TRIP_ONLY.intersection(body.options):
-        value = body.options[key]
-        if isinstance(value, (list, dict)) or (key == "checked_bag" and type(value) is not bool):
-            raise HTTPException(422, "선택한 값을 확인해 주세요.")
-        if error := policy._check_option(s["state"], key, value):
-            raise HTTPException(422, error)
-        s["state"].traveler[key] = value
     s["onboarding_changes"] = (s["shared_revision"], common)
-    if common:
-        s["shared"].update(common)
-        s["shared_revision"] += 1
-    prefs.apply_preferences(s["state"], prefs.defaults(s["scenario_id"]), s["shared"], s["overrides"])
-    if previous != s["state"].traveler:
-        s["cards"].clear()
-        _recalculate(s)
+    s["shared"].update(common)
+    s["shared_revision"] += 1
+    _refresh_preferences(s)
 
 
 @app.post("/onboarding/done")

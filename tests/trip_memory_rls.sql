@@ -11,6 +11,7 @@ insert into auth.users values ('00000000-0000-4000-8000-000000000001'), ('000000
 \ir ../supabase/migrations/202612160001_trip_memory.sql
 \ir ../supabase/migrations/20261217043021_booking_review.sql
 \ir ../supabase/migrations/20261217061426_travel_preferences.sql
+\ir ../supabase/migrations/20261217072700_onboarding_defaults.sql
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-000000000001';
 insert into public.trip_memory (scenario_id, memory) values ('S5','{}') returning id as trip_a \gset
@@ -52,13 +53,14 @@ end $$;
 select id from public.save_travel_onboarding(:'trip_a', 1, '{"options":{"preferred_transport":"taxi"}}', -1,
     '{"max_extra_cost":45000,"buffer_min":0,"decide_style":"pick","allow_flight_change":false}');
 select id from public.save_travel_onboarding(:'trip_a', 2, '{"options":{"preferred_transport":"taxi"}}', 0,
-    '{"max_extra_cost":30000}');
+    '{"max_extra_cost":30000,"checked_bag":false,"heavy_luggage":false,"preferred_transport":"taxi"}');
 do $$
 declare
     mine uuid := (select id from public.trip_memory where revision = 3);
 begin
     if mine is null or not exists (select from public.travel_preferences where revision = 1
-        and options = '{"max_extra_cost":30000,"buffer_min":0,"decide_style":"pick","allow_flight_change":false}')
+        and options = '{"max_extra_cost":30000,"buffer_min":0,"decide_style":"pick","allow_flight_change":false,
+                        "checked_bag":false,"heavy_luggage":false,"preferred_transport":"taxi"}')
         then raise exception '일부 선택 시 공통 취향 손실'; end if;
     begin
         perform public.save_travel_onboarding(mine, 3, '{}', 0, '{"buffer_min":15}');
@@ -66,8 +68,18 @@ begin
     exception when sqlstate 'PT412' then null;
     end;
     begin
-        perform public.save_travel_onboarding(mine, 3, '{}', 1, '{"preferred_transport":"taxi"}');
+        perform public.save_travel_onboarding(mine, 3, '{}', 1, '{"max_transfers":2}');
         raise exception '여행별 항목의 공통 저장 허용';
+    exception when check_violation then null;
+    end;
+    begin
+        perform public.save_travel_onboarding(mine, 3, '{}', 1, '{"preferred_transport":"car"}');
+        raise exception '알 수 없는 이동 수단 저장 허용';
+    exception when check_violation then null;
+    end;
+    begin
+        perform public.save_travel_onboarding(mine, 3, '{}', 1, '{"checked_bag":null}');
+        raise exception '공통 위탁 수하물에 모름 허용';
     exception when check_violation then null;
     end;
     if not exists (select from public.trip_memory where id = mine and revision = 3
