@@ -1,0 +1,157 @@
+{
+  "scenarios": [
+    {
+      "scenario_id": "S20",
+      "title": "(슬랙) 저녁 8시로 미루자(제안) → 다른 사람이 같은 말(동의라 확정) · 계좌 메시지 무시",
+      "state_overrides": {
+        "items.APT-1.at": "2027-05-24T19:00:00+09:00"
+      },
+      "events": [
+        {
+          "event_id": "EVT-S20-1",
+          "source": "slack",
+          "source_record_id": "C-TRIP-JEJU/1811134800.000001",
+          "channel": "C-TRIP-JEJU",
+          "author": "동행자A",
+          "type": "channel_message",
+          "text": "저녁 8시로 미루자",
+          "tz": "Asia/Seoul",
+          "occurred_at": "2027-05-24T14:00:00+09:00",
+          "trip_id": "TRIP-JEJU-01"
+        },
+        {
+          "event_id": "EVT-S20-2",
+          "source": "slack",
+          "source_record_id": "C-TRIP-JEJU/1811134920.000002",
+          "channel": "C-TRIP-JEJU",
+          "author": "동행자B",
+          "type": "channel_message",
+          "text": "그래 저녁 8시로 하자!",
+          "tz": "Asia/Seoul",
+          "occurred_at": "2027-05-24T14:02:00+09:00",
+          "trip_id": "TRIP-JEJU-01"
+        },
+        {
+          "event_id": "EVT-S20-3",
+          "source": "slack",
+          "source_record_id": "C-TRIP-JEJU/1811135040.000003",
+          "channel": "C-TRIP-JEJU",
+          "author": "동행자A",
+          "type": "channel_message",
+          "text": "숙소비 보내줘 3333-00-0000000",
+          "tz": "Asia/Seoul",
+          "occurred_at": "2027-05-24T14:04:00+09:00",
+          "trip_id": "TRIP-JEJU-01"
+        }
+      ],
+      "expected": {
+        "decision_per_event": {
+          "EVT-S20-1": "change_proposed",
+          "EVT-S20-2": "change_confirmed",
+          "EVT-S20-3": "ignore_sensitive"
+        },
+        "schedule_change": {
+          "EVT-S20-1": {
+            "change": "changed",
+            "status": "proposed",
+            "item_id": "APT-1",
+            "before": "2027-05-24T19:00:00+09:00",
+            "after": "2027-05-24T20:00:00+09:00"
+          }
+        },
+        "category": "silent",
+        "alert_expected": false,
+        "at_risk": [],
+        "proposal_status_final": null,
+        "citations_required": [
+          "C-TRIP-JEJU/1811134800.000001"
+        ],
+        "notes": "#119 확정 변경은 감지만, 반영은 #33 확인 카드. 원문 저장 안 함은 EVT-S20-3"
+      }
+    },
+    {
+      "scenario_id": "S21",
+      "title": "(슬랙) 8시 어때?(제안·알림만) → 8시로 하자(확정) → 저녁 취소하자(제안)",
+      "state_overrides": {
+        "items.APT-1.at": "2027-05-24T19:00:00+09:00"
+      },
+      "events": [
+        {
+          "event_id": "EVT-S21-1",
+          "source": "slack",
+          "source_record_id": "C-TRIP-JEJU/1811134800.000001",
+          "channel": "C-TRIP-JEJU",
+          "author": "동행자A",
+          "type": "channel_message",
+          "text": "8시 어때?",
+          "tz": "Asia/Seoul",
+          "occurred_at": "2027-05-24T14:00:00+09:00",
+          "trip_id": "TRIP-JEJU-01"
+        },
+        {
+          "event_id": "EVT-S21-2",
+          "source": "slack",
+          "source_record_id": "C-TRIP-JEJU/1811134920.000002",
+          "channel": "C-TRIP-JEJU",
+          "author": "동행자B",
+          "type": "channel_message",
+          "text": "좋아 8시로 하자",
+          "tz": "Asia/Seoul",
+          "occurred_at": "2027-05-24T14:02:00+09:00",
+          "trip_id": "TRIP-JEJU-01"
+        },
+        {
+          "event_id": "EVT-S21-3",
+          "source": "slack",
+          "source_record_id": "C-TRIP-JEJU/1811135040.000003",
+          "channel": "C-TRIP-JEJU",
+          "author": "동행자A",
+          "type": "channel_message",
+          "text": "아 미안 오늘 저녁은 취소하자",
+          "tz": "Asia/Seoul",
+          "occurred_at": "2027-05-24T14:04:00+09:00",
+          "trip_id": "TRIP-JEJU-01"
+        }
+      ],
+      "expected": {
+        "decision_per_event": {
+          "EVT-S21-1": "change_proposed",
+          "EVT-S21-2": "change_confirmed",
+          "EVT-S21-3": "change_proposed"
+        },
+        "schedule_change": {
+          "EVT-S21-1": {
+            "change": "changed",
+            "status": "proposed",
+            "item_id": "APT-1",
+            "before": "2027-05-24T19:00:00+09:00",
+            "after": "2027-05-24T20:00:00+09:00"
+          },
+          "EVT-S21-2": {
+            "change": "changed",
+            "status": "confirmed",
+            "item_id": "APT-1",
+            "before": "2027-05-24T19:00:00+09:00",
+            "after": "2027-05-24T20:00:00+09:00"
+          },
+          "EVT-S21-3": {
+            "change": "cancelled",
+            "status": "proposed",
+            "item_id": "APT-1",
+            "before": "2027-05-24T19:00:00+09:00",
+            "after": null
+          }
+        },
+        "category": "silent",
+        "alert_expected": false,
+        "at_risk": [],
+        "proposal_status_final": null,
+        "citations_required": [
+          "C-TRIP-JEJU/1811134920.000002",
+          "C-TRIP-JEJU/1811135040.000003"
+        ],
+        "notes": "제안 뒤 같은 내용의 확정은 중복이 아니라 새 감지"
+      }
+    }
+  ]
+}

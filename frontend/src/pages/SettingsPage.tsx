@@ -20,7 +20,6 @@ const NOTIFY = [
 ] as const
 const BUFFER = [0, 15, 30].map((value) => ({ value, label: value ? `${value}분` : '없음' }))
 const STYLE = [{ value: 'compare', label: '후보를 비교할게요' }, { value: 'pick', label: '루티가 골라 줘요' }] as const
-const DRIVE = [{ value: true, label: '할 수 있어요' }, { value: false, label: '안 해요' }]
 const BUDGET_CHIPS = [10000, 30000, 50000]
 
 /** 그 기록의 첫 소식 처리 직후 추천과 제외된 대안. 값은 기록 그대로 */
@@ -62,7 +61,7 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
   const v = r.view!
   const recorded = r.run?.entry.options
   const current: Draft | undefined = recorded && server
-    ? { ...recorded, decide_style: 'compare', buffer_min: 0, can_drive: true, ...server.traveler } : recorded
+    ? { ...recorded, decide_style: 'compare', buffer_min: 0, ...server.traveler } : recorded
   const [draft, setDraft] = useState<Draft | undefined>(current)
   const [saving, setSaving] = useState<'saving' | 'failed' | null>(null)
   const [askClear, setAskClear] = useState(false)
@@ -178,9 +177,6 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
             </Field>
             <Field label="일정 사이 여유" hint="일정을 넣거나 옮길 때 이보다 빠듯하면 알려 드려요.">
               <Choice name="일정 사이 여유" value={draft.buffer_min!} items={BUFFER} onChange={(n) => set('buffer_min', n)} />
-            </Field>
-            <Field label="운전" hint="저장만 해요. 아직 추천에는 쓰지 않아요.">
-              <Choice name="운전" value={draft.can_drive!} items={DRIVE} onChange={(b) => set('can_drive', b)} />
             </Field>
           </>
         )}

@@ -91,6 +91,13 @@ it('명시적인 합의에만 앱에 반영할 작업과 영향, 거절 버튼�
   expect(review({ resolution: 'declined' })).not.toContain('앱 일정 변경')
 })
 
+it('업체 문의는 모의 기록으로 구별하며 앱 일정 변경 버튼이 없다', () => {
+  const html = review({ card: { card_id: 'SLK-2', impact: '업체 문의', type: 'vendor_request' } })
+  expect(html).toContain('업체 문의 모의 기록')
+  expect(html).not.toContain('앱 일정 변경')
+  expect(review({ resolution: 'simulated' })).toContain('예약 유지')
+})
+
 it('일정 변경 명령을 보내지 않고 카드 ID와 사용자 선택만 보낸다', async () => {
   const fetcher = vi.fn(async (_path: string, _init: RequestInit) => Response.json({ reply: '완료' }))
   vi.stubGlobal('fetch', fetcher)

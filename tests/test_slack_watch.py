@@ -138,6 +138,7 @@ def test_error_retries_only_after_delay_and_success(monkeypatch):
     worker.prepare("제주여행")
     signal = worker.signal = threading.Event()
     cursors, delays = [], []
+    monkeypatch.setattr(watch, "monotonic", lambda: sum(delays))
     original = source.read
 
     def read(channel, trip, cursor, *args):
@@ -328,7 +329,6 @@ def test_example_history_processed_once_before_live_updates(client, monkeypatch)
 
 
 def test_history_with_141_reads_old_thread_once_and_resumes_after_failure(monkeypatch):
-    pytest.importorskip("reroute.pipeline.slack", reason="#141 병합 후 어댑터 통합 검증")
     monkeypatch.setenv("REROUTE_SLACK_LIVE", "1")
     channel = source.Channel("C123", "trip", True, _account())
     state, _ = load_scenario_inputs("S1")

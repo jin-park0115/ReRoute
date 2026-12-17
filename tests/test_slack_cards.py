@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from reroute import api
-from reroute.pipeline import slack_source, slack_watch
+from reroute.pipeline import slack, slack_source, slack_watch
 
 AT = "2027-05-24T20:00:00+09:00"
 LATER = "2027-05-24T21:00:00+09:00"
@@ -47,6 +47,71 @@ def notice(client):
 
 def confirm(client, card, ok=True):
     return client.post("/chat/confirm", json={"card_id": card, "ok": ok})
+
+
+@pytest.mark.parametrize("reply", ["원래대로 하자", "조회 실패", "응답 지연", "동일"])
+def test_live_approval_rereads_selected_room_before_poll_interval(room, monkeypatch, reply):
+    client, watch = room
+    state = api._S["state"]
+    watch.channel = slack_source.Channel("C123", "그룹 DM", live=True)
+    watch.started_at = api._S["scenario_time"]
+    events = slack.to_events([
+        {"ts": "1811134800.000001", "user": "UA", "text": "저녁 9시로 미루자"},
+        {"ts": "1811134860.000002", "user": "UB", "text": "좋아"},
+        {"ts": "1811134920.000003", "user": "UA", "text": "원래대로 하자"},
+    ], "C123", state)
+    calls = []
+    clock = [0]
+    monkeypatch.setattr(slack_watch, "monotonic", lambda: clock[0])
+
+    def read(channel, trip, cursor, start, signal, since):
+        calls.append((channel.id, cursor))
+        if not cursor:
+            return events[:2], 1
+        if reply == "조회 실패":
+            raise slack_source.ReadError("요청 제한", 60)
+        if reply == "응답 지연":
+            clock[0] += 12
+            return [], 2
+        return ([] if reply == "동일" else events[2:]), 2
+
+    monkeypatch.setattr(slack_source, "read", read)
+    assert watch.refresh_before_approval(state)
+    cid = notice(client)["card"]["card_id"]
+    response = confirm(client, cid)
+    assert calls == [("C123", None), ("C123", 1)]
+    assert response.status_code == (200 if reply == "동일" else 409)
+    app = next(i for i in api._S["state"].items if i.id == "APT-1")
+    assert app.at == (LATER if reply == "동일" else "2027-05-24T20:45:00+09:00")
+    if reply == "조회 실패":
+        assert watch.cursor == 1 and watch.error and "보류" in response.json()["reply"]
+    elif reply == "응답 지연":
+        assert "보류" in response.json()["reply"]
+    elif reply == "동일":
+        assert next(i for i in watch.latest.items if i.id == "APT-1").at == LATER
+    else:
+        assert "card" not in notice(client)
+
+
+@pytest.mark.parametrize("target", ["CAR-1", "HTL-1", "FLT-1"])
+@pytest.mark.parametrize("ok", [False, True])
+def test_vendor_inquiry_records_only_simulation(room, target, ok):
+    client, watch = room
+    change(watch, item_id=target)
+    items = client.get("/trip").json()["items"]
+    card = notice(client)["card"]
+    assert card["type"] == "vendor_request" and "모의 발송" in card["impact"]
+    if target == "CAR-1":
+        assert "19:40" in card["impact"] and "대안" in card["impact"]
+    r = confirm(client, card["card_id"], ok)
+    assert r.status_code == 200
+    assert r.json()["trip"]["items"] == items
+    records = r.json()["trip"]["vendor_requests"]
+    assert len(records) == int(ok)
+    if ok:
+        assert records[0]["item_id"] == target and records[0]["simulated"]
+    assert notice(client)["resolution"] == ("simulated" if ok else "declined")
+    assert confirm(client, card["card_id"]).status_code == 404
 
 
 def test_preview_then_approve_once(room):

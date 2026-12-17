@@ -8,8 +8,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from reroute import api
+from reroute.gates import channel_filter
+from reroute.pipeline import slack, slack_source, slack_watch
 from reroute.pipeline import slack_evidence as ev
-from reroute.pipeline import slack_source, slack_watch
 from reroute.tools.loader import load_scenario_inputs
 
 DAY = "2027-05-24"
@@ -85,13 +86,9 @@ def test_unsettled_never_reports_agreement(session, why, phase):
     assert "명시적 합의" not in ev.answer("저녁 몇 시로 정했어?", result)
 
 
-def test_ambiguous_time_and_edited_post(session):
+def test_edited_post_removes_attached_agreement(session):
     rows = [row(), row("b", status="confirmed")]
     proofs = {"a": proof(), "b": proof("b")}
-    reply = SimpleNamespace(event_id="b", text="21:00 좋아")
-    ev.check_agreement(rows, reply, proofs)
-    notices = ev.notices(session, rows, proofs, "제주여행")
-    assert "엇갈려요" in ev.answer("몇 시야?", notices)
     ev.invalidate_edit(rows, proofs, SimpleNamespace(source_record_id="a"))
     assert not rows
 
@@ -201,19 +198,29 @@ def test_unrelated_reply_and_multiple_open_times_need_confirmation(session):
     event.text = "좋다!"
     proofs["b"] = ev.evidence(event, decision)
     assert ev.notices(session, rows, proofs, "제주여행")[0]["phase"] == "confirmed"
-    rows.insert(1, row("c", after=f"{DAY}T21:00:00+09:00"))
-    ev.check_agreement(rows, event, proofs)
-    assert ev.notices(session, rows, proofs, "제주여행")[0]["phase"] == "conflict"
 
 
-def test_short_agreement_only_counts_unresolved_proposals(session):
-    # S20의 시각 합의가 끝난 뒤 취소 제안에 동의한다.
-    rows = [row(), row("b", status="confirmed"), row("c", after=None, change="cancelled"),
-            row("d", after=None, change="cancelled", status="confirmed")]
-    proofs = {k: proof(k) for k in "abcd"}
-    ev.check_agreement(rows, SimpleNamespace(event_id="d", text="좋아"), proofs)
-    notice, = ev.notices(session, rows, proofs, "제주여행")
-    assert notice["phase"] == "confirmed" and notice["change"] == "cancelled"
+@pytest.mark.parametrize(("texts", "confirmed"), [
+    (["저녁 8시로 하자", "21:00 좋아"], False),
+    (["저녁 8시로 하자", "아니면 저녁 9시로 미룰까", "ㅇㅋ"], False),
+    # 본문에 시각 변경과 취소가 함께 있으면 필터가 짧은 답을 단서로 남긴다.
+    (["저녁 8시로 하자", "좋아", "저녁 약속 취소하자", "좋아"], False),
+    (["저녁 8시로 하자", "다시 저녁 9시로 미루자", "그래 9시"], True),
+])
+def test_agreement_uses_channel_filter_and_preserves_proof(session, texts, confirmed):
+    state, proofs = session["state"], {}
+    posts = [{"ts": f"{1811134800 + i * 60}.000001", "user": f"UA{i}", "text": text}
+             for i, text in enumerate(texts)]
+    rows = channel_filter.changes(state)
+    for event in slack.to_events(posts, "C1", state):
+        decision = channel_filter.handle(event, state)
+        proofs[event.event_id] = ev.evidence(event, decision, rows)
+    notice = ev.notices(session, rows, proofs, "제주여행")[0]
+    assert (notice["phase"] == "confirmed") is confirmed
+    if texts[-1] == "그래 9시":
+        assert "“그래”" in notice["evidence"] and "21:00" in notice["summary"]
+    if texts[-1] == "좋아":
+        assert notice["change"] == "cancelled"
 
 
 def test_duplicate_receive_and_other_channel_ignored(monkeypatch, session):
@@ -230,25 +237,8 @@ def test_duplicate_receive_and_other_channel_ignored(monkeypatch, session):
     assert not watch.error
 
 
-@pytest.mark.parametrize(("thread", "first", "second", "ambiguous"), [
-    ("C/1", None, None, False),  # 20시 원글에만 답한 경우
-    ("C/1", "C/1", "C/2", False),  # 서로 다른 스레드
-    (None, None, "C/2", False),  # 채널 본문에서 답한 경우
-    ("C/1", None, "C/1", True),  # 같은 스레드에 두 제안이 열림
-    (None, None, None, True),
-])
-def test_short_reply_counts_proposals_in_the_same_conversation(session, thread, first, second, ambiguous):
-    rows = [row(root="C/1", thread=first), row("b", root="C/2", thread=second, after=f"{DAY}T21:00:00+09:00"),
-            row("c", thread=thread, status="confirmed")]
-    proofs = {k: proof(k) for k in "abc"}
-    ev.check_agreement(rows, SimpleNamespace(event_id="c", text="ㅇㅋ", thread=thread), proofs)
-    notice, = ev.notices(session, rows, proofs, "제주여행")
-    assert notice["phase"] == ("conflict" if ambiguous else "confirmed")
-
-
 @pytest.mark.parametrize(("target", "expected"), [(0, "20:00"), (1, "21:00"), (None, None)])
 def test_141_reply_reaches_only_its_own_schedule_card(session, monkeypatch, target, expected):
-    slack = pytest.importorskip("reroute.pipeline.slack", reason="#141 병합 후 스레드 통합 검증")
     from reroute.pipeline import slack_cards
 
     posts = [{"ts": "1811134800.000001", "user": "UA", "text": "저녁 8시로 미루자"},

@@ -119,6 +119,36 @@ def test_group_selection_read_and_disconnect(local, monkeypatch, stop_action):
     assert not local.get("/slack/watch").json()["connected"]
 
 
+def test_tab_expiry_stops_watch_and_does_not_share_chat(local, monkeypatch):
+    from threading import Event
+
+    timers = []
+    clock = [0]
+    monkeypatch.setattr(api, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(api, "_schedule_expiry", lambda lease, seconds: timers.append((lease, seconds)))
+    account = _connect(local, monkeypatch)
+    worker = api._S["slack_watch"]
+    signal = worker.signal = Event()
+    api._S["chat"].append({"text": "이전 탭 비공개"})
+    lease, seconds = timers.pop()
+    assert seconds == 120
+    clock[0] = 50
+    assert local.post("/slack/heartbeat").json()["connected"]
+    other = {"X-Slack-Session": "c" * 32}
+    clock[0] = 120
+    assert local.post("/slack/heartbeat", headers=other).status_code == 403
+    api._expire_tab(lease)
+    assert timers.pop() == (lease, 50) and account.connected
+    clock[0] = 170
+    api._expire_tab(lease)
+    assert signal.is_set() and not account.connected and "slack_watch" not in api._S
+    assert "이전 탭 비공개" in local.get("/trip").text
+    fresh = local.get("/trip", headers=other)
+    assert fresh.is_success and "이전 탭 비공개" not in fresh.text
+    api._expire_tab(lease)
+    assert api._S
+
+
 def test_wrong_tab_state_expiry_denial_and_reset(local, monkeypatch):
     data = _start(local)
     for path in ("/trip", "/slack/watch"):

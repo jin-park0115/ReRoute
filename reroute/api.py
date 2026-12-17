@@ -11,6 +11,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
+from threading import Timer
 from time import monotonic
 from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
@@ -101,11 +102,10 @@ def _process(s: dict, event: Event) -> Decision:
         raise HTTPException(429, f"오늘 실제 모델 호출 상한({DAILY_LLM_CALLS}회)에 닿았습니다. 시연 암호 없이 부르면 녹화 재생으로 동작합니다.")
     if event.source == "slack":
         d = channel_filter.handle(event, state)
-        if hasattr(channel_filter, "changes") and channel_filter.changes(state) and getattr(event, "channel", None):
+        if channel_filter.changes(state) and getattr(event, "channel", None):
             replay = s.setdefault("slack_replay", {"channel": event.channel, "proofs": {}})
             if event.channel == replay["channel"]:
-                replay["proofs"][event.event_id] = slack_evidence.evidence(event, d)
-                slack_evidence.check_agreement(channel_filter.changes(state), event, replay["proofs"])
+                replay["proofs"][event.event_id] = slack_evidence.evidence(event, d, channel_filter.changes(state))
     else:
         gate = gate_in(event, state)
         if not gate["pass"]:
@@ -184,7 +184,8 @@ def reset(scenario_id: str = DEFAULT_SCENARIO, demo_key: str | None = None) -> N
 
 
 @contextmanager
-def _session(request: Request, demo_key: str | None, reset_id: str | None = None, *, require_open=False):
+def _session(request: Request, demo_key: str | None, reset_id: str | None = None, *, require_open=False,
+             previous_trip_id: uuid.UUID | None = None):
     store = trip_memory.connect(request)
     with _LOCK:
         if store is None:
@@ -194,6 +195,8 @@ def _session(request: Request, demo_key: str | None, reset_id: str | None = None
             if reset_id is not None or not _S:
                 reset(reset_id or DEFAULT_SCENARIO, demo_key)
             yield _S
+            if watch := _S.get("slack_watch"):
+                watch.update(_S["state"])
             return
 
         def initialize(s, sid, memory):
@@ -201,6 +204,8 @@ def _session(request: Request, demo_key: str | None, reset_id: str | None = None
 
         with trip_memory.journey(store, request, reset_id, None if require_open else initialize) as s:
             yield s
+        if previous_trip_id and reset_id and str(previous_trip_id) != s["instance_id"]:
+            trip_memory.release_custom_watch(store, previous_trip_id)
 
 
 def _now(s: dict) -> datetime:
@@ -244,6 +249,7 @@ def _answer(s: dict, d: Decision) -> JSONResponse:
 
 class ResetIn(BaseModel):
     scenario_id: str = DEFAULT_SCENARIO
+    previous_trip_id: uuid.UUID | None = None
 
 
 class ApproveIn(BaseModel):
@@ -284,7 +290,9 @@ def post_reject(request: Request, body: RejectIn | None = None, demo_key: str | 
 @app.post("/reset")
 def post_reset(request: Request, body: ResetIn | None = None, demo_key: str | None = DemoKey) -> dict:
     try:
-        with _session(request, demo_key, (body or ResetIn()).scenario_id) as s:
+        reset_input = body or ResetIn()
+        with _session(request, demo_key, reset_input.scenario_id,
+                      previous_trip_id=reset_input.previous_trip_id) as s:
             return _trip(s)
     except ValueError as e:
         raise HTTPException(404, "시나리오를 찾을 수 없어요.") from e
@@ -356,16 +364,60 @@ def _check_slack_access(request: Request) -> None:
         raise HTTPException(403, "실제 그룹 DM은 로컬 HTTPS 시연에서만 사용할 수 있어요.")
 
 
+_TAB_TTL = 120
+
+
+def _expire_slack():
+    slack_watch.release(_S)
+    for key in ("slack_lease", "slack_until", "slack_watch", "slack_pending"):
+        _S.pop(key, None)
+
+
+def _expire_tab(lease):
+    with _LOCK:
+        if _S.get("slack_lease") is not lease:
+            return
+        remaining = _S["slack_until"] - monotonic()
+        if remaining <= 0:
+            _expire_slack()
+        else:
+            _schedule_expiry(lease, remaining)
+
+
+def _schedule_expiry(lease, seconds):
+    timer = Timer(seconds, _expire_tab, (lease,))
+    timer.daemon = True
+    timer.start()
+
+
 def _check_local_owner(request: Request):
     # Supabase가 없는 로컬 단일 여행도 OAuth 시작 이후 다른 탭에 대화를 노출하지 않는다.
     if owner := _S.get("slack_owner"):
+        if "slack_lease" in _S and monotonic() >= _S["slack_until"]:
+            _expire_slack()
         watch = _S.get("slack_watch")
         if not _S.get("slack_private") and not (watch and watch.account.pending):
             _S.pop("slack_owner")
             return
         _check_slack_access(request)
         if request.headers.get("X-Slack-Session") != owner:
+            if (_S.get("slack_private") and "slack_lease" not in _S and not (watch and watch.account.pending)
+                    and (request.method, request.url.path) in (("GET", "/trip"), ("POST", "/reset"))):
+                # 만료 후 같은 탭에서는 일정을 이어 보고, 새 탭에는 빈 세션만 제공한다.
+                _S.clear()
+                tools_read._RECORDS.clear()
+                return
             raise HTTPException(403, "Slack을 연결한 탭에서 여행을 열어 주세요.")
+        if "slack_lease" in _S:
+            _S["slack_until"] = monotonic() + _TAB_TTL
+
+
+@app.post("/slack/heartbeat")
+def keep_slack_tab(request: Request):
+    _check_slack_access(request)
+    with _LOCK:
+        _check_local_owner(request)
+        return {"connected": "slack_lease" in _S}
 
 
 class SlackCallback(BaseModel, extra="forbid"):
@@ -389,6 +441,10 @@ def _slack_account(request: Request):
                 s["slack_owner"] = key
                 if watch.account.connected:
                     s["slack_private"] = True
+                    if "slack_lease" not in s:
+                        s["slack_lease"] = object()
+                        s["slack_until"] = monotonic() + _TAB_TTL
+                        _schedule_expiry(s["slack_lease"], _TAB_TTL)
         except slack_source.ReadError as exc:
             raise HTTPException(412, str(exc)) from None
 
@@ -483,10 +539,11 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
         if "ok" not in body.model_fields_set:
             raise HTTPException(422, "적용 또는 거절을 직접 선택해 주세요.")
         with _session(request, None, require_open=True) as s:
+            previous_state = s["state"]
             text, status = slack_cards.confirm(s, body.card_id, body.ok, _now(s))
             if status == 404:
                 raise HTTPException(404, text)
-            if status == 200 and body.ok:
+            if status == 200 and body.ok and s["state"] is not previous_state:
                 edited = s["state"].schedule_log[-1]["item_id"]
                 if any(edited in (step["shown"]["impact"] or {}).get("at_risk", []) for step in s["steps"]):
                     _recalculate(s)

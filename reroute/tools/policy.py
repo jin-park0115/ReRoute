@@ -73,7 +73,8 @@ def record_rejection(
 
 
 def clear_memory(trip_id: str, *, state: TripState) -> int:
-    """선호만 지운다. 이미 거절한 제안은 다시 승인 대기로 바꾸지 않는다."""
+    """선호 기억과 동행 채널 감지 목록(#119)을 지운다. 이미 거절한 제안은 다시 승인 대기로 바꾸지 않는다.
+    돌려주는 값은 지운 선호 건수. 슬랙 실행의 저장 파일은 python -m reroute.pipeline.slack --forget으로 지운다."""
     if trip_id != state.trip_id:
         raise ValueError("다른 여행의 기억은 지울 수 없습니다")
     count = len(state.preferences_log)
@@ -84,6 +85,7 @@ def clear_memory(trip_id: str, *, state: TripState) -> int:
             *(row["proposal_id"] for row in state.preferences_log if "proposal_id" in row),
         ]
     state.preferences_log.clear()
+    state._channel_changes.clear()
     return count
 
 

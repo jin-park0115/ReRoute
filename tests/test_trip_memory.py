@@ -266,6 +266,24 @@ def test_created_booking_trip_keeps_taste_but_has_its_own_identity(db):
     assert trip(a)["traveler"]["max_extra_cost"] == 45000
 
 
+def test_reset_releases_only_own_previous_custom_trip(db):
+    from threading import Event
+
+    from reroute.pipeline.slack_watch import Watch
+
+    a, b = start(), start("B")
+    hotel = next(c for c in a.get("/bookings").json()["cards"] if c["kind"] == "hotel")
+    previous = a.post("/trip", json={"selected": {hotel["id"]: {"deadline": "22:00"}}}).json()["instance_id"]
+    session = next(s for s in trip_memory._active.values() if s["instance_id"] == previous)
+    worker = session["slack_watch"] = Watch()
+    signal = worker.signal = Event()
+    worker.account._pending = ("pending", 0, "callback")
+    body = {"scenario_id": "S5", "previous_trip_id": previous}
+    assert b.post("/reset", json=body).is_success and not signal.is_set()
+    assert a.post("/reset", json=body).is_success and signal.is_set()
+    assert "slack_watch" not in session and worker.account._pending is None
+
+
 def test_slack_start_is_scoped_to_user_and_trip(db, monkeypatch):
     monkeypatch.delenv("REROUTE_SLACK_LIVE", raising=False)
     rows, _ = db

@@ -48,6 +48,19 @@ async function send<T>(path: string, init?: RequestInit, ms = 15000, scope = act
 const call = async <T,>(path: string, init?: RequestInit, ms?: number) => (await send<T>(path, init, ms)).body
 const postBody = (body: object): RequestInit => ({ method: 'POST', body: JSON.stringify(body) })
 
+// 단일 여행 모드에서 연결한 탭만 살아 있음을 알린다. Slack 메시지는 읽지 않는다.
+export function keepSlackTab() {
+  if (personal || API_URL !== '/api') return
+  const timer = window.setInterval(() => {
+    if (sessionStorage.getItem('reroute.slack.connected')) {
+      void call<{ connected: boolean }>('/slack/heartbeat', postBody({})).then(({ connected }) => {
+        if (!connected) sessionStorage.removeItem('reroute.slack.connected')
+      }).catch(() => { /* 서버가 응답을 받지 못하면 자동 만료 */ })
+    }
+  }, 30000)
+  return () => window.clearInterval(timer)
+}
+
 /** 고른 예약 카드로 새 여행(#166). selected: 카드 ID → 고친 값 */
 export async function createTrip(selected: Record<string, Record<string, string>>): Promise<OnboardingTrip> {
   if (!API_URL) throw new Error('여행 생성 서버가 연결되지 않았어요.')
@@ -188,9 +201,9 @@ export function mergeTrip(run: Run, pos: number, trip: ServerTrip, serverSchedul
 
 // ---- 여행 상태와 챗봇(#33·#111) ----
 export interface SlackNotice {
-  card?: { card_id: string; impact: string }
+  card?: { card_id: string; impact: string; type?: 'vendor_request' }
   blocked?: string
-  resolution?: 'applied' | 'declined'
+  resolution?: 'applied' | 'declined' | 'simulated'
   title: string
   change: 'new' | 'changed' | 'cancelled' | 'none'
   phase: 'confirmed' | 'proposed' | 'clue' | 'inferred' | 'withdrawn' | 'conflict'
@@ -221,7 +234,10 @@ export type SlackAction = 'select' | 'start' | 'stop' | 'status' | 'disconnect'
 export type SlackGroup = { id: string; name: string }
 export const beginSlack = () => call<{ url: string }>('/slack/oauth/start', postBody({}))
 export const finishSlack = (state: string, code: string) =>
-  call<{ connected: boolean }>('/slack/oauth/finish', postBody({ state, code }))
+  call<{ connected: boolean }>('/slack/oauth/finish', postBody({ state, code })).then(result => {
+    if (!personal && API_URL === '/api' && result.connected) sessionStorage.setItem('reroute.slack.connected', '1')
+    return result
+  })
 export const getSlackGroups = () => call<SlackGroup[]>('/slack/groups', postBody({}), 30000)
 export const getSlackWatch = () => call<SlackStatus>('/slack/watch')
 export const controlSlack = (action: SlackAction, value = '', lookback?: string, consent?: boolean) =>
@@ -242,8 +258,10 @@ async function loadTrip(scenario: string, reset: boolean): Promise<OnboardingTri
 async function fetchTrip(scope: Scope, reset: boolean, seq: number): Promise<OnboardingTrip> {
   const { scenario } = scope
   const create = reset || !scope.id
+  const previous = active?.scenario === 'custom' && active.owner === scope.owner && scenario !== 'custom'
+    ? active.id : undefined
   const { body } = await send<OnboardingTrip>(create ? '/reset' : '/trip',
-    create ? postBody({ scenario_id: scenario }) : undefined, 60000, scope)
+    create ? postBody({ scenario_id: scenario, previous_trip_id: previous }) : undefined, 60000, scope)
   if (!body.instance_id || (scope.id && body.instance_id !== scope.id) || body.scenario_id !== scenario) {
     throw new ApiError(412, '여행 정보를 다시 확인해 주세요.')
   }

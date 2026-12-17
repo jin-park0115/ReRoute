@@ -10,7 +10,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
-from zoneinfo import ZoneInfo
 
 from reroute.types import Event
 
@@ -103,23 +102,6 @@ def _example(channel, state, position, start):
     return [Event(event_id=eid, source="slack", source_record_id=eid, type="channel_message",
                   trip_id=state.trip_id, channel=channel.id, author=("동행자A", "동행자B")[position],
                   occurred_at=start + timedelta(seconds=position + 1), tz=state.tz, text=texts[position])], position + 1
-
-
-def example_change(event, state, rows, proof):
-    """#141이 없는 개발 환경에서만 예제 두 쌍의 감지 결과를 재생한다."""
-    if event.channel not in EXAMPLES or not event.event_id.startswith(f"example-{event.channel}-"):
-        return
-    dinner = event.channel == "C-TRIP-JEJU"
-    item = next((i for i in state.items if i.type == "appointment" and "저녁" in getattr(i, "name", "")), None)
-    if dinner and not item:
-        return
-    day = event.occurred_at.astimezone(ZoneInfo(state.tz)) + timedelta(days=0 if dinner else 1)
-    after = day.replace(hour=20 if dinner else 10, minute=0, second=0, microsecond=0)
-    proof["quote"] = "저녁 8시로 하자" if dinner else "10시에"
-    rows.append({"event_id": event.event_id, "change": "changed" if dinner else "new",
-                 "status": "confirmed" if event.event_id.endswith("-1") else "proposed",
-                 "item_id": item.id if dinner else None, "item": item.name if dinner else "공항 카페",
-                 "after": after.isoformat(), "who": event.author})
 
 
 def read(channel: Channel, state, cursor, start: datetime, stopped, since: datetime | None = None):

@@ -1,8 +1,10 @@
 """루티의 Slack 감지 제어. 여행마다 별도 작업 한 개만 유지한다."""
 
 import re
+from copy import deepcopy
 from datetime import UTC, date, datetime, timedelta
-from threading import Event, RLock, Thread
+from threading import Event, Lock, RLock, Thread
+from time import monotonic
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -60,6 +62,9 @@ class Watch:
 
     def __init__(self):
         self.lock = RLock()
+        self.reader = Lock()
+        self.cursor = self.started_at = self.since = self.latest = None
+        self.retry_at = 0.0
         self.account = Account()
         self.generation = None
         self.channel = self.ticket = self.signal = None
@@ -111,6 +116,8 @@ class Watch:
             if self.signal:
                 self.signal.set()
             self.signal = self.ticket = self.error = None
+            self.cursor = self.started_at = self.since = self.latest = None
+            self.retry_at = 0.0
             self.changes = []
             self.proofs = {}
 
@@ -126,64 +133,94 @@ class Watch:
             self.generation = uuid4().hex
             signal = self.signal = Event()
             self.ticket = None
-            args = (signal, self.channel, state.model_copy(deep=True), start, since)
+            self.started_at, self.since = start, since
+            self.update(state)
+            args = (signal, self.channel, self.latest, start, since)
             Thread(target=self._run, args=args, name="slack-watch", daemon=True).start()
 
+    def update(self, state):
+        """승인·메일 반영 후의 여행 사본을 사용하고 대화 이력은 감지 작업에만 둔다."""
+        with self.lock:
+            if self.signal:
+                self.latest = state.model_copy(deep=True)
+
+    def _poll(self, signal, channel, state, start, since):
+        """정기 조회와 승인 직전 조회가 한 커서를 순서대로 사용한다. 호출자가 reader를 잡는다."""
+        with self.lock:
+            if signal is not self.signal or signal.is_set():
+                return None
+            cursor = self.cursor
+            trip = self.latest or state
+        events, nxt = source.read(channel, trip, cursor, start, signal, since)
+        with self.lock:
+            if signal is not self.signal or signal.is_set():
+                return None
+            # 조회 중 앱 일정이 바뀌었을 수도 있다. 한 묶음이 전부 성공한 뒤에만 커서도 갱신한다.
+            batch = (self.latest or state).model_copy(deep=True)
+            changes = channel_filter.changes(batch)
+            changes[:] = deepcopy(self.changes)
+            incoming = self.proofs.copy()
+            added = history = 0
+            for event in events:
+                if event.event_id in incoming or event.trip_id != batch.trip_id or event.channel != channel.id:
+                    continue
+                evidence.invalidate_edit(changes, incoming, event)
+                decision = channel_filter.handle(event, batch)
+                incoming[event.event_id] = evidence.evidence(event, decision, changes)
+                added += 1
+                history += event.occurred_at <= start
+            records = changes[-100:]
+            retained = {r[key] for r in records for key in ("event_id", "settled_by") if key in r}
+            recent = set(list(incoming)[-200:])
+            self.proofs = {k: v for k, v in incoming.items() if k in retained or k in recent}
+            self.changes, self.cursor = records, nxt
+            self.count += added
+            self.history_count += history
+            self.last_ok = datetime.now(UTC).isoformat()
+            self.error = None
+            self.retry_at = 0.0
+            return 30 if channel.live or not events else 3
+
+    def _read(self, signal, channel, state, start, since):
+        try:
+            return self._poll(signal, channel, state, start, since)
+        except Exception as exc:  # noqa: BLE001 - SDK 오류에는 원문이 포함될 수 있다.
+            error = exc if isinstance(exc, source.ReadError) else source.ReadError("메시지를 처리하지 못했어요.")
+            with self.lock:
+                if signal is not self.signal:
+                    return None
+                self.error = str(error)
+                if error.retry is None:
+                    signal.set()
+                    self.signal = None
+                else:
+                    self.retry_at = monotonic() + error.retry
+                return error.retry
+
+    def refresh_before_approval(self, state):
+        """실제 방을 다시 읽을 수 없으면 이전 합의로 실행하지 않는다."""
+        if not self.channel or not self.channel.live:
+            return True
+        started = monotonic()
+        if not self.signal or not self.started_at or not self.reader.acquire(timeout=2):
+            return False
+        try:
+            if self.error or not self.signal:
+                return False
+            self.update(state)
+            delay = self._read(self.signal, self.channel, state, self.started_at, self.since)
+            # 화면의 요청 제한(15초)을 넘긴 뒤 일정이 뒤늦게 바뀌지 않도록 한다.
+            return delay is not None and not self.error and monotonic() - started < 10
+        finally:
+            self.reader.release()
+
     def _run(self, signal, channel, state, start, since=None):
-        cursor = None
-        proofs, records = {}, []
-        if hasattr(channel_filter, "changes"):
-            channel_filter.changes(state).clear()
         while not signal.is_set():
-            delay = 30 if channel.live else 3
-            try:
-                events, nxt = source.read(channel, state, cursor, start, signal, since)
-                if signal.is_set():
-                    return
-                # 한 묶음이 전부 통과해야 읽은 위치와 감지 근거를 함께 교체한다.
-                batch = state.model_copy(deep=True)
-                changes = channel_filter.changes(batch) if hasattr(channel_filter, "changes") else list(records)
-                incoming = proofs.copy()
-                added = history = 0
-                for event in events:
-                    if event.event_id in incoming or event.trip_id != state.trip_id or event.channel != channel.id:
-                        continue
-                    evidence.invalidate_edit(changes, incoming, event)
-                    decision = channel_filter.handle(event, batch)
-                    incoming[event.event_id] = evidence.evidence(event, decision)
-                    if not hasattr(channel_filter, "changes") and not channel.live:
-                        source.example_change(event, batch, changes, incoming[event.event_id])
-                    evidence.check_agreement(changes, event, incoming)
-                    added += 1
-                    history += event.occurred_at <= start
-                records = changes[-100:]
-                retained = {r[key] for r in records for key in ("event_id", "settled_by") if key in r}
-                recent = set(list(incoming)[-200:])
-                proofs = {k: v for k, v in incoming.items() if k in retained or k in recent}
-                with self.lock:
-                    if signal is not self.signal:
-                        return
-                    self.changes, self.proofs = records, proofs
-                    self.count += added
-                    self.history_count += history
-                    self.last_ok = datetime.now(UTC).isoformat()
-                    self.error = None
-                    cursor = nxt
-                    if hasattr(channel_filter, "changes"):
-                        channel_filter.changes(state)[:] = records
-                if not channel.live and not events:
-                    delay = 30
-            except Exception as exc:  # noqa: BLE001 - 작업 스레드가 응답 원문을 출력하지 않도록 차단
-                # SDK 예외에 사용자 정보가 있을 수 있으므로 정해 둔 문구만 노출한다.
-                error = exc if isinstance(exc, source.ReadError) else source.ReadError("메시지를 처리하지 못했어요.")
-                with self.lock:
-                    if signal is not self.signal:
-                        return
-                    self.error = str(error)
-                    if error.retry is None:
-                        self.signal = None
-                        return
-                    delay = error.retry
+            with self.reader:
+                remaining = self.retry_at - monotonic()
+                delay = remaining if remaining > 0 else self._read(signal, channel, state, start, since)
+            if delay is None:
+                return
             signal.wait(delay)
 
 

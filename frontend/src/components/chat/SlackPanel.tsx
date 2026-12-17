@@ -18,13 +18,15 @@ function ScheduleReview({ notice, disabled, onConfirm }: {
   if (notice.phase !== 'confirmed') return null
   if (notice.resolution) return (
     <p className="mt-3 flex items-center gap-1 text-sm font-semibold text-primary">
-      <Check size={15} aria-hidden />{notice.resolution === 'applied' ? '앱에 반영했어요' : '거절했어요 · 기존 일정 유지'}
+      <Check size={15} aria-hidden />{notice.resolution === 'simulated' ? '업체 문의 모의 기록 · 예약 유지'
+        : notice.resolution === 'applied' ? '앱에 반영했어요' : '거절했어요 · 기존 일정 유지'}
     </p>
   )
   if (notice.blocked) return <p className="mt-2 text-sm text-warn">{notice.blocked}</p>
   const { card, change } = notice
   if (!card || change === 'none') return null
-  const label = { new: '앱에 추가', changed: '앱 일정 변경', cancelled: '앱에서 약속 취소' }[change]
+  const label = card.type === 'vendor_request' ? '업체 문의 모의 기록'
+    : { new: '앱에 추가', changed: '앱 일정 변경', cancelled: '앱에서 약속 취소' }[change]
   return (
     <div className="mt-3 border-t border-field pt-3">
       <p className="flex items-center gap-1 font-semibold text-primary"><ShieldCheck size={16} aria-hidden />반영 전 확인</p>
@@ -187,7 +189,7 @@ export function SlackPanel({ initial, busy, onAction, onConfirm }: Props) {
           {pending ? (
             <StartWatch key={pending} status={status} busy={busy} offline={offline} onAction={onAction} />
           ) : status.active ? (
-            <p className="sub">화면을 나가도 계속돼요. {status.live ? '중지하면 Slack 연결도 해제돼요.' : '채널을 바꾸려면 먼저 중지해 주세요.'}</p>
+            <p className="sub">화면을 나가도 계속돼요. {status.live ? '중지하면 Slack 연결도 해제돼요. 단일 여행 모드는 연결한 탭이 2분간 응답하지 않으면 감지를 종료해요.' : '채널을 바꾸려면 먼저 중지해 주세요.'}</p>
           ) : status.live ? null : (
             <form className="mt-2" onSubmit={e => {
               e.preventDefault()

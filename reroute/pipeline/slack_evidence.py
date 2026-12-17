@@ -38,12 +38,18 @@ def display_question(text):
     return safe[0] if safe else None
 
 
-def evidence(event, decision):
+def evidence(event, decision, rows=()):
     """원문 전체와 외부 사용자 ID는 저장하지 않는다."""
     change = getattr(decision, "schedule_change", None)
     quote = change.quote if change else ""
     text = getattr(event, "text", "") or ""
     hit = _FRAGMENT.search(quote) if quote and quote in text else None
+    # 재합의 답변은 필터가 "그래"만 인용하거나 같은 제안에 settled_by만 붙일 수 있다.
+    settled = any(r.get("settled_by") == event.event_id and r["status"] == "confirmed" for r in rows)
+    if not hit and (settled or (change and getattr(change, "status", None) == "confirmed")):
+        hit = re.fullmatch(r"그래|응|네|맞아|알겠어", quote) if quote and quote in text else None
+        if not hit and settled:
+            hit = _FRAGMENT.search(text)
     author = getattr(event, "author", "") or ""
     alias = author if re.fullmatch(r"동행자(?:[A-Z]|-[0-9a-f]{4})", author) else "동행자"
     # "좋아" 같은 짧은 인용이 별개 주제에 붙어 있으면 직접 동의로 볼 수 없다.
@@ -127,7 +133,8 @@ def notices(session, rows, proofs, channel, targets=None):
         title = getattr(item, "name", None) or place or "새 약속"
         if item and item.type == "flight":
             title = "항공편 " + (getattr(item, "flight", "") or "")
-        app = _time(getattr(item, "at", None) or getattr(item, "arrive", None), zone)
+        app = _time(getattr(item, "at", None) or getattr(item, "pickup_at", None)
+                    or getattr(item, "arrive", None) or getattr(item, "checkin_until", None), zone)
         at = _time(proof["at"], zone)
         date = app or after
         different = bool(date and at.date() != date.date())
@@ -212,38 +219,3 @@ def invalidate_edit(rows, proofs, event):
         elif key not in invalid:
             keep.append(row)
     rows[:] = keep
-
-
-def check_agreement(rows, event, proofs):
-    """시간이 다르거나 어느 제안에 답했는지 모호하면 확정으로 표시하지 않는다."""
-    if not rows:
-        return
-    row = next((r for r in reversed(rows) if r.get("settled_by", r["event_id"]) == event.event_id), None)
-    if not row or row["status"] != "confirmed":
-        return
-    proof = proofs[event.event_id]
-    text = event.text or ""
-    time = re.search(r"(?<!\d)([01]?\d|2[0-3]):([0-5]\d)(?!\d)", text)
-    if time and row["after"]:
-        after = datetime.fromisoformat(row["after"])
-        if (int(time[1]), int(time[2])) != (after.hour, after.minute):
-            proof.update(ambiguous=True, quote="")
-    # #141과 같은 기준으로 본문 답변은 본문만, 스레드 답변은 원글과 같은 스레드만 비교한다.
-    thread = getattr(event, "thread", None)
-    candidates = set()
-    for prior in rows:
-        if prior is row:
-            break
-        if prior.get("thread") != thread and not (thread and prior.get("root") == thread):
-            continue
-        key = (prior["item_id"], prior["change"], prior["after"], prior.get("place"))
-        if prior["status"] == "proposed":
-            candidates.add(key)
-        elif prior["status"] == "confirmed" or any(w in (prior.get("why") or "") for w in ("거둠", "단념")):
-            candidates.discard(key)
-    if len(candidates) > 1 and not re.search(r"\d+\s*시|\d+:\d+", text):
-        proof["ambiguous"] = True
-    if row.get("settled_by") and not proof["quote"] and not proof.get("ambiguous") and not proof.get("uncertain"):
-        fragment = proofs.get(row["event_id"], {}).get("quote")
-        if fragment and fragment in text:
-            proof["quote"] = fragment

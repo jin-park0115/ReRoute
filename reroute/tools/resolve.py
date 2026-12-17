@@ -153,6 +153,25 @@ def for_change(state: TripState, item_id: str, new_at: datetime, now: datetime) 
     return conflict, sorted(found, key=lambda o: (not o.passed, o.vendor, o.shift_min, o.id))
 
 
+def vendor_inquiry(state: TripState, item: Item, wanted: datetime, now: datetime) -> dict | None:
+    """동행자 합의는 예약 변경 권한이 아니다. 같은 업체에 보낼 문의 초안만 만든다."""
+    if item.type == "rental" and getattr(item, "pickup_at", None):
+        conflict, options = for_change(state, item.id, wanted, now)
+        if conflict:
+            option = next((o for o in options if o.passed and o.vendor and o.card
+                           and o.card["action"]["item_id"] == item.id), None)
+            if not option:
+                return None
+            return {**option.card, "text": f"합의한 시각은 영업시간과 맞지 않아요. 대안으로 {option.label} · "
+                                           + option.card["text"]}
+        draft = _rental_request(_local(item.pickup_at, state), item, wanted)
+    else:
+        name = getattr(item, "flight", None) or _name(item)
+        target = {"flight": "항공편", "hotel": "체크인", "rental": "픽업"}[item.type]
+        draft = f"[{name}] {target} 시각을 {wanted:%m/%d %H:%M}으로 변경할 수 있는지 확인 부탁드립니다."
+    return _vendor_option("A", item, "변경 가능 여부 문의", draft, 0).card
+
+
 def text(found: list[Option]) -> str:
     """카드 아래에 붙이는 후보 목록. 추천 1개에 표시하고, 탈락한 것은 사유를 붙인다."""
     if not any(o.passed for o in found):
