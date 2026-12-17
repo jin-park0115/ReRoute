@@ -2,6 +2,9 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { WeatherNotice } from '../components/common/WeatherNotice'
 import { describe, expect, it } from 'vitest'
 import type { Alternative, RecordIndex, Run, StateRecord } from '../types/records'
 import { heroScene } from '../components/common/labels'
@@ -15,6 +18,32 @@ const runs: Record<string, Run> = Object.fromEntries(index.scenarios.map((e) => 
   entry: e, record: JSON.parse(read(e.state)) as StateRecord, log: parseLog(read(e.log)),
 }]))
 const view = (id: string, pos: number) => deriveView(runs[id], pos, index.trip)
+
+it('S25 야외 일정 예보와 대안을 지각 위험이나 교통 제안과 구분한다', () => {
+  expect(view('S25', 0).weather).toEqual([])
+  const v = view('S25', 1)
+  expect(v.weather).toMatchObject([{ peak_pct: 70, suggested_pct: 30, suggested_start: '2027-05-25T12:00:00+09:00' }])
+  expect(v.openRisks).toEqual([])
+  expect(v.offer).toBeNull()
+  expect(v.sources['WX-JEJU-0525-09'].label).toBe('시간별 강수 확률')
+  const html = renderToStaticMarkup(createElement(WeatherNotice, { advice: v.weather![0], tz: v.tz }))
+  for (const part of ['애월 해안 산책', '70%', '12:00', '30%', '제주 박물관 입장권', '기존 일정은 그대로']) {
+    expect(html).toContain(part)
+  }
+})
+
+it('중복 예보는 무시하고 정정 예보나 일정 변경 뒤에는 옛 추천을 숨긴다', () => {
+  const run = structuredClone(runs.S25)
+  const step = run.record.steps[0]
+  const next = structuredClone(step)
+  next.shown = { impact: null, drafts: [], alternatives: [] }
+  run.record.steps.push(next)
+  expect(deriveView(run, 2, index.trip).weather).toHaveLength(1)
+  next.shown.weather_area = '제주 애월'
+  expect(deriveView(run, 2, index.trip).weather).toEqual([])
+  step.items.find((i) => i.id === 'APT-1')!.at = '2027-05-25T12:00:00+09:00'
+  expect(deriveView(run, 1, index.trip).weather).toEqual([])
+})
 
 it('항공편은 공항과 숙소 도착 시각을 구분하고 변경 비용의 범위를 표시한다', () => {
   const flight: Alternative = {
