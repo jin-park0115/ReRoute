@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { chooseRoutie, myRoutie, Routie, ROUTIE_NAMES, type RoutieSheet } from '../components/chat/Routie'
 import type { Replay } from '../hooks/useReplay'
 import { personal } from '../services/session'
-import { finishOnboarding, saveOptions, setOption } from '../services/api'
+import { finishOnboarding, setOption } from '../services/api'
 import { personality, pickedOptions, SCREENS, toggleCard, type OptionName, type Traveler } from '../services/onboarding'
 
 const ICON: Record<string, LucideIcon> = {
@@ -14,11 +14,12 @@ const ICON: Record<string, LucideIcon> = {
 interface Props {
   r: Pick<Replay, 'openChat'>
   base: Traveler // 고르기 전 설정
+  sharedRevision?: number
   onDone: (saved: boolean) => void
 }
 
 /** 처음 열 때(#167): 취향 2화면 → 성향 카드 → 루티 고르기. 마지막에 루티를 만나러 갈 때 한 번에 저장한다 */
-export function OnboardingPage({ r, base, onDone }: Props) {
+export function OnboardingPage({ r, base, sharedRevision, onDone }: Props) {
   const [step, setStep] = useState(0)
   const [picked, setPicked] = useState<string[]>([])
   const [state, setState] = useState<'idle' | 'saving' | 'failed'>('idle')
@@ -33,11 +34,13 @@ export function OnboardingPage({ r, base, onDone }: Props) {
   async function save() {
     setState('saving')
     try {
-      await r.openChat() // 화면과 서버의 여행을 먼저 맞춘다: 나중에 맞추면 서버가 초기화되어 고른 값이 지워진다
+      const current = await r.openChat()
       const options = pickedOptions(picked)
-      if (personal && Object.keys(options).length) await saveOptions(options)
-      else for (const [name, value] of Object.entries(options)) await setOption(name as OptionName, value)
-      await finishOnboarding()
+      if (personal) await finishOnboarding(options, sharedRevision ?? current.shared_revision)
+      else {
+        for (const [name, value] of Object.entries(options)) await setOption(name as OptionName, value)
+        await finishOnboarding()
+      }
       chooseRoutie(sheet)
       onDone(true)
     } catch {
@@ -114,7 +117,9 @@ export function OnboardingPage({ r, base, onDone }: Props) {
         <button type="button" className="link min-h-11" onClick={() => { setPicked(picked.filter((x) => !mine.some((c) => c.id === x))); move(step + 1) }}>건너뛰기</button>
       </div>
       <h1>{screen.title}</h1>
-      <p className="sub">마음에 드는 걸 모두 골라 주세요</p>
+      <p className="sub">{personal
+        ? '모든 여행에 쓸 기본 취향이에요. 여행마다 따로 바꿀 수 있어요.'
+        : '마음에 드는 걸 모두 골라 주세요'}</p>
       <div role="group" aria-label={screen.title} className="mt-5 mb-4 grid grid-cols-2 gap-3">
         {screen.cards.map((c) => {
           const on = picked.includes(c.id)
