@@ -148,7 +148,10 @@ def to_event(mail: Mail, state: TripState, *, read=None) -> tuple[Event | None, 
     for line in lines:
         for pattern in _CANCEL:
             if m := pattern.search(line):
+                # 운항일: 결항을 알린 그 줄의 날짜만(메일 꼬리의 "…기준" 날짜와 헷갈리지 않게). 없으면 모름
+                day = _date(line, received)
                 return Event.model_validate({**base, "type": "flight_cancelled", "flight": m[1],
+                                             **({"flight_date": day.isoformat()} if day else {}),
                                              "body": line[:BODY_MAX]}), "항공편 결항(보류)"
     if mail.item:
         return Event.model_validate({**base, "type": "vendor_reply", "item": mail.item, "body": reply_text(mail.text)}), "업체 회신"

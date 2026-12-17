@@ -36,6 +36,7 @@ from reroute.agent import agent, chat, tools_read, user_events
 from reroute.config import resolve_mode
 from reroute.gates import channel_filter
 from reroute.gates.prefilter import gate_in
+from reroute.gates.recheck import pending_for_cancel
 from reroute.pipeline import (
     slack_cards,
     slack_evidence,
@@ -207,15 +208,14 @@ def _bookings(demo_key: str | None) -> tuple[list[dict], list, str | None, bool]
 
 
 def _gmail_news(s: dict, demo_key: str | None) -> None:
-    """Gmail로 만든 여행: 아직 처리하지 않은 소식 메일을 관문 → 에이전트로. 결항이면 대기 중인 제안을 먼저 철회한다."""
+    """Gmail로 만든 여행: 아직 처리하지 않은 소식 메일을 관문 → 에이전트로. 결항이면 그 편·운항일에서 나온 대기 제안을 먼저 철회한다."""
     if not s.get("gmail"):
         return
     for event in gmail_api.news(s):
         s["mode"] = _gmail_mode(demo_key)
         if event.type == "flight_cancelled":
-            for p in s["state"].proposals:
-                if p.status == "pending_approval":
-                    withdraw(s["state"], p.proposal_id)
+            for p in pending_for_cancel(event, s["state"]):
+                withdraw(s["state"], p.proposal_id)
         try:
             _process(s, event)
         except HTTPException:  # 하루 호출 상한: 메일은 남겨 두고 다음 요청에서 다시 처리한다
