@@ -15,6 +15,7 @@ import { MessagesPage } from './pages/MessagesPage'
 import { OnboardingPage } from './pages/OnboardingPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { API_URL, getTrip, keepSlackTab, type OnboardingTrip } from './services/api'
+import { personal } from './services/session'
 import type { Traveler } from './services/onboarding'
 
 // 시연 모드: 주소에 ?demo가 있을 때만 시나리오 전환·기록 정보가 보인다
@@ -55,7 +56,7 @@ function FirstScreen() {
 
 function ReplayHome({ onGmail, startOnboarding }: { onGmail: () => void; startOnboarding: boolean }) {
   const r = useReplay(demo)
-  const entryPage = demo ? 'home' : 'chat'
+  const entryPage = demo ? 'home' : personal && params.get('resume') === 'itinerary' ? 'itinerary' : 'chat'
   const [page, setPage] = useState<Page>(entryPage)
   const [edits, setEdits] = useState<Record<string, string>>({})
   // 온보딩(#167): 서버가 처음이라고 하면 취향부터 고른다. 값은 고르기 전 설정
@@ -147,7 +148,7 @@ function ReplayHome({ onGmail, startOnboarding }: { onGmail: () => void; startOn
           : <OnboardingPage r={r} base={taste} onDone={(saved) => {
             setTaste(null)
             setAskBooking(saved)
-            if (!demo) window.history.replaceState(null, '', '?view=routie')
+            if (!demo) window.history.replaceState(null, '', saved && personal ? '?view=routie&resume=itinerary' : '?view=routie')
             go(saved || !demo ? 'chat' : 'home')
           }} />}
       </main>

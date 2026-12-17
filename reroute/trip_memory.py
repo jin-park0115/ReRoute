@@ -90,9 +90,9 @@ class Store:
         except (KeyError, ValueError, TypeError, AttributeError):
             raise HTTPException(401, "사용자를 확인할 수 없어요.") from None
 
-    def _request(self, method, path, **kwargs):
+    def _request(self, method, path, *, prefer="return=representation", **kwargs):
         try:
-            res = httpx.request(method, self.url + path, headers={**self.headers, "Prefer": "return=representation"},
+            res = httpx.request(method, self.url + path, headers={**self.headers, "Prefer": prefer},
                                 timeout=8, follow_redirects=False, **kwargs)
             if res.status_code in (401, 403):
                 raise HTTPException(401, "인증이 만료됐어요. 다시 연결해 주세요.")
@@ -113,6 +113,9 @@ class Store:
             raise HTTPException(404, "이 여행을 찾을 수 없어요.")
         if rows == [] and method == "PATCH":
             raise HTTPException(412, "다른 화면에서 기억이 바뀌었어요. 여행을 다시 열어 주세요.")
+        return self._validate_row(rows, trip_id)
+
+    def _validate_row(self, rows, trip_id=None) -> TripRow:
         try:
             row = TripRow.model_validate(rows[0])
         except (ValidationError, TypeError, IndexError, KeyError):
@@ -130,6 +133,40 @@ class Store:
     def save(self, row: TripRow, memory: Memory) -> TripRow:
         return self._row("PATCH", row.id, row.revision,
                          json={"revision": row.revision + 1, "memory": memory.model_dump(mode="json")})
+
+    def onboarded(self) -> bool:
+        rows = self._request("GET", "/rest/v1/user_onboarding",
+                             params={"user_id": f"eq.{self.owner}", "select": "user_id,onboarding_done"})
+        if rows == []:
+            return False
+        if rows != [{"user_id": str(self.owner), "onboarding_done": True}]:
+            raise HTTPException(503, _ERROR)
+        return True
+
+    def finish_onboarding(self):
+        # 다른 탭에서 이미 완료했다면 최초 완료 시각을 유지한다.
+        self._request("POST", "/rest/v1/user_onboarding", json={"onboarding_done": True},
+                      prefer="resolution=ignore-duplicates,return=representation")
+
+    def booking_choices(self, trip_id: UUID) -> dict[tuple[str, str], bool]:
+        rows = self._request("GET", "/rest/v1/booking_review",
+                             params={"user_id": f"eq.{self.owner}", "trip_id": f"eq.{trip_id}",
+                                     "select": "user_id,trip_id,source,source_record_id,picked"})
+        choices = {}
+        try:
+            for r in rows:
+                if r["user_id"] != str(self.owner) or r["trip_id"] != str(trip_id) or type(r["picked"]) is not bool:
+                    raise ValueError
+                choices[r["source"], r["source_record_id"]] = r["picked"]
+        except (KeyError, TypeError, ValueError):
+            raise HTTPException(503, _ERROR) from None
+        return choices
+
+    def create_reviewed(self, memory: Memory, previous: str | None, reviews: list[dict]) -> TripRow:
+        rows = self._request("POST", "/rest/v1/rpc/create_reviewed_trip",
+                             json={"p_previous": previous, "p_memory": memory.model_dump(mode="json"),
+                                   "p_reviews": reviews})
+        return self._validate_row(rows)
 
 
 def connect(request: Request) -> Store | None:
@@ -174,11 +211,18 @@ def release_custom_watch(store: Store, trip_id: UUID) -> None:
         session.pop("slack_pending", None)
 
 
-def start_custom(store: Store, session: dict) -> None:
+def start_custom(store: Store, session: dict, previous: str | None, reviews: list[dict]) -> None:
     """새 예약 여행은 예제와 별도 ID를 쓴다. 선택한 메일과 일정 자체는 메모리에만 둔다."""
-    row = store.create("custom", Memory.capture(session["state"]))
+    row = store.create_reviewed(Memory.capture(session["state"]), previous, reviews)
     session.update(instance_id=str(row.id), records={})
     _remember(store, row, session)
+
+
+def requested_trip(request: Request) -> UUID:
+    try:
+        return UUID(request.headers.get("X-Trip-Id", ""))
+    except ValueError:
+        raise HTTPException(400, "여행 ID가 필요해요.") from None
 
 
 @contextmanager
@@ -189,10 +233,7 @@ def journey(store: Store, request: Request, reset_id: str | None = None, initial
         row = None
         current = None
     else:
-        try:
-            trip_id = UUID(raw or "")
-        except ValueError:
-            raise HTTPException(400, "여행 ID가 필요해요.") from None
+        trip_id = requested_trip(request)
         row = store.load(trip_id)
         if reset_id is not None and reset_id != row.scenario_id:
             raise HTTPException(400, "다른 시나리오는 새 여행으로 시작해 주세요.")
@@ -212,14 +253,20 @@ def journey(store: Store, request: Request, reset_id: str | None = None, initial
                 if initialize is None or (reset_id is None and request.method != "GET"):
                     raise HTTPException(412, "여행을 다시 열고 최신 제안을 확인해 주세요.")
                 initialize(session, row.scenario_id if row else reset_id, row.memory if row else Memory())
+                session["onboarded"] = store.onboarded()
                 if not row:
                     row = store.create(reset_id, Memory.capture(session["state"]))
                 session["instance_id"] = str(row.id)
+            elif not session["onboarded"] and request.method == "GET":
+                session["onboarded"] = store.onboarded()
+            was_done = session["onboarded"]
             before = Memory.capture(session["state"])
             yield session
             after = Memory.capture(session["state"])
             if after != before:
                 row = store.save(row, after)
+            if not was_done and session["onboarded"]:
+                store.finish_onboarding()
             _remember(store, row, session)
     finally:
         tools_read._RECORDS = previous

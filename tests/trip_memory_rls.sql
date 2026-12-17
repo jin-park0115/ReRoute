@@ -9,9 +9,32 @@ $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
 grant usage on schema auth to authenticated;
 insert into auth.users values ('00000000-0000-4000-8000-000000000001'), ('00000000-0000-4000-8000-000000000002');
 \ir ../supabase/migrations/202612160001_trip_memory.sql
+\ir ../supabase/migrations/20261217043021_booking_review.sql
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-000000000001';
 insert into public.trip_memory (scenario_id, memory) values ('S5','{}') returning id as trip_a \gset
+insert into public.user_onboarding (onboarding_done) values (true) on conflict (user_id) do nothing;
+insert into public.user_onboarding (onboarding_done) values (true) on conflict (user_id) do nothing;
+select id as custom_a from public.create_reviewed_trip(:'trip_a', '{}',
+    '[{"source":"gmail","source_record_id":"mail-1","picked":false},
+      {"source":"slack","source_record_id":"mail-1","picked":true}]') \gset
+select id from public.create_reviewed_trip(:'trip_a', '{}',
+    '[{"source":"gmail","source_record_id":"mail-1","picked":false}]');
+do $$
+begin
+    if (select count(*) from public.booking_review) <> 5
+        or (select count(*) from public.booking_review where not picked) <> 3
+        or (select count(*) from public.user_onboarding) <> 1 then
+        raise exception '예약 확인 기록 또는 온보딩 중복';
+    end if;
+    begin
+        perform public.create_reviewed_trip(null, '{}',
+            '[{"source":"other","source_record_id":"mail-1","picked":true}]');
+        raise exception '유효하지 않은 입력 허용';
+    exception when check_violation then null;
+    end;
+    if (select count(*) from public.trip_memory) <> 3 then raise exception '여행 부분 저장'; end if;
+end $$;
 update public.trip_memory set memory = '{"options":{"max_extra_cost":45000}}', revision = 1
     where id = :'trip_a' and revision = 0;
 do $$
@@ -26,8 +49,25 @@ begin
     end;
 end $$;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-000000000002';
+select set_config('test.other_trip', :'custom_a', true);
 do $$
 begin
+    if exists (select from public.booking_review) or exists (select from public.user_onboarding) then
+        raise exception '타인 선택 조회 허용';
+    end if;
+    update public.booking_review set picked = true;
+    if found then raise exception '타인 선택 수정 허용'; end if;
+    begin
+        insert into public.booking_review (trip_id, source, source_record_id, picked)
+            values (current_setting('test.other_trip')::uuid, 'gmail', 'mail-2', false);
+        raise exception '타인 여행에 저장 허용';
+    exception when insufficient_privilege then null;
+    end;
+    begin
+        perform public.create_reviewed_trip(current_setting('test.other_trip')::uuid, '{}', '[]');
+        raise exception '다른 사용자의 여행으로 생성 허용';
+    exception when insufficient_privilege then null;
+    end;
     if exists (select from public.trip_memory) then raise exception '타인 조회 허용'; end if;
     update public.trip_memory set memory = '{}';
     if found then raise exception '타인 수정 허용'; end if;
@@ -40,6 +80,14 @@ begin
 end $$;
 insert into public.trip_memory (scenario_id, memory) values ('S5','{}');
 set local role anon;
+do $$
+begin
+    if has_function_privilege('public.create_reviewed_trip(uuid,jsonb,jsonb)', 'execute')
+        or has_table_privilege('public.booking_review', 'select')
+        or has_table_privilege('public.user_onboarding', 'select') then
+        raise exception '미인증 접근 허용';
+    end if;
+end $$;
 do $$
 begin
     perform * from public.trip_memory;

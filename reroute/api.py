@@ -11,6 +11,7 @@ import uuid
 from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
+from hashlib import sha256
 from threading import Timer
 from time import monotonic
 from typing import Annotated, Any, Literal
@@ -697,7 +698,7 @@ def _recalculate(s: dict) -> None:
 
 @app.post("/onboarding/done")
 def post_onboarding_done(request: Request, demo_key: str | None = DemoKey) -> dict:
-    """고른 취향(온보딩·설정 화면)을 추천에 반영하고 완료로 표시. /reset이면 다시 처음부터."""
+    """개인 여행은 계정 단위로, 로컬 시연은 현재 세션에만 완료를 표시한다."""
     with _session(request, demo_key) as s:
         if "instance_id" not in s and getattr(s["state"], "options_log", None):  # 모두 건너뛰면 처음 추천 그대로
             _recalculate(s)
@@ -705,13 +706,28 @@ def post_onboarding_done(request: Request, demo_key: str | None = DemoKey) -> di
         return _trip(s)
 
 
+def _review_key(card: dict) -> tuple[str, str]:
+    """메일 ID는 이미 해시다. Slack은 방·메시지 식별자를 그대로 저장하지 않는다."""
+    if card.get("source") == "slack":
+        raw = card.get("source_record_id") or card["id"]
+        return "slack", sha256(raw.encode()).hexdigest()
+    return "gmail", card["id"]
+
+
 @app.get("/bookings")
-def get_bookings() -> dict:
-    """예약 확인 화면(#166)의 카드. 공개 데모는 예제 메일의 분류 기록(bookings.json) 그대로."""
+def get_bookings(request: Request) -> dict:
+    """저장한 선택은 같은 사용자·여행에서만 복원한다. 원본 예제 파일은 그대로 둔다."""
     path = ROOT / "frontend" / "public" / "records" / "bookings.json"
     if not path.exists():
         raise HTTPException(404, "예약 카드 기록이 없어요.")
-    return json.loads(path.read_text(encoding="utf-8"))
+    data = json.loads(path.read_text(encoding="utf-8"))
+    store = trip_memory.connect(request)
+    if store:
+        row = store.load(trip_memory.requested_trip(request))
+        choices = store.booking_choices(row.id)
+        data["cards"] = [c for c in data["cards"] if choices.get(_review_key(c)) is not False]
+        data["picked"] = [c["id"] for c in data["cards"] if choices.get(_review_key(c))]
+    return data
 
 
 class CreateTripIn(BaseModel):
@@ -729,10 +745,17 @@ def create_trip(request: Request, body: CreateTripIn, demo_key: str | None = Dem
         template = load_trip_state()
         current = None
         onboarded = False
-        if store and request.headers.get("X-Trip-Id"):
+        previous = None
+        if store and "X-Trip-Id" in request.headers:
             with trip_memory.journey(store, request) as current:
                 template.traveler = dict(current["state"].traveler)
                 onboarded = current["onboarded"]
+                previous = current["instance_id"]
+            choices = store.booking_choices(uuid.UUID(previous))
+            if any(c["id"] in body.selected and choices.get(_review_key(c)) is False for c in cards):
+                raise HTTPException(412, "이미 제외한 예약이 있어요. 예약 목록을 다시 열어 주세요.")
+        elif store:
+            onboarded = store.onboarded()
         elif not store and _S:
             _check_local_owner(request)
             template.traveler = dict(_S["state"].traveler)
@@ -749,7 +772,13 @@ def create_trip(request: Request, body: CreateTripIn, demo_key: str | None = Dem
              "bookings": chat.booking_sources(picked, mails, booking_trip, booking_trip),  # 고른 예약 메일만 근거로
              "scenario_time": min(times, default=datetime.now(UTC)), "started": monotonic()}
         if store:
-            trip_memory.start_custom(store, s)
+            reviews = []
+            for card in cards:
+                if card["status"] == "excluded" or card["kind"] == "other":
+                    continue
+                source, record_id = _review_key(card)
+                reviews.append({"source": source, "source_record_id": record_id, "picked": card["id"] in body.selected})
+            trip_memory.start_custom(store, s, previous, reviews)
             slack_watch.release(current)
         else:
             tools_read._RECORDS.clear()

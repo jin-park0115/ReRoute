@@ -19,7 +19,9 @@ def db(monkeypatch):
     monkeypatch.setattr(trip_memory, "_active", OrderedDict())
     owners = {"Bearer A": str(uuid4()), "Bearer B": str(uuid4())}
     rows = {}
-    flags = {"fail": False, "conflict": False}
+    reviews = {}
+    completed = set()
+    flags = {"fail": False, "conflict": False, "reviews": reviews}
 
     def request(method, url, *, headers, params=None, json=None, **kwargs):
         assert headers["apikey"] == "sb_publishable_test"
@@ -28,6 +30,35 @@ def db(monkeypatch):
             return httpx.Response(401)
         if url.endswith("/auth/v1/user"):
             return httpx.Response(200, json={"id": owner})
+        if url.endswith("/rest/v1/user_onboarding"):
+            if method == "POST":
+                assert json == {"onboarding_done": True} and "resolution=ignore-duplicates" in headers["Prefer"]
+                if flags["fail"]:
+                    raise httpx.ConnectError("private failure")
+                completed.add(owner)
+            else:
+                assert params["user_id"] == f"eq.{owner}"
+            return httpx.Response(200, json=[{"user_id": owner, "onboarding_done": True}] if owner in completed else [])
+        if url.endswith("/rest/v1/booking_review"):
+            assert method == "GET" and params["user_id"] == f"eq.{owner}"
+            if flags.get("read_error"):
+                return httpx.Response(503)
+            return httpx.Response(200, json=[r for r in reviews.values()
+                                             if r["user_id"] == owner and params["trip_id"] == "eq." + r["trip_id"]])
+        if url.endswith("/rest/v1/rpc/create_reviewed_trip"):
+            assert method == "POST" and set(json) == {"p_reviews", "p_memory", "p_previous"}
+            if flags["fail"]:
+                raise httpx.ConnectError("private failure")
+            uid = str(uuid4())
+            prev = json["p_previous"]
+            assert not prev or rows[prev]["user_id"] == owner
+            for review in json["p_reviews"]:
+                assert set(review) == {"source", "source_record_id", "picked"}
+                for target in (uid, prev) if prev else (uid,):
+                    key = (owner, target, review["source"], review["source_record_id"])
+                    reviews[key] = dict(user_id=owner, trip_id=target, **review)
+            rows[uid] = {"id": uid, "user_id": owner, "revision": 0, "scenario_id": "custom", "memory": json["p_memory"]}
+            return httpx.Response(200, json=[rows[uid]])
         assert url.endswith("/rest/v1/trip_memory")
         if method == "POST":
             uid = str(uuid4())
@@ -236,6 +267,70 @@ def test_onboarding_settings_and_items_are_private(db):
     assert answers.items() <= restored["traveler"].items()
     assert restored["steps"][0]["personalized"]["decide_style"] == "pick"
     assert "USR-1" not in restored["traveler"]["must_keep"]
+
+
+def test_onboarding_is_per_user_and_options_are_per_trip(db):
+    a, other, b = start(), start(), start("B")
+    settings = {"decide_style": "pick", "buffer_min": 0, "can_drive": False, "max_extra_cost": 45000,
+                "max_transfers": 0, "checked_bag": False, "heavy_luggage": True, "preferred_transport": "taxi",
+                "allow_flight_change": False}
+    assert a.post("/options", json=settings).is_success
+    assert a.post("/onboarding/done").is_success
+    assert a.post("/onboarding/done").is_success
+    assert trip(other)["onboarded"] and trip(other)["traveler"]["max_extra_cost"] == 50000
+    trip_memory._active.clear()
+    restored = trip(a)
+    assert restored["onboarded"] and settings.items() <= restored["traveler"].items()
+    assert not trip(b)["onboarded"]
+    assert trip(start())["onboarded"]
+
+
+def test_reviews_restore_only_in_the_selected_trip(db):
+    rows, flags = db
+    a, b, other = start(), start("B"), start()
+    cards = a.get("/bookings").json()["cards"]
+    assert len(cards) == 5
+    selected = {c["id"]: {} for c in cards if c["status"] == "sure"}
+    hotel = next(c for c in cards if c["kind"] == "hotel")
+    selected[hotel["id"]] = {"title": "비공개 숙소"}
+    created = a.post("/trip", json={"selected": selected})
+    assert created.is_success, created.text
+    assert "비공개 숙소" not in str(rows) + str(flags)
+    assert len(a.get("/bookings").json()["cards"]) == 4
+    a.headers["X-Trip-Id"] = created.json()["instance_id"]
+    assert len(trip(a)["items"]) == 4
+    trip_memory._active.clear()
+    restored = a.get("/bookings").json()
+    assert len(restored["cards"]) == 4 and set(restored["picked"]) == set(selected)
+    for c in (other, b):
+        assert len(c.get("/bookings").json()["cards"]) == 5
+    b.headers["X-Trip-Id"] = a.headers["X-Trip-Id"]
+    assert b.get("/bookings").status_code == 404
+    assert TestClient(api.app).get("/bookings").status_code == 401
+
+
+def test_review_failure_keeps_previous_session(db):
+    rows, flags = db
+    a = start()
+    cards = a.get("/bookings").json()["cards"]
+    flags["fail"] = True
+    assert a.post("/onboarding/done").status_code == 503
+    assert not trip(a)["onboarded"]
+    failed = a.post("/trip", json={"selected": {cards[0]["id"]: {}}})
+    assert failed.status_code == 503 and "private failure" not in failed.text
+    assert len(rows) == 1 and not flags["reviews"]
+    assert len(a.get("/bookings").json()["cards"]) == 5
+    flags["read_error"] = True
+    assert a.get("/bookings").status_code == 503
+
+
+def test_checked_uncertain_card_and_stale_selection(db):
+    a = start()
+    cards = a.get("/bookings").json()["cards"]
+    choice = next(c["id"] for c in cards if c["status"] == "check")
+    assert a.post("/trip", json={"selected": {choice: {}}}).is_success
+    assert a.get("/bookings").json()["picked"] == [choice]
+    assert a.post("/trip", json={"selected": {cards[0]["id"]: {}}}).status_code == 412
 
 
 def test_created_booking_trip_keeps_taste_but_has_its_own_identity(db):

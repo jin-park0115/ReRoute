@@ -2,7 +2,7 @@
 // 시연 암호(X-Demo-Key)는 화면 코드에 넣지 않는다: 화면에서 부르는 서버는 항상 녹화 재생(cached)이다.
 import { authHeaders, personal, remember, withTripScope, type Scope } from './session'
 import type { OptionName, Traveler } from './onboarding'
-import type { Proposal, Run, RunLogLine, ServerStep, ServerTrip, Step, TripEvent } from '../types/records'
+import type { BookingRecord, Proposal, Run, RunLogLine, ServerStep, ServerTrip, Step, TripEvent } from '../types/records'
 
 export const API_URL = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '')
 
@@ -59,6 +59,17 @@ export function keepSlackTab() {
     }
   }, 30000)
   return () => window.clearInterval(timer)
+}
+
+/** 여행을 연 계정과 동일한 범위에서만 예약 확인 기록을 읽는다. */
+export async function getBookings() {
+  if (personal && !active) await getTrip()
+  const scope = active
+  const data = await call<BookingRecord & { picked?: string[] }>('/bookings')
+  if (personal && (active?.owner !== scope?.owner || active?.id !== scope?.id)) {
+    throw new ApiError(412, '여행이 바뀌었어요. 예약 목록을 다시 열어 주세요.')
+  }
+  return data
 }
 
 /** 고른 예약 카드로 새 여행(#166). selected: 카드 ID → 고친 값 */

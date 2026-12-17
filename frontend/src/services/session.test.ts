@@ -27,6 +27,21 @@ afterEach(() => {
 })
 
 describe('개인 여행 세션', () => {
+  it('예약 확인은 여행별 선택을 읽고 서버 장애 시 예제 목록을 노출하지 않는다', async () => {
+    const bookings = { cards: [{ id: 'example', status: 'check' }], picked: ['example'] }
+    const network = vi.fn().mockResolvedValueOnce(result(identity('A')))
+      .mockResolvedValueOnce(result({ instance_id: 'mine', scenario_id: 'S1', onboarded: true }))
+      .mockResolvedValueOnce(result(bookings))
+      .mockResolvedValueOnce(result({ detail: '저장소 오류' }, 503))
+    vi.stubGlobal('fetch', network)
+    const { loadBookings } = await import('./records')
+    expect(await loadBookings()).toEqual(bookings)
+    expect(network.mock.calls[2][0]).toBe(apiUrl + '/bookings')
+    expect(network.mock.calls[2][1].headers).toMatchObject({ Authorization: 'Bearer test-A', 'X-Trip-Id': 'mine' })
+    await expect(loadBookings()).rejects.toMatchObject({ status: 503 })
+    expect(network).toHaveBeenCalledTimes(4)
+  })
+
   it('예약 여행을 시연으로 초기화하면 이전 감지 대상 ID를 함께 보낸다', async () => {
     vi.stubGlobal('sessionStorage', {
       getItem: (k: string) => memory.get(k) ?? null,
