@@ -145,6 +145,10 @@ class Inbox:
                 d = Decision(decision=gate["decision"], reason=gate["reason"])
             else:
                 d = analyze(event, state)
+            if self.followup and self.followup["status"] == "confirmed":
+                car = next((i for i in state.items if i.id == self.followup["item"]), None)
+                if car and getattr(car, "home_card", None) and car.home_card != self.followup["label"]:
+                    self.followup.update(label=car.home_card, reason=d.reason)
             for p in state.proposals:
                 if p.status == "pending_approval":
                     withdraw(state, p.proposal_id)
@@ -159,7 +163,8 @@ class Inbox:
             if now >= datetime.fromisoformat(self.followup["deadline"]):
                 rid = "timeout-" + self.followup["proposal_id"]
                 self._reply(Event(event_id=rid, source_record_id=rid, source="vendor_reply", type="reply_timeout",
-                                  item=self.followup["item"], trip_id=self.state.trip_id, occurred_at=now))
+                                  item=self.followup["item"], proposal_id=self.followup["proposal_id"],
+                                  trip_id=self.state.trip_id, occurred_at=now))
 
     def _reply(self, event: Event):
         request = self.followup
@@ -167,11 +172,13 @@ class Inbox:
                 or event.occurred_at > _now()):
             return
         state = self.state.model_copy(deep=True)
-        event = event.model_copy(update={"proposal_id": request["proposal_id"]})
+        # 재요청 뒤에는 이전 업체 회신을 새 제안의 회신으로 간주하지 않는다.
+        car = next(i for i in state.items if i.id == event.item)
+        if getattr(event, "proposal_id", None) is None and not getattr(car, "vendor_history", None):
+            event = event.model_copy(update={"proposal_id": request["proposal_id"]})
         if not gate_in(event, state)["pass"]:
             return
         result = agent.run(event, state, mode="cached")
-        car = next(i for i in state.items if i.id == event.item)
         if car.vendor_status == "waiting":
             return
         request.update(status=car.vendor_status, label=car.home_card, reason=result.reason,

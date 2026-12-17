@@ -19,6 +19,9 @@ def build_drafts(event: Event, state: TripState, impact: Impact,
                  alternative: Alternative | None, sources: dict[str, str]) -> list[Draft]:
     tz = ZoneInfo(event.tz or state.tz)
     base = event.after.astimezone(tz).date() if event.after else None
+    if any(f"confirmed_pickup.{key}" in impact.new_times for key in impact.at_risk):
+        # 추가 지연으로 도착일이 바뀌면 '오늘'과 '내일'의 기준이 모호하다.
+        base = event.occurred_at.astimezone(tz).date()
     event_cite = _event_citation(event, sources, tz)
     if event_cite is None:  # 변경을 알린 원문을 인용할 수 없으면 어떤 초안도 근거가 없다
         return []
@@ -61,6 +64,9 @@ def build_drafts(event: Event, state: TripState, impact: Impact,
         candidate = impact.new_times.get(car.id)
         return hm(candidate) if candidate else f"내일 영업 시작({car.opens}) 이후"
 
+    def needs_time(car):
+        return f"confirmed_pickup.{car.id}" in impact.new_times and car.id not in impact.new_times
+
     # 1) 변경 일정표
     lines = [f"- 항공 {event.flight} 도착: {hm(event.before) + ' → ' if event.before else ''}{after} (항공사 안내)"]
     for flight in state.items:
@@ -69,6 +75,9 @@ def build_drafts(event: Event, state: TripState, impact: Impact,
             if ready:
                 lines.append(f"- {flight.flight} 환승 준비 {hm(ready)} · 출발 {hm(_dt(flight.depart))} 이후라 대체편 확인 필요")
     for car in cars:
+        if needs_time(car):
+            lines.append(f"- 렌터카 {car.name} 픽업: {hm(_dt(car.pickup_at))} 이후 가능한 시각을 업체에 확인해야 합니다.")
+            continue
         lines.append(f"- 렌터카 {car.name} 픽업: {hm(_dt(car.pickup_at))} → {pickup_text(car)} 요청 예정 (업체 확인 전)")
     if alternative:
         lines.append(f"- 숙소 이동: {'렌터카 → ' if cars else ''}{alt_name}, {hm(alternative.arrive)} 도착 예상"
@@ -80,6 +89,8 @@ def build_drafts(event: Event, state: TripState, impact: Impact,
     # 2) 렌터카 픽업 변경 요청 — 업체 회신 전이므로 확정 표현 없이 요청만
     multiple = sum(i.type == "rental" for i in state.items) > 1
     for car in cars:
+        if needs_time(car):
+            continue
         # 여러 예약 중 번호를 알 수 없는 건에 다른 업체의 원문을 붙이지 않는다.
         ref_id = getattr(car, "reservation_id", "") if multiple else None
         reservation = _reservation_citation(sources, ref_id)

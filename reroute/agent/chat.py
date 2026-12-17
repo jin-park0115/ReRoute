@@ -237,6 +237,8 @@ def status_text(state: TripState, item_id: str | None) -> str:
         case "waiting":
             return f"{name}: 업체 확인 대기 중이에요. 픽업 변경을 요청했고 회신 마감은 {_hm(item.reply_deadline, state)}이에요."
         case "confirmed":
+            if getattr(item, "home_card", None) == "픽업 재확인 필요":
+                return f"{name}: 업체가 확정한 {_hm(item.pickup_at, state, '%m/%d %H:%M')} 픽업에 늦을 수 있어 재확인이 필요해요."
             return f"{name}: 업체가 확인했어요. {_hm(item.pickup_at, state, '%m/%d %H:%M')} 픽업이에요."
         case "timeout":
             return f"{name}: 회신 마감까지 업체 확인을 못 받았어요(미확인). 다른 이동 수단을 함께 안내해 드려요."
