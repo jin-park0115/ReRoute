@@ -124,14 +124,15 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
   return (
     <>
       <button type="button" className="link flex items-center gap-1" onClick={() => go('home')}>
-        <ArrowLeft size={18} aria-hidden /> 오늘로
+        <ArrowLeft size={18} aria-hidden /> 홈으로
       </button>
       <h1>여행 설정</h1>
+      {server && <a className="link inline-flex min-h-11 items-center" href="?view=onboarding">여행 취향 다시 고르기</a>}
       {server?.instance_id && <section className="box">
         <h2>이번 여행에만 적용</h2>
         <p className="sub">여기서 바꾼 값은 다른 여행에 영향을 주지 않아요. 지정을 해제하면 공통 취향이나 서비스 기본값을 따라요.</p>
         {server.overrides?.some(name => ['checked_bag', 'heavy_luggage', 'preferred_transport'].includes(name)) &&
-          <p className="sub mt-2">짐이나 이동 수단을 다른 여행에도 적용하려면 항공편 홈의 ‘여행 취향 설정’에서 다시 골라 주세요.</p>}
+          <p className="sub mt-2">짐이나 이동 수단을 다른 여행에도 적용하려면 위의 ‘여행 취향 다시 고르기’에서 골라 주세요.</p>}
         {server.overrides?.map(name => <button key={name} className="link mr-3 mt-2" disabled={changed || saving === 'saving'}
           onClick={() => save(false, name)}>{commonLabels[name]} 지정 해제</button>)}
       </section>}

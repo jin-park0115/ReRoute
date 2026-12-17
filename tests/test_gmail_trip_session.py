@@ -1,0 +1,108 @@
+"""시연 Gmail로 만든 여행: 예약 메일 → 카드 → 여행, 이후 소식 메일 → 같은 여행의 관문. Gmail·모델은 부르지 않는다."""
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+
+from reroute import api, gmail_api
+from reroute.agent import booking_extract as bx
+from reroute.pipeline import gmail
+from reroute.tools.booking_trip import build_trip
+from reroute.tools.loader import load_trip_state
+from reroute.types import Event
+
+HEAD = "[ReRoute 연동 테스트]\n예약이 확정되었습니다.\n"
+FLIGHT = "편명: RR901 김포(GMP) → 제주(CJU)"
+ARRIVE = "도착: 2027년 1월 15일 10:40"
+PICKUP = "인수: 2027년 1월 15일 11:40"
+
+
+def mail(rid, subject, text, hours=0):
+    return gmail.Mail(record_id=rid, sender="테스트", verified=True, subject="[ReRoute 테스트] " + subject,
+                      text=text, received_at=datetime(2026, 12, 17, tzinfo=UTC) + timedelta(hours=hours))
+
+
+def v(value, quote):
+    return bx.Value(value=value, quote=quote)
+
+
+BOOKINGS = [
+    mail("mail-flight", "항공권 예약 확정", f"{HEAD}{FLIGHT}\n출발: 2027년 1월 15일 09:30\n{ARRIVE}\n예약번호: T-1"),
+    mail("mail-car", "제주공항점 렌터카 예약 확정", f"{HEAD}지점: 제주공항점\n{PICKUP}\n예약번호: T-2"),
+]
+READINGS = {
+    "mail-flight": bx.Reading(kind="flight", title=v("RR901", FLIGHT), date=v("2027년 1월 15일", ARRIVE),
+                              time=v("10:40", ARRIVE), location=v("제주(CJU)", FLIGHT), flight=v("RR901", FLIGHT)),
+    "mail-car": bx.Reading(kind="rental", title=v("제주공항점", "지점: 제주공항점"), date=v("2027년 1월 15일", PICKUP),
+                           time=v("11:40", PICKUP)),
+}
+DELAY = mail("mail-delay", "RR901편 제주 도착 예정 시각 변경 안내",
+             "[ReRoute 연동 테스트]\n2027년 1월 15일 RR901편 제주 도착 예정 시각이 10:40에서 12:40으로 변경되었습니다.", 2)
+OTHER = mail("mail-other", "KE1209편 제주 도착 예정 시각 변경 안내",
+             "[ReRoute 연동 테스트]\n2027년 1월 15일 KE1209편 제주 도착 예정 시각이 10:40에서 12:40으로 변경되었습니다.", 3)
+
+
+def cards():
+    template = load_trip_state()
+    found = bx.cards_for(BOOKINGS, READINGS, template)
+    return bx.cards_for(BOOKINGS, READINGS, bx.flight_period(found, template))
+
+
+def test_trip_period_comes_from_the_mailed_flight():
+    got = {c.kind: c for c in cards()}
+    assert {c.status for c in got.values()} == {"sure"}  # 예제 여행(5월) 날짜와 무관
+    assert got["flight"].at == "2027-01-15T10:40:00+09:00"
+
+
+def test_mailed_bookings_borrow_only_the_airport_data():
+    trip = build_trip(load_trip_state(), cards(), {c.id: {} for c in cards()})
+    flight, car = (next(i for i in trip.items if i.type == t) for t in ("flight", "rental"))
+    assert (flight.flight, flight.arrive) == ("RR901", "2027-01-15T10:40:00+09:00")
+    assert car.pickup_at == "2027-01-15T11:40:00+09:00"
+    assert car.opens is None and car.closes == "21:00"  # 예제 지점 영업시간은 빌리지 않고, 마감이 없으면 21:00
+    assert trip.legs == [leg for leg in load_trip_state().legs if (leg["from"], leg["to"]) == ("FLT-1", "CAR-1")]
+
+
+def event(**kw):
+    return Event.model_validate({
+        "event_id": "E", "source": "email", "source_record_id": "r", "type": "flight_arrival_changed",
+        "flight": "RR901", "trip_id": "T", "occurred_at": datetime(2026, 12, 17, tzinfo=UTC),
+        "body": "도착 10:40에서 12:40", "before": datetime(2027, 1, 15, 1, 40, tzinfo=UTC),
+        "after": datetime(2027, 1, 15, 3, 40, tzinfo=UTC), **kw})
+
+
+def test_only_this_trips_news_passes():
+    state = build_trip(load_trip_state(), cards(), {c.id: {} for c in cards()})
+    assert gmail_api.accept(event(), state)
+    assert not gmail_api.accept(event(flight="KE1209"), state)
+    assert not gmail_api.accept(event(after=datetime(2027, 1, 16, 3, 40, tzinfo=UTC)), state)  # 하루 넘게
+    assert not gmail_api.accept(event(after=datetime(2027, 1, 15, 0, 40, tzinfo=UTC)), state)  # 앞당겨진 첫 안내
+    reply = event(type="vendor_reply", source="vendor_reply", item="CAR-1", flight=None)
+    assert not gmail_api.accept(reply, state)  # 문의를 보내지 않은 업체의 회신
+    next(i for i in state.items if i.id == "CAR-1").vendor_status = "waiting"
+    assert gmail_api.accept(reply, state)
+
+
+@pytest.fixture
+def gmail_trip(monkeypatch):
+    monkeypatch.setenv("REROUTE_MODE", "cached")
+    monkeypatch.setattr(gmail_api, "trip_enabled", lambda: True)
+    monkeypatch.setattr(gmail_api, "_readings", dict(READINGS))
+    inbox = list(BOOKINGS)
+    monkeypatch.setattr(gmail_api, "received", lambda: inbox)
+    monkeypatch.setattr(api, "_S", {})
+    return TestClient(api.app, client=("127.0.0.1", 5000)), inbox
+
+
+def test_mail_news_enters_the_same_trip_once(gmail_trip):
+    client, inbox = gmail_trip
+    data = client.get("/bookings").json()
+    assert data["source"] == "gmail" and len(data["cards"]) == 2
+    assert client.post("/trip", json={"selected": {c["id"]: {} for c in data["cards"]}}).status_code == 200
+    assert api._S["gmail"] and "scenario_time" not in api._S  # 실제 시각으로 돈다
+    inbox += [DELAY, OTHER]
+    steps = client.get("/trip").json()["steps"]
+    assert [s["after_event"] for s in steps] == ["EVT-MAIL-DELAY"]  # 다른 편명 소식은 넣지 않는다
+    assert (steps[0]["decision"], steps[0]["llm_calls"]) == ("silent_no_impact", 0)  # 21:00 마감 전에 인수할 수 있다
+    assert steps[0]["event"]["type"] == "flight_arrival_changed" and "body" not in steps[0]["event"]  # 화면용 요약, 원문 제외
+    assert len(client.get("/trip").json()["steps"]) == 1  # 같은 메일은 한 번만

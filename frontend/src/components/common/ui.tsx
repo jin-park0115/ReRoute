@@ -66,7 +66,7 @@ export function Line({ icon: Icon, time, title, detail, badge, muted, action }: 
 }
 
 const NAV: [Page, string, LucideIcon][] = [
-  ['home', '오늘', House], ['chat', '루티', Headset], ['itinerary', '내 일정', CalendarDays],
+  ['home', '홈', House], ['chat', '루티', Headset], ['itinerary', '내 일정', CalendarDays],
 ]
 
 /** 하단 고정 CTA + 탭. 본문은 이 높이만큼 아래 여백을 둔다(main의 pb) */

@@ -151,10 +151,7 @@ class Monitor:
         while not self.stop.is_set():
             try:
                 self.wake.clear()
-                self.tick(clock())
-                from reroute.gmail_api import reflect_airport
-
-                reflect_airport()
+                self.tick(clock())  # 여행은 세션을 열 때 gmail_api.news()가 보고서를 읽어 간다
             except (OSError, sqlite3.Error, httpx.HTTPError, ValueError, TypeError, KeyError):
                 log.error("항공편 감시 저장소 또는 처리 오류. 30초 후 재시도합니다.")
                 self.stop.wait(30)

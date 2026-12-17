@@ -10,7 +10,7 @@ import argparse
 import json
 import re
 import sys
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -23,11 +23,11 @@ from reroute.pipeline.gmail import Mail, read_folder, to_event
 from reroute.pipeline.gmail import _date as mail_date
 from reroute.tools.loader import load_trip_state
 from reroute.tools.timeutil import local_time
-from reroute.types import TripState
+from reroute.types import Item, TripState
 
 PROMPT_VERSION = "booking-v1"
 Kind = Literal["flight", "rental", "hotel", "ticket", "event", "other"]
-REGIONS = {"CJU": ("제주", "jeju", "cju")}  # ponytail: 여행 지역 이름표. 여행지가 늘면 공항 코드별로 추가
+REGIONS = {"CJU": ("제주", "jeju", "cju", "서귀포", "성산")}  # ponytail: 여행 지역 이름표. 여행지가 늘면 공항 코드별로 추가
 
 
 class Value(BaseModel):
@@ -37,7 +37,7 @@ class Value(BaseModel):
 
 class Reading(BaseModel):
     """예약 메일 한 통에서 읽은 값. 메일에 없는 값은 비운다(null)."""
-    kind: Kind = Field(description="flight 항공권, rental 렌터카, hotel 숙소, ticket 입장권, event 공연·전시, other")
+    kind: Kind = Field(description="flight 항공권, rental 렌터카, hotel 숙소, ticket 입장권, event 공연·전시·식당 등 시각이 정해진 예약, other")
     title: Value | None = Field(None, description="예약 이름(업체·장소·편명)")
     date: Value | None = Field(None, description="이용 날짜(예: 5월 24일). 항공편은 도착 날짜")
     time: Value | None = Field(None, description="이용 시작 시각 HH:MM. 항공편은 도착, 렌터카는 픽업, 입장권은 관람 시각")
@@ -136,7 +136,7 @@ def classify(mail: Mail, reading: Reading, state: TripState) -> Card:
     else:
         status, reason = "sure", None
 
-    title = values["title"].value if "title" in values else "이름 없는 예약"
+    title = values["title"].value if "title" in values else values["flight"].value if "flight" in values else "이름 없는 예약"
     parts = [values["flight"].value] if "flight" in values and values["flight"].value not in title else []
     if day:
         parts.append(f"{day.month}/{day.day}" + (f" {start}" if start else ""))
@@ -163,11 +163,44 @@ def latest_only(cards: list[Card], mails: dict[str, Mail]) -> list[Card]:
     return sorted(out, key=lambda c: (order[c.status], c.at or c.deadline or "9"))
 
 
+def structured(model):
+    return model.with_structured_output(Reading, method="function_calling")
+
+
+def cards_for(targets: list[Mail], readings: dict[str, Reading], state: TripState) -> list[Card]:
+    """읽은 메일만 카드로. 같은 예약번호는 최신 한 장."""
+    read = [m for m in targets if m.record_id in readings]
+    cards = [classify(m, readings[m.record_id], state) for m in read]
+    return latest_only(cards, {m.record_id: m for m in read})
+
+
+def flight_period(cards: list[Card], state: TripState) -> TripState | None:
+    """실제 메일함엔 예제 여행이 없다: 받은 항공권의 도착 시각으로 여행 기간과 도착 공항을 정한다."""
+    flights = sorted((c for c in cards if c.kind == "flight" and c.at and "location" in c.values), key=lambda c: c.at)
+    if not flights:
+        return None
+    # 항공권을 2주 넘게 벌어진 곳에서 여행별로 나누고, 예약 카드가 가장 많이 들어가는 여행을 고른다
+    trips: list[list[Card]] = []
+    for c in flights:
+        if not trips or datetime.fromisoformat(c.at) - datetime.fromisoformat(trips[-1][-1].at) > timedelta(days=14):
+            trips.append([])
+        trips[-1].append(c)
+
+    def inside(group):
+        first, last = (datetime.fromisoformat(group[i].at).date() for i in (0, -1))
+        return sum(first <= datetime.fromisoformat(c.at or c.deadline).date() <= last for c in cards if c.at or c.deadline)
+
+    items = []
+    for c in max(trips, key=inside):
+        code = re.search(r"\b([A-Z]{3})\b", c.values["location"].value)
+        items.append(Item(id=c.id, type="flight", arrive=c.at, location=code[1] if code else c.values["location"].value))
+    return state.model_copy(update={"items": items})
+
+
 def extract(mails: list[Mail], state: TripState, model) -> list[Card]:
-    structured = model.with_structured_output(Reading, method="function_calling")
+    reader = structured(model)
     targets = booking_mails(mails, state)
-    cards = [classify(m, read_mail(m, structured), state) for m in targets]
-    return latest_only(cards, {m.record_id: m for m in targets})
+    return cards_for(targets, {m.record_id: read_mail(m, reader) for m in targets}, state)
 
 
 def main(argv: list[str] | None = None) -> int:
