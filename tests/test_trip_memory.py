@@ -168,7 +168,8 @@ def test_s5_persistence_is_idempotent_and_deletable(db):
     assert data["options"]["max_extra_cost"] == 45000
     assert data["proposals"][0]["alternative_id"] == "ALT-TAXI"
     saved = rows[c.headers["X-Trip-Id"]]["memory"]
-    assert set(saved) == {"rejections", "options", "cleared", "overrides"}
+    assert set(saved) == {"rejections", "options", "cleared", "overrides", "overrides_version"}
+    assert saved["overrides_version"] == 2
     assert saved["overrides"] == ["max_extra_cost"]
     assert not saved["rejections"] and len(saved["cleared"]) == 2
     trip_memory._active.clear()
@@ -378,11 +379,71 @@ def test_skipped_cards_and_shared_edits_respect_older_trips(db):
     assert "decide_style" not in trip(a)["shared"]
 
 
+@pytest.mark.parametrize("overrides", [[], ["max_extra_cost"]])
+def test_four_preference_upgrade_preserves_trip_until_released(db, overrides):
+    rows, _ = db
+    old = start()
+    assert onboard(old, {"max_extra_cost": 45000, "buffer_min": 15}).is_success
+    row = rows[old.headers["X-Trip-Id"]]
+    bags = {"checked_bag": False, "heavy_luggage": False, "preferred_transport": "taxi"}
+    # 공통 취향 4개 시절에는 짐과 이동 수단을 options에만 저장했다.
+    row["memory"] = {"options": {**bags, "max_extra_cost": 30000, "buffer_min": 15},
+                     "overrides": overrides, "rejections": [], "cleared": []}
+    revision = row["revision"]
+    trip_memory._active.clear()
+    restored = trip(old)
+    assert {key: restored["traveler"].get(key) for key in bags} == bags
+    assert set(restored["overrides"]) == set(overrides) | bags.keys()
+    assert restored["traveler"]["max_extra_cost"] == (30000 if overrides else 45000)
+    assert row["revision"] == revision  # 조회만으로 DB를 변경하지 않는다.
+    assert trip(start())["shared"] == {"max_extra_cost": 45000, "buffer_min": 15}
+
+    # 다른 여행에서 직접 재선택한 공통값보다 기존 여행의 저장값이 우선한다.
+    new = start()
+    common = {"checked_bag": True, "heavy_luggage": True, "preferred_transport": "limousine"}
+    assert onboard(new, common, 0).is_success
+    trip_memory._active.clear()
+    assert bags.items() <= trip(old)["traveler"].items()
+    assert common.items() <= trip(new)["traveler"].items()
+    assert not trip(new)["overrides"]
+    assert not trip(start("B"))["shared"]
+
+    # 다른 항목을 저장해도 해제된 값은 다시 여행별 지정으로 바뀌지 않는다.
+    assert old.delete("/options/preferred_transport").json()["traveler"]["preferred_transport"] == "limousine"
+    assert old.post("/options", json={"max_transfers": 0}).is_success
+    trip_memory._active.clear()
+    assert trip(old)["traveler"]["checked_bag"] is False
+    assert trip(old)["traveler"]["heavy_luggage"] is False
+    assert "preferred_transport" not in trip(old)["overrides"]
+    assert onboard(new, {"preferred_transport": "public"}, trip(new)["shared_revision"]).is_success
+    trip_memory._active.clear()
+    assert trip(old)["traveler"]["preferred_transport"] == "public"
+
+
+def test_four_preference_upgrade_only_preserves_present_fields(db):
+    rows, _ = db
+    a = start()
+    rows[a.headers["X-Trip-Id"]]["memory"] = {"options": {"checked_bag": None}, "overrides": []}
+    assert onboard(start(), {"checked_bag": True, "preferred_transport": "taxi"}).is_success
+    trip_memory._active.clear()
+    restored = trip(a)
+    assert restored["overrides"] == ["checked_bag"]
+    assert restored["traveler"]["checked_bag"] is None
+    assert restored["traveler"]["preferred_transport"] == "taxi"
+
+
+def test_unversioned_seven_preference_trip_keeps_its_explicit_list():
+    saved = trip_memory.Memory(options={"checked_bag": False, "heavy_luggage": True, "preferred_transport": "taxi"},
+                               overrides=["preferred_transport"])
+    assert saved.explicit_keys() == {"preferred_transport"}
+
+
 def test_legacy_memory_keeps_own_options_without_promoting_them(db):
     rows, _ = db
     a = start()
     memory = rows[a.headers["X-Trip-Id"]]["memory"]
     memory.pop("overrides")
+    memory.pop("overrides_version")
     memory["options"].update(max_extra_cost=35000, buffer_min=0)
     trip_memory._active.clear()
     assert trip(a)["shared"] == {}

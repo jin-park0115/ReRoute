@@ -4,7 +4,7 @@ import os
 from collections import OrderedDict
 from contextlib import contextmanager
 from copy import deepcopy
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 import httpx
@@ -24,6 +24,7 @@ MAX_ACTIVE = 64
 _ERROR = "여행 기억을 읽거나 저장하지 못했어요. 연결을 확인한 뒤 다시 열어 주세요."
 _STALE = "다른 화면에서 변경됐어요. 여행을 다시 열어 주세요."
 ProposalKey = Annotated[str, Field(pattern=r"^PRP-[a-f0-9]{32}$")]
+_FORMER_TRIP_ONLY = frozenset({"checked_bag", "heavy_luggage", "preferred_transport"})
 
 
 class Rejection(BaseModel):
@@ -40,15 +41,24 @@ class Memory(BaseModel):
     rejections: list[Rejection] = []
     cleared: list[ProposalKey] = []
     overrides: list[str] | None = None
+    overrides_version: Literal[1, 2] = 1
 
     def explicit_keys(self):
-        # 기존 데이터는 직접 지정과 기본값을 구별할 수 없으므로 현재 여행에만 보존한다.
-        return set(prefs.SHARED.intersection(self.options if self.overrides is None else self.overrides))
+        if self.overrides is None:
+            # 최초 형식에는 지정 목록이 없어 저장된 설정을 해당 여행에서만 보존한다.
+            return set(self.options).intersection(prefs.SHARED)
+        keys = set(self.overrides).intersection(prefs.SHARED)
+        if self.overrides_version == 1 and keys.isdisjoint(_FORMER_TRIP_ONLY):
+            # 4개만 추적하던 형식에서는 빈 목록이어도 짐·교통수단이 따로 저장돼 있다.
+            # 7개를 추적한 초기 버전에서 세 항목 중 하나가 이미 표시됐다면 그 목록을 따른다.
+            keys.update(_FORMER_TRIP_ONLY.intersection(self.options))
+        return keys
 
     @classmethod
     def from_session(cls, session):
         memory = cls.capture(session["state"])
         memory.overrides = sorted(session["overrides"])
+        memory.overrides_version = 2
         return memory
 
     @classmethod
