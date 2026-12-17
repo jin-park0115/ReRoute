@@ -126,7 +126,7 @@ def test_s1_dry_run_and_reply(inbox, monkeypatch):
     monkeypatch.setattr(gmail_api, "_now", lambda: vendor.received_at + timedelta(minutes=1))
     messages.append(vendor.model_copy(update={"text": vendor.text + "\n> " + messages[0].text}))
     done = client.post("/gmail/sync?refresh=true").json()
-    assert done["followup"]["label"] == "해결됨"
+    assert done["followup"]["label"] == "픽업 확정 · 이동 시간 확인 필요"
     assert done["followup"]["pickup"].startswith("2027-05-25T09:00")
     assert client.post("/gmail/sync?refresh=true").json() == done
 

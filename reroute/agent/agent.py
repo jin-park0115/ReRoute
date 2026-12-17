@@ -30,6 +30,8 @@ from reroute.gates.citations import (
     filter_drafts,
     rental_context,
 )
+from reroute.gates.recheck import superseded_question
+from reroute.gates.recurrence import notice_impact, remember, review_pickups
 from reroute.knowledge import search
 from reroute.tools import alternatives, calc, policy
 from reroute.types import (
@@ -187,11 +189,11 @@ def make_tools(event: Event, state: TripState) -> list[StructuredTool]:
 
     def propagate_delay() -> dict:
         """이번 이벤트로 바뀐 시각을 일정 전체에 전파해 위험 항목과 계산식을 돌려준다."""
-        return calc.propagate_delay(state, event).model_dump(mode="json")
+        return notice_impact(state, event).model_dump(mode="json")
 
     def find_alternatives() -> list[dict]:
         """위험 항목의 대안 후보와 각 후보의 통과 여부·제외 이유(사용자 기준 반영)."""
-        impact = calc.propagate_delay(state, event)
+        impact = notice_impact(state, event)
         return [a.model_dump(mode="json", by_alias=True) for a in alternatives.find_alternatives(
             state, impact, state.traveler, event=event,
         )]
@@ -233,7 +235,7 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
         return _resume(event, state, mode, model)
     if q := questions.needs_question(event, state, calc.propagate_delay):
         return _ask(event, state, *q)
-    impact = calc.propagate_delay(state, event)
+    impact = notice_impact(state, event)
     if impact.transfer_time_unknown:
         return Decision(decision="hold", reason="환승 시간과 다음 편 출발 시각 확인 필요", impact=impact)
     if q := questions.needs_deadline(state, impact):
@@ -318,7 +320,7 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
 
 def personalized_ground(event: Event, state: TripState) -> Decision | None:
     """조건 변경 후 지상 대안만 재계산한다. 항공편은 별도 검증을 거친다."""
-    impact = calc.propagate_delay(state, event)
+    impact = notice_impact(state, event)
     alts = alternatives.find_alternatives(state, impact, state.traveler, event=event)
     if any(a.kind == "flight" for a in alts):
         return None
@@ -411,10 +413,11 @@ def _checked(event, state, impact, alts, o, shown, verified=(), retried=""):
                 continue
             if not any(c.source_record_id == cite.source_record_id and cite.quote in c.quote for c in cites):
                 cites.append(cite)
-    return Decision(
+    decision = Decision(
         decision=o.decision, reason=reason, at_risk=impact.at_risk, proposal=proposal,
         drafts=drafts, citations=cites, **shown,
     )
+    return remember(state, event, decision)
 
 
 def _ask(event: Event, state: TripState, field: str, text: str) -> Decision:
@@ -433,11 +436,18 @@ def _resume(event: Event, state: TripState, mode: Mode, model: BaseChatModel | N
     asked = next((n for n in reversed(state.notified) if n.get("question") == field), None)
     if asked is None:
         return Decision(decision="hold", reason=f"묻지 않은 항목의 답: {field}")
+    original = Event.model_validate(asked["event"])
+    if asked.get("answered") or superseded_question(original, asked, state):
+        return Decision(decision="hold", reason="이미 답했거나 최신 운항 통지가 있어 이전 질문의 판단을 재개하지 않음")
     tools_read.register_event(event)  # 다시 판단할 때 사용자 답변도 인용할 수 있게(E05)
     group = field.split(".")[0]
     setattr(state, group, getattr(questions.apply_answer(state, event), group))
-    original = Event.model_validate(asked["event"])
+    asked["answered"] = True
     impact = calc.propagate_delay(state, original)
+    repeated = review_pickups(state, impact, original)
+    if repeated and set(impact.at_risk) == repeated:
+        return Decision(decision="resume_silent", reason=f"{', '.join(sorted(repeated))} 답 반영 후 같은 픽업 위험 유지",
+                        impact=impact)
     if not impact.at_risk:  # 답을 넣고 다시 계산하니 문제 없음 → 조용히 재개
         return Decision(decision="resume_silent", reason="답 반영 후 위험 없음: " + " / ".join(impact.calc_steps),
                         impact=impact)

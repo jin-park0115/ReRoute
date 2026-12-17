@@ -16,7 +16,7 @@ from httplib2 import HttpLib2Error
 from pydantic import BaseModel
 
 from reroute import flight_monitor as monitor
-from reroute.agent import agent
+from reroute.agent import agent, user_events
 from reroute.gates.prefilter import gate_in
 from reroute.kac import KST
 from reroute.pipeline import gmail
@@ -191,7 +191,8 @@ class Inbox:
             if now >= datetime.fromisoformat(self.followup["deadline"]):
                 rid = "timeout-" + self.followup["proposal_id"]
                 self._reply(Event(event_id=rid, source_record_id=rid, source="vendor_reply", type="reply_timeout",
-                                  item=self.followup["item"], trip_id=self.state.trip_id, occurred_at=now))
+                                  item=self.followup["item"], proposal_id=self.followup["proposal_id"],
+                                  trip_id=self.state.trip_id, occurred_at=now))
 
     def current(self):
         # 첫 예약이 지난 뒤에도 다음 운항편을 표시한다. 화면은 한 번에 한 편을 유지한다.
@@ -202,16 +203,29 @@ class Inbox:
         return next((box for box in ordered if datetime.fromisoformat(box.booking["depart"]).date() >= today),
                     ordered[-1])
 
-    def _change(self, event):
+    def _change(self, event, *, correction_only=False):
         # 관문이 날짜와 편명을 검사하고 중복·역순 수신을 제외한다. 실패 시 기록도 반영하지 않는다.
         state = self.state.model_copy(deep=True)
         gate = gate_in(event, state)
-        if not gate["pass"]:
+        if correction_only:
+            # 메일과 다른 공항 정보는 새 제안의 근거로 쓰지 않고, 더는 필요 없는 제안만 철회한다.
+            if not gate["pass"] or not (d := user_events.correction(event, state)):
+                return False
+        elif not gate["pass"]:
             if gate["decision"] != "silent_no_impact" or len(state.notified) == len(self.state.notified):
                 return False
             d = Decision(decision=gate["decision"], reason=gate["reason"])
         else:
             d = analyze(event, state)
+        if self.followup and self.followup["status"] == "confirmed":
+            car = next((i for i in state.items if i.id == self.followup["item"]), None)
+            if car and getattr(car, "home_card", None) and car.home_card != self.followup["label"]:
+                self.followup.update(label=car.home_card, reason=d.reason)
+        if correction_only:
+            self.state = state
+            self.offer = None
+            self.latest.update(card=None, drafts=[], risks=[], decision=d.decision, reason="공항 운항정보 기준 · " + d.reason)
+            return True
         for p in state.proposals:
             if p.status == "pending_approval":
                 withdraw(state, p.proposal_id)
@@ -243,8 +257,20 @@ class Inbox:
         if r.status == "cancelled":
             self._withdraw()
             return
+        pending_pickup = self.offer and self.offer.proposal and any(
+            calc.confirmed_pickup(item) and item.id in self.offer.at_risk for item in self.state.items
+        )
+        # 오래된 보고서를 처리한 시각으로 기억하면 같은 시각의 새 조회까지 건너뛴다.
+        if pending_pickup and (not monitor.fresh(job, monitor.clock())
+                               or (self.notice_at and r.checked <= self.notice_at)):
+            return
         if not r.arrival or r.arrival == self.api_arrival:
             return
+        rid = f"kac-{f.key}-{int(r.checked.timestamp())}"
+        event = Event(event_id="EVT-"+rid, source="kac", source_record_id=rid,
+                      sender_verified=True, trip_id=self.state.trip_id, flight=f.number,
+                      type="flight_arrival_changed", before=f.arrive, after=r.arrival, occurred_at=r.checked,
+                      body=f"{f.number}편 공항 도착 시각 {f.arrive:%H:%M}에서 {r.arrival:%H:%M}로 변경")
         if self.notice:
             # 시각이 다른 경우 공항 기준 위험도 따로 계산한다. 메일 기반 제안은 승인 전에 다시 검증한다.
             self.api_arrival = r.arrival
@@ -255,12 +281,10 @@ class Inbox:
                 self.airport_risks = [getattr(i, "name", i.id) for i in self.state.items if i.id in impact.at_risk]
                 if self.airport_risks:
                     monitor.track(self.booking, urgent=True)
+                elif pending_pickup and self.notice != "cancelled":
+                    self._change(event, correction_only=True)
             return
-        rid = f"kac-{f.key}-{int(r.checked.timestamp())}"
-        self._change(Event(event_id="EVT-"+rid, source="kac", source_record_id=rid,
-                           sender_verified=True, trip_id=self.state.trip_id, flight=f.number,
-                           type="flight_arrival_changed", before=f.arrive, after=r.arrival, occurred_at=r.checked,
-                           body=f"{f.number}편 공항 도착 시각 {f.arrive:%H:%M}에서 {r.arrival:%H:%M}로 변경"))
+        self._change(event)
         self.api_arrival = r.arrival
         if self.latest and self.latest["risks"]:
             monitor.track(self.booking, urgent=True)
@@ -271,11 +295,13 @@ class Inbox:
                 or event.occurred_at > _now()):
             return
         state = self.state.model_copy(deep=True)
-        event = event.model_copy(update={"proposal_id": request["proposal_id"]})
+        # 재요청 뒤에는 이전 업체 회신을 새 제안의 회신으로 간주하지 않는다.
+        car = next(i for i in state.items if i.id == event.item)
+        if getattr(event, "proposal_id", None) is None and not getattr(car, "vendor_history", None):
+            event = event.model_copy(update={"proposal_id": request["proposal_id"]})
         if not gate_in(event, state)["pass"]:
             return
         result = agent.run(event, state, mode="cached")
-        car = next(i for i in state.items if i.id == event.item)
         if car.vendor_status == "waiting":
             return
         request.update(status=car.vendor_status, label=car.home_card, reason=result.reason,
