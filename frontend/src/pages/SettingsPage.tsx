@@ -128,9 +128,10 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
   return (
     <>
       <button type="button" className="link flex items-center gap-1" onClick={() => go('home')}>
-        <ArrowLeft size={18} aria-hidden /> 오늘로
+        <ArrowLeft size={18} aria-hidden /> 홈으로
       </button>
       <h1>여행 설정</h1>
+      {server && <a className="link inline-flex min-h-11 items-center" href="?view=onboarding">여행 취향 다시 고르기</a>}
       {memory}
       {server?.instance_id && <h2 className="mt-6">이번 여행에만 적용</h2>}
       {server?.instance_id && unsaved && <p className="sub">여행별 변경을 저장한 뒤 공통 취향을 바꿀 수 있어요.</p>}

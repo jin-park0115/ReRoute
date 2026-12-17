@@ -185,6 +185,30 @@ describe('개인 여행 세션', () => {
     await expect(resumed.clearMemory()).rejects.toMatchObject({ status: 412 })
   })
 
+  it('이전 예약을 다시 선택할 때만 해당 여행을 조회하고 생성에 성공해야 전환한다', async () => {
+    vi.stubGlobal('sessionStorage', {
+      getItem: (k: string) => memory.get(k) ?? null,
+      setItem: (k: string, v: string) => memory.set(k, v),
+    })
+    const network = vi.fn().mockResolvedValueOnce(result(identity('A')))
+      .mockResolvedValueOnce(result({ instance_id: 'current', scenario_id: 'S1' }))
+      .mockResolvedValueOnce(result({ cards: [], picked: [] }))
+      .mockResolvedValueOnce(result({ detail: '선택 확인' }, 422))
+      .mockResolvedValueOnce(result({ instance_id: 'current', scenario_id: 'S1' }))
+      .mockResolvedValueOnce(result({ instance_id: 'fresh', scenario_id: 'custom' }))
+      .mockResolvedValueOnce(result({ instance_id: 'fresh', scenario_id: 'custom' }))
+    vi.stubGlobal('fetch', network)
+    const api = await import('./api')
+    await api.getTrip()
+    await api.getBookings('legacy')
+    await expect(api.createTrip({}, 'legacy')).rejects.toMatchObject({ status: 422 })
+    expect((await api.getTrip()).instance_id).toBe('current')
+    await api.createTrip({ hotel: {} }, 'legacy')
+    expect((await api.getTrip()).instance_id).toBe('fresh')
+    expect(network.mock.calls.slice(2).map(([, init]) => init.headers['X-Trip-Id']))
+      .toEqual(['legacy', 'legacy', 'current', 'legacy', 'fresh'])
+  })
+
   it('갱신 실패는 새 익명 계정을 만들지 않고 중단한다', async () => {
     const network = vi.fn()
       .mockResolvedValueOnce(result(identity('A', 1)))

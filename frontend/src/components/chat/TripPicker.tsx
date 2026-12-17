@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { listTrips, type OnboardingTrip, type TripSummary } from '../../services/api'
 
-export function TripPicker({ trip, suggestion, busy, onPick, onClose, onList }: {
+export function TripPicker({ trip, suggestion, busy, onPick, onReselect, onClose, onList }: {
   trip: OnboardingTrip; suggestion: string; busy: boolean
+  onReselect: (id: string) => void
   onPick: (target: TripSummary | string | null) => void; onClose: () => void; onList: (labels: string[]) => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
@@ -27,7 +28,8 @@ export function TripPicker({ trip, suggestion, busy, onPick, onClose, onList }: 
   }, [suggestion])
   const pick = (target: TripSummary | string | null) => {
     dialog.current?.close()
-    onPick(target)
+    if (target && typeof target !== 'string' && target.needs_reselection) onReselect(target.id)
+    else onPick(target)
   }
 
   return <>
@@ -46,7 +48,9 @@ export function TripPicker({ trip, suggestion, busy, onPick, onClose, onList }: 
       {failed && <button className="link" onClick={refresh}>목록 다시 불러오기</button>}
       {trips.filter(row => row.id !== trip.instance_id && (!suggestion || !row.finished_at)).map(row =>
         <button key={row.id} className="w-full border-b border-field py-3 text-left text-sm" onClick={() => pick(row)}>
-          {row.label || row.scenario_id} · {row.id.slice(0, 6)} {row.finished_at ? '· 종료' : ''}
+          {row.needs_reselection
+            ? <>이전 예약 여행 · {row.id.slice(0, 6)}<br /><b>예약을 다시 선택해 새 여행 만들기</b></>
+            : <>{row.label || row.scenario_id} · {row.id.slice(0, 6)} {row.finished_at ? '· 종료' : ''}</>}
         </button>)}
       <form className="mt-4 flex gap-2" onSubmit={e => { e.preventDefault(); if (title.trim()) pick(title.trim()) }}>
         <input className="min-w-0 flex-1 rounded-xl border border-field px-3" placeholder="새 여행 이름" aria-label="새 여행 이름"

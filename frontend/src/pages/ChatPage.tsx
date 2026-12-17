@@ -15,7 +15,8 @@ const QUICK = ['오늘 일정에 변동 있어?', '호텔 체크인 괜찮아?',
 const reason = (e: unknown) => (e instanceof ApiError && (e.status < 500 || e.status === 503) ? e.message : '서버 응답을 받지 못했어요. 잠시 뒤 다시 시도해 주세요.')
 
 /** 여행 비서 루티(Routie, #111). 대화 기록은 서버(trip.chat)에만 있어 새로고침해도 그대로 돌아온다 */
-export function ChatPage({ r, go, askBooking, onConnect, onAdd, onRestart }: PageProps & {
+export function ChatPage({ r, go, askBooking, onReselect, onConnect, onAdd, onRestart }: PageProps & {
+  onReselect: (id: string) => void
   askBooking: boolean // 온보딩(#167)을 막 끝냄: 인사 뒤에 예약이 있는지 묻는다
   onConnect: () => void // 예약이 있다고 답함: 읽어 올 곳 고르기
   onAdd: () => void // 예약이 없다고 답함: 직접 추가
@@ -144,7 +145,7 @@ export function ChatPage({ r, go, askBooking, onConnect, onAdd, onRestart }: Pag
           <h1 className="-mt-0.5 rounded-full border border-field bg-white px-3 py-0.5 text-[13px] leading-normal tracking-normal text-primary">
             <span className="sr-only">루티 </span><span lang="en">Routie</span>
           </h1>
-          {trip?.instance_id && <TripPicker trip={trip} suggestion={suggestion} busy={busy} onPick={pick}
+          {trip?.instance_id && <TripPicker trip={trip} suggestion={suggestion} busy={busy} onPick={pick} onReselect={onReselect}
             onClose={() => setSuggestion('')} onList={setLabels} />}
         </div>
         <p className="sub text-center">{trip?.expires_at ? '종료된 여행이에요. ' + new Date(trip.expires_at).toLocaleDateString('ko-KR') + '에 삭제돼요.'

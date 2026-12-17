@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 from pydantic import AwareDatetime, BaseModel
 
 from reroute.agent.chat import mask
-from reroute.types import Item, TripState
+from reroute.types import Item, Proposal, TripState
 
 RETENTION = timedelta(days=30)
 ITEM_FIELDS = {
@@ -41,6 +41,9 @@ ITEM_FIELDS = {
     "checkin_until",
     "checkout_at",
     "vendor_status",
+    "vendor_requested_at",
+    "vendor_history",
+    "vendor_proposal_id",
     "home_card",
     "reply_deadline",
 }
@@ -104,7 +107,9 @@ class Itinerary(BaseModel, extra="forbid"):
     legs: list[dict]
     scenario_time: AwareDatetime
     label: str
-    approved: bool = False
+    approved: bool = False  # 초기 버전은 승인 여부만 저장했다.
+    settled: list[Proposal] | None = None
+    clock: Literal["live", "demo", "gmail"] | None = None
 
     @classmethod
     def capture(cls, session):
@@ -124,7 +129,7 @@ class Itinerary(BaseModel, extra="forbid"):
             first.get("location"),
         ):
             name = f"제주 {name}"
-        day = session["scenario_time"]
+        day = session.get("scenario_time") or session["created_at"]
         return cls(
             trip_id=state.trip_id,
             tz=state.tz,
@@ -135,6 +140,11 @@ class Itinerary(BaseModel, extra="forbid"):
                 for leg in state.legs
             ],
             scenario_time=day,
+            clock=session.get("clock", "demo"),
+            # 완료된 판단의 근거 ID만 연결한다. 실행 대기 제안·원문·카드 명령은 저장하지 않는다.
+            settled=None if session.get("legacy_rejection") and not state.proposals else [
+                p for p in state.proposals if p.status != "pending_approval"
+            ],
             label=session.get("label") or f"{name[:36]} · {day:%Y.%m.%d}",
             approved=session.get("approved", False)
             or any(p.status == "approved" for p in state.proposals),
@@ -143,6 +153,7 @@ class Itinerary(BaseModel, extra="forbid"):
     def restore(self, state: TripState):
         ZoneInfo(self.tz)
         state.trip_id, state.tz = self.trip_id, self.tz
+        state.proposals = [p.model_copy(deep=True) for p in self.settled or [] if p.status != "pending_approval"]
         state.items = [
             Item.model_validate({k: v for k, v in row.items() if k in ITEM_FIELDS})
             for row in self.items

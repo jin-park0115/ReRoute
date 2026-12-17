@@ -75,10 +75,16 @@ export function keepSlackTab() {
 }
 
 /** 여행을 연 계정과 동일한 범위에서만 예약 확인 기록을 읽는다. */
-export async function getBookings() {
+function bookingScope(legacyId?: string) {
+  if (!legacyId) return active
+  if (!personal || !active) throw new ApiError(412, '먼저 계정을 연결해 주세요.')
+  return { owner: active.owner, scenario: 'custom', id: legacyId }
+}
+
+export async function getBookings(legacyId?: string) {
   if (personal && !active) await getTrip()
   const scope = active
-  const data = await call<BookingRecord & { picked?: string[] }>('/bookings')
+  const { body: data } = await send<BookingRecord & { picked?: string[] }>('/bookings', undefined, 15000, bookingScope(legacyId))
   if (personal && (active?.owner !== scope?.owner || active?.id !== scope?.id)) {
     throw new ApiError(412, '여행이 바뀌었어요. 예약 목록을 다시 열어 주세요.')
   }
@@ -86,10 +92,10 @@ export async function getBookings() {
 }
 
 /** 고른 예약 카드로 새 여행(#166). selected: 카드 ID → 고친 값 */
-export async function createTrip(selected: Record<string, Record<string, string>>): Promise<OnboardingTrip> {
+export async function createTrip(selected: Record<string, Record<string, string>>, legacyId?: string): Promise<OnboardingTrip> {
   if (!API_URL) throw new Error('여행 생성 서버가 연결되지 않았어요.')
   const scope = active
-  const trip = await call<OnboardingTrip>('/trip', postBody({ selected }))
+  const { body: trip } = await send<OnboardingTrip>('/trip', postBody({ selected }), 15000, bookingScope(legacyId))
   if (personal) {
     if (!scope || scope !== active || !trip.instance_id || trip.scenario_id !== 'custom') {
       throw new ApiError(412, '새 여행 정보를 다시 확인해 주세요.')
@@ -161,9 +167,16 @@ export function mergeTrip(run: Run, pos: number, trip: ServerTrip, serverSchedul
   const now: ServerTrip = { ...trip, items: trip.items.map((i) => (edited.has(i.id) ? { ...i, chat_edited: true } : i)) }
   // 선택한 예약과 녹화 파일 없는 Slack 여행은 서버 일정만 사용한다. 이전 예제의 이벤트를 섞지 않는다.
   if (trip.scenario_id === 'custom' || (serverSchedule && (('slack' in trip && trip.slack) || trip.instance_id))) {
-    const initial = { items: now.items, proposals: trip.proposals, notified: trip.notified }
-    const record = { scenario_id: trip.scenario_id, budget: trip.options?.max_extra_cost ?? null, initial, steps: [] }
-    return { run: { ...run, record, log: [] }, pos: 0 }
+    // Gmail로 만든 여행: 서버가 처리한 소식(이벤트 요약이 붙은 단계)과 그 뒤 사용자 행동을 그대로 보여 준다.
+    // 예약으로 만든 여행은 제안 없이 시작하므로, 처음 상태에는 제안·알림을 비워 둬야 어느 소식이 제안을 냈는지 찾는다
+    const served = trip.steps.some((s) => s.event) ? trip.steps : []
+    const initial = { items: now.items, proposals: served.length ? [] : trip.proposals, notified: served.length ? [] : trip.notified }
+    const steps = served.map((s) => toStep(now, s, s.event ?? {
+      event_id: s.after_event, source: 'user', source_record_id: s.after_event, type: USER_TYPE[s.decision] ?? 'user_answer',
+      trip_id: served.find((x) => x.event)?.event?.trip_id ?? '', tz: trip.tz, occurred_at: new Date().toISOString(),
+    }))
+    const record = { scenario_id: trip.scenario_id, budget: trip.options?.max_extra_cost ?? null, initial, steps }
+    return { run: { ...run, record, log: served.map((s) => toLog(run, trip, s)) }, pos: steps.length }
   }
   if (run.entry.id !== run.record.scenario_id || trip.scenario_id !== run.entry.id) return null
   // 적용되지 않은 사용자 행동(hold)은 바뀐 것이 없어 단계로 세지 않는다. 다시 묻는 질문은 남긴다
@@ -271,7 +284,7 @@ export interface OnboardingTrip extends ServerTrip {
   traveler: Traveler; onboarded: boolean; slack?: SlackStatus
   shared?: Traveler; shared_revision?: number; overrides?: string[]
 }
-export interface TripSummary { id: string; label: string | null; scenario_id: string; finished_at: string | null }
+export interface TripSummary { needs_reselection?: boolean; id: string; label: string | null; scenario_id: string; finished_at: string | null }
 export const listTrips = () => call<TripSummary[]>('/trips')
 export const clearChat = () => call<OnboardingTrip>('/chat', { method: 'DELETE' })
 export const finishTrip = () => call('/trip/finish', postBody({})).then(() => getTrip())

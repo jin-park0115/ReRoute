@@ -167,7 +167,11 @@ class Store:
     def trips(self):
         params = {"user_id": f"eq.{self.owner}", "scenario_id": "neq.kac-monitor-v1",
                   "select": "id,scenario_id,finished_at,label:itinerary->>label", "order": "updated_at.desc,id"}
-        return self._request("GET", "/rest/v1/trip_memory", params=params)
+        rows = self._request("GET", "/rest/v1/trip_memory", params=params)
+        for row in rows:
+            if row["scenario_id"] == "custom" and row.get("label") is None:
+                row["needs_reselection"] = True
+        return rows
 
     def preferences(self, options=None, revision=None):
         path = "/rest/v1/travel_preferences"
@@ -258,6 +262,19 @@ def stop_watches():
         slack_watch.release(session)
 
 
+def _close_other_cards(store: Store, selected: UUID) -> None:
+    """다른 여행으로 이동하면 같은 사용자에게 열려 있던 카드는 이력만 남긴다."""
+    for (url, owner, trip), old in _active.items():
+        if (url, owner) != (store.url, store.owner) or trip == selected:
+            continue
+        old["cards"].clear()
+        old["chat_options"].clear()
+        old.pop("slack_pending", None)
+        for message in old["chat"]:
+            if message.pop("card", None):
+                message["historical_card"] = True
+
+
 def _remember(store: Store, row: TripRow, session: dict) -> None:
     session["revision"] = row.revision
     key = (store.url, store.owner, row.id)
@@ -289,6 +306,7 @@ def start_custom(store: Store, session: dict, previous: str | None, reviews: lis
     prefs.apply_preferences(session["state"], prefs.defaults("custom"), shared, set())
     row = store.create_reviewed(session, previous, reviews) if reviews is not None else store.create(session)
     session.update(instance_id=str(row.id), records={})
+    _close_other_cards(store, row.id)
     _remember(store, row, session)
 
 
@@ -355,6 +373,9 @@ def journey(store: Store, request: Request, reset_id: str | None = None, initial
             was_done = session["onboarded"]
             writing = request.method != "GET" and not duplicate
             before = snapshot(session) if writing else None
+            if reset_id is not None and raw and row.itinerary:
+                # 재시작과 명시적인 시연 초기화를 구분해 지운 판단이 부활하지 않게 한다.
+                before["itinerary"] = row.itinerary.model_dump(mode="json")
             yield session
             after = snapshot(session) if writing else None
             if session.pop("finish", False):
@@ -374,6 +395,8 @@ def journey(store: Store, request: Request, reset_id: str | None = None, initial
                 if not was_done and session["onboarded"]:
                     store.finish_onboarding()
             request.state.trip_revision = row.revision
+            if request.url.path == "/trip" or reset_id is not None:
+                _close_other_cards(store, row.id)
             if not row.finished_at:
                 _remember(store, row, session)
     finally:

@@ -1,14 +1,17 @@
 """Supabase 요청 경계만 대체한다. 사용자 상태, 카드, 추천·삭제는 실제 경로를 지난다."""
 
 from collections import OrderedDict
+from datetime import datetime, timedelta
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from reroute import api, trip_memory
-from reroute.agent import chat, tools_read
+from reroute import api, gmail_api, trip_memory
+from reroute.agent import chat, tools_read, user_events
+from reroute.types import Event
 
 
 @pytest.fixture
@@ -96,7 +99,7 @@ def db(monkeypatch):
         if method == "GET" and "select" in params:
             assert params["user_id"] == f"eq.{owner}" and params["scenario_id"] == "neq.kac-monitor-v1"
             return httpx.Response(200, json=[{"id": r["id"], "scenario_id": r["scenario_id"],
-                                                  "finished_at": r.get("finished_at"), "label": r["itinerary"]["label"]}
+                                                  "finished_at": r.get("finished_at"), "label": (r.get("itinerary") or {}).get("label")}
                                              for r in rows.values() if r["user_id"] == owner])
         row = rows.get(params["id"].removeprefix("eq."))
         assert params["user_id"] == f"eq.{owner}"
@@ -171,10 +174,13 @@ def test_s5_persistence_is_idempotent_and_deletable(db):
         assert reject(c, pid).is_success
         assert reject(c, pid).status_code == 409
         assert len(trip(c)["preferences_log"]) == count
-        trip_memory._active.clear()  # 새 서버에서는 DB의 설정과 거절 기록만 남는다.
+        trip_memory._active.clear()  # 서버 재시작은 새 추천 요청이 아니다.
         assert reject(c, pid).status_code == 412
         assert trip(c)["options"]["max_extra_cost"] == 45000
-        assert reject(c, pid).status_code == 404
+        assert reject(c, pid).status_code == 409
+        assert trip(c)["proposals"][0]["status"] == "rejected"
+        # 같은 조건으로 다시 비교하려면 사용자가 직접 시연을 다시 시작한다.
+        assert c.post("/reset", json={"scenario_id": "S5"}).is_success
     assert trip(c)["proposals"][0]["alternative_id"] == "ALT-LIMO"
     assert len(trip(c)["chat"]) == 3 and trip(c)["chat"][1]["historical_card"]
     assert trip(start())["preferences_log"] == []
@@ -623,7 +629,10 @@ def test_slack_confirmation_is_bound_to_one_users_trip(db, monkeypatch):
         for other in (second, b):
             assert other.post("/chat/confirm", json={"card_id": card, "ok": True}).status_code == 404
             assert not trip(other)["schedule_log"]
-        assert a.post("/chat/confirm", json={"card_id": card, "ok": True}).is_success
+        # 같은 사용자가 second 여행을 열었으므로 첫 카드도 다시 검토해야 한다.
+        assert a.post("/chat/confirm", json={"card_id": card, "ok": True}).status_code == 404
+        fresh = trip(a)["slack"]["notices"][0]["card"]["card_id"]
+        assert fresh != card and a.post("/chat/confirm", json={"card_id": fresh, "ok": True}).is_success
         assert len(trip(a)["schedule_log"]) == 1
         assert "Slack 20:00 / 앱 20:00" in trip(a)["slack"]["notices"][0]["summary"]
         assert card not in str(rows) and "C123/m-1" not in str(rows)
@@ -797,3 +806,147 @@ def test_repeated_slack_chat_command_does_not_reread_external_messages(db, monke
     for _ in range(2):
         assert a.post("/chat", json=payload).is_success
     assert calls == [1] and "외부 대화 세부 정보" not in str(rows)
+
+
+def test_rejected_source_stays_closed_after_restore_and_forget(db):
+    c = start()
+    original = trip(c)["proposals"][0]
+    pid = original["proposal_id"]
+    assert reject(c, pid).is_success
+    for forget in (False, True):
+        if forget:
+            assert c.delete("/memory").is_success
+        trip_memory._active.clear()
+        restored = trip(c)
+        assert restored["proposals"] == [{**original, "status": "rejected"}]
+        assert c.post("/approve", json={"proposal_id": pid}).status_code == 409
+        assert not any(p["status"] == "pending_approval" for p in trip(c)["proposals"])
+
+
+def test_switch_invalidates_open_cards_only_for_owner(db):
+    a, b = start(), start("B")
+    text = {"text": "예산 45000원으로 변경"}
+    ca, cb = [client.post("/chat", json=text).json()["card"]["card_id"] for client in (a, b)]
+    jeju = a.headers["X-Trip-Id"]
+    japan = a.post("/trips", json={"title": "일본 여행"}).json()["instance_id"]
+    a.headers["X-Trip-Id"] = japan
+    assert not trip(a)["chat"]
+    jp_card = a.post("/chat", json=text).json()["card"]["card_id"]
+    a.headers["X-Trip-Id"] = jeju
+    last = trip(a)["chat"][-1]
+    assert last["historical_card"] and "card" not in last
+    assert a.post("/chat/confirm", json={"card_id": ca}).status_code == 404
+    assert trip(a)["options"]["max_extra_cost"] == 50000
+    a.headers["X-Trip-Id"] = japan
+    assert trip(a)["chat"][-1]["historical_card"]
+    assert a.post("/chat/confirm", json={"card_id": jp_card}).status_code == 404
+    assert b.post("/chat/confirm", json={"card_id": cb}).is_success
+
+
+def test_approved_request_accepts_matching_reply_after_restore(db):
+    c = start()
+    pid = trip(c)["proposals"][0]["proposal_id"]
+    assert c.post("/approve", json={"proposal_id": pid}).is_success
+    before = trip(c)
+    trip_memory._active.clear()
+    restored = trip(c)
+    assert restored["proposals"] == before["proposals"]
+    assert restored["items"] == before["items"]
+    car = next(i for i in restored["items"] if i["type"] == "rental")
+    assert car["vendor_proposal_id"] == pid
+    state = next(iter(trip_memory._active.values()))["state"]
+    reply = Event(event_id="reply", source_record_id="reply", source="vendor_reply", type="vendor_reply",
+                  item=car["id"], trip_id=state.trip_id, tz=state.tz, sender_verified=True,
+                  body="5월 25일 09:00 픽업 가능합니다.", proposal_id=pid,
+                  occurred_at=datetime.fromisoformat(car["vendor_requested_at"]) + timedelta(minutes=1))
+    assert user_events.handle(reply.model_copy(update={"proposal_id": "other"}), state).decision == "hold"
+    assert user_events.handle(reply, state).decision in ("intervene", "resume_resolved")
+    assert next(i for i in state.items if i.id == car["id"]).vendor_status == "confirmed"
+    assert user_events.handle(reply, state).decision == "silent_duplicate"
+
+
+def test_user_trip_uses_current_local_day_after_restore(db):
+    rows, _ = db
+    c = start()
+    new = c.post("/trips", json={"title": "일본 여행"}).json()["instance_id"]
+    c.headers["X-Trip-Id"] = new
+    itinerary = rows[new]["itinerary"]
+    tz = ZoneInfo(itinerary["tz"])
+    today = datetime.now(tz)
+    itinerary["scenario_time"] = (today - timedelta(days=3)).isoformat()
+    trip_memory._active.clear()
+    trip(c)
+    card = c.post("/chat", json={"text": "내일 오후 3시 카페 약속 추가해 줘"}).json()["card"]
+    at = datetime.fromisoformat(card["action"]["item"]["at"])
+    assert at.date() == today.date() + timedelta(days=1) and at.hour == 15
+
+
+def test_restored_ordinal_requests_fresh_options(db):
+    c = start(scenario="S1")
+    text = {"text": "렌터카 픽업 20시 30분으로 바꿔줘"}
+    assert "①" in c.post("/chat", json=text).json()["reply"]
+    trip_memory._active.clear()
+    assert "①" in trip(c)["chat"][-1]["text"]
+    pick = {"text": "첫 번째 걸로"}
+    answer = c.post("/chat", json=pick).json()
+    assert "후보" in answer["reply"] and "다시" in answer["reply"]
+    assert answer["card"] is None and answer["action"] is None and not answer["llm_calls"]
+    assert c.post("/chat", json=text).is_success
+    assert c.post("/chat", json=pick).json()["card"]["action"]["type"] == "vendor_request"
+
+
+def test_old_booking_shows_reselection_without_changing_current_trip(db):
+    rows, _ = db
+    c = start()
+    current = trip(c)["instance_id"]
+    hotel = next(card for card in c.get("/bookings").json()["cards"] if card["kind"] == "hotel")
+    body = {"selected": {hotel["id"]: {"deadline": "22:00"}}}
+    old = c.post("/trip", json=body).json()["instance_id"]
+    rows[old].pop("itinerary")
+    trip_memory._active.clear()
+    entry = next(row for row in c.get("/trips").json() if row["id"] == old)
+    assert entry["needs_reselection"]
+    assert c.get("/trip", headers={"X-Trip-Id": old}).status_code == 410
+    assert trip(c)["instance_id"] == current
+    headers = {"X-Trip-Id": old}
+    assert hotel["id"] in c.get("/bookings", headers=headers).json()["picked"]
+    assert start("B").post("/trip", json=body, headers=headers).status_code == 404
+    new = c.post("/trip", json=body, headers=headers)
+    assert new.is_success and new.json()["instance_id"] not in (current, old)
+    assert "itinerary" not in rows[old] and trip(c)["instance_id"] == current
+
+
+def test_legacy_rejection_without_source_is_not_replayed_on_later_save(db):
+    rows, _ = db
+    c = start()
+    assert reject(c, trip(c)["proposals"][0]["proposal_id"]).is_success
+    rows[c.headers["X-Trip-Id"]]["itinerary"].pop("settled")
+    trip_memory._active.clear()
+    assert not trip(c)["proposals"]
+    assert c.post("/chat", json={"text": "예산 알려줘"}).is_success
+    trip_memory._active.clear()
+    assert not trip(c)["proposals"]
+
+
+def test_gmail_booking_trip_reconnects_without_reopening_settled_news(db, monkeypatch):
+    rows, _ = db
+    c = start()
+    cards = c.get("/bookings").json()["cards"]
+    hotel = next(card for card in cards if card["kind"] == "hotel")
+    monkeypatch.setattr(gmail_api, "trip_enabled", lambda: True)
+    monkeypatch.setattr(gmail_api, "booking_cards", lambda mode: (cards, []))
+    monkeypatch.setattr(gmail_api, "received", list)
+    data = c.post("/trip", json={"selected": {hotel["id"]: {"deadline": "22:00"}}}).json()
+    uid = c.headers["X-Trip-Id"] = data["instance_id"]
+    assert rows[uid]["itinerary"]["clock"] == "gmail"
+    rows[uid]["itinerary"]["settled"] = [{"proposal_id": "old", "status": "rejected",
+                                          "alternative_id": "ALT-TAXI", "source_event_id": "EVT-MAIL-OLD"}]
+    mail = Event(event_id="EVT-MAIL-OLD", source_record_id="mail-old", source="email",
+                 type="flight_arrival_changed", trip_id=data["trip_id"], tz=data["tz"],
+                 occurred_at=datetime.now(ZoneInfo(data["tz"])))
+    monkeypatch.setattr(gmail_api, "news", lambda s: [mail])
+    monkeypatch.setattr(api, "_process", lambda *a: pytest.fail("끝난 사건을 다시 처리함"))
+    trip_memory._active.clear()
+    assert trip(c)["proposals"][0]["status"] == "rejected"
+    restored = next(s for s in trip_memory._active.values() if s["instance_id"] == uid)
+    assert restored["gmail_seen"] == {"mail-old"}
