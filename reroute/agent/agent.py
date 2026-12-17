@@ -1,6 +1,7 @@
 """Deep Agent 루프 (#5) + 호출 상한 (#10) + cached 모드 (#11)."""
 
 import json
+import os
 from typing import Literal
 
 from deepagents import create_deep_agent
@@ -51,6 +52,16 @@ def _chat_model(name: str, **kwargs) -> BaseChatModel:
 
         return ChatAnthropic(model=name, **kwargs)
     return ChatOpenAI(model=name, **kwargs)
+
+
+def local_model() -> BaseChatModel | None:
+    """챗봇 말 해석용 로컬 모델(Ollama 등 OpenAI 호환 주소, 비용 0원). LOCAL_MODEL이 없으면 꺼짐."""
+    name = os.getenv("LOCAL_MODEL")
+    if not name:
+        return None
+    # 시간 제한: 작은 모델이 가끔 답을 끝내지 못한다(12/16 실측). 넘으면 상위 모델로 넘긴다
+    return ChatOpenAI(model=name, base_url=os.getenv("LOCAL_MODEL_URL", "http://localhost:11434/v1"),
+                      api_key="local", temperature=0, timeout=10, max_retries=0)
 
 
 def make_model(mode: Mode = "replay", ambiguous: bool = False) -> BaseChatModel:

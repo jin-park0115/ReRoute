@@ -549,6 +549,108 @@ def test_option_name_in_field_still_works(s1):
     assert out["card"]["action"] == {"type": "set_option", "name": "max_extra_cost", "value": 30000}
 
 
+# --- 로컬 모델(Gemma 등) 먼저, 못 하면 상위 모델 (#33) ---
+
+class _FakeLocal(_Fake):
+    def with_structured_output(self, schema, method=None):
+        return self
+
+
+def _local_on(monkeypatch, result):
+    """로컬 모델은 result를, 유료 모델은 unclear를 돌려준다. 유료 모델을 부른 ambiguous 값을 기록."""
+    big = []
+    monkeypatch.setattr(chat.agent, "local_model", lambda: _FakeLocal(result))
+    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False: big.append(ambiguous) or _Fake(Intent(kind="unclear")))
+    return big
+
+
+def test_local_model_first_costs_nothing(s1, monkeypatch):
+    """로컬이 고른 대안으로 확인 카드. 모델이 채운 상관없는 칸(item_id)은 버린다."""
+    big = _local_on(monkeypatch, Intent(kind="approve", alternative_id="ALT-TAXI", item_id="FLT-1", name="preferred_transport"))
+    out = chat.reply("택시 타고 갈래요", s1["state"], mode="replay")
+    assert (out["by"], out["llm_calls"], big) == ("local", 0, [])
+    assert out["intent"] == {"kind": "approve", "alternative_id": "ALT-TAXI"}
+    assert out["card"]["action"] == {"type": "user_approved", "proposal_ref": "PRP-EVT-101"}
+
+
+def test_local_number_text_becomes_int(s1, monkeypatch):
+    _local_on(monkeypatch, Intent(kind="option", name="max_extra_cost", value="20000"))
+    out = chat.reply("추가 비용은 2만 원까지만 쓸게", s1["state"], mode="replay")
+    assert out["card"]["action"] == {"type": "set_option", "name": "max_extra_cost", "value": 20000}
+
+
+@pytest.mark.parametrize("result", [TimeoutError("느림"), Intent(kind="unclear"), Intent(kind="option", name="max_extra_cost"),
+                                    Intent(kind="add", title="박물관")])
+def test_local_failure_goes_to_large_model(s1, monkeypatch, result):
+    """꺼짐·시간 초과·모르겠음·칸 부족이면 상위 모델(ambiguous=True)에 넘긴다."""
+    big = _local_on(monkeypatch, result)
+    out = chat.reply("뭔가 애매한 말", s1["state"], mode="replay")
+    assert (out["by"], out["llm_calls"], big) == ("ai", 1, [True])
+
+
+def test_local_off_keeps_small_model(s1, monkeypatch):
+    big = []
+    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False: big.append(ambiguous) or _Fake(Intent(kind="status")))
+    assert chat.reply("렌터카 어떻게 됐어?", s1["state"], mode="replay")["by"] == "ai" and big == [False]
+
+
+@pytest.mark.parametrize("text,result", [
+    ("시간 되면 해줘", Intent(kind="edit", item_id="APT-1", minutes=-30)),
+    ("문제 없으면 택시로 해줘", Intent(kind="approve", alternative_id="ALT-TAXI")),
+    ("괜찮으면 예산 3만 원으로", Intent(kind="option", name="max_extra_cost", value=30000)),
+])
+def test_conditional_change_asks_back(s1, monkeypatch, text, result):
+    """조건 붙은 바꾸는 말은 모델이 뭐라 하든 되묻는다(확인 카드 없음)."""
+    _local_on(monkeypatch, result)
+    out = chat.reply(text, s1["state"], mode="replay")
+    assert out["intent"]["kind"] == "unclear" and out["card"] is None
+
+
+def test_local_schema_only_known_ids(s1):
+    """작은 모델이 없는 id를 지어내지 못하게 응답 형식에서 고를 수 있는 값을 좁힌다."""
+    props = chat._local_schema(s1["state"]).model_json_schema()["properties"]
+    alt_enum = next(x["enum"] for x in props["alternative_id"]["anyOf"] if "enum" in x)
+    assert "ALT-TAXI" in alt_enum and "ALT-MADEUP" not in alt_enum
+
+
+@pytest.mark.parametrize("text,result,want", [
+    ("됐어 안 바꿀래", Intent(kind="approve"), {"kind": "unclear"}),
+    ("버스는 안 탈래, 택시로", Intent(kind="approve", alternative_id="ALT-BUS"), {"kind": "approve", "alternative_id": "ALT-TAXI"}),
+    ("다른 비행기 말고 택시로 해줘", Intent(kind="booking_card"), {"kind": "approve", "alternative_id": "ALT-TAXI"}),
+    ("렌터카 1시간 늦춰줘", Intent(kind="edit", item_id="CAR-1", minutes=30), {"kind": "edit", "item_id": "CAR-1", "minutes": 60}),
+    ("비싸지 않으면 승인", Intent(kind="reject", reason="cost_over"), {"kind": "unclear"}),
+    ("제안대로 진행해", Intent(kind="approve"), {"kind": "approve"}),
+    ("리무진이 낫지 택시는 별로", Intent(kind="approve", alternative_id="ALT-LIMO"), {"kind": "approve", "alternative_id": "ALT-LIMO"}),
+])
+def test_code_checks_model_answer(s1, monkeypatch, text, result, want):
+    """12/16 Gemma 실측 오류: 부정 뒤 대안만 인정, 조건 붙은 말은 되묻기, 숫자는 규칙이 읽은 값."""
+    _local_on(monkeypatch, result)
+    assert chat.reply(text, s1["state"], mode="replay")["intent"] == want
+
+
+# --- 진 리뷰(#179): 금지 명령·정정한 값 ---
+
+@pytest.mark.parametrize("text", ["택시로 하지 마", "택시로 바꾸지 마", "택시는 하지 말아 줘"])
+def test_prohibit_is_never_approval(s1, text):
+    """모델이 approve로 읽어도 '하지 마'면 승인 카드를 만들지 않는다. 규칙만 쓸 때도 같다."""
+    assert chat._guard(Intent(kind="approve", alternative_id="ALT-TAXI"), text, s1["state"]).kind != "approve"
+    assert chat.by_rules(text, s1["state"]).kind != "approve"
+
+
+@pytest.mark.parametrize("text,value", [("예산 3만 원 말고 5만 원으로 바꿔줘", 50000), ("예산 5만 원으로 바꿔줘", 50000)])
+def test_corrected_budget_uses_value_after_malgo(s1, text, value):
+    assert chat._guard(Intent(kind="option", name="max_extra_cost", value=50000), text, s1["state"]).value == value
+    assert chat.by_rules(text, s1["state"]).value == value
+
+
+def test_corrected_transfers_uses_value_after_malgo(s1):
+    assert chat.by_rules("환승 2번 말고 1번으로", s1["state"]).value == 1
+
+
+def test_amount_before_budget_word_is_not_option(s1):
+    assert chat.by_rules("택시 4만 원이면 예산 넘어?", s1["state"]).kind != "option"
+
+
 # --- 늦잠·지각 신고(#167): 사람이 늦는 경우를 코드가 계산 ---
 def _at(h, m):
     from zoneinfo import ZoneInfo
@@ -619,3 +721,30 @@ def test_self_delay_known_travel_says_ok():
 def test_self_delay_many_risks_one_card():
     late = chat.reply("2시간 반 늦을 것 같아", _trip(), mode=None, now=_at(18, 30))
     assert late["card"]["action"]["item_id"] == "CAR-1" and "다시 계산해 드릴게요" in late["card"]["text"]
+
+
+def test_local_edit_answer_becomes_self_delay(s1, monkeypatch):
+    """로컬 모델이 늦잠 신고를 일정 늦추기로 읽어도 코드가 늦잠 신고로 바로잡는다(#178·#179 합침)."""
+    _local_on(monkeypatch, Intent(kind="edit", item_id="APT-1", minutes=60))
+    assert chat.reply("늦잠 자서 1시간 늦어", s1["state"], mode="replay")["intent"] == {"kind": "self_delay", "minutes": 60}
+
+
+@pytest.mark.parametrize("text,result", [  # 진 #179 재리뷰: 금지 명령은 수정·추가·옵션도 카드를 만들지 않는다
+    ("약속 30분 당기지 마", Intent(kind="edit", item_id="APT-1", minutes=-30)),
+    ("내일 오후 3시 카페 추가하지 마", Intent(kind="add", title="카페", at="2027-05-25T15:00:00+09:00")),
+    ("예산 3만 원으로 바꾸지 마", Intent(kind="option", name="max_extra_cost", value=30000)),
+    ("그 제안 거절하지 마", Intent(kind="reject", reason="custom")),
+])
+def test_prohibit_never_makes_change_card(s1, monkeypatch, text, result):
+    _local_on(monkeypatch, result)
+    out = chat.reply(text, s1["state"], mode="replay")
+    assert out["intent"]["kind"] == "unclear" and out["card"] is None
+    rules = chat.reply(text, s1["state"], mode=None)
+    assert rules["card"] is None and rules["action"] is None
+
+
+def test_ji_malgo_is_choice_not_prohibit(s1):
+    """'타지 말고'는 금지가 아니라 다른 걸 고르는 말."""
+    out = chat.reply("택시 타지 말고 리무진으로 해줘", s1["state"], mode=None)
+    assert out["intent"] == {"kind": "approve", "alternative_id": "ALT-LIMO"}
+
