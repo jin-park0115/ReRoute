@@ -31,7 +31,7 @@ export default function App() {
   useEffect(keepSlackTab, [])
   const [gmail, setGmail] = useState(false)
   if (!demo && view !== 'routie' && view !== 'onboarding') return <FirstScreen />
-  return gmail ? <GmailPage bookings onBack={() => setGmail(false)} />
+  return gmail ? <GmailPage onBack={() => setGmail(false)} />
     : <ReplayHome onGmail={() => setGmail(true)} startOnboarding={!demo && view === 'onboarding'} />
 }
 
@@ -50,7 +50,7 @@ function FirstScreen() {
     return () => { active = false }
   }, [])
   if (!checked) return <main className="mx-auto min-h-dvh max-w-[440px] bg-white px-[21px]"><Busy text="여행 준비를 하고 있어요" /></main>
-  return <GmailPage bookings home onRoutie={openRoutie} onboardingHref="?view=onboarding" />
+  return <GmailPage onRoutie={openRoutie} onboardingHref="?view=onboarding" />
 }
 
 function ReplayHome({ onGmail, startOnboarding }: { onGmail: () => void; startOnboarding: boolean }) {
@@ -157,7 +157,7 @@ function ReplayHome({ onGmail, startOnboarding }: { onGmail: () => void; startOn
   return (
     <main className="mx-auto min-h-dvh max-w-[440px] bg-white px-[21px] pb-[calc(184px+env(safe-area-inset-bottom))] min-[600px]:shadow-[0_0_55px_#173c431a] max-[370px]:px-3.5">
       {demo ? <DemoPanel r={r} /> : <a className="link block py-3" href={flightHome}>← 항공편 홈</a>}
-      <button className="link" onClick={onGmail}>Gmail에서 여행 가져오기 →</button>
+      <button className="link" onClick={onGmail}>Gmail에서 가져온 여행 보기 →</button>
       {demo && <a className="link inline-block" href="?gmail">Gmail 연착 알림 열기 →</a>}
       <Header trip={`${airport(v?.flight?.location) || '내'} 여행`} onTrip={() => go('itinerary')} onSettings={trip ? () => go('settings') : undefined}
         onBookings={() => go('bookings')} />
