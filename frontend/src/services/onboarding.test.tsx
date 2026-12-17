@@ -7,6 +7,18 @@ import { changedOptions, personality, pickedOptions, SCREENS, toggleCard, type T
 
 afterEach(() => vi.unstubAllGlobals())
 
+it('두 화면에서 고른 7개 기본값을 함께 저장한다', () => {
+  const keys = SCREENS.map(screen => [...new Set(screen.cards.flatMap(c => Object.keys(c.set)))].sort())
+  expect(keys).toEqual([
+    ['allow_flight_change', 'buffer_min', 'decide_style', 'max_extra_cost'],
+    ['checked_bag', 'heavy_luggage', 'preferred_transport'],
+  ])
+  expect(pickedOptions(['save', 'tight', 'compare', 'fixed', 'light', 'taxi'])).toEqual({
+    max_extra_cost: 10000, buffer_min: 0, decide_style: 'compare', allow_flight_change: false,
+    checked_bag: false, heavy_luggage: false, preferred_transport: 'taxi',
+  })
+})
+
 it('4축 조합 16개에 서로 다른 성향 이름이 있다', () => {
   const all = [50000, 0].flatMap((max_extra_cost) => (['pick', 'compare'] as const).flatMap((decide_style) =>
     [30, 0].flatMap((buffer_min) => [true, false].map((allow_flight_change) =>
