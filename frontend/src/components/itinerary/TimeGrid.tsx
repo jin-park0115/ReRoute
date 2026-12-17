@@ -1,0 +1,79 @@
+// 내 일정: 여행 전체를 격자 시간표로. 행은 한 시간, 열은 날짜. 일정이 있는 시간 행만 펼치고 빈 시간은 한 줄로 접는다
+import { hhmm } from '../../services/tripView'
+import type { TimelineDay, TimelineRow } from './Timeline'
+
+const hourOf = (at: string, tz: string) => Number(hhmm(at, tz).slice(0, 2))
+const shown = (r: TimelineRow) => r.shownAt ?? r.at
+
+// 종류마다 파스텔 바탕 + 같은 계열 막대. 바뀐 일정은 연한 주황 바탕과 '변경'
+const BAR: Record<string, string> = {
+  항공: 'bg-[#e8f0fb] before:bg-[#8fb0dc]', 렌터카: 'bg-[#efeafb] before:bg-[#b3a3dc]', 약속: 'bg-[#fbeaf0] before:bg-[#e3a3b8]',
+  숙소: 'bg-[#fcf3e2] before:bg-[#e3c18a]', 이동: 'bg-[#e6f5ef] before:bg-[#8fcdb5]', 입장권: 'bg-[#edf6e6] before:bg-[#add39a]',
+}
+const CHANGED = 'bg-[#ffe9df] before:bg-[#f2a184]'
+const MUTED = 'bg-white text-mute before:bg-field ring-1 ring-line'
+
+type Seg = { from: number; to: number; busy: boolean } // [from, to) 시
+
+function segments(busy: Set<number>, from: number, to: number) {
+  const out: Seg[] = []
+  for (let h = from; h < to; h++) {
+    const b = busy.has(h)
+    const last = out.at(-1)
+    if (last && !b && !last.busy) last.to = h + 1
+    else out.push({ from: h, to: h + 1, busy: b })
+  }
+  return out
+}
+
+const hh = (h: number) => `${String(h).padStart(2, '0')}:00`
+
+export function TimeGrid({ days, tz, open }: { days: TimelineDay[]; tz: string; open: (row: TimelineRow) => void }) {
+  const hours = days.flatMap((d) => d.rows.map((r) => hourOf(shown(r), tz)))
+  const segs = segments(new Set(hours), Math.min(...hours), Math.max(...hours) + 1)
+  const cols = `44px repeat(${days.length}, minmax(${days.length > 2 ? 128 : 0}px, 1fr))`
+
+  return (
+    <div className="-mx-[21px] mt-4 overflow-x-auto px-[21px] pb-1 [scrollbar-width:none]">
+      <div className="grid rounded-2xl bg-white ring-1 ring-line" style={{ gridTemplateColumns: cols }}>
+        {/* 날짜 머리 */}
+        <span />
+        {days.map((d, k) => (
+          <div key={d.key} className="border-l border-line px-2 py-3 text-center">
+            <b className={`text-[13px] ${d.label === '오늘' ? 'text-primary' : ''}`}>day {k + 1}</b>
+            <small className="block text-[11px] text-sub">{d.date}{d.label && ` · ${d.label}`}</small>
+          </div>
+        ))}
+
+        {segs.map((s) => [
+          <div key={`t${s.from}`} className={`border-t border-line pr-2 text-right text-[11px] tabular-nums text-mute ${s.busy ? 'pt-2.5' : 'py-1.5'}`}>
+            {s.busy ? hh(s.from) : s.to - s.from > 1 ? '⋯' : hh(s.from)}
+          </div>,
+          ...days.map((d) => {
+            const here = d.rows.filter((r) => s.busy && hourOf(shown(r), tz) === s.from)
+              .sort((a, b) => Date.parse(shown(a)) - Date.parse(shown(b)))
+            return (
+              <div key={`${s.from}-${d.key}`} className={`flex flex-col gap-1.5 border-t border-l border-line ${s.busy ? 'p-1.5' : 'h-7'}`}>
+                {here.map((r) => {
+                  const changed = !r.muted && (!!r.shownAt || r.badge?.tone === 'warn')
+                  const look = r.muted ? MUTED : `text-ink ${changed ? CHANGED : BAR[r.category] ?? 'bg-chip before:bg-primary'}`
+                  return (
+                    <button key={r.key} type="button" onClick={() => open(r)} aria-label={`${hhmm(shown(r), tz)} ${r.title}`}
+                      className={`relative overflow-hidden rounded-xl py-2 pr-2 pl-3 text-left before:absolute before:inset-y-2 before:left-1 before:w-[3px] before:rounded-full ${look}`}>
+                      <small className={`flex items-center gap-1 text-[11px] font-semibold tabular-nums ${r.muted ? 'line-through' : ''}`}>
+                        <span className="text-sub">{hhmm(shown(r), tz)}</span>
+                        {changed && <span className="text-[10px] font-bold text-warn">· 변경</span>}
+                      </small>
+                      <b className="line-clamp-2 text-[13px] leading-snug break-keep">{r.title}</b>
+                    </button>
+                  )
+                })}
+              </div>
+            )
+          }),
+        ])}
+      </div>
+      <p className="sub mt-2 text-[12px]">블록을 누르면 자세한 내용을 볼 수 있어요. 빈 시간은 ⋯로 접었어요.</p>
+    </div>
+  )
+}

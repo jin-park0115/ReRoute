@@ -1,16 +1,78 @@
 import { MapPin, Trash2 } from 'lucide-react'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { FlightBooking } from '../components/flight/FlightBooking'
 import { airport, iconFor, VENDOR } from '../components/common/labels'
-import { BottomBar, Line, type LineProps, type PageProps } from '../components/common/ui'
+import { BottomBar, type LineProps, type PageProps } from '../components/common/ui'
+import { ChevronDown } from 'lucide-react'
+import { DayMap, MAP_MAX, type Pin } from '../components/itinerary/DayMap'
+import { TimeGrid } from '../components/itinerary/TimeGrid'
+import { AIRPORTS, PLACES } from '../services/places'
+import { Timeline, type TimelineDay, type TimelineRow } from '../components/itinerary/Timeline'
 import { API_URL, ApiError, deleteItem } from '../services/api'
 import { altCost, altName, altTravelMin, dayKey, dayLabel, hhmm, minutesBetween, won } from '../services/tripView'
 
-type Row = LineProps & { at: string; key: string }
+type Row = LineProps & { at: string; key: string; shownAt?: string }
+
+// 카드 둘째 줄의 분류. 항목 종류별, 공항→숙소 이동 줄은 '이동'
+const CATEGORY: Record<string, string> = { flight: '항공', rental: '렌터카', appointment: '약속', hotel: '숙소', ticket: '입장권' }
 
 export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast: (t: string) => void }) {
   const [asking, setAsking] = useState<string | null>(null) // 지울지 묻는 일정
   const [deleting, setDeleting] = useState(false)
+  const [dayIdx, setDayIdx] = useState(0) // 지도와 목록에 보일 날
+  const [grid, setGrid] = useState(false) // 전체 시간표(지도·시트 없이 격자만)
+  const openRow = (row: TimelineRow) => { // 시간표 블록을 누르면 그날 목록에서 그 일정으로
+    setDayIdx(Math.max(0, days.findIndex((d) => d.rows.some((x) => x.key === row.key))))
+    setGrid(false)
+    goRow(row.key, 50)
+  }
+  // 그 일정 카드로 내려가 잠깐 반짝인다
+  const goRow = (key: string, wait: number) => setTimeout(() => {
+    const el = document.getElementById(`row-${key}`)
+    el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    el?.animate([{ backgroundColor: 'rgb(139 127 214 / 0.18)' }, { backgroundColor: 'transparent' }], { duration: 1400, easing: 'ease-out' })
+  }, wait)
+  // 아래 시트는 세 자리에 멈춘다: 끝까지 내림(지도 크게) · 지도 아래(기본, lift 0) · 끝까지 올림(상단바 바로 아래).
+  // lift > 0 이면 시트가 그만큼 위로 올라 지도를 덮고, lift < 0 이면 지도가 그만큼 커진다
+  const sheet = useRef<HTMLDivElement>(null)
+  const [range, setRange] = useState({ up: 200, down: MAP_MAX - 260 })
+  const measure = () => {
+    const el = sheet.current
+    if (!el) return range
+    const top0 = el.getBoundingClientRect().top + lift // lift 0일 때 시트 윗변
+    const bar = document.querySelector('header')?.getBoundingClientRect().bottom ?? 0
+    const next = {
+      up: Math.max(0, Math.round(top0 - bar)),
+      down: Math.max(0, Math.min(MAP_MAX - 260, Math.round(window.innerHeight - 150 - top0))), // 아래 탭바 위로 시트 손잡이가 보이게
+    }
+    setRange(next)
+    return next
+  }
+  const [lift, setLift] = useState(0)
+  const [dragging, setDragging] = useState(false)
+  const drag = useRef<{ y: number; from: number; moved: boolean; up: number; down: number } | null>(null)
+  const onDown = (e: React.PointerEvent) => {
+    e.currentTarget.setPointerCapture(e.pointerId)
+    e.preventDefault() // 끄는 동안 글자가 선택되지 않게
+    window.getSelection()?.removeAllRanges()
+    drag.current = { y: e.clientY, from: lift, moved: false, ...measure() }
+    setDragging(true)
+  }
+  const onMove = (e: React.PointerEvent) => {
+    const d = drag.current
+    if (!d) return
+    const dy = e.clientY - d.y
+    if (Math.abs(dy) > 4) d.moved = true
+    if (d.moved) setLift(Math.max(-d.down, Math.min(d.up, d.from - dy)))
+  }
+  const onUp = () => {
+    const d = drag.current
+    drag.current = null
+    setDragging(false)
+    if (!d) return
+    if (!d.moved) setLift(d.from !== 0 ? 0 : d.up) // 누르기만 하면 기본 ↔ 끝까지 올림
+    else setLift((l) => [-d.down, 0, d.up].reduce((a, b) => (Math.abs(b - l) < Math.abs(a - l) ? b : a)))
+  }
   const canDelete = !!API_URL && !demo
   const remove = async (id: string) => {
     setDeleting(true)
@@ -51,7 +113,7 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
       }
       const now = v.arrival ?? i.arrive
       rows.push({ // 정렬은 원래 도착 기준: 항공편이 하루의 첫 줄
-        key: i.id, at: i.arrive, icon, title: `${airport(i.location)}공항 도착`,
+        key: i.id, at: i.arrive, shownAt: now !== i.arrive ? now : undefined, icon, title: `${airport(i.location)}공항 도착`,
         time: now !== i.arrive ? <>{old(i.arrive)} {hhmm(now, tz)}</> : hhmm(now, tz),
         detail: t.airport_exit ? `수하물 찾고 ${hhmm(t.airport_exit, tz)} 공항 출발` : `${i.flight}`,
       })
@@ -109,14 +171,30 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
   }
 
   rows.sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
-  const days = [...new Set(rows.map((x) => dayKey(x.at, tz)))]
+  const typeOf = (key: string) => v.items.find((i) => key === i.id || key.startsWith(i.id + '-'))?.type
+  const timeline: TimelineRow[] = rows.map((x) => ({ ...x, category: x.key === 'move' ? '이동' : CATEGORY[typeOf(x.key) ?? ''] ?? '일정' }))
+  const days: TimelineDay[] = [...new Set(rows.map((x) => dayKey(x.at, tz)))].map((d, n) => {
+    const dayRows = timeline.filter((x) => dayKey(x.at, tz) === d)
+    const [md, weekday] = dayLabel(dayRows[0].at, tz).split(' · ')
+    const [month, day] = md.match(/\d+/g) ?? []
+    return { key: d, date: `${month}.${day}/${weekday?.[0] ?? ''}`, // 5.24/월
+      label: n === 0 ? '오늘' : n === 1 ? '내일' : '', rows: dayRows }
+  })
+  const day = days[Math.min(dayIdx, days.length - 1)]
+  const pins: Pin[] = (day?.rows ?? []).flatMap((x, k) => {
+    if (x.muted || x.key === 'move') return []
+    const item = v.items.find((i) => x.key === i.id || x.key.startsWith(i.id + '-'))
+    const ll = item?.type === 'flight' ? AIRPORTS[item.location ?? ''] : PLACES[item?.name ?? '']
+    if (!ll) return []
+    return [{ n: k + 1, key: x.key, label: typeof x.title === 'string' ? x.title : '', lat: ll[0], lng: ll[1], tone: x.shownAt || x.badge?.tone === 'warn' ? 'warn' as const : undefined }]
+  })
   const plan = status === 'approved' ? '변경한 이동 계획' : status === 'rejected' ? '직접 고른 이동 계획'
     : status === 'pending_approval' ? '추천 일정 미리보기' : '예약한 일정'
 
   return (
     <>
       <div className="fade-in">
-        <h1>{airport(v.flight?.location)} 여행 첫날</h1>
+        <h1>{airport(v.flight?.location)} 여행 일정</h1>
         <p className="sub">{base && dayLabel(base, tz)} · {plan}</p>
 
         {offer && hotel && (
@@ -150,18 +228,34 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
           <FlightBooking card={c.booking_card} tz={tz} />
         )}
 
-        {days.map((d, n) => (
-          <section key={d}>
-            <h2>{n === 0 ? '오늘' : n === 1 ? '내일' : ''} · {dayLabel(rows.find((x) => dayKey(x.at, tz) === d)!.at, tz).split(' · ')[0]}</h2>
-            {rows.filter((x) => dayKey(x.at, tz) === d).map(({ key, at: _at, ...l }) => asking === key ? (
-              <div key={key} role="group" aria-label="일정 지우기" className="flex items-center gap-2 border-b border-line py-[15px]">
-                <b className="min-w-0 flex-1 truncate">{l.title} 일정을 지울까요?</b>
-                <button type="button" disabled={deleting} onClick={() => setAsking(null)} className="min-h-11 rounded-xl border border-field px-3.5 text-sm">취소</button>
-                <button type="button" disabled={deleting} onClick={() => remove(key)} className="min-h-11 rounded-xl bg-primary px-3.5 text-sm text-white disabled:opacity-45">지우기</button>
-              </div>
-            ) : <Line key={key} {...l} />)}
-          </section>
-        ))}
+        <DayMap onPin={(p) => { const wait = lift < 0 || grid; setGrid(false); if (lift < 0) setLift(0); goRow(p.key, wait ? 340 : 0) }} still={dragging} height={260 + Math.max(0, -lift)} pins={pins} title={`${day ? `day ${dayIdx + 1}` : ''} 일정 지도`} />
+        <div ref={sheet} className={`relative z-[1] -mx-[21px] rounded-t-3xl bg-white px-[21px] pb-2 shadow-[0_-6px_14px_rgb(21_44_54/0.07)] ${dragging ? 'select-none' : 'transition-[margin] duration-300 ease-out'}`}
+          style={{ marginTop: -20 - Math.max(0, lift) }}>
+          <button type="button" aria-label={lift > 0 ? '지도 펼치기' : '목록 올리기'} aria-expanded={lift <= 0}
+            onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
+            onClick={(e) => { if (e.detail === 0) setLift((l) => (l !== 0 ? 0 : measure().up)) }}
+            className="-mx-[21px] flex h-7 w-[calc(100%+42px)] cursor-grab touch-none items-end justify-center active:cursor-grabbing">
+            <span className="block h-1 w-10 rounded-full bg-field" aria-hidden />
+          </button>
+          <div className="mt-2 flex min-h-11 items-center justify-between">
+            {grid ? <b className="text-[17px]">전체 시간표</b> : <label className="relative flex items-center gap-1 text-[17px] font-bold">
+                day {dayIdx + 1} <span className="font-normal text-sub">{day?.date}</span>
+                <ChevronDown size={18} aria-hidden />
+                <select aria-label="날짜 고르기" value={dayIdx} onChange={(e) => setDayIdx(Number(e.target.value))}
+                  className="absolute inset-0 cursor-pointer opacity-0">
+                  {days.map((d, k) => <option key={d.key} value={k}>day {k + 1} {d.date}{d.label && ` · ${d.label}`}</option>)}
+                </select>
+              </label>}
+            <button type="button" className="min-h-11 text-[14px] text-sub" onClick={() => setGrid(!grid)}>{grid ? '하루씩 보기' : '전체 시간표'}</button>
+          </div>
+        {grid ? <TimeGrid days={days} tz={tz} open={openRow} /> : day && <Timeline single days={[day]} renderRow={(row) => asking === row.key ? (
+          <div role="group" aria-label="일정 지우기" className="ml-[60px] flex items-center gap-2 rounded-2xl bg-white p-3 shadow-[0_2px_10px_rgb(21_44_54/0.07)]">
+            <b className="min-w-0 flex-1 truncate text-sm">{row.title} 일정을 지울까요?</b>
+            <button type="button" disabled={deleting} onClick={() => setAsking(null)} className="min-h-11 rounded-xl border border-field px-3.5 text-sm">취소</button>
+            <button type="button" disabled={deleting} onClick={() => remove(row.key)} className="min-h-11 rounded-xl bg-primary px-3.5 text-sm text-white disabled:opacity-45">지우기</button>
+          </div>
+        ) : undefined} />}
+        </div>
         {canDelete && <p className="sub mt-4">항공·숙소·렌터카·입장권은 실제 예약이라 여기서 지울 수 없어요. 취소는 예약한 곳에서 해 주세요.</p>}
         {c?.kind !== 'flight' && <p className="sub mt-4">앱 일정에만 반영돼요. 차량 예약 변경과 메시지 발송은 직접 진행해 주세요.</p>}
       </div>
