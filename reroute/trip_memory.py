@@ -50,6 +50,7 @@ class VendorHistory(BaseModel, extra="forbid"):
 
 
 class Change(BaseModel, extra="forbid"):
+    undo: bool = Field(default=False, exclude_if=lambda v: not v)
     item_id: str
     before: AwareDatetime | None
     after: AwareDatetime | None

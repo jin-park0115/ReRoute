@@ -750,3 +750,16 @@ def test_slack_oauth_isolated_by_user_and_trip(db, monkeypatch):
         assert not other.get("/slack/watch").json()["connected"]
     assert "xoxp-only-here" not in str(rows) + a.get("/trip").text
     assert state not in str(rows)
+
+
+def test_undo_is_not_repeatable_after_restore(db):
+    c = start()
+    original = trip(c)
+    for text in ("약속 30분 늦춰줘", "마지막 일정 변경 되돌리기"):
+        card = c.post("/chat", json={"text": text}).json()["card"]
+        assert c.post("/chat/confirm", json={"card_id": card["card_id"]}).is_success
+        trip_memory._active.clear()
+        restored = trip(c)
+    assert restored["schedule_log"][-1]["undo"]
+    assert restored["schedule_log"][-1]["after"] == next(i["at"] for i in original["items"] if i["id"] == "APT-1")
+    assert not c.post("/chat", json={"text": "되돌려줘"}).json()["card"]

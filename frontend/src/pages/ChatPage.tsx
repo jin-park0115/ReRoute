@@ -88,6 +88,7 @@ export function ChatPage({ r, go, askBooking, onConnect, onAdd, onRestart }: Pag
     }
   }
 
+  const lastChange = trip?.schedule_log.at(-1)
   const asking = askBooking && !trip?.chat.length // 답 대신 말을 걸면 버튼은 접는다
   const place = airport(r.view?.flight?.location) || '내'
   const last = trip?.chat.at(-1)
@@ -158,6 +159,10 @@ export function ChatPage({ r, go, askBooking, onConnect, onAdd, onRestart }: Pag
         )}
         {trip && !busy && !asking && (
           <div className="mt-4 flex flex-wrap gap-2" aria-label="빠른 질문" role="group">
+            {lastChange?.after && !lastChange.undo && !trip.chat.at(-1)?.card && (
+              <button type="button" className="min-h-11 rounded-3xl border border-field px-4 text-sm font-normal"
+                onClick={() => say('마지막 일정 변경 되돌리기')}>마지막 일정 변경 되돌리기</button>
+            )}
             {QUICK.map((q) => (
               <button key={q} type="button" onClick={() => say(q)} className="min-h-11 rounded-3xl border border-field px-4 text-sm font-normal">{q}</button>
             ))}
