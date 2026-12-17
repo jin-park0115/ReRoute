@@ -15,6 +15,10 @@ export function AlternativesPage({ r, trip, go, demo }: PageProps) {
   const flights = passed.filter((a) => a.kind === 'flight')
   const ground = passed.filter((a) => a.kind !== 'flight')
   const pending = offer?.proposal?.status === 'pending_approval'
+  // "루티가 골라 줘요"(#167): 추천 하나만 먼저 보여 준다. 다른 방법도 펼쳐서 고를 수 있다
+  const [all, setAll] = useState(false)
+  const onlyBest = pending && !all && passed.length > 1 && r.run?.record.steps.some((s) => s.personalized?.decide_style === 'pick')
+  const visible = (a: { id: string }) => !onlyBest || a.id === offer?.recommended
   const [selected, setSelected] = useState(v.chosen?.id ?? passed[0]?.id)
   const pick = passed.find((a) => a.id === selected)
   const hotel = v.items.find((i) => i.type === 'hotel')
@@ -22,9 +26,13 @@ export function AlternativesPage({ r, trip, go, demo }: PageProps) {
   const hasFlight = offer?.alternatives.some((a) => a.kind === 'flight')
 
   // 추천안 그대로면 승인, 다른 대안이면 "추천 거절 + 이 대안 선택". 기록에 있는 행동만 누를 수 있다
+  // 취향으로 추천이 바뀌면 기록에 없는 거절이 생긴다. 이때는 서버가 처리한다(#167)
+  const approval = r.actions.find((a) => a.event.type === 'user_approved')
+  const tasteReject = pick && approval && r.run?.record.steps.some((s) => s.personalized)
+    ? { runId: r.runId, event: { ...approval.event, event_id: 'TASTE-REJECT', type: 'user_rejected', reason: 'custom', chosen_instead: pick.id } } : undefined
   const action = !pick || !pending ? undefined : pick.id === offer?.recommended
     ? r.actions.find((a) => a.event.type === 'user_approved')
-    : r.actions.find((a) => a.event.type === 'user_rejected' && a.event.chosen_instead === pick.id)
+    : r.actions.find((a) => a.event.type === 'user_rejected' && a.event.chosen_instead === pick.id) ?? tasteReject
   const name = pick ? altName(trip, pick) : ''
 
   const flightPick = pick?.kind === 'flight'
@@ -63,7 +71,7 @@ export function AlternativesPage({ r, trip, go, demo }: PageProps) {
           <section>
             <h2>다른 항공편</h2>
             {!flights.length && <p className="sub">조건을 통과한 항공편이 없어요. 아래에서 제외 이유를 확인해 주세요.</p>}
-            {flights.map((a) => (
+            {flights.filter(visible).map((a) => (
               <FlightChoice key={a.id} option={a} items={v.items} tz={v.tz}
                 required={r.run?.entry.options?.must_keep ?? []}
                 selected={a.id === selected} recommended={a.id === offer?.recommended}
@@ -74,8 +82,8 @@ export function AlternativesPage({ r, trip, go, demo }: PageProps) {
             )}
           </section>
         )}
-        {hasFlight && ground.length > 0 && <h2>기존 항공편 유지 후 이동</h2>}
-        {ground.map((a) => {
+        {hasFlight && ground.some(visible) && <h2>기존 항공편 유지 후 이동</h2>}
+        {ground.filter(visible).map((a) => {
           const on = a.id === selected
           const min = altTravelMin(trip, a.id)
           return (
@@ -101,6 +109,8 @@ export function AlternativesPage({ r, trip, go, demo }: PageProps) {
             </button>
           )
         })}
+
+        {onlyBest && <button type="button" className="link" onClick={() => setAll(true)}>다른 방법 {passed.length - 1}개도 보기</button>}
 
         {pick && hotel?.checkin_until && (
           <div className="box">

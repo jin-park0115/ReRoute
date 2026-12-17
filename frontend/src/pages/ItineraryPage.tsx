@@ -1,12 +1,30 @@
-import { MapPin } from 'lucide-react'
+import { MapPin, Trash2 } from 'lucide-react'
+import { useState } from 'react'
 import { FlightBooking } from '../components/flight/FlightBooking'
 import { airport, iconFor, VENDOR } from '../components/common/labels'
 import { BottomBar, Line, type LineProps, type PageProps } from '../components/common/ui'
+import { API_URL, ApiError, deleteItem } from '../services/api'
 import { altCost, altName, altTravelMin, dayKey, dayLabel, hhmm, minutesBetween, won } from '../services/tripView'
 
 type Row = LineProps & { at: string; key: string }
 
-export function ItineraryPage({ r, trip, go }: PageProps) {
+export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast: (t: string) => void }) {
+  const [asking, setAsking] = useState<string | null>(null) // 지울지 묻는 일정
+  const [deleting, setDeleting] = useState(false)
+  const canDelete = !!API_URL && !demo
+  const remove = async (id: string) => {
+    setDeleting(true)
+    try {
+      await r.openChat() // 화면과 서버의 여행을 먼저 맞춘다
+      const res = await deleteItem(id)
+      toast(r.sync(res.trip) ? res.message : `${res.message} 지금 보는 화면에는 아직 남아 있어요.`)
+      setAsking(null)
+    } catch (e) {
+      toast(e instanceof ApiError && e.status === 400 ? e.message : '지우지 못했어요. 잠시 뒤 다시 시도해 주세요.')
+    } finally {
+      setDeleting(false)
+    }
+  }
   const v = r.view!
   const tz = v.tz
   const t = v.impact?.new_times ?? {}
@@ -55,10 +73,16 @@ export function ItineraryPage({ r, trip, go }: PageProps) {
                 : appliedFlight && t.pickup_done ? `${i.name} · ${hhmm(t.pickup_done, tz)} 인수 완료 예상` : `${i.name} · ${i.closes} 마감`,
         badge: vs && vs !== 'not_requested' ? VENDOR[vs] : moved ? { text: '미확정', tone: 'neutral' } : undefined,
       })
+    } else if (i.type === 'appointment' && i.status === 'cancelled') {
+      continue // 지운 일정
     } else if (i.type === 'appointment' && i.at) {
       rows.push({ key: i.id, at: i.at, icon, time: hhmm(i.at, tz), title: i.name,
         detail: risk ? '새 시간 정하기 · 약속 상대에게 연락' : i.location ?? '장소 미정',
-        badge: risk ? { text: '연락 필요', tone: 'warn' } : i.chat_edited ? { text: '루티가 변경', tone: 'neutral' } : undefined })
+        badge: risk ? { text: '연락 필요', tone: 'warn' } : i.chat_edited && !i.added_by ? { text: '루티가 변경', tone: 'neutral' } : undefined,
+        action: canDelete && (
+          <button type="button" aria-label={`${i.name} 지우기`} onClick={() => setAsking(i.id)}
+            className="-mr-2.5 grid size-11 flex-none place-items-center rounded-full text-mute"><Trash2 size={18} aria-hidden /></button>
+        ) })
     } else if (i.type === 'hotel' && i.checkin_until) {
       const late = offer && v.impact?.at_risk.includes(i.id)
       if (appliedFlight && c.kept?.some((id) => v.items.find((item) => item.id === id)?.type === 'rental')) {
@@ -129,9 +153,16 @@ export function ItineraryPage({ r, trip, go }: PageProps) {
         {days.map((d, n) => (
           <section key={d}>
             <h2>{n === 0 ? '오늘' : n === 1 ? '내일' : ''} · {dayLabel(rows.find((x) => dayKey(x.at, tz) === d)!.at, tz).split(' · ')[0]}</h2>
-            {rows.filter((x) => dayKey(x.at, tz) === d).map(({ key, at: _at, ...l }) => <Line key={key} {...l} />)}
+            {rows.filter((x) => dayKey(x.at, tz) === d).map(({ key, at: _at, ...l }) => asking === key ? (
+              <div key={key} role="group" aria-label="일정 지우기" className="flex items-center gap-2 border-b border-line py-[15px]">
+                <b className="min-w-0 flex-1 truncate">{l.title} 일정을 지울까요?</b>
+                <button type="button" disabled={deleting} onClick={() => setAsking(null)} className="min-h-11 rounded-xl border border-field px-3.5 text-sm">취소</button>
+                <button type="button" disabled={deleting} onClick={() => remove(key)} className="min-h-11 rounded-xl bg-primary px-3.5 text-sm text-white disabled:opacity-45">지우기</button>
+              </div>
+            ) : <Line key={key} {...l} />)}
           </section>
         ))}
+        {canDelete && <p className="sub mt-4">항공·숙소·렌터카·입장권은 실제 예약이라 여기서 지울 수 없어요. 취소는 예약한 곳에서 해 주세요.</p>}
         {c?.kind !== 'flight' && <p className="sub mt-4">앱 일정에만 반영돼요. 차량 예약 변경과 메시지 발송은 직접 진행해 주세요.</p>}
       </div>
       <BottomBar page="itinerary" go={go} cta={offer?.drafts.length ? (

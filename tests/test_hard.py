@@ -38,7 +38,7 @@ class ToolModel(ScriptedModel):
             choice = next((a["id"] for a in rows if a["pass"]), None)
             self.messages = iter([_call("AgentOutput", {
                 "decision": "intervene", "reason": "일정 영향 확인", "alternative_id": choice,
-                **({"citations": self.cites} if self.cites else {}),
+                **({"citations": self.cites} if self.cites is not None else {}),
             }, "3")])
         return super()._generate(messages, *args, **kwargs)
 
@@ -56,6 +56,9 @@ def test_hard_scenario(sid, monkeypatch, tmp_path):
     initial = baseline.apply_overrides(load_trip_state().model_dump(mode="json"), row["state_overrides"])
     assert TripState.model_validate(initial) == state
     assert not list(answer_keys([initial, *[e.model_dump() for e in events]]))
+    if sid == "S18":
+        reason = _reservation_retry(monkeypatch).reason
+        assert "근거 인용 재시도" in reason and "CAR-1" in reason and "CAR-2" in reason
     result = grade(row, out["log"])
     assert result["correct"] and result["at_risk_match"], result
     assert not result["missing_required_citations"] and not result["unsupported_claims"]
@@ -237,7 +240,7 @@ def test_unrelated_vendor_cannot_be_registered():
         followup.register_followup(state, "CAR-1", "first_proposal", approval.occurred_at)
 
 
-def test_reservations_keep_their_own_sources(monkeypatch):
+def _reservation_retry(monkeypatch):
     monkeypatch.setattr(tools_read, "_RECORDS", {})
     state, (notice, _, reply, _) = load_scenario_inputs("S18")
     for car in reversed([i for i in state.items if i.type == "rental"]):
@@ -251,7 +254,11 @@ def test_reservations_keep_their_own_sources(monkeypatch):
              *({"source_record_id": c, "quote": "접수"} for c in ("CAR-1", "CAR-2"))]
     large = model()
     large.cites = cites
-    result = agent.run(notice, state, model=model(), large_model=large)
+    return agent.run(notice, state, model=model(), large_model=large)
+
+
+def test_reservations_keep_their_own_sources(monkeypatch):
+    result = _reservation_retry(monkeypatch)
     assert "근거 인용 재시도 1회" in result.reason
     assert result.proposal.rental_item_ids == ["CAR-1", "CAR-2"]
     for request in (d for d in result.drafts if d.kind == "vendor_request"):
@@ -268,3 +275,15 @@ def test_reservations_keep_their_own_sources(monkeypatch):
 def test_invalid_itinerary(changes):
     with pytest.raises(ValueError):
         apply_overrides(load_trip_state().model_dump(), changes)
+
+
+@pytest.mark.parametrize("sid", ["S8", "S9"])
+def test_flight_retry_reason(sid):
+    state, events = load_scenario_inputs(sid)
+    assert gate_in(events[0], state)["pass"]
+    small = model()
+    small.cites = []
+    d = agent.run(events[0], state, model=small, large_model=model())
+    assert d.decision == "intervene" and d.llm_calls == 6
+    assert d.impact.calc_steps and " · ".join(d.impact.calc_steps) in d.reason
+    assert "근거 인용 재시도" in d.reason

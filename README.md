@@ -121,7 +121,7 @@ Python 버전과 `Asia/Seoul`이 출력되면 환경 확인이 끝납니다. 여
 
 ### 시연 화면 (#32)
 
-`frontend/`는 실행 기록을 읽어 보여 주는 모바일 웹 화면입니다(React, TypeScript, Vite, Tailwind). 서버나 API 없이 열리고, 판단·계산은 다시 하지 않습니다. Node.js 22 이상이 필요합니다.
+`frontend/`는 Gmail에서 읽은 테스트 항공권과 도착 변경을 기본 홈과 내 일정에 표시하는 모바일 웹 화면입니다(React, TypeScript, Vite, Tailwind). `VITE_API_URL`에 Gmail API 서버 주소를 설정하면 홈이 읽기 전용 공개 경로 `GET /gmail/public-flight`를 사용합니다. 제목이 `[ReRoute 테스트]`로 시작하고 본문 첫 줄이 `[ReRoute 연동 테스트]`로 시작하는 확인된 발신자의 메일만 이 경로에 반영됩니다. Node.js 22 이상이 필요합니다.
 
 ```sh
 cd frontend
@@ -146,11 +146,13 @@ python scripts/export_demo.py
 
 저장된 응답이 없는 장면(지금은 업체 거절 E15)은 건너뜁니다. 실제 모델로 한 번 실행해 캐시가 생기면 위 명령을 다시 돌리면 됩니다. 그러면 시연 패널에 자동으로 나타납니다. 데이터 접근은 `frontend/src/services/records.ts` 한 파일이라 API가 생기면 이 파일만 바꾸면 됩니다.
 
-**재생 방식.** 기본 화면은 S1의 첫 이벤트를 처리한 상태로 열립니다. 승인·거절·질문 답변은 화면 버튼으로 진행합니다. 기록에 있는 행동만 누를 수 있으며, S1과 S5처럼 첫 이벤트가 같은 기록은 사용자의 선택에 따라 이어서 재생합니다. `?demo`를 붙이면 "기록 재생 중 · 실제 발송·예약 변경 없음" 띠와 시연 패널이 보입니다. 시연 패널에서는 시나리오 전환, 업체 회신이나 정정 메일 같은 외부 이벤트 받기, 처음부터 다시 보기를 할 수 있습니다. 일반 화면에는 실행 기록·모델·도구 정보가 나오지 않습니다.
+**재생 방식.** `?demo`를 붙이면 실행 기록과 시연 패널이 열립니다. 승인·거절·질문 답변은 화면 버튼으로 진행합니다. 기록에 있는 행동만 누를 수 있으며, S1과 S5처럼 첫 이벤트가 같은 기록은 사용자의 선택에 따라 이어서 재생합니다. 시연 패널에서는 시나리오 전환, 업체 회신이나 정정 메일 같은 외부 이벤트 받기, 처음부터 다시 보기를 할 수 있습니다.
+
+기본 홈의 하단 **루티** 탭과 상단 **여행 취향 설정** 링크에서 챗봇과 온보딩을 열 수 있습니다. 두 화면의 **항공편 홈** 링크로 돌아올 수 있습니다.
 
 **반영 범위.** 승인하면 앱 일정에만 반영됩니다. 렌터카 예약 변경과 메시지 발송은 하지 않고, 초안을 복사해 직접 보내도록 안내합니다.
 
-**배포(#39).** Vercel 프로젝트 `reroute-demo`가 이 저장소에 연결돼 있습니다(Root Directory `frontend`). main에 병합하면 https://reroute-demo.vercel.app 에 자동 배포되고, PR마다 미리보기 주소가 생깁니다. 기록 재생만 하는 정적 화면이라 모델 키나 비밀값을 쓰지 않습니다. 제출 커밋을 고정한 뒤에는 `vercel git disconnect`로 자동 배포를 끕니다.
+**배포(#39).** Vercel 프로젝트 `reroute-demo`가 이 저장소에 연결돼 있습니다(Root Directory `frontend`). main에 병합하면 https://reroute-demo.vercel.app 에 자동 배포되고, PR마다 미리보기 주소가 생깁니다. 프런트 배포 설정에는 API 주소만 넣습니다. 제출 커밋을 고정한 뒤에는 `vercel git disconnect`로 자동 배포를 끕니다.
 
 ## 검증 계획
 
@@ -177,6 +179,8 @@ python scripts/export_demo.py
 | 진 | 공통 타입, 이벤트 처리, 중복 차단, 상태 전환, 실행기, 통합과 재현 검증 |
 | 희주 | 실패 사례와 검색 도구, 평가 시나리오, 자동 채점, 동현과 모델 비교 실험 |
 
+- [시연 순서](docs/manual/demo-flow.md)에서 서버 켜기부터 추천·승인·여행 만들기까지 누르는 순서를 확인할 수 있습니다.
+- [사용자별 여행과 선호 기억](docs/manual/trip-memory.md)에서 Supabase 연결, 저장 범위, 복원과 삭제 방법을 확인할 수 있습니다.
 - [팀 기획안](docs/plan.html)에서 여행 흐름과 대안 비교를 볼 수 있습니다. 저장소를 내려받은 뒤 브라우저에서 열어 보세요.
 - 할 일과 작업 순서는 [GitHub Issues](https://github.com/jin-park0115/ReRoute/issues)가 기준입니다. 함수 형식은 `reroute/types.py`와 `tests/test_contract.py`에 있습니다.
 - [2026 LangChain Personal Agent Hackathon](https://aifactory.space/ko/competitions/9326) 참가 프로젝트입니다.
@@ -216,3 +220,14 @@ npm.cmd --prefix frontend run dev
 - 기존 Gmail 파서가 인식하는 한·영 도착 변경 문구와 확인된 발신자만 지원한다. 기존 에이전트를 `cached`로 실행하고, 녹화가 없으면 같은 계산 도구의 첫 통과 후보와 검증된 초안을 사용한다. 유료 모델 호출, 외부 발송, 실제 예약 변경은 없다.
 - 전용 화면은 최신 변경 한 건을 표시한다. 키를 공유하는 시연자는 같은 상태를 본다. 서버 한 프로세스의 메모리에만 저장하므로 재시작하면 이전 메일이 다시 표시될 수 있다.
 - Render에서 사용할 때는 서버 전용 비밀 파일로 읽기 전용 토큰과 발신자 목록을 제공하고 `GMAIL_TOKEN_FILE`, `GMAIL_SENDERS_FILE`에 각각 절대 경로를 지정한다. `REROUTE_GMAIL_KEY`는 비밀 환경변수로 등록한다. 개인 메일 계정이나 OAuth 파일을 Git 또는 Vercel에 올리지 않는다.
+
+### 비정형 항공사 메일 분류 실험 (#157)
+
+Ollama가 실행 중인 PC에서 아래 명령으로 합성 메일 60건의 분류 정확도, 무관 오판과 처리 시간을 확인한다. 포함된 예제 2건은 기존 캐시 응답과 비교한다.
+
+```text
+ollama pull gemma4:e4b-it-qat
+python -m eval.local_mail
+```
+
+로컬 Gmail 시연에서 `REROUTE_LOCAL_MAIL_SHADOW=1`을 설정하고 서버를 재시작하면, 규칙에서 모델로 넘어간 메일의 분류와 소요 시간이 서버 로그에 표시된다. 일정 처리는 기존 #157 결과를 사용한다. 평가의 `projected_skips`는 분류 결과를 호출 생략에 썼을 때의 예상 건수다. 공개 서버와 Render에서는 비교 실험이 비활성화된다.

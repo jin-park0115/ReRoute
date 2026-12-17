@@ -1,0 +1,98 @@
+"""충돌 해결 후보(#170): 코드가 후보를 만들고 순위를 정한다. 모델 호출 없음, 원본 상태 불변."""
+
+from datetime import datetime
+
+import pytest
+
+from reroute import api
+from reroute.agent import chat
+from reroute.tools import resolve
+
+NOW = datetime.fromisoformat("2027-05-24T15:00:00+09:00")
+
+
+@pytest.fixture(autouse=True)
+def fresh_daily_count(monkeypatch):
+    monkeypatch.setattr(api, "_USED", {"day": None, "calls": 0})
+
+
+@pytest.fixture
+def s1():
+    api.reset("S1")
+    return api._S["state"]
+
+
+def _at(s):
+    return datetime.fromisoformat(s)
+
+
+def _travel(state, minutes):
+    next(leg for leg in state.legs if leg["from"] == "APT-1")["travel_min"] = minutes
+
+
+def test_hotel_deadline_known_travel_prefers_moving_appointment(s1):
+    _travel(s1, 30)
+    before = s1.model_dump()
+    conflict, found = resolve.for_change(s1, "APT-1", _at("2027-05-24T22:30:00+09:00"), NOW)
+    assert conflict.kind == "hotel_deadline"
+    assert [(o.id, o.passed, o.vendor) for o in found] == [("A", True, False), ("B", True, True)]
+    a = found[0]
+    assert a.label == "친구와 저녁 약속을(를) 21:30(으)로 당기기"
+    assert a.card["action"] == {"type": "edit_item", "item_id": "APT-1", "changes": {"at": "2027-05-24T21:30:00+09:00"},
+                                "revision": 1}
+    assert found[1].card["action"]["item_id"] == "HTL-1" and "00:00쯤" in found[1].card["action"]["text"]
+    assert s1.model_dump() == before  # 원본 불변
+
+
+def test_hotel_deadline_unknown_travel_does_not_guess(s1):
+    _, found = resolve.for_change(s1, "APT-1", _at("2027-05-24T22:30:00+09:00"), NOW)
+    assert [(o.id, o.passed) for o in found] == [("B", True), ("A", False)]
+    assert "이동 시간 확인 필요" in found[1].reason and found[1].card is None
+    assert "23:30 이후에 도착" in found[0].card["action"]["text"]
+
+
+def test_rental_closes_options(s1):
+    conflict, found = resolve.for_change(s1, "CAR-1", _at("2027-05-24T20:30:00+09:00"), NOW)
+    assert conflict.kind == "rental_closes"
+    assert [o.label for o in found] == ["픽업 19:40(으)로 문의", "다음 날 09:00 픽업 문의"]
+    assert all(o.card["action"]["type"] == "vendor_request" for o in found)
+    assert "05/24 19:00 → 05/24 19:40" in found[0].card["action"]["text"]
+
+
+def test_overlap_moves_after_other(s1):
+    conflict, found = resolve.for_change(s1, "APT-1", _at("2027-05-25T13:30:00+09:00"), NOW)
+    assert conflict.kind == "overlap" and conflict.other_id == "TKT-1"
+    assert [(o.passed, o.card["action"]["changes"]["at"]) for o in found] == [(True, "2027-05-25T15:00:00+09:00")]
+
+
+def test_no_conflict_no_options(s1):
+    assert resolve.for_change(s1, "APT-1", _at("2027-05-24T21:15:00+09:00"), NOW) == (None, [])
+
+
+def test_chat_lists_options_and_picks_by_ordinal(s1):
+    out = chat.reply("약속 22시 30분으로 바꿔줘", s1, None, NOW)
+    assert out["card"]["action"]["type"] == "edit_item"  # 사용자가 말한 변경 카드는 그대로
+    assert "① 해솔 스테이에 늦은 체크인 문의 (추천)" in out["card"]["text"]
+    assert [o["id"] for o in out["options"]] == ["B", "A"]
+    first = chat.reply("첫 번째 걸로", s1, None, NOW, options=out["options"])
+    assert first["card"]["action"]["type"] == "vendor_request" and first["llm_calls"] == 0
+    second = chat.reply("두 번째로 해줘", s1, None, NOW, options=out["options"])
+    assert second["card"] is None and "이동 시간 확인 필요" in second["reply"]
+    assert chat.reply("세 번째", s1, None, NOW, options=out["options"])["reply"] == "후보는 2개예요."
+
+
+def test_ordinal_without_options_is_normal_chat(s1):
+    out = chat.reply("환승 2번까지", s1, None, NOW, options=[{"passed": True, "card": {"text": "x"}}])
+    assert out["intent"]["kind"] == "option"
+
+
+def test_api_keeps_options_for_next_message():
+    from fastapi.testclient import TestClient
+    client = TestClient(api.app)
+    client.post("/reset", json={"scenario_id": "S1"})
+    first = client.post("/chat", json={"text": "렌터카 픽업 20시 30분으로 바꿔줘"}).json()
+    assert "① 픽업 19:40(으)로 문의 (추천)" in first["reply"]
+    picked = client.post("/chat", json={"text": "첫 번째 걸로"}).json()
+    assert picked["card"]["action"]["type"] == "vendor_request" and "19:40" in picked["card"]["action"]["text"]
+    done = client.post("/chat/confirm", json={"card_id": picked["card"]["card_id"], "ok": True}).json()
+    assert done["trip"]["vendor_requests"][-1]["simulated"] is True

@@ -71,10 +71,11 @@ export interface Item {
   vendor_status?: VendorStatus
   reply_deadline?: IsoTime
   home_card?: string
-  chat_edited?: boolean // 화면에서만 붙인다: 챗봇이 시각을 바꾸거나 추가한 일정(ServerTrip.schedule_log)
+  added_by?: string // 사용자가 넣은 일정
+  chat_edited?: boolean // 화면에서만 붙인다: 시각을 바꾸거나 추가하거나 지운 일정(ServerTrip.schedule_log)
 }
 
-export interface Proposal { proposal_id: string; alternative_id: string; status: ProposalStatus }
+export interface Proposal { source_event_id?: string; proposal_id: string; alternative_id: string; status: ProposalStatus }
 
 export interface Impact { at_risk: string[]; calc_steps: string[]; new_times: Record<string, IsoTime> }
 
@@ -136,20 +137,23 @@ export interface ChatMessage {
 }
 
 /** reroute/api.py _trip(): 지금 상태, 처리한 이벤트들, 대화 기록 */
-export interface ServerStep { after_event: string; decision: DecisionKind; reason: string; llm_calls: number; shown: Step['shown'] }
+export interface ServerStep { personalized?: Step['personalized']; after_event: string; decision: DecisionKind; reason: string; llm_calls: number; shown: Step['shown'] }
 export interface ServerTrip extends Snapshot {
+  instance_id?: string
+  options?: Partial<UserOptions>
   scenario_id: string
   mode: Mode
   tz: string
   steps: ServerStep[]
   preferences_log: { proposal_id: string; reason: string; chosen: string | null }[]
   chat: ChatMessage[]
-  schedule_log: { item_id: string; before: IsoTime | null; after: IsoTime }[]
+  schedule_log: { item_id: string; before: IsoTime | null; after: IsoTime | null }[]
   vendor_requests: { item_id: string; text: string; simulated: boolean; at: IsoTime }[]
 }
 
 /** .state.json의 steps[]: 이벤트 하나를 처리한 직후 */
 export interface Step extends Snapshot {
+  personalized?: { budget: number | null; decide_style: 'pick' | 'compare' } // 고른 취향으로 다시 계산함(#167)
   after_event: string
   event: TripEvent
   shown: { impact: Impact | null; alternatives: Alternative[]; drafts: Draft[] }

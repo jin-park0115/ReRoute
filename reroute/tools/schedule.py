@@ -25,6 +25,7 @@ class Result:
     state: TripState | None = None
     vendor: bool = False  # 업체 예약이라 직접 못 바꿈 → 업체 변경 요청 대상
     at_risk: list[str] = field(default_factory=list)
+    conflicts: list["Conflict"] = field(default_factory=list)  # 바꿀 수는 있지만 알릴 충돌(blocking=False)
 
 
 def _local(at: str | datetime, state: TripState) -> datetime:
@@ -36,22 +37,109 @@ def _span(item: Item, state: TripState) -> tuple[datetime, datetime]:
     return start, add_minutes(start, getattr(item, "duration_min", None) or DEFAULT_MIN)
 
 
-def _check(state: TripState, item: Item, now: datetime) -> str | None:
-    """바뀐 뒤 일정 하나의 검사. 문제가 있으면 사람이 읽는 이유."""
+@dataclass
+class Conflict:
+    """바뀐 일정 하나가 다른 일정·영업시간과 부딪히는 것. blocking이면 바꾸지 않고, 아니면 경고만 한다(#164)."""
+    kind: str  # past | overlap | tight | own_hours | hotel_deadline | rental_closes | rental_opens | travel_unknown
+    other_id: str | None
+    over_min: int
+    step: str  # 사람이 읽는 계산 한 줄
+    blocking: bool
+
+
+def _mins(a: datetime, b: datetime) -> int:
+    return int((as_utc(a) - as_utc(b)).total_seconds() // 60)
+
+
+def _next_hotels(state: TripState, item: Item, start: datetime) -> list[Item]:
+    """이 일정 뒤에 갈 숙소. 일정 순서(plan)에 있으면 그 뒤 첫 숙소, 없으면 아직 체크인 마감 전인 숙소."""
+    hotels = [i for i in state.items if i.type == "hotel" and i.status != "cancelled" and getattr(i, "checkin_until", None)]
+    if item.id in state.plan:
+        after = state.plan[state.plan.index(item.id) + 1:]
+        nxt = next((h for pid in after for h in hotels if h.id == pid), None)
+        return [nxt] if nxt else []
+    return [h for h in hotels if as_utc(start) < as_utc(parse_aware(h.checkin_until))]
+
+
+def _hotel_conflicts(state: TripState, item: Item, start: datetime, end: datetime) -> list[Conflict]:
+    out = []
+    for hotel in _next_hotels(state, item, start):
+        name, deadline = getattr(hotel, "name", hotel.id), _local(hotel.checkin_until, state)
+        leg = next((leg for leg in state.legs if leg.get("from") == item.id and leg.get("to") == hotel.id), None)
+        travel = leg.get("travel_min") if leg else None
+        if travel is None:
+            if as_utc(end) > as_utc(deadline):
+                over = _mins(end, deadline)
+                out.append(Conflict("hotel_deadline", hotel.id, over,
+                                    f"{name} 체크인 마감({deadline:%H:%M})보다 {over}분 늦게 끝나요.", False))
+            else:
+                out.append(Conflict("travel_unknown", hotel.id, 0,
+                                    f"{name}까지 이동 시간을 몰라 체크인 마감({deadline:%H:%M})에 맞는지는 확인이 필요해요.", False))
+            continue
+        arrive = add_minutes(end, travel)
+        if as_utc(arrive) > as_utc(deadline):
+            over = _mins(arrive, deadline)
+            out.append(Conflict("hotel_deadline", hotel.id, over,
+                                f"{end:%H:%M}에 끝나고 {name}까지 {travel}분이라 체크인 마감({deadline:%H:%M})보다 {over}분 늦어요.",
+                                False))
+    return out
+
+
+def _rental_conflicts(state: TripState, item: Item, now: datetime) -> list[Conflict]:
+    """렌터카 픽업 시각 + 인수 시간이 그날 영업시간 안인지. 업체에 늦은 인수를 물을 수는 있어 경고만 한다."""
+    start = _local(item.pickup_at, state)
+    if as_utc(start) < as_utc(now):
+        return [Conflict("past", None, 0, f"{start:%m/%d %H:%M}은 이미 지난 시각이에요.", True)]
+    opens, closes = getattr(item, "opens", None), getattr(item, "closes", None)
+    if getattr(item, "open_24h", False) or not (opens and closes):
+        return []
+    done = add_minutes(start, getattr(item, "duration_min", None) or 0)
+    opening, closing = local_time(start.date(), opens, state.tz), local_time(start.date(), closes, state.tz)
+    out = []
+    if as_utc(start) < as_utc(opening):
+        out.append(Conflict("rental_opens", None, _mins(opening, start),
+                            f"영업 시작({opens}) 전 픽업이에요.", False))
+    if as_utc(done) > as_utc(closing):
+        out.append(Conflict("rental_closes", None, _mins(done, closing),
+                            f"영업 종료({closes}) 이후 인수 완료 {done:%H:%M}이에요.", False))
+    return out
+
+
+def conflicts(state: TripState, item: Item, now: datetime) -> list[Conflict]:
+    """바뀐 뒤 일정 하나의 충돌 목록(모델 호출 없음). blocking 먼저, 그다음 경고."""
+    if item.type == "rental":
+        return _rental_conflicts(state, item, now) if getattr(item, "pickup_at", None) else []
     start, end = _span(item, state)
     if as_utc(start) < as_utc(now):
-        return f"{start:%m/%d %H:%M}은 이미 지난 시각이에요."
+        return [Conflict("past", None, 0, f"{start:%m/%d %H:%M}은 이미 지난 시각이에요.", True)]
+    buffer, tight = state.traveler.get("buffer_min") or 0, []  # 여유 시간(#167): 정하지 않았으면 0분이라 경고 없음
     for other in state.items:
         if other.id == item.id or other.type not in TIMED or other.status == "cancelled" or not getattr(other, "at", None):
             continue
         o_start, o_end = _span(other, state)
         if as_utc(start) < as_utc(o_end) and as_utc(o_start) < as_utc(end):
-            return f"{getattr(other, 'name', other.id)}({o_start:%m/%d %H:%M})과 시간이 겹쳐서 바꾸지 않았어요."
+            return [Conflict("overlap", other.id, _mins(min(end, o_end, key=as_utc), max(start, o_start, key=as_utc)),
+                             f"{getattr(other, 'name', other.id)}({o_start:%m/%d %H:%M})과 시간이 겹쳐서 바꾸지 않았어요.", True)]
+        gap = _mins(o_start, end) if as_utc(end) <= as_utc(o_start) else _mins(start, o_end)
+        if gap < buffer:
+            tight.append(Conflict("tight", other.id, buffer - gap,
+                                  f"{getattr(other, 'name', other.id)}({o_start:%m/%d %H:%M})과 사이가 {gap}분이라 "
+                                  f"정해 둔 여유 {buffer}분보다 빠듯해요.", False))
     opens, closes = getattr(item, "opens", None), getattr(item, "closes", None)
     if opens and closes and not (as_utc(local_time(start.date(), opens, state.tz)) <= as_utc(start)
                                  and as_utc(end) <= as_utc(local_time(start.date(), closes, state.tz))):
-        return f"영업시간({opens}~{closes}) 밖이라 바꾸지 않았어요."
-    return None
+        return [Conflict("own_hours", None, 0, f"영업시간({opens}~{closes}) 밖이라 바꾸지 않았어요.", True)]
+    return tight + (_hotel_conflicts(state, item, start, end) if item.type in EDITABLE else [])
+
+
+def warning_text(found: list[Conflict]) -> str:
+    """경고 문장(판단 불가 travel_unknown은 기록에만 두고 문장에는 넣지 않는다)."""
+    return "".join(f" {c.step}" for c in found if not c.blocking and c.kind != "travel_unknown")
+
+
+def _check(state: TripState, item: Item, now: datetime) -> str | None:
+    """바뀐 뒤 일정 하나의 검사. 바꾸면 안 되는 문제가 있으면 사람이 읽는 이유."""
+    return next((c.step for c in conflicts(state, item, now) if c.blocking), None)
 
 
 def _plan_flights(state: TripState) -> list[Item]:
@@ -115,6 +203,8 @@ def edit_item(state: TripState, item_id: str, changes: dict[str, Any], now: date
         return Result(False, f"{name}은(는) 업체 예약이라 직접 바꾸지 않아요. 업체에 변경 요청을 보낼 수 있어요.", vendor=True)
     if item.id in state.traveler.get("must_keep", []):
         return Result(False, f"{name}은(는) 꼭 지킬 일정이라 바꾸지 않았어요.")
+    if item.status == "cancelled":
+        return Result(False, f"{name}은(는) 이미 지운 일정이에요.")
     old = _local(item.at, state)
     if "at" in changes:
         new_at = _local(changes["at"], state)
@@ -125,12 +215,31 @@ def edit_item(state: TripState, item_id: str, changes: dict[str, Any], now: date
     copy = state.model_copy(deep=True)
     target = next(i for i in copy.items if i.id == item_id)
     target.at, target.revision = new_at.isoformat(), target.revision + 1
-    if error := _check(copy, target, now):
+    found = conflicts(copy, target, now)
+    if error := next((c.step for c in found if c.blocking), None):
         return Result(False, error)
     copy.schedule_log = [*getattr(copy, "schedule_log", []), {"item_id": item_id, "before": item.at, "after": target.at}]
     note, risks = _risk_note(state, copy, item_id)
     day = "%m/%d " if old.date() != new_at.date() else ""
-    return Result(True, f"{name}: {old:{day}%H:%M} → {new_at:{day}%H:%M}.{note}", copy, at_risk=risks)
+    return Result(True, f"{name}: {old:{day}%H:%M} → {new_at:{day}%H:%M}.{note}{warning_text(found)}", copy,
+                  at_risk=risks, conflicts=found)
+
+
+def remove_item(state: TripState, item_id: str) -> Result:
+    """사용자가 정한 일정을 지운다(#167). 업체 예약은 앱에서 지워도 예약이 그대로라 막는다. 기록은 '취소됨'으로 남긴다."""
+    item = next((i for i in state.items if i.id == item_id and i.status != "cancelled"), None)
+    if item is None:
+        return Result(False, "여행에 없는 일정이에요.")
+    name = getattr(item, "name", item.id)
+    if item.type not in EDITABLE:
+        return Result(False, f"{name}은(는) 실제 예약이라 여기서 지울 수 없어요. 취소는 예약한 곳에서 해 주세요.", vendor=True)
+    if item.id in state.traveler.get("must_keep", []):
+        return Result(False, f"{name}은(는) 꼭 지킬 일정이에요. 설정에서 먼저 풀어 주세요.")
+    copy = state.model_copy(deep=True)
+    target = next(i for i in copy.items if i.id == item_id)
+    target.status, target.revision = "cancelled", target.revision + 1
+    copy.schedule_log = [*getattr(copy, "schedule_log", []), {"item_id": item_id, "before": item.at, "after": None}]
+    return Result(True, f"{name} 일정을 지웠어요.", copy)
 
 
 def add_item(state: TripState, fields: dict[str, Any], now: datetime) -> Result:
@@ -143,8 +252,10 @@ def add_item(state: TripState, fields: dict[str, Any], now: datetime) -> Result:
                 added_by="chat", **{k: fields[k] for k in ("opens", "closes") if fields.get(k)})
     copy = state.model_copy(deep=True)
     copy.items.append(item)
-    if error := _check(copy, item, now):
+    found = conflicts(copy, item, now)
+    if error := next((c.step for c in found if c.blocking), None):
         return Result(False, error)
     copy.schedule_log = [*getattr(copy, "schedule_log", []), {"item_id": item.id, "before": None, "after": item.at}]
     note, risks = _risk_note(state, copy, item.id)
-    return Result(True, f"{item.name}: {_local(item.at, state):%m/%d %H:%M} 추가.{note}", copy, at_risk=risks)
+    return Result(True, f"{item.name}: {_local(item.at, state):%m/%d %H:%M} 추가.{note}{warning_text(found)}", copy,
+                  at_risk=risks, conflicts=found)

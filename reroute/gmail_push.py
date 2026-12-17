@@ -48,16 +48,32 @@ def _restore(db):
         _restored = True
 
 
+RECENT = {"q": "in:inbox newer_than:7d", "maxResults": 20}  # 처음 조회·historyId 만료 때 다시 읽는 범위
+
+
+def _read(users, mid, senders):
+    """메일 한 통. 지워졌거나 못 읽는 메일은 None: 한 통 때문에 동기화 전체가 멈추지 않게(read_gmail과 같은 예외)."""
+    try:
+        return gmail.read_message(users.messages(), mid, senders)
+    except HttpError as exc:
+        if exc.resp.status != 404:  # 삭제된 메시지만 건너뛴다. 나머지는 Pub/Sub 재전송으로 다시 시도
+            raise
+    except (ValueError, TypeError, LookupError, AttributeError, OverflowError):
+        log.warning("Gmail message %s skipped: cannot parse", mid)
+    return None
+
+
 def _save_mails(db, mails):
+    """None(못 읽은 메일)도 (id, NULL)로 남겨 다시 읽지 않는다."""
     from reroute.gmail_api import receive_push
     fresh = []
     for mid, mail in mails:
         if not db.execute("SELECT 1 FROM mail WHERE id=?", (mid,)).fetchone():
             fresh.append((mid, mail))
     if fresh:
-        receive_push([mail for _, mail in fresh if mail.verified])
+        receive_push([mail for _, mail in fresh if mail and mail.verified])
         db.executemany("INSERT OR IGNORE INTO mail VALUES (?, ?)",
-                       [(mid, mail.model_dump_json() if mail.verified else None) for mid, mail in fresh])
+                       [(mid, mail.model_dump_json() if mail and mail.verified else None) for mid, mail in fresh])
 
 
 def _sync(*, renew=False):
@@ -75,10 +91,9 @@ def _sync(*, renew=False):
                 # watch 이후 변경은 아래 history 조회가 이어서 처리한다.
                 db.execute("INSERT INTO cursor VALUES (1, ?, ?)", (watch["historyId"], int(watch["expiration"])))
                 row = (watch["historyId"], int(watch["expiration"]))
-                initial = users.messages().list(userId="me", q="in:inbox newer_than:7d", maxResults=20).execute()
+                initial = users.messages().list(userId="me", **RECENT).execute()
                 senders = gmail.load_senders()
-                _save_mails(db, [(m["id"], gmail.read_message(users.messages(), m["id"], senders))
-                                 for m in initial.get("messages", [])])
+                _save_mails(db, [(m["id"], _read(users, m["id"], senders)) for m in initial.get("messages", [])])
             else:
                 db.execute("UPDATE cursor SET expires=? WHERE id=1", (int(watch["expiration"]),))
         cursor = row[0]
@@ -99,29 +114,13 @@ def _sync(*, renew=False):
         except HttpError as exc:
             if exc.resp.status != 404:
                 raise
-            # 오래된 historyId는 만료된다. 받은편지함 전체를 페이지별로 다시 조회한다.
+            # 오래된 historyId는 만료된다. 처음 조회와 같은 범위(최근 7일, 20통)만 다시 읽는다.
             next_cursor = users.getProfile(userId="me").execute()["historyId"]
-            token = None
-            while True:
-                args = {"userId": "me", "labelIds": ["INBOX"], "maxResults": 500}
-                if token:
-                    args["pageToken"] = token
-                page = users.messages().list(**args).execute()
-                ids.update(m["id"] for m in page.get("messages", []))
-                token = page.get("nextPageToken")
-                if not token:
-                    break
+            page = users.messages().list(userId="me", **RECENT).execute()
+            ids.update(m["id"] for m in page.get("messages", []))
         senders = gmail.load_senders()
-        mails = []
-        for mid in ids:
-            if db.execute("SELECT 1 FROM mail WHERE id=?", (mid,)).fetchone():
-                continue
-            try:
-                mails.append((mid, gmail.read_message(users.messages(), mid, senders)))
-            except HttpError as exc:
-                if exc.resp.status != 404:  # 삭제된 메시지는 건너뛴다.
-                    raise
-        _save_mails(db, mails)
+        _save_mails(db, [(mid, _read(users, mid, senders)) for mid in ids
+                         if not db.execute("SELECT 1 FROM mail WHERE id=?", (mid,)).fetchone()])
         db.execute("UPDATE cursor SET history=? WHERE id=1", (next_cursor,))
 
 

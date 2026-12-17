@@ -90,3 +90,63 @@ def test_large_model_first_is_not_retried(monkeypatch):
 def test_right_quote_needs_no_retry():
     d = _run_retry(RIGHT, WRONG)
     assert d.decision == "intervene" and "재시도" not in d.reason and d.llm_calls == 3
+
+
+def test_other_trip_citation_is_not_restored(monkeypatch):
+    other = {"source_record_id": "other-trip", "quote": "다른 여행 알림"}
+    sources = agent.tools_read.sources
+    monkeypatch.setattr(agent.tools_read, "sources", lambda: {**sources(), "other-trip": other["quote"]})
+    d = _run_retry(WRONG, RIGHT + [other])
+    assert d.citations[0].quote == RIGHT[0]["quote"]
+    assert all(c.source_record_id != "other-trip" and other["quote"] not in c.quote for c in d.citations)
+
+
+def _usage(message, count):
+    usage = {"input_tokens": count, "output_tokens": 0, "total_tokens": count}
+    return message.model_copy(update={"usage_metadata": usage})
+
+
+def _budget_run(used, replies):
+    small = _script(WRONG)
+    small[-1] = _usage(small[-1], used)
+    return agent.run(load_scenario("S1")[0], load_trip_state(), model=ScriptedModel(messages=iter(small)),
+                     large_model=ScriptedModel(messages=iter(replies)))
+
+
+def test_retry_timeout():
+    def timeout():
+        yield S1_SCRIPT[0]
+        raise TimeoutError("private detail")
+
+    d = _budget_run(0, timeout())
+    assert d.decision == "hold" and not d.proposal and not d.drafts
+    assert d.llm_calls == 5 and d.reason == "재시도 모델 호출 실패"
+
+
+def test_retry_preflight():
+    d = _budget_run(59_999, [])
+    assert d.decision == "hold" and not d.proposal and not d.drafts
+    assert d.llm_calls == 3 and "한도 부족" in d.reason
+
+
+def test_retry_next_request():
+    d = _budget_run(0, [_usage(S1_SCRIPT[0], 59_999)])
+    assert d.decision == "hold" and d.llm_calls == 4 and "한도 부족" in d.reason
+
+
+def test_retry_actual_usage():
+    d = _budget_run(1, [_usage(_script(RIGHT)[-1], 60_000)])
+    assert d.decision == "hold" and not d.proposal and not d.drafts
+    assert d.llm_calls == 4 and "한도 초과" in d.reason
+
+
+def test_personalized_retry():
+    state = load_trip_state()
+    state.preferences_log.append({"count": 2, "chosen": "ALT-LIMO", "reason": "cost_over"})
+    event = load_scenario("S1")[0]
+    d = agent.run(event, state, model=ScriptedModel(messages=iter(_script(WRONG))),
+                  large_model=ScriptedModel(messages=iter(_script(RIGHT))))
+    assert d.proposal.alternative_id == "ALT-LIMO"
+    assert "이동 대안" in d.reason and "근거 인용 재시도" in d.reason
+    for result in (agent.run(event, state, personalize_ground=True), agent.personalized_ground(event, state)):
+        assert result.llm_calls == 0 and result.drafts and result.citations
