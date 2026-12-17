@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowLeftRight, Backpack, Bus, Car, CarTaxiFront, Check, Coffee, Footprints, Luggage, PiggyBank, Plane, Scale, Shuffle, Sparkles, Timer, TrainFront, Zap, type LucideIcon } from 'lucide-react'
+import { ArrowLeft, ArrowLeftRight, Backpack, Bus, CarTaxiFront, Check, Coffee, Luggage, PiggyBank, Plane, Scale, Shuffle, Sparkles, Timer, TrainFront, Zap, type LucideIcon } from 'lucide-react'
 import { useState } from 'react'
 import { chooseRoutie, myRoutie, Routie, ROUTIE_NAMES, type RoutieSheet } from '../components/chat/Routie'
 import type { Replay } from '../hooks/useReplay'
@@ -8,7 +8,7 @@ import { personality, pickedOptions, SCREENS, toggleCard, type OptionName, type 
 
 const ICON: Record<string, LucideIcon> = {
   fast: Zap, save: PiggyBank, relaxed: Coffee, tight: Timer, pick: Sparkles, compare: Scale, flex: ArrowLeftRight, fixed: Plane,
-  heavy: Luggage, light: Backpack, drive: Car, 'no-drive': Footprints, taxi: CarTaxiFront, limousine: Bus, public: TrainFront, any: Shuffle,
+  heavy: Luggage, light: Backpack, taxi: CarTaxiFront, limousine: Bus, public: TrainFront, any: Shuffle,
 }
 
 interface Props {
