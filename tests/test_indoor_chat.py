@@ -1,9 +1,12 @@
+from datetime import timedelta
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from reroute import api
 from reroute.pipeline import indoor_search
+from reroute.tools.timeutil import parse_aware
 
 
 @pytest.fixture
@@ -171,7 +174,7 @@ def test_changed_forecast(client):
     card = ask(client)
     api._S["state"].notified[-1]["travel_allowed"] = False
     assert confirm(client, card, ok=True).status_code == 409
-    assert ask(client) is None
+    assert safe_only(client.post("/chat", json={"text": "실내 대안 보여줘"}).json())
 
 
 def test_no_search_without_key(monkeypatch):
@@ -236,7 +239,7 @@ def test_w4_hold_before_search(client, monkeypatch, kind, allowed):
         indoor_chat, "_records", lambda *a: pytest.fail("unexpected search")
     )
     out = client.post("/chat", json={"text": "실내 대안 보여줘"}).json()
-    assert not out["card"] and "[모의]" in out["reply"] and "보류" in out["reply"]
+    assert safe_only(out) and "[모의]" in out["reply"]
 
 
 def test_w5_delay(client):
@@ -309,7 +312,12 @@ def test_live_missing_and_duplicate(client):
     card = ask(client)
     weather_monitor._clear_forecast(state, item.id)
     assert confirm(client, card, ok=True).status_code == 409
-    assert ask(client) is None
+    assert safe_only(client.post("/chat", json={"text": "실내 대안 보여줘"}).json())
+
+
+def safe_only(out):
+    """이동 보류 중에는 외출·장소·시간 대신 '앱 일정에서 제외'만 제안한다."""
+    return bool(out["card"]) and out["card"]["choices"] == ["앱 일정에서 제외"] and "보류" in out["reply"]
 
 
 # #225 리뷰 회귀 테스트
@@ -321,7 +329,7 @@ def test_review_restricted_holds_before_search(monkeypatch, scenario):
     assert c.post("/reset", json={"scenario_id": scenario}).is_success
     monkeypatch.setattr(indoor_chat, "_records", lambda *a: pytest.fail("검색하면 안 돼요"))
     out = c.post("/chat", json={"text": "애월 해안 산책 실내 대안 보여줘"}).json()
-    assert out["card"] is None and "보류" in out["reply"]
+    assert safe_only(out)
 
 
 def test_review_missing_forecast_rejects_open_card(client):
@@ -511,3 +519,92 @@ def test_review_button_pick_with_unpriced_places(client, monkeypatch):
     assert confirm(client, card, ok=True).is_success
     walk = next((i for i in api._S["state"].items if i.id == "APT-1"), None)
     assert walk is None or walk.status == "cancelled"
+
+
+# 이동 보류 중 안전 쪽 행동(일정 정리·숙소 복귀)은 허용
+@pytest.mark.parametrize("text", ["태풍 와서 애월 해안 산책 일정 빼줘", "태풍 오니까 숙소로 돌아갈래"])
+def test_restricted_allows_removal_only(monkeypatch, text):
+    from reroute.agent import indoor_chat
+
+    c = TestClient(api.app)
+    assert c.post("/reset", json={"scenario_id": "S28"}).is_success
+    monkeypatch.setattr(indoor_chat, "_records", lambda *a: pytest.fail("검색하면 안 돼요"))
+    out = c.post("/chat", json={"text": text}).json()
+    assert safe_only(out) and "외부 예약은 취소하지 않아요" in out["reply"]
+    walk = next(i for i in api._S["state"].items if i.id == "APT-1")
+    assert walk.status != "cancelled"  # 승인 전에는 그대로
+    assert c.post("/chat/confirm", json={"card_id": out["card"]["card_id"], "ok": True}).is_success
+    assert next(i for i in api._S["state"].items if i.id == "APT-1").status == "cancelled"
+    assert c.post("/chat/confirm", json={"card_id": out["card"]["card_id"], "ok": True}).status_code == 404
+
+
+def test_restricted_ongoing_shows_outside_tip(monkeypatch):
+    c = TestClient(api.app)
+    assert c.post("/reset", json={"scenario_id": "S28"}).is_success
+    walk = next(i for i in api._S["state"].items if i.id == "APT-1")
+    monkeypatch.setattr(api, "_now", lambda s: parse_aware(walk.at) + timedelta(minutes=20))
+    out = c.post("/chat", json={"text": "태풍 오니까 숙소로 돌아갈래"}).json()
+    assert safe_only(out) and "가장 가까운 실내나 숙소" in out["reply"] and "경로는 추천하지 않아요" in out["reply"]
+    assert c.post("/chat/confirm", json={"card_id": out["card"]["card_id"], "ok": True}).is_success
+
+
+def test_safe_words_without_restriction_go_elsewhere(client):
+    from reroute.agent import indoor_chat
+
+    assert indoor_chat._safe_reply(api._S, "애월해안산책일정빼줘", api._now(api._S)) is None
+
+
+def test_changed_schedule_rejects_safe_card(monkeypatch):
+    c = TestClient(api.app)
+    assert c.post("/reset", json={"scenario_id": "S28"}).is_success
+    out = c.post("/chat", json={"text": "태풍 와서 애월 해안 산책 일정 빼줘"}).json()
+    next(i for i in api._S["state"].items if i.id == "APT-1").at = "2027-05-25T11:00:00+09:00"
+    assert c.post("/chat/confirm", json={"card_id": out["card"]["card_id"], "ok": True}).status_code == 409
+
+
+@pytest.mark.parametrize("case", ["ok", "fail", "no_hotel_coords", "not_ongoing", "address"])
+def test_lodging_time_is_info_only(monkeypatch, case):
+    from reroute.pipeline import routes
+
+    c = TestClient(api.app)
+    assert c.post("/reset", json={"scenario_id": "S28"}).is_success
+    state = api._S["state"]
+    walk = next(i for i in state.items if i.id == "APT-1")
+    hotel = next(i for i in state.items if i.id == "HTL-1")
+    if case not in ("no_hotel_coords", "address"):
+        hotel.coords = {"latitude": 33.45, "longitude": 126.31}
+    spot = {"latitude": 33.51, "longitude": 126.52}
+    if case == "no_hotel_coords":
+        hotel.location = None  # 좌표도 주소도 없는 숙소
+    monkeypatch.setattr(routes, "geocode", lambda text: spot if text == "제주특별자치도 제주시 탑동로 15" else None)
+    if case != "not_ongoing":
+        monkeypatch.setattr(api, "_now", lambda s: parse_aware(walk.at) + timedelta(minutes=20))
+    calls = []
+
+    def leg(origin, destination, departure, now):
+        calls.append(destination)
+        return None if case == "fail" else {
+            "mode": "택시", "minutes": 15, "fare": 9000, "basis": "현재 교통", "provider": "카카오내비"}
+
+    monkeypatch.setattr(routes, "leg", leg)
+    before = [i.model_dump() for i in state.items]
+    text = c.post("/chat", json={"text": "태풍 오니까 숙소로 돌아갈래"}).json()["reply"]
+    assert [i.model_dump() for i in api._S["state"].items] == before  # 정보만, 일정은 그대로
+    if case == "address":
+        assert "숙소(해솔 스테이) 택시 약 15분" in text and calls == [spot]
+    elif case == "ok":
+        assert "숙소(해솔 스테이) 택시 약 15분" in text and "기상 영향 미반영" in text and "제주 애월 중심(추정)" in text
+        assert calls == [hotel.coords]
+    elif case == "fail":
+        assert "이동시간을 조회하지 못했어요" in text and "분 (" not in text
+    elif case == "no_hotel_coords":
+        assert "위치를 찾지 못해" in text and not calls
+    else:
+        assert "숙소(" not in text and not calls
+
+
+def test_s28_hotel_has_mail_address():
+    c = TestClient(api.app)
+    assert c.post("/reset", json={"scenario_id": "S28"}).is_success
+    hotel = next(i for i in api._S["state"].items if i.id == "HTL-1")
+    assert hotel.location == "제주특별자치도 제주시 탑동로 15"  # 예약 메일(03-haesol-stay.eml)과 같은 주소
