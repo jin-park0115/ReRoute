@@ -81,10 +81,11 @@ function bookingScope(legacyId?: string) {
   return { owner: active.owner, scenario: 'custom', id: legacyId }
 }
 
+// Gmail 모드: 서버가 새로 켜진 뒤 첫 조회는 예약 메일을 모델로 읽어 15초를 넘는다(메일당 한 번). 그래서 60초
 export async function getBookings(legacyId?: string) {
   if (personal && !active) await getTrip()
   const scope = active
-  const { body: data } = await send<BookingRecord & { picked?: string[] }>('/bookings', undefined, 15000, bookingScope(legacyId))
+  const { body: data } = await send<BookingRecord & { picked?: string[] }>('/bookings', undefined, 60000, bookingScope(legacyId))
   if (personal && (active?.owner !== scope?.owner || active?.id !== scope?.id)) {
     throw new ApiError(412, '여행이 바뀌었어요. 예약 목록을 다시 열어 주세요.')
   }
@@ -95,7 +96,7 @@ export async function getBookings(legacyId?: string) {
 export async function createTrip(selected: Record<string, Record<string, string>>, legacyId?: string): Promise<OnboardingTrip> {
   if (!API_URL) throw new Error('여행 생성 서버가 연결되지 않았어요.')
   const scope = active
-  const { body: trip } = await send<OnboardingTrip>('/trip', postBody({ selected }), 15000, bookingScope(legacyId))
+  const { body: trip } = await send<OnboardingTrip>('/trip', postBody({ selected }), 60000, bookingScope(legacyId))
   if (personal) {
     if (!scope || scope !== active || !trip.instance_id || trip.scenario_id !== 'custom') {
       throw new ApiError(412, '새 여행 정보를 다시 확인해 주세요.')
