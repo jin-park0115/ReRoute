@@ -267,6 +267,186 @@
    },
    "log": "E14.jsonl",
    "state": "E14.state.json"
+  },
+  {
+   "id": "S25",
+   "scenario_id": "S25",
+   "title": "야외 산책 시간의 비 예보와 강수 확률이 낮은 대안 비교",
+   "budget": null,
+   "options": {
+    "max_extra_cost": 50000,
+    "max_transfers": 1,
+    "checked_bag": true,
+    "heavy_luggage": true,
+    "must_keep": [
+     "TKT-1"
+    ],
+    "preferred_transport": "any",
+    "notify_by": "app",
+    "allow_flight_change": true
+   },
+   "log": "S25.jsonl",
+   "state": "S25.state.json"
+  },
+  {
+   "id": "S26",
+   "scenario_id": "S26",
+   "title": "폭우가 이어지는 야외 일정과 대체 시간 부족",
+   "budget": null,
+   "options": {
+    "max_extra_cost": 50000,
+    "max_transfers": 1,
+    "checked_bag": true,
+    "heavy_luggage": true,
+    "must_keep": [
+     "TKT-1"
+    ],
+    "preferred_transport": "any",
+    "notify_by": "app",
+    "allow_flight_change": true
+   },
+   "log": "S26.jsonl",
+   "state": "S26.state.json"
+  },
+  {
+   "id": "S27",
+   "scenario_id": "S27",
+   "title": "강수 확률이 낮아도 강풍·돌풍이 불 때 산책 앞당기기",
+   "budget": null,
+   "options": {
+    "max_extra_cost": 50000,
+    "max_transfers": 1,
+    "checked_bag": true,
+    "heavy_luggage": true,
+    "must_keep": [
+     "TKT-1"
+    ],
+    "preferred_transport": "any",
+    "notify_by": "app",
+    "allow_flight_change": true
+   },
+   "log": "S27.jsonl",
+   "state": "S27.state.json"
+  },
+  {
+   "id": "S28",
+   "scenario_id": "S28",
+   "title": "모의 태풍 특보로 외부 이동 추천 보류",
+   "budget": null,
+   "options": {
+    "max_extra_cost": 50000,
+    "max_transfers": 1,
+    "checked_bag": true,
+    "heavy_luggage": true,
+    "must_keep": [
+     "TKT-1"
+    ],
+    "preferred_transport": "any",
+    "notify_by": "app",
+    "allow_flight_change": true
+   },
+   "log": "S28.jsonl",
+   "state": "S28.state.json"
+  },
+  {
+   "id": "S29",
+   "scenario_id": "S29",
+   "title": "모든 기상 지표가 주의 기준 직전이면 침묵",
+   "budget": null,
+   "options": {
+    "max_extra_cost": 50000,
+    "max_transfers": 1,
+    "checked_bag": true,
+    "heavy_luggage": true,
+    "must_keep": [
+     "TKT-1"
+    ],
+    "preferred_transport": "any",
+    "notify_by": "app",
+    "allow_flight_change": true
+   },
+   "log": "S29.jsonl",
+   "state": "S29.state.json"
+  },
+  {
+   "id": "S30",
+   "scenario_id": "S30",
+   "title": "같은 예보를 30분 뒤 재발표해도 침묵",
+   "budget": null,
+   "options": {
+    "max_extra_cost": 50000,
+    "max_transfers": 1,
+    "checked_bag": true,
+    "heavy_luggage": true,
+    "must_keep": [
+     "TKT-1"
+    ],
+    "preferred_transport": "any",
+    "notify_by": "app",
+    "allow_flight_change": true
+   },
+   "log": "S30.jsonl",
+   "state": "S30.state.json"
+  },
+  {
+   "id": "S31",
+   "scenario_id": "S31",
+   "title": "예보 범위 밖의 산책은 판단 보류",
+   "budget": null,
+   "options": {
+    "max_extra_cost": 50000,
+    "max_transfers": 1,
+    "checked_bag": true,
+    "heavy_luggage": true,
+    "must_keep": [
+     "TKT-1"
+    ],
+    "preferred_transport": "any",
+    "notify_by": "app",
+    "allow_flight_change": true
+   },
+   "log": "S31.jsonl",
+   "state": "S31.state.json"
+  },
+  {
+   "id": "S32",
+   "scenario_id": "S32",
+   "title": "다음 날 야외 입장권 예보가 비어도 오늘 산책의 모의 태풍 경고 유지",
+   "budget": null,
+   "options": {
+    "max_extra_cost": 50000,
+    "max_transfers": 1,
+    "checked_bag": true,
+    "heavy_luggage": true,
+    "must_keep": [
+     "TKT-1"
+    ],
+    "preferred_transport": "any",
+    "notify_by": "app",
+    "allow_flight_change": true
+   },
+   "log": "S32.jsonl",
+   "state": "S32.state.json"
+  },
+  {
+   "id": "S33",
+   "scenario_id": "S33",
+   "title": "폭우와 돌풍이 각각 이동 보류 기준 직전이면 복합 주의",
+   "budget": null,
+   "options": {
+    "max_extra_cost": 50000,
+    "max_transfers": 1,
+    "checked_bag": true,
+    "heavy_luggage": true,
+    "must_keep": [
+     "TKT-1"
+    ],
+    "preferred_transport": "any",
+    "notify_by": "app",
+    "allow_flight_change": true
+   },
+   "log": "S33.jsonl",
+   "state": "S33.state.json"
   }
  ]
 }

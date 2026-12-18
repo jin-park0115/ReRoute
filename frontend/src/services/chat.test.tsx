@@ -4,7 +4,14 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { VendorReplies } from '../components/chat/VendorReplies'
+import type { PageProps } from '../components/common/ui'
+import { ItineraryPage } from '../pages/ItineraryPage'
+import type { Replay } from '../hooks/useReplay'
+import { HomePage } from '../pages/HomePage'
+import type { WeatherPanelStatus } from '../types/records'
 import { ChatLog } from '../components/chat/ChatLog'
+import { WeatherPanel } from '../components/chat/WeatherPanel'
 import type { ChatMessage, RecordIndex, Run, ServerTrip, StateRecord } from '../types/records'
 import { ApiError, confirmCard, mergeTrip } from './api'
 import { parseLog } from './records'
@@ -19,6 +26,58 @@ const load = (id: string): Run => {
 }
 const s1 = load('S1')
 const first = s1.record.steps[0]
+
+it('실시간 예보는 조회 출처와 대안을 보이고 오류가 나면 과거 대안은 숨긴다', () => {
+  const { items, shown } = load('S25').record.steps[0]
+  const advice = { ...shown.weather![0], source_record_id: 'OPEN-METEO-example', area: '일본 도쿄' }
+  const row = { item_id: advice.item_id, area: advice.area, checked: advice.issued_at,
+    next_check: null, peak_pct: 70, advice }
+  const render = (status: 'ok' | 'error') => renderToStaticMarkup(
+    <WeatherPanel onChange={async () => true} items={items} tz="Asia/Tokyo" busy={false}
+      data={{ trip_key: 'example', watches: [{ ...row, status }], now: advice.issued_at, areas: ['제주 애월', '일본 도쿄'], history: [] }} />)
+  const html = render('ok')
+  for (const part of ['일본 도쿄', '감지 중지', '조회 · Open-Meteo', 'CC BY 4.0', '12:00', '30%']) {
+    expect(html).toContain(part)
+  }
+  expect(html).not.toContain('예제 예보')
+  expect(render('error')).not.toContain('30%')
+  expect(render('error')).toContain('자동으로 다시 확인')
+})
+
+it('대기 중인 야외 일정은 일정과 지역을 선택해야 감지할 수 있다', () => {
+  const { items } = load('S25').record.steps[0]
+  const html = renderToStaticMarkup(<WeatherPanel onChange={async () => true} items={items} tz="Asia/Seoul" busy={false}
+    data={{ trip_key: 'example', watches: [], now: '2027-05-25T08:00:00+09:00', areas: ['제주 애월', '일본 도쿄'], history: [] }} />)
+  for (const part of ['애월 해안 산책', '일본 도쿄', '제주 애월', '자동 감지 시작', 'disabled']) expect(html).toContain(part)
+})
+it('홈은 실시간 감지 결과만 표시하고 정정·오류·중지 후에는 지난 예보를 숨긴다', () => {
+  const run = load('S25')
+  const advice = { ...run.record.steps[0].shown.weather![0], source_record_id: 'OPEN-METEO-live', area: '일본 도쿄' }
+  const view = deriveView(run, 0, index.trip)
+  const target = view.items.find(i => i.id === advice.item_id)!
+  target.outdoor = false
+  target.location = '공원'
+  const watch = { item_id: advice.item_id, area: advice.area, status: 'ok' as const, advice,
+    next_check: null, checked: advice.issued_at, peak_pct: advice.peak_pct }
+  function render(watches: WeatherPanelStatus['watches'], linked = true) {
+    const data: WeatherPanelStatus = { trip_key: 'trip-A', now: advice.issued_at, areas: [advice.area],
+      watches, history: [{ event_id: 'past', at: advice.issued_at, reason: '비', body: '과거 예보' }] }
+    const r = { view, run, pos: 0, actions: [] as Replay['actions'], weather: { data, linked } } as Replay
+    return renderToStaticMarkup(<HomePage r={r} go={() => {}} trip={index.trip} demo={false} />)
+  }
+  const html = render([watch])
+  expect(html).toContain('일본 도쿄')
+  expect(html).toContain('조회 · Open-Meteo')
+  expect(html).toContain('70%')
+  expect(html).toContain('30%')
+  expect(render([{ ...watch, advice: null, peak_pct: 20 }])).not.toContain('일본 도쿄')
+  expect(render([{ ...watch, status: 'error' }])).not.toContain('일본 도쿄')
+  expect(render([])).not.toContain('일본 도쿄')
+  expect(render([watch], false)).not.toContain('일본 도쿄')
+  target.at = advice.suggested_start!
+  expect(render([watch])).not.toContain('일본 도쿄')
+})
+
 const AT = '2027-05-24T15:00:00+09:00'
 
 /** S1 첫 소식까지 처리한 서버 상태 */
@@ -46,6 +105,18 @@ describe('mergeTrip: 챗봇이 바꾼 것을 다른 화면에', () => {
     expect(viewOf(trip)).toMatchObject({ items, offer: null, stage: 'normal' })
   })
 
+  it('Gmail로 만든 여행은 서버가 처리한 소식을 질문·제안으로 보여 준다', () => {
+    const news = { ...first.event, source: 'email' as const }
+    const asked = { after_event: first.after_event, decision: 'hold' as const, reason: '질문: 렌터카 지점은 몇 시까지 차량을 인수할 수 있나요?',
+      llm_calls: 0, shown: { impact: null, alternatives: [], drafts: [] }, event: news }
+    const base = { instance_id: 'gmail', scenario_id: 'custom' }
+    expect(viewOf(server({ ...base, proposals: [], steps: [asked] }))).toMatchObject({ stage: 'question' })
+    const offered = server({ ...base, steps: [{ ...server().steps[0], event: news }] })
+    expect(viewOf(offered).stage).toBe('intervene')
+    expect(viewOf(server({ ...base, proposals: decided('approved'), steps: [{ ...server().steps[0], event: news }, step('apply_approved')] })).stage)
+      .toBe('approved')
+  })
+
   it('녹화 파일 없는 Slack 여행의 내 일정에는 서버가 승인한 시각만 보인다', () => {
     const trip = { ...server({ scenario_id: 'S20', items: moved, schedule_log: [late], proposals: [], notified: [] }),
       slack: { phase: 'replay' } }
@@ -64,6 +135,49 @@ describe('mergeTrip: 챗봇이 바꾼 것을 다른 화면에', () => {
     expect(v.items.find((i) => i.id === 'APT-1')).toMatchObject({ at: late.after, chat_edited: true })
     expect(v.openRisks).toEqual(['CAR-1'])
     expect(v.stage).toBe('intervene')
+  })
+
+  it('재계산으로 위험이 해소되면 최신 일정과 판단을 쓰고 녹화된 승인을 이어 붙이지 않는다', () => {
+    const steps = [{
+      ...server().steps[0], decision: 'silent_no_impact' as const, reason: '위험 해소',
+      shown: { impact: null, alternatives: [], drafts: [] },
+      personalized: { budget: null, decide_style: 'compare' as const },
+    }]
+    const trip = server({
+      items: moved, schedule_log: [late], steps,
+      proposals: first.proposals.map((p) => ({ ...p, status: 'withdrawn' })),
+    })
+    const merged = mergeTrip(s1, 1, trip)!
+    const v = deriveView(merged.run, merged.pos, index.trip)
+    expect(v.items.find((i) => i.id === 'APT-1')?.at).toBe(late.after)
+    expect(v.offer).toBeNull()
+    expect(v.openRisks).toEqual([])
+    expect(merged.run.log[0].decision).toBe('silent_no_impact')
+    expect(merged.run.record.steps).toHaveLength(1)
+  })
+
+  it('같은 공지의 이전 제안이 철회되면 새 제안 ID로 추천과 승인을 연결한다', () => {
+    const source = first.after_event
+    const withdrawn = { ...first.proposals[0], source_event_id: source, status: 'withdrawn' as const }
+    const fresh = { ...first.proposals[0], source_event_id: source, proposal_id: 'PRP-recalculated' }
+    const steps = [{ ...server().steps[0], personalized: { budget: null, decide_style: 'compare' as const } }]
+    const v = viewOf(server({ items: moved, schedule_log: [late], steps, proposals: [withdrawn, fresh] }))
+    expect(v.offer?.proposal).toMatchObject({ proposal_id: fresh.proposal_id, status: 'pending_approval' })
+  })
+
+  it('내 일정은 신고 이후 재계산한 체크인 위험과 이동 시간 미확인을 보여 준다', () => {
+    const render = (delay_impact: ServerTrip['delay_impact']) => {
+      const view = viewOf(server({ items: moved, schedule_log: [late], delay_impact }))
+      return renderToStaticMarkup(<ItineraryPage r={{ view } as PageProps['r']} trip={index.trip}
+        go={() => undefined} toast={() => undefined} demo={false} />)
+    }
+
+    const lateHotel = render({ at_risk: ['HTL-1'], unconfirmed: [] })
+    expect(lateHotel).toContain('마감 초과 위험')
+    expect(lateHotel).not.toContain('분 여유')
+    const unknownHotel = render({ at_risk: [], unconfirmed: ['HTL-1'] })
+    expect(unknownHotel).toContain('이동 시간 확인 필요')
+    expect(unknownHotel).not.toContain('분 여유')
   })
 
   it('승인하면 다음 소식(업체 회신)도 이어지고, 바꾼 약속은 그대로 남는다', () => {
@@ -121,6 +235,21 @@ describe('mergeTrip: 챗봇이 바꾼 것을 다른 화면에', () => {
   })
 })
 
+it('승인된 시연 요청만 재생하고 거절 후 녹화된 확정은 이어 붙이지 않는다', () => {
+  const rental = first.items.find((i) => i.type === 'rental')!
+  const waiting = { ...rental, vendor_status: 'waiting' as const, demo_request_id: 'demo', reply_deadline: AT }
+  const draw = (items: ServerTrip['items']) => renderToStaticMarkup(
+    <VendorReplies items={items} tz="Asia/Seoul" busy={false} onReplay={() => undefined} />)
+  expect(draw([waiting])).toContain('마감까지 무응답')
+  expect(draw([{ ...waiting, demo_request_id: undefined }])).not.toContain('<button')
+  const items = [{ ...waiting, vendor_status: 'declined' as const }]
+  expect(draw(items)).not.toContain('<button')
+  const result = mergeTrip(s1, 1, server({ items }))!
+  expect(result.run.record.steps).toHaveLength(result.pos)
+  const restored = mergeTrip(s1, 1, server({ items, steps: [], instance_id: 'saved' }))!
+  expect(restored.run.record.initial.items).toEqual(items)
+})
+
 describe('ChatLog', () => {
   const draw = (chat: ChatMessage[], heldAt: number | null = null) =>
     renderToStaticMarkup(<ChatLog chat={chat} tz="Asia/Seoul" heldAt={heldAt} busy={false} onConfirm={() => undefined} />)
@@ -129,6 +258,37 @@ describe('ChatLog', () => {
     role: 'assistant', text: '문자를 보낼게요', at: AT,
     card: { card_id: 'CARD-1', text: '문자를 보낼게요', buttons: ['바꾸기', '취소'], action: { type: 'vendor_request' } },
   }
+  it('이동 제안의 현지 시각, 비용, 일정과 현재 카드의 지도만 표시한다', () => {
+    const travel = { arrive: '2027-05-24T15:15:00Z', cost: 12000, kept: ['저녁 약속'], deadline: null, destination: 'A & B' }
+    const proposal = { ...card, card: { ...card.card!, action: { type: 'user_approved' }, travel } }
+    const html = draw([proposal])
+    for (const text of ['00:15', '12,000원', '저녁 약속', '확인 필요', '앱 일정에 반영', 'query=A%20%26%20B']) {
+      expect(html).toContain(text)
+    }
+    expect(draw([proposal, user])).not.toContain('google.com/maps')
+    travel.destination = ''
+    expect(draw([proposal])).not.toContain('google.com/maps')
+    expect(draw([{ ...card, card: { ...card.card!, action: { type: 'edit_item' } } }])).toContain('앱 일정에 반영')
+  })
+
+  it('이동 대안의 순서와 추천을 표시하고 거절과 취소를 구분한다', () => {
+    const travel = { arrive: '2027-05-24T15:15:00Z', cost: 12000, kept: null, deadline: null, destination: null }
+    const travel_options = [
+      { ...travel, name: '버스', cost: 3500, reason: '비용 절약', recommended: false },
+      { ...travel, name: '택시', reason: '빠른 도착', recommended: true },
+    ]
+    const proposal = { ...card, card: { ...card.card!, action: { type: 'user_approved' }, travel, travel_options, reject_card_id: 'R' } }
+    const html = draw([proposal])
+    expect(html).toMatch(/1번 버스.*3,500원.*00:15.*비용 절약.*2번 택시.*추천.*빠른 도착/)
+    for (const label of ['앱 일정에 반영', '추천 거절하기', '취소']) expect(html).toContain(label)
+    expect(draw([proposal, user])).not.toContain('<button')
+    const reject = { ...card.card!, action: { type: 'user_rejected' } }
+    expect(draw([{ ...card, card: reject }])).toContain('>거절하기</button>')
+    const swap = draw([{ ...card, card: { ...reject, travel } }])
+    expect(swap).toContain('추천 거절하고 선호 대안 저장')
+    expect(swap).not.toContain('앱 일정에 반영')
+  })
+
   const done: ChatMessage = { role: 'assistant', text: '그새 바뀌어서 바꾸지 않았어요', at: AT }
 
   it('확인 카드는 마지막 말일 때만 누를 수 있고, 업체 요청은 모의 발송이라고 쓴다', () => {
@@ -143,6 +303,24 @@ describe('ChatLog', () => {
 
   it('409로 바뀌지 않은 답을 표시한다', () => {
     expect(draw([user, card, done], 2)).toContain('바뀌지 않음')
+  })
+
+  it('숙소 마감과 자정 이후 도착을 현지 날짜와 표시하고 열린 카드에서 문의 문구를 복사할 수 있다', () => {
+    const hotel: ChatMessage = {
+      ...card,
+      card: {
+        ...card.card!,
+        hotel_checkin: { deadline: '2027-05-24T14:00:00Z', estimated_arrival: '2027-05-24T15:15:00Z', inquiry: '늦게 체크인할 수 있을까요?' },
+      },
+    }
+    const open = draw([user, hotel])
+    for (const s of ['체크인 마감', '5월 24일 23:00', '숙소 도착 예상', '5월 25일 00:15', '체크인 문의 문구 복사']) {
+      expect(open).toContain(s)
+    }
+    expect(draw([user, hotel, done])).not.toContain('체크인 문의 문구 복사')
+    expect(draw([user, card])).not.toContain('체크인 문의 문구 복사')
+    hotel.card!.hotel_checkin!.deadline = null
+    expect(draw([user, hotel])).toContain('확인 필요</dd>')
   })
 
   it('출처와 예약 준비 카드를 보여 준다', () => {

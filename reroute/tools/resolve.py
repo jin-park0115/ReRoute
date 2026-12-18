@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from reroute.tools import schedule
+from reroute.tools import schedule, weather
 from reroute.tools.timeutil import add_minutes, as_utc, local_time, parse_aware
 from reroute.types import Item, TripState
 
@@ -59,9 +59,17 @@ def _edit_option(oid: str, orig: TripState, item_id: str, new_at: datetime, want
         return Option(oid, label, False, r.message, shift)
     if any(c.kind == kind for c in r.conflicts):
         return Option(oid, label, False, "옮겨도 충돌이 남아요.", shift)
-    card = {"text": f"{r.message} 이렇게 바꿀까요?",
+    item = _item(orig, item_id)
+    note, blocked = weather.option_check(orig, item, new_at, now)
+    if blocked:
+        return Option(oid, label, False, note, shift)
+    message = r.message
+    if note:
+        label += f" · {note}"
+        message += f" {note}."
+    card = {"text": f"{message} 이렇게 바꿀까요?",
             "action": {"type": "edit_item", "item_id": item_id, "changes": {"at": new_at.isoformat()},
-                       "revision": _item(orig, item_id).revision}}
+                       "revision": item.revision}}
     return Option(oid, label, True, "", shift, card=card)
 
 

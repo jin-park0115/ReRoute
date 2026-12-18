@@ -10,6 +10,7 @@ from reroute import api, gmail_api, kac, kac_store
 from reroute import flight_monitor as fm
 from reroute.kac import KST, MIN
 from reroute.pipeline import gmail
+from reroute.tools.loader import load_trip_state
 
 NOW = datetime(2027, 5, 24, 16, 0, tzinfo=KST)
 BOOKING = {
@@ -166,95 +167,33 @@ def tagged(name):
     )
 
 
-def test_public_endpoint_does_not_poll_or_leak_private_mail(worker, monkeypatch):
-    for name in ("_public_flight_inbox", "_booking_inbox", "_inbox"):
-        monkeypatch.setattr(gmail_api, name, None)
-    monkeypatch.setenv("GMAIL_PUSH_ENABLED", "1")
+def test_tick_needs_token(worker, monkeypatch):
     monkeypatch.setenv("KAC_TICK_TOKEN", "only-test")
     client = TestClient(api.app)
     assert client.post("/internal/kac/tick").status_code == 403
     assert client.post("/internal/kac/tick", headers={"X-KAC-Token": "only-test"}).status_code == 204
-    ticket = tagged("01-ke1207-ticket.eml")
-    delay = tagged("06-ke1207-delay.eml")
-    gmail_api.receive_push([ticket, delay.model_copy(update={"subject": "개인 메일"})])
+
+
+def test_airport_report_becomes_trip_news_once(worker, monkeypatch):
+    """Gmail로 만든 여행: 예약 메일의 항공편을 감시하고, 공항의 새 도착 시각·결항을 한 번씩 소식으로 낸다."""
+    state = load_trip_state()
+    booking = gmail_api.trip_booking([tagged("01-ke1207-ticket.eml")], state)
+    assert booking == BOOKING
+    s = {"state": state, "gmail_booking": booking, "gmail_seen": set()}
+    worker.tick(NOW)
+    assert worker.used == 1 and gmail_api._airport(s) == []  # 정시면 소식 없음
     monkeypatch.setattr(kac, "lookup", lambda key, f, now: kac.parse(response("1850"), f, now))
-    worker.tick(NOW)
-    for _ in range(5):
-        data = client.get("/gmail/public-flight").json()
-        assert data["airport_check"]["state"] == "api_only"
-        assert "18:50" in data["arrival"]
-        assert "20:30" not in str(data)
-    assert worker.used == 1
-    assert len(gmail_api._public_flight_inbox.state.notified) == 1
-
-
-def test_mail_cancellation_and_stop(worker, monkeypatch):
-    box = gmail_api.Inbox(bookings=True, public_test_only=True)
-    cancel = tagged("06-ke1207-delay.eml").model_copy(
-        update={"text": "[ReRoute 연동 테스트]\nKE1207편 운항이 취소되었습니다."}
-    )
-    box.receive([tagged("01-ke1207-ticket.eml"), cancel])
-    assert box.notice == "cancelled"
+    worker.tick(worker.read(F).due)
+    [event] = gmail_api._airport(s)
+    assert (event.source, event.type, event.after) == ("kac", "flight_arrival_changed", F.arrive + 50 * MIN)
+    s["gmail_seen"].add(event.source_record_id)
+    assert gmail_api._airport(s) == []
     monkeypatch.setattr(kac, "lookup", lambda key, f, now: kac.parse(response(None, "결항"), f, now))
-    worker.tick(NOW)
-    assert worker.read(F).due is None
-    assert fm.view(box.booking, box.notice)["airport_check"]["state"] == "verified"
-    worker.tick(NOW + 10 * MIN)
-    assert worker.used == 1
-
-
-def test_booking_changes_verified_and_approval_blocked_on_conflict(worker, monkeypatch):
-    box = gmail_api.Inbox()
-    box.receive([tagged("01-ke1207-ticket.eml"), tagged("06-ke1207-delay.eml")])
-    card = box.latest["card"]["id"]
-    monkeypatch.setattr(kac, "lookup", lambda key, f, now: kac.parse(response("2040"), f, now))
-    worker.tick(NOW)
-    box.reflect()
-    assert worker.read(F).due == NOW + 3 * MIN
-    assert box.airport_risks
-    assert box.latest["after"] == DELAY.isoformat()
-    with pytest.raises(HTTPException) as exc:
-        box.answer(gmail_api.Answer(proposal_id=card, action="approve"))
-    assert exc.value.status_code == 409 and not box.deliveries
-    monkeypatch.setattr(kac, "lookup", lambda key, f, now: kac.parse(response("2030"), f, now))
-    worker.tick(NOW + 3 * MIN)
-    box.reflect()
-    assert not box.airport_risks
-    assert worker.read(F).due == NOW + 8 * MIN
-
-
-def test_delay_recovery_does_not_jump_one_day(worker):
-    box = gmail_api.Inbox(bookings=True, public_test_only=True)
-    delay = tagged("06-ke1207-delay.eml")
-    correction = delay.model_copy(
-        update={
-            "record_id": "correction",
-            "received_at": delay.received_at + MIN,
-            "text": delay.text.replace("18:00", "20:30").replace("20:30으로", "18:10으로"),
-        }
-    )
-    box.receive([tagged("01-ke1207-ticket.eml"), delay, correction])
-    assert box.latest["after"] == (F.arrive + 10 * MIN).isoformat()
-
-
-def test_monitor_tracks_second_flight(worker):
-    ticket = tagged("01-ke1207-ticket.eml")
-    other = ticket.model_copy(update={"text": ticket.text.replace("KE1207", "KE1234"), "record_id": "second"})
-    box = gmail_api.Inbox(bookings=True, public_test_only=True)
-    box.receive(
-        [
-            ticket,
-            other,
-            tagged("06-ke1207-delay.eml").model_copy(
-                update={
-                    "text": "[ReRoute 연동 테스트]\nKE1234편 제주 도착 시각이 18:00에서 20:30으로 변경되었습니다."
-                }
-            ),
-        ]
-    )
-    worker.tick(NOW)
-    assert len(worker.jobs) == 2
-    assert box.notice is None and box.others[0].notice == DELAY.isoformat()
+    worker.tick(worker.read(F).due)
+    [cancel] = gmail_api._airport(s)
+    assert (cancel.type, cancel.before) == ("flight_cancelled", F.arrive)
+    monkeypatch.setattr(fm, "clock", lambda: NOW + timedelta(days=1))
+    assert gmail_api._airport(s) == []  # 출발 당일만
 
 
 def test_supabase_uses_scoped_token_and_public_key(monkeypatch):

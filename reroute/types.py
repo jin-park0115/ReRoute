@@ -30,7 +30,7 @@ class _Open(BaseModel):
 
 class Event(_Open):
     event_id: str
-    source: Literal["kac", "email", "sms", "user", "vendor_reply", "slack"]
+    source: Literal["kac", "email", "sms", "user", "vendor_reply", "slack", "weather"]
     source_record_id: str
     sender_verified: bool = False
     trip_id: str
@@ -99,6 +99,7 @@ class Impact(BaseModel):
     calc_steps: list[str]  # 사람이 읽는 계산식
     new_times: dict[str, datetime] = {}
     transfer_time_unknown: bool = Field(default=False, exclude_if=lambda value: not value)
+    unconfirmed: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 # B 트랙 새 옵션(#105). trip_state에 넣지 않고 읽을 때 기본값을 쓴다: state가 바뀌면 녹화 응답이 CacheMiss가 된다
@@ -138,6 +139,21 @@ class ScheduleChange(BaseModel):
     quote: str
 
 
+class WeatherAdvice(BaseModel):
+    """원래 일정과 대안의 시간대별 강수 확률. 일정 변경은 별도 확인이 필요하다."""
+    item_id: str
+    name: str
+    area: str
+    start: datetime
+    end: datetime
+    peak_pct: int
+    suggested_start: datetime | None = None
+    suggested_pct: int | None = None
+    source_record_id: str
+    issued_at: datetime
+    comparisons: list[str]
+
+
 class Decision(BaseModel):
     decision: DecisionKind
     reason: str
@@ -150,6 +166,7 @@ class Decision(BaseModel):
     # 시연 화면(#32)이 다시 계산하지 않고 보여 주도록 코드가 낸 계산·대안을 그대로 싣는다. jsonl에는 안 들어감
     impact: Impact | None = None
     alternatives: list[Alternative] = []
+    weather: list[WeatherAdvice] = Field(default_factory=list, exclude_if=lambda v: not v)
     # 동행 채널 일정 변화(#119). 값이 없으면 출력에서 빼서 기존 기록 형식이 그대로다
     schedule_change: ScheduleChange | None = Field(default=None, exclude_if=lambda v: v is None)
 

@@ -1,7 +1,7 @@
 // 기록 → 화면 데이터. 판단(위험 여부, 대안 통과, 추천, 상태 전환)은 기록 값을 그대로 쓰고 다시 계산하지 않는다.
 // 화면에서 하는 계산은 시각 표시와 두 시각의 차이(지연 몇 분, 여유 몇 분)뿐이다.
 import type {
-  Alternative, Citation, Draft, Impact, Item, Proposal, RecordIndex, Run, RunLogLine, Snapshot, Step, TripEvent, UserOptions,
+  Alternative, Citation, Draft, Impact, Item, Proposal, RecordIndex, Run, RunLogLine, Snapshot, Step, TripEvent, UserOptions, WeatherAdvice, WeatherPanelStatus,
 } from '../types/records'
 
 export type Trip = RecordIndex['trip']
@@ -15,6 +15,13 @@ export interface Offer {
   citations: Citation[]
 }
 
+/** 택시 한 대의 마감 위험과 구분해 Python이 기록한 모든 후보의 제외 사유를 확인한다. */
+export function allMissCheckin(offer: Offer | null): boolean {
+  const options = offer?.alternatives ?? []
+  return options.length > 0 && options.every((a) =>
+    !a.pass && a.kind !== 'flight' && a.reason.includes('체크인 마감 초과('))
+}
+
 export interface Vendor {
   status: NonNullable<Item['vendor_status']>
   card?: string
@@ -23,6 +30,8 @@ export interface Vendor {
 }
 
 export interface TripView {
+  weather?: WeatherAdvice[]
+  weatherMissing?: string[]
   tz: string
   budget: number | null
   maxTransfers: number
@@ -34,6 +43,7 @@ export interface TripView {
   impact: Impact | null
   impactCitations: Citation[]
   openRisks: string[]
+  delayImpact?: Snapshot['delay_impact']
   offer: Offer | null
   chosen: Alternative | null // 반영했거나(승인) 고른(거절 후) 대안, 대기 중이면 추천 대안
   rejection: { reason?: string; chosen?: string | null } | null
@@ -141,9 +151,42 @@ function findLast<T>(arr: T[], ok: (x: T) => unknown): T | undefined {
 }
 
 function sourceLabel(e: TripEvent) {
+  if (e.source === 'weather') return e.body?.includes('강수·바람') ? '시간별 강수·바람 예보' : '시간별 강수 확률'
   if (e.source === 'user') return '내 답변'
   const who = e.type === 'vendor_reply' || e.type === 'reply_timeout' ? '업체' : '항공사'
   return `${who} ${e.source === 'sms' ? '문자' : '메일'}`
+}
+
+/** 지역별 최신 카드 전체를 사용한다. 새 알림이 없어도 예보 수치는 갱신된다. */
+export function weatherNotices(steps: Pick<Step, 'shown'>[], items: Item[]) {
+  const latest = new Map<string, WeatherAdvice[]>()
+  for (const { shown } of steps) {
+    if (!shown.weather_area) continue
+    latest.set(shown.weather_area, shown.weather ?? [])
+  }
+  return [...latest.values()].flat().filter((w) => items.some((i) =>
+    i.id === w.item_id && i.outdoor && i.status !== 'cancelled' && i.location === w.area &&
+    i.at && Date.parse(i.at) === Date.parse(w.start)))
+}
+
+/** 예보가 비어 있는 일정만 따로 표시한다. 같은 지역의 다른 경고는 유지한다. */
+export function missingWeather(steps: Pick<Step, 'shown'>[], items: Item[]) {
+  const latest = new Map<string, string[]>()
+  for (const { shown } of steps) {
+    if (shown.weather_area) latest.set(shown.weather_area, shown.weather_missing ?? [])
+  }
+  return items.filter(i => i.status !== 'cancelled' && i.outdoor && i.location && latest.get(i.location)?.includes(i.id))
+    .map(i => i.name || i.id)
+}
+
+/** 실시간 감지에는 입력한 장소 대신 사용자가 따로 고른 지역을 쓴다. 지난 판단 기록은 알림이 아니다. */
+export function activeWeather(items: Item[], data?: WeatherPanelStatus, recorded: WeatherAdvice[] = []) {
+  if (!data || (!data.watches.length && !data.history.length)) return recorded
+  return data.watches.flatMap(({ item_id, area, status, advice }) => {
+    if (status !== 'ok' || !advice || advice.item_id !== item_id || advice.area !== area) return []
+    const item = items.find(i => i.id === item_id)
+    return item?.at && item.status !== 'cancelled' && Date.parse(item.at) === Date.parse(advice.start) ? [advice] : []
+  })
 }
 
 export function deriveView(run: Run, pos: number, trip: Trip): TripView {
@@ -155,14 +198,15 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
   const flight = snap.items.find((i) => i.type === 'flight')
 
   const flightStep = findLast(steps, (s) => s.event.type === 'flight_arrival_changed' && logOf(s)?.decision !== 'silent_duplicate')
-  const analysis = findLast(steps, (s) => s.shown.impact)
+  const analysis = findLast(steps, (s) => s.event.source !== 'weather' && s.shown.impact)
   const offerIdx = steps.findLastIndex((s) => logOf(s)?.decision === 'intervene' && (s.shown.alternatives.length || s.shown.drafts.length))
   const offerStep = offerIdx >= 0 ? steps[offerIdx] : undefined
 
   let offer: Offer | null = null
   if (offerStep) {
     const before = offerIdx ? steps[offerIdx - 1].proposals : run.record.initial.proposals
-    const created = offerStep.proposals.find((p) => !before.some((q) => q.proposal_id === p.proposal_id))
+    const created = offerStep.proposals.findLast((p) => (p.source_event_id ?? p.proposal_id.replace(/^PRP-/, '')) === offerStep.after_event)
+      ?? offerStep.proposals.findLast((p) => !before.some((q) => q.proposal_id === p.proposal_id))
     const proposal = (created && snap.proposals.find((p) => p.proposal_id === created.proposal_id)) ?? null
     if (proposal?.status !== 'withdrawn') {
       offer = {
@@ -214,7 +258,10 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
   const impact = analysis?.shown.impact ?? null
   const done = new Set(['rescheduled', 'cancelled'])
   // 챗봇으로 시각을 바꾼 일정은 기록의 위험 판단이 옛 시각 기준이라 쓰지 않는다
-  const openRisks = offer && impact ? impact.at_risk.filter((id) => !done.has(byId(id)?.status ?? '') && !byId(id)?.chat_edited) : []
+  const offerRisks = offer && impact ? impact.at_risk.filter((id) => !done.has(byId(id)?.status ?? '') && !byId(id)?.chat_edited) : []
+  const delayImpact = snap.delay_impact
+  const reportedRisks = delayImpact?.at_risk.filter((id) => byId(id)?.status !== 'cancelled') ?? []
+  const openRisks = [...new Set([...offerRisks, ...reportedRisks])]
 
   // 지운 약속(#167)의 지각 연락 초안은 보여 주지 않는다
   const late = impact?.at_risk.filter((id) => byId(id)?.type === 'appointment') ?? []
@@ -228,8 +275,19 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
     arrival: appliedFlight ? flight?.arrive : flightStep?.event.after ?? flight?.arrive ?? undefined,
     arrivalSource: !appliedFlight && flightStep?.event.body ? { source_record_id: flightStep.event.source_record_id, quote: flightStep.event.body } : undefined,
     impact, impactCitations: analysis ? logOf(analysis)?.citations ?? [] : [],
-    openRisks, offer, chosen, rejection, question, vendor, last, sources,
+    openRisks, delayImpact, offer, chosen, rejection, question, vendor, last, sources, weather: weatherNotices(steps, snap.items),
+    weatherMissing: missingWeather(steps, snap.items),
   }
+}
+
+export function delayWarning(v: TripView, item: Item): string | undefined {
+  if (item.status === 'cancelled') return
+  if (v.delayImpact?.at_risk.includes(item.id)) {
+    if (item.type === 'hotel') return '마감 초과 위험'
+    if (item.type === 'rental') return '픽업 위험'
+    return '지각 예상'
+  }
+  if (v.delayImpact?.unconfirmed.includes(item.id)) return '이동 시간 확인 필요'
 }
 
 export const altName = (trip: Trip, a: Alternative) =>

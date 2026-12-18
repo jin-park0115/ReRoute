@@ -131,14 +131,14 @@ class _Fake:
 
 
 def test_ai_intent_is_used(s1, monkeypatch):
-    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False: _Fake(Intent(kind="approve")))
+    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False, **_: _Fake(Intent(kind="approve")))
     out = chat.reply("그렇게 진행해", s1["state"], mode="replay")
     assert (out["by"], out["llm_calls"]) == ("ai", 1) and out["card"]["action"]["type"] == "user_approved"
 
 
 @pytest.mark.parametrize("result", [CacheMiss("녹화 없음"), None])
 def test_no_recording_falls_back_to_rules(s1, monkeypatch, result):
-    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False: _Fake(result))
+    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False, **_: _Fake(result))
     out = chat.reply("렌터카는 어떻게 됐어?", s1["state"], mode="cached")
     assert out["by"] == "rules" and "제안 단계" in out["reply"]
 
@@ -152,8 +152,53 @@ def client():
     return c
 
 
+def _waiting_demo(client):
+    def confirm(text):
+        card = client.post("/chat", json={"text": text}).json()["card"]
+        result = client.post("/chat/confirm", json={"card_id": card["card_id"]})
+        assert result.is_success, result.text[:200]
+        return result.json()["trip"]
+
+    edited = confirm("약속 30분 늦춰줘")
+    assert edited["schedule_log"]
+    trip = confirm("택시로 해줘")
+    car = next(i for i in trip["items"] if i["type"] == "rental")
+    assert car["vendor_status"] == "waiting"
+    return car
+
+
+@pytest.mark.parametrize("outcome", ["confirmed", "declined", "timeout"])
+def test_demo_reply_after_chat_edit_once(client, outcome):
+    car = _waiting_demo(client)
+    body = {"request_id": car["demo_request_id"], "outcome": outcome}
+    old = client.post("/chat", json={"text": "렌터카 픽업 내일 10시로 바꿔줘"}).json()["card"]
+    result = client.post("/chat/demo-reply", json=body)
+    assert result.is_success, result.text[:200]
+    data = result.json()
+    item = next(i for i in data["trip"]["items"] if i["id"] == car["id"])
+    assert item["vendor_status"] == outcome and data["llm_calls"] == 0
+    assert (item["pickup_at"] != car["pickup_at"]) == (outcome == "confirmed")
+    assert ("차선책" in data["reply"] or "다른 이동편" in data["reply"]) == (outcome != "confirmed")
+    assert client.post("/chat/confirm", json={"card_id": old["card_id"]}).status_code == 404
+    assert client.post("/chat/demo-reply", json=body).status_code == 404
+    assert client.get("/trip").json()["chat"] == data["trip"]["chat"]
+    status = client.post("/chat", json={"text": "렌터카 어떻게 됐어?"}).json()["reply"]
+    assert "시연 기록" in status
+
+
+def test_demo_reply_cannot_cross_reset(client):
+    old = _waiting_demo(client)
+    assert client.post("/reset").is_success
+    new = _waiting_demo(client)
+    assert new["demo_request_id"] != old["demo_request_id"]
+    body = {"request_id": old["demo_request_id"], "outcome": "confirmed"}
+    assert client.post("/chat/demo-reply", json=body).status_code == 404
+    assert client.post("/chat/demo-reply", json={**body, "sender_verified": True}).status_code == 422
+
+
 def test_chat_confirm_applies_and_cancel_keeps_state(client):
     card = client.post("/chat", json={"text": "택시로 해줘"}).json()["card"]
+    assert card["travel"]["cost"] >= 0 and card["travel"]["arrive"]
     before = client.get("/trip").json()
     r = client.post("/chat/confirm", json={"card_id": card["card_id"], "ok": False})
     assert r.status_code == 200
@@ -330,7 +375,7 @@ def test_rules_find_sources(s1, text, source):
     ("따로 산 표 못 타면?", "분리 발권 연결편", "FK-AIR-SEPARATE-TICKET"),
 ])
 def test_ai_query_finds_tricky_phrases(s1, monkeypatch, text, query, source):
-    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False: _Fake(Intent(kind="ask", query=query)))
+    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False, **_: _Fake(Intent(kind="ask", query=query)))
     out = chat.reply(text, s1["state"], mode="replay")
     assert out["by"] == "ai" and out["citations"][0]["source_record_id"] == source
 
@@ -342,7 +387,7 @@ def test_quotes_are_verbatim_and_listed(s1):
 
 
 def test_no_source_no_answer(s1, monkeypatch):
-    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False: _Fake(Intent(kind="ask", query="스노클링 장비")))
+    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False, **_: _Fake(Intent(kind="ask", query="스노클링 장비")))
     out = chat.reply("스노클링 장비 빌릴 수 있어?", s1["state"], mode="replay")
     assert out["citations"] == [] and out["reply"] == chat.NOT_FOUND and out["card"] is None
 
@@ -372,7 +417,7 @@ def test_chat_log_keeps_citations(client):
     "다른 항공편 찾아줘", "그 편 말고", "비행기표 새로 끊어야 돼?", "예약준비카드",  # 마지막은 #134 서버 테스트용
 ])
 def test_booking_card_words_skip_ai(s1, monkeypatch, text):
-    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False: _Fake(AssertionError("AI 호출")))
+    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False, **_: _Fake(AssertionError("AI 호출")))
     out = chat.reply(text, s1["state"], mode="replay")
     assert (out["intent"]["kind"], out["llm_calls"]) == ("booking_card", 0)
 
@@ -466,7 +511,7 @@ def test_flight_approve_picks_flight_proposal(s1):
 def test_vague_words_go_to_ai(s1, monkeypatch, text):
     """규칙에 없는 애매한 말은 AI에 맡긴다(규칙이 먼저 가로채지 않음)."""
     calls = []
-    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False: calls.append(1) or _Fake(Intent(kind="booking_card")))
+    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False, **_: calls.append(1) or _Fake(Intent(kind="booking_card")))
     out = chat.reply(text, s1["state"], mode="replay", booking_cards=[{"flight": "KE9002"}])
     assert calls and out["by"] == "ai" and out["booking_card"] == {"flight": "KE9002"}
 
@@ -560,7 +605,7 @@ def _local_on(monkeypatch, result):
     """로컬 모델은 result를, 유료 모델은 unclear를 돌려준다. 유료 모델을 부른 ambiguous 값을 기록."""
     big = []
     monkeypatch.setattr(chat.agent, "local_model", lambda: _FakeLocal(result))
-    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False: big.append(ambiguous) or _Fake(Intent(kind="unclear")))
+    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False, **_: big.append(ambiguous) or _Fake(Intent(kind="unclear")))
     return big
 
 
@@ -579,7 +624,8 @@ def test_local_number_text_becomes_int(s1, monkeypatch):
     assert out["card"]["action"] == {"type": "set_option", "name": "max_extra_cost", "value": 20000}
 
 
-@pytest.mark.parametrize("result", [TimeoutError("느림"), Intent(kind="unclear"), Intent(kind="option", name="max_extra_cost"),
+@pytest.mark.parametrize("result", [None, TimeoutError("느림"),
+                                    Intent(kind="edit", item_id="APT-1", minutes=30, at="2027-05-24T22:00:00+09:00"), Intent(kind="unclear"), Intent(kind="option", name="max_extra_cost"),
                                     Intent(kind="add", title="박물관")])
 def test_local_failure_goes_to_large_model(s1, monkeypatch, result):
     """꺼짐·시간 초과·모르겠음·칸 부족이면 상위 모델(ambiguous=True)에 넘긴다."""
@@ -590,7 +636,7 @@ def test_local_failure_goes_to_large_model(s1, monkeypatch, result):
 
 def test_local_off_keeps_small_model(s1, monkeypatch):
     big = []
-    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False: big.append(ambiguous) or _Fake(Intent(kind="status")))
+    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False, **_: big.append(ambiguous) or _Fake(Intent(kind="status")))
     assert chat.reply("렌터카 어떻게 됐어?", s1["state"], mode="replay")["by"] == "ai" and big == [False]
 
 
@@ -723,6 +769,127 @@ def test_self_delay_many_risks_one_card():
     assert late["card"]["action"]["item_id"] == "CAR-1" and "다시 계산해 드릴게요" in late["card"]["text"]
 
 
+@pytest.mark.parametrize(("travel", "deadline", "expected", "confirm_hotel"), [
+    (10, "23:00", "다음 일정은 괜찮아요", None),
+    (None, "23:00", "해솔 스테이에 맞는지는 확인이 필요", None),
+    (None, "22:30", "해솔 스테이까지 이동 시간이나 도착 예정 시각을 확인해 주세요", None),
+    (90, "23:00", "해솔 스테이에 문제가 생겨요", False),
+    (90, "23:00", "해솔 스테이에 문제가 생겨요", True),
+])
+def test_chat_edit_resumes_delay_without_adding_it_twice(client, monkeypatch, travel, deadline, expected, confirm_hotel):
+    state = api._S["state"]
+    state.items = [i for i in state.items if i.id != "CAR-1"]
+    state.plan.remove("CAR-1")
+    next(i for i in state.items if i.id == "HTL-1").checkin_until = f"2027-05-24T{deadline}:00+09:00"
+    next(leg for leg in state.legs if leg["from"] == "APT-1")["travel_min"] = travel
+    monkeypatch.setattr(api, "_now", lambda _: _at(20, 0))
+    monkeypatch.setattr(chat, "interpret", lambda text, state, mode, now, reserve=None: (chat.by_rules(text, state, now), "rules", 0))
+
+    first = client.post("/chat", json={"text": "늦잠 자서 1시간 늦어"}).json()
+    assert "_delay" not in first and "_delay_impact" not in first
+    assert "options" not in first and "delay_impact" not in first["trip"]
+    assert first["card"]["action"]["changes"]["at"] == "2027-05-24T21:45:00+09:00"
+    r = client.post("/chat/confirm", json={"card_id": first["card"]["card_id"], "ok": True})
+    assert r.status_code == 200
+    trip = r.json()["trip"]
+    assert next(i for i in trip["items"] if i["id"] == "APT-1")["at"] == "2027-05-24T21:45:00+09:00"
+    assert len(trip["schedule_log"]) == 1 and not trip["vendor_requests"]
+    assert expected in r.json()["reply"] and "친구와 저녁 약속에 문제가" not in r.json()["reply"]
+    assert trip["delay_impact"] == {
+        "at_risk": ["HTL-1"] if confirm_hotel is not None or deadline == "22:30" else [],
+        "unconfirmed": ["HTL-1"] if travel is None else [],
+    }
+    next_card = trip["chat"][-1].get("card")
+    if confirm_hotel is None:
+        assert next_card is None
+    else:
+        assert next_card["action"]["type"] == "vendor_request" and next_card["card_id"] != first["card"]["card_id"]
+        assert next_card["hotel_checkin"] == {
+            "deadline": "2027-05-24T23:00:00+09:00",
+            "estimated_arrival": "2027-05-25T00:15:00+09:00",
+            "inquiry": next_card["action"]["text"],
+        }
+        assert "05/25 00:15쯤 도착할 예정입니다" in next_card["hotel_checkin"]["inquiry"]
+    assert client.get("/trip").json()["chat"][-1] == trip["chat"][-1]
+    assert client.post("/chat/confirm", json={"card_id": first["card"]["card_id"], "ok": True}).status_code == 404
+    if next_card:
+        response = client.post("/chat/confirm", json={"card_id": next_card["card_id"], "ok": confirm_hotel})
+        assert response.status_code == 200
+        resolved = response.json()["trip"]
+        assert resolved["delay_impact"] == trip["delay_impact"]
+        assert resolved["items"] == trip["items"]
+        requests = resolved["vendor_requests"]
+        if confirm_hotel:
+            assert len(requests) == 1 and requests[0]["simulated"] is True
+            assert requests[0]["text"] == next_card["hotel_checkin"]["inquiry"]
+        else:
+            assert not requests
+    new_report = client.post("/chat", json={"text": "10분 늦어"}).json()
+    assert "delay_impact" not in new_report["trip"]
+    assert new_report["trip"]["schedule_log"] == trip["schedule_log"]
+
+
+def test_chat_edit_withdraws_changed_ambient_proposal(client):
+    old = client.post("/chat", json={"text": "택시로 해줘"}).json()["card"]
+    old_id = old["action"]["proposal_ref"]
+    edit = client.post("/chat", json={"text": "약속 1시간 당겨줘"}).json()["card"]
+
+    r = client.post("/chat/confirm", json={"card_id": edit["card_id"], "ok": True})
+    assert r.status_code == 200
+    proposals = r.json()["trip"]["proposals"]
+    assert [(p["status"], p["proposal_id"] == old_id) for p in proposals] == [
+        ("withdrawn", True), ("pending_approval", False),
+    ]
+    assert client.post("/chat/confirm", json={"card_id": old["card_id"], "ok": True}).status_code == 404
+    assert client.post("/approve", json={"proposal_id": old_id}).status_code == 409
+
+
+def test_chat_edit_clears_resolved_flight_risk(client):
+    state = api._S["state"]
+    state.items = [i for i in state.items if i.id != "CAR-1"]
+    state.plan.remove("CAR-1")
+    edit = client.post("/chat", json={"text": "약속 30분 늦춰줘"}).json()["card"]
+    r = client.post("/chat/confirm", json={"card_id": edit["card_id"], "ok": True})
+    assert r.status_code == 200 and "남은 위험이 없어요" in r.json()["reply"]
+    trip = r.json()["trip"]
+    step = next(step for step in trip["steps"] if step["after_event"] == "EVT-101")
+    assert step["decision"] == "silent_no_impact" and step["shown"]["impact"]["at_risk"] == []
+    assert [p["status"] for p in trip["proposals"]] == ["withdrawn"]
+
+
+def test_chat_edit_cancel_keeps_old_proposal_and_schedule(client):
+    old = client.post("/chat", json={"text": "택시로 해줘"}).json()["card"]
+    edit = client.post("/chat", json={"text": "약속 1시간 당겨줘"}).json()["card"]
+    r = client.post("/chat/confirm", json={"card_id": edit["card_id"], "ok": False})
+    assert r.status_code == 200 and not r.json()["trip"]["schedule_log"]
+    assert client.post("/chat/confirm", json={"card_id": old["card_id"], "ok": True}).status_code == 200
+
+
+def test_chat_add_unrelated_appointment_keeps_pending_proposal(client, monkeypatch):
+    old = client.post("/chat", json={"text": "택시로 해줘"}).json()["card"]
+    monkeypatch.setattr(chat, "interpret", lambda text, state, mode, now, reserve=None: (chat.by_rules(text, state, now), "rules", 0))
+    new = client.post("/chat", json={"text": "내일 10시 카페 약속 추가해줘"}).json()["card"]
+    r = client.post("/chat/confirm", json={"card_id": new["card_id"], "ok": True})
+    assert r.status_code == 200
+    trip = r.json()["trip"]
+    assert [row["item_id"] for row in trip["schedule_log"]] == ["USR-1"]
+    assert [(p["proposal_id"], p["status"]) for p in trip["proposals"]] == [
+        (old["action"]["proposal_ref"], "pending_approval"),
+    ]
+
+
+def test_new_delay_invalidates_the_old_vendor_request_card(client, monkeypatch):
+    monkeypatch.setattr(api, "_now", lambda _: _at(18, 30))
+    monkeypatch.setattr(chat, "interpret", lambda text, state, mode, now, reserve=None: (chat.by_rules(text, state, now), "rules", 0))
+    old = client.post("/chat", json={"text": "늦잠 자서 1시간 늦어"}).json()["card"]
+    assert old["action"]["type"] == "vendor_request"
+
+    reported = client.post("/chat", json={"text": "30분 늦어"}).json()
+    assert reported["card"] is None
+    assert client.post("/chat/confirm", json={"card_id": old["card_id"], "ok": True}).status_code == 404
+    assert not client.get("/trip").json()["vendor_requests"]
+
+
 def test_local_edit_answer_becomes_self_delay(s1, monkeypatch):
     """로컬 모델이 늦잠 신고를 일정 늦추기로 읽어도 코드가 늦잠 신고로 바로잡는다(#178·#179 합침)."""
     _local_on(monkeypatch, Intent(kind="edit", item_id="APT-1", minutes=60))
@@ -748,3 +915,93 @@ def test_ji_malgo_is_choice_not_prohibit(s1):
     out = chat.reply("택시 타지 말고 리무진으로 해줘", s1["state"], mode=None)
     assert out["intent"] == {"kind": "approve", "alternative_id": "ALT-LIMO"}
 
+
+def test_chat_travel_uses_selected_option_and_bound_hotel(client):
+    state = api._S["state"]
+    hotel = next(i for i in state.items if i.type == "hotel")
+    hotel.location = "  서울역  "
+    card = client.post("/chat", json={"text": "택시 말고 리무진으로 해줘"}).json()["card"]
+    assert card["travel"]["destination"] == "서울역"
+    assert card["travel"]["cost"] == next(a["cost"] for a in state.alternatives if a["id"] == "ALT-LIMO")
+    hotel.location = "미정"
+    assert client.post("/chat", json={"text": "택시로 해줘"}).json()["card"]["travel"]["destination"] is None
+    assert "travel" not in client.post("/chat", json={"text": "거절해줘"}).json()["card"]
+
+
+@pytest.mark.parametrize("text,item,at", [
+    ("호텔 체크인 오늘 밤 11시 30분으로 바꿔줘", "HTL-1", "2027-05-24T23:30:00+09:00"),
+    ("해솔 스테이 도착을 내일 새벽 1시로 옮겨줘", "HTL-1", "2027-05-25T01:00:00+09:00"),
+    ("저녁 약속 오늘 밤 9시 반으로 옮겨줘", "APT-1", "2027-05-24T21:30:00+09:00"),
+])
+def test_model_edit_cannot_override_target_or_mix_times(s1, monkeypatch, text, item, at):
+    wrong = Intent(kind="edit", item_id="APT-1", minutes=30, at=at)
+    monkeypatch.setattr(chat, "by_local", lambda *args: wrong)
+    intent, _, _ = chat.interpret(text, s1["state"], "live", NOW)
+    assert (intent.item_id, intent.at, intent.minutes) == (item, at, None)
+
+
+def test_comparison_does_not_choose_an_alternative(s1, monkeypatch):
+    monkeypatch.setattr(chat, "by_local", lambda *args: Intent(kind="approve", alternative_id="ALT-BUS"))
+    out = chat.reply("택시랑 버스 중에 어느 걸 고를까?", s1["state"], "live", NOW)
+    assert not out.get("card") and not out.get("action")
+
+
+def test_direct_add_and_motion_sickness(s1):
+    state = s1["state"]
+    intent = chat._direct_intent("모레 오후 3시 전시회를 일정에 넣어 주세요", state, NOW)
+    assert (intent.kind, intent.title, intent.at) == ("add", "전시회", "2027-05-26T15:00:00+09:00")
+    assert chat._direct_intent("내일 9시 회의를 일정에 넣지 마", state, NOW) is None
+    assert chat._direct_intent("내일 9시 회의 말고 산책을 일정에 넣어줘", state, NOW) is None
+    assert chat._direct_intent("버스 타면 멀미가 나서 싫어", state, NOW).kind == "unclear"
+    rejection = chat._direct_intent("택시 타면 멀미가 나서 싫어", state, NOW)
+    assert (rejection.kind, rejection.reason) == ("reject", "custom")
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("친구랑 저녁 약속 30분 미루면 호텔 체크인 괜찮아?", "21:15"),
+    ("저녁 약속 15분 당기면 렌터카 찾고 갈 수 있을까?", "20:30"),
+    ("렌터카 그냥 포기하고 버스 타는 게 나을까?", "비용"),
+])
+def test_travel_what_if_is_read_only(s1, text, expected):
+    state = s1["state"]
+    before = state.model_dump()
+    out = chat.reply(text, state, "live", NOW)
+    assert expected in out["reply"]
+    assert not out["card"] and not out["action"] and not out["llm_calls"]
+    assert state.model_dump() == before
+
+
+
+@pytest.mark.parametrize("tail, hint", [
+    ("아니, 그냥 그대로 둘게", "변경하지 않았어요"),
+    ("아니, 취소할게", "약속 자체"),
+    ("아니 10분 아니면 20분 미뤄줘", "다시"),
+    ("아니 렌터카를 10분만 미뤄줘", "다시"),
+])
+def test_same_message_withdraw_or_clarify(client, tail, hint):
+    before = client.post("/reset", json={"scenario_id": "S1"}).json()
+    out = client.post("/chat", json={"text": "약속 30분 미뤄줘. " + tail}).json()
+    assert out["card"] is out["action"] is None
+    assert hint in out["reply"]
+    for key in ("items", "schedule_log", "vendor_requests"):
+        assert out["trip"][key] == before[key]
+
+
+def test_same_message_correct_shift(client):
+    text = "약속 30분 미뤄줘 아니 10분만 미뤄줘"
+    state = api._S["state"]
+    for minutes in (10, 30):
+        model = chat.Intent(kind="edit", item_id="APT-1", minutes=minutes)
+        assert chat._guard(model, text, state, NOW).minutes == 10
+    assert chat.by_rules(text, state, NOW).minutes == 10
+    out = client.post("/chat", json={"text": text}).json()
+    card = out["card"]
+    expected = "2027-05-24T20:55:00+09:00"
+    assert card["action"]["changes"]["at"] == expected
+    assert "20:45 → 20:55" in card["text"]
+    assert not out["trip"]["schedule_log"]
+    result = client.post("/chat/confirm", json={"card_id": card["card_id"]})
+    assert result.status_code == 200
+    trip = result.json()["trip"]
+    assert next(i for i in trip["items"] if i["id"] == "APT-1")["at"] == expected
+    assert len(trip["schedule_log"]) == 1

@@ -1,8 +1,10 @@
 import { iconFor, VENDOR } from '../components/common/labels'
 import { BottomBar, Evidence, Line, type LineProps, type PageProps } from '../components/common/ui'
-import { FlightHero } from '../components/flight/FlightHero'
-import { altName, dayLabel, hhmm, minutesBetween, ro, when, type Trip, type TripView } from '../services/tripView'
+import { HeroCarousel } from '../components/home/HeroCarousel'
+import { deriveAlerts, nextItem, openAlerts } from '../services/alerts'
+import { activeWeather, allMissCheckin, altName, dayLabel, delayWarning, hhmm, minutesBetween, ro, when, type Trip, type TripView } from '../services/tripView'
 import type { Item } from '../types/records'
+import { WeatherNotice } from '../components/common/WeatherNotice'
 
 const HEAD: Record<TripView['stage'], (v: TripView, trip: Trip) => [string, string]> = {
   normal: (v) => ['오늘 일정은\n예정대로예요', v.impact ? '다시 계산해 보니 오늘 일정을 모두 지킬 수 있어요.' : '변경 소식이 오면 영향을 바로 확인해 드릴게요.'],
@@ -18,7 +20,9 @@ const HEAD: Record<TripView['stage'], (v: TripView, trip: Trip) => [string, stri
       : v.vendor?.status === 'waiting' ? '렌터카 업체의 확인을 기다리고 있어요.' : '남은 일정을 확인해 주세요.'],
   rejected: (v, trip) => ['추천 대신\n고른 방법으로 바꿨어요',
     `${v.chosen ? `${ro(altName(trip, v.chosen))} 숙소까지 이동해요. ` : ''}다른 일정은 아직 조정이 필요해요.`],
-  withdrawn: () => ['도착 시각이\n정정됐어요', '다시 계산해 보니 오늘 일정을 모두 지킬 수 있어요. 앞선 변경 제안은 철회했어요.'],
+  withdrawn: (v) => v.last?.decision === 'correct'
+    ? ['도착 시각이\n정정됐어요', '다시 계산해 보니 오늘 일정을 모두 지킬 수 있어요. 앞선 변경 제안은 철회했어요.']
+    : ['앞선 제안을\n철회했어요', v.last?.reason ?? '최신 일정 기준으로 다시 확인해 주세요.'],
 }
 
 /** 오늘 일정 한 줄. 시각은 기록 값, 상태 배지는 기록의 위험 항목·업체 상태 */
@@ -26,12 +30,16 @@ function itemLine(i: Item, v: TripView, trip: Trip, base: string): LineProps | n
   const t = v.impact?.new_times ?? {}
   const risk = v.openRisks.includes(i.id)
   const icon = iconFor(i.type)
+  const warning = delayWarning(v, i)
+  const at = i.at ?? i.pickup_at ?? i.checkin_until
+  if (warning && at) return { icon, time: when(at, v.tz, base || at), title: i.name, detail: i.location,
+    badge: { text: warning, tone: 'warn' } }
   if (i.type === 'rental' && i.pickup_at) {
     const card = i.home_card ? { text: i.home_card, tone: i.vendor_status ? VENDOR[i.vendor_status].tone : 'neutral' as const } : undefined
     const detail = i.vendor_status === 'waiting' && t[i.id]
       ? `${when(t[i.id], v.tz, base)} 픽업 요청 · ${i.reply_deadline ? `${hhmm(i.reply_deadline, v.tz)}까지 ` : ''}회신 대기`
       : risk && t.rental_counter ? `${i.closes} 마감 · ${hhmm(t.rental_counter, v.tz)} 카운터 도착 예상`
-        : `${i.name} · ${i.closes} 마감${t.pickup_done && !i.vendor_status ? ` · ${hhmm(t.pickup_done, v.tz)} 인수 완료 예상` : ''}`
+        : `${i.name} · ${i.closes ? `${i.closes} 마감` : '마감 시각 확인 필요'}${t.pickup_done && !i.vendor_status ? ` · ${hhmm(t.pickup_done, v.tz)} 인수 완료 예상` : ''}`
     return { icon, time: when(i.pickup_at, v.tz, base), title: '렌터카 픽업', detail, badge: card ?? (risk ? { text: '변경 필요', tone: 'warn' } : undefined) }
   }
   if (i.type === 'appointment' && i.at && i.status !== 'cancelled') {
@@ -45,7 +53,8 @@ function itemLine(i: Item, v: TripView, trip: Trip, base: string): LineProps | n
     const c = v.chosen
     return {
       icon, time: hhmm(i.checkin_until, v.tz), title: '체크인 마감',
-      detail: c ? `${altName(trip, c)}${c.kind === 'flight' ? ' + 택시 직행' : ''} 이용 시 ${hhmm(c.arrive, v.tz)} 도착` : late ? '마감 전에 도착할 이동 방법이 없어요' : i.name,
+      detail: c ? `${altName(trip, c)}${c.kind === 'flight' ? ' + 택시 직행' : ''} 이용 시 ${hhmm(c.arrive, v.tz)} 도착`
+        : allMissCheckin(v.offer) ? '숙소에 늦은 체크인을 문의해 주세요.' : late ? '체크인 시간을 확인해 주세요' : i.name,
       badge: late ? { text: '마감 초과 위험', tone: 'warn' } : c ? { text: `${minutesBetween(c.arrive, i.checkin_until)}분 여유`, tone: 'ok' } : undefined,
     }
   }
@@ -55,7 +64,24 @@ function itemLine(i: Item, v: TripView, trip: Trip, base: string): LineProps | n
 export function HomePage({ r, trip, go }: PageProps) {
   const v = r.view!
   const base = v.flight?.arrive ?? ''
-  const [title, sub] = HEAD[v.stage](v, trip)
+  const live = r.weather.linked ? r.weather.data : undefined
+  const weather = activeWeather(v.items, live, v.weather)
+  const missing = live?.watches.length ? [] : v.weatherMissing ?? []
+  const weatherOnly = v.stage === 'normal' && (weather.length > 0 || missing.length > 0)
+  const noMeetingRoute = v.stage === 'intervene' && v.offer?.alternatives.some((a) => a.kind !== 'flight' && a.kept != null)
+    && !v.offer.alternatives.some((a) => a.pass)
+  const needsDelayFollowup = !!(v.delayImpact?.at_risk.length || v.delayImpact?.unconfirmed.length)
+  const [title, sub] = needsDelayFollowup
+    ? ['지각 영향으로\n확인할 일정이 있어요', '루티에서 남은 일정과 다음 조치를 확인해 주세요.']
+    : noMeetingRoute
+      ? ['약속에 맞는 이동편을\n찾지 못했어요', '이동 방법별 도착 시각과 제외 이유를 확인해 주세요.']
+    : weatherOnly
+      ? ['야외 일정에\n기상 변수가 있어요', '일정별 예보와 이동 시 주의할 점을 확인해 주세요.']
+    : HEAD[v.stage](v, trip)
+  const run = r.run!
+  const alerts = openAlerts(deriveAlerts(run, r.pos, v.tz))
+  // 시연의 '지금'은 마지막으로 받은 소식의 시각(처음이면 첫 소식 직전)
+  const now = (r.pos ? run.record.steps[r.pos - 1] : run.record.steps[0])?.event.occurred_at ?? live?.now ?? base
   const lines = v.items.map((i) => itemLine(i, v, trip, base)).filter((l): l is LineProps => !!l)
   const q = v.question
   const answers = [true, false].map((value) => ({
@@ -63,7 +89,9 @@ export function HomePage({ r, trip, go }: PageProps) {
   }))
   const offer = v.offer
   const canCompare = offer?.proposal?.status === 'pending_approval' && offer.alternatives.some((a) => a.pass)
-  const cta = v.stage === 'question' ? null
+  const cta = needsDelayFollowup ? { label: '루티에서 확인하기', to: 'chat' as const }
+    : v.stage === 'question' ? null
+    : noMeetingRoute ? { label: '이동 방법별 제외 이유 보기', to: 'alternatives' as const }
     : canCompare ? { label: offer.alternatives.some((a) => a.kind === 'flight') ? '항공편과 이동 방법 비교하기' : '숙소까지 이동 방법 비교하기', to: 'alternatives' as const }
       : v.stage === 'intervene' && offer?.drafts.length ? { label: '연락 초안 확인하기', to: 'messages' as const }
         : { label: v.stage === 'approved' || v.stage === 'rejected' ? '변경한 일정 보기' : '내 일정 보기', to: 'itinerary' as const }
@@ -73,7 +101,9 @@ export function HomePage({ r, trip, go }: PageProps) {
       <div className="fade-in">
         <h1 className="whitespace-pre-line">{title}</h1>
         <p className="sub">{sub}</p>
-        <FlightHero v={v} />
+        {weather.map((w) => <WeatherNotice key={w.item_id} advice={w} tz={v.tz} />)}
+        {missing.length > 0 && <p className="box">{missing.join(', ')} 일정은 예보가 부족해 이동 추천을 보류해요.</p>}
+        <HeroCarousel alerts={alerts} next={nextItem(v.items, now, v.arrival, v.impact?.at_risk)} v={v} base={now} go={go} />
 
         {q && (
           <div className="box">
@@ -91,8 +121,8 @@ export function HomePage({ r, trip, go }: PageProps) {
         )}
 
         <div className="flex items-end justify-between gap-2.5">
-          <h2>오늘의 일정</h2>
-          {base && <small className="mb-1.5 text-[13px] text-sub">{dayLabel(base, v.tz)}</small>}
+          <h2>{weatherOnly ? '여행 일정' : '오늘의 일정'}</h2>
+          {base && !weatherOnly && <small className="mb-1.5 text-[13px] text-sub">{dayLabel(base, v.tz)}</small>}
         </div>
         {lines.map((l, k) => <Line key={k} {...l} />)}
 
