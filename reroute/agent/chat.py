@@ -7,11 +7,11 @@
 
 import json
 import re
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
-from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, create_model
 
@@ -42,6 +42,7 @@ class Intent(BaseModel):
     query: str | None = None           # ask: 검색어(핵심 낱말 몇 개)
 
 
+CHAT_TIMEOUT = 15  # 초. 유료 해석 한 번이 서버 잠금을 잡는 최대 시간(재시도 없음)
 HELP = "무엇을 도와드릴까요? 예: '렌터카 어떻게 됐어?', '택시로 해줘', '그 제안 싫어, 너무 비싸', '예산 3만 원으로'"
 OUT_OF_SCOPE = "이 여행 일정과 관련된 것만 도와드릴 수 있어요."
 OPTION_LABEL = {"max_extra_cost": "추가 비용 한도", "max_transfers": "환승 횟수 한도"}
@@ -354,10 +355,12 @@ def _direct_intent(text: str, state: TripState, now: datetime | None) -> Intent 
     return None
 
 
-def interpret(text: str, state: TripState, mode: str | None, now: datetime | None = None) -> tuple[Intent, str, int]:
+def interpret(text: str, state: TripState, mode: str | None, now: datetime | None = None,
+              reserve: Callable[[], bool] | None = None) -> tuple[Intent, str, int]:
     """(해석, 'local'|'ai'|'rules', 유료 AI 호출 수). mode가 None이면 AI를 부르지 않는다(하루 상한 도달 등).
 
     명확한 단일 요청을 먼저 처리하고 로컬 모델(LOCAL_MODEL)이 켜져 있으면 사용한다. 해석하지 못하면 상위 모델에 넘긴다. 꺼져 있으면 예전처럼 작은 모델.
+    reserve: 유료 모델을 부르기 직전에 한도 1회를 잡는다. False면 규칙으로(호출 0회).
     """
     if direct := _direct_intent(text, state, now):
         return direct, "rules", 0
@@ -365,12 +368,16 @@ def interpret(text: str, state: TripState, mode: str | None, now: datetime | Non
         return by_rules(text, state, now), "rules", 0
     if intent := by_local(text, state, now):
         return _guard(intent, text, state, now), "local", 0
-    model = agent.make_model(mode, ambiguous=agent.local_model() is not None).with_structured_output(Intent)
+    if mode != "cached" and reserve and not reserve():
+        return by_rules(text, state, now), "rules", 0
+    # 서버 잠금 안에서 부르므로 오래 기다리지 않는다: 넘으면 아래에서 규칙으로
+    limits = {"timeout": CHAT_TIMEOUT, "max_retries": 0} if mode != "cached" else {}
+    model = agent.make_model(mode, ambiguous=agent.local_model() is not None, **limits).with_structured_output(Intent)
     try:
         intent = model.invoke([SystemMessage(PROMPT), HumanMessage(_ask_text(text, state, now))])
     except CacheMiss:  # 녹화 없는 문장: 유료 호출 없이 규칙으로
         return by_rules(text, state, now), "rules", 0
-    except OutputParserException:  # 모델 답이 Intent 형식에 안 맞음
+    except Exception:  # noqa: BLE001 — 형식 오류나 제공자 오류(네트워크·429·5xx): 1회로 세고 규칙으로
         intent = None
     if not isinstance(intent, Intent):
         return by_rules(text, state, now), "rules", 1
@@ -741,10 +748,10 @@ def option_done_text(name: str, value: Any) -> str:
 
 def reply(text: str, state: TripState, mode: str | None, now: datetime | None = None,
           booking_cards: list[dict] | None = None, bookings: dict | None = None,
-          options: list[dict] | None = None) -> dict[str, Any]:
+          options: list[dict] | None = None, reserve: Callable[[], bool] | None = None) -> dict[str, Any]:
     """now: 여행 시나리오의 지금(지난 시각 검사·'내일' 계산). 없으면 실제 현재 시각.
     options: 직전에 보여 준 충돌 해결 후보(#170). '첫 번째 걸로'면 AI 없이 그 카드를 띄운다."""
     if (picked := pick_option(text, options or [])) is not None:
         return {**picked, "intent": {"kind": "pick"}, "by": "rules", "llm_calls": 0}
-    intent, by, calls = interpret(text, state, mode, now)
+    intent, by, calls = interpret(text, state, mode, now, reserve)
     return {**respond(intent, state, now, booking_cards, bookings), "intent": intent.model_dump(exclude_none=True), "by": by, "llm_calls": calls}

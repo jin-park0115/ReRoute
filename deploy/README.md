@@ -16,7 +16,8 @@
 - 서버(#110)는 Render에 올린다(#125). 설정은 저장소 맨 위 `render.yaml` 하나다.
 - 서버를 공개 배포할 때는 서버 환경변수에 `REROUTE_PUBLIC=1`을 넣는다(`render.yaml`에 고정값으로 들어 있다)(Render는 자동으로 들어가는 `RENDER_EXTERNAL_URL`로도 공개 서버로 본다). 아래 채팅 예외를 제외하면 기본은 `cached`(실제 모델 0회)이고, 요청 헤더 `X-Demo-Key`가 서버의 `REROUTE_DEMO_KEY`와 같을 때만 실제 모델을 부른다. `REROUTE_DEMO_KEY`를 비우면 실제 호출은 아예 안 된다. 모드는 요청마다 다시 정한다: 암호로 초기화해도 암호 없는 다음 요청은 `cached`다.
 - Render의 `REROUTE_CHAT_LIVE=1`은 Supabase에서 소유권을 확인한 여행의 `POST /chat` 의도 해석만 예외로 허용한다. 익명 로그인도 포함된다. 기존 서비스는 Blueprint 동기화 후 이 값과 `LLM_MODEL`, 모델별 API 키를 확인한다. `REROUTE_MODE=cached`이면 호출하지 않는다. 끄려면 `REROUTE_CHAT_LIVE=0`으로 바꾼다. 프런트에 키를 넣지 않는다.
-- 응답의 `by`와 `llm_calls`로 해석 경로를 확인한다. `trip.mode`는 후속 이벤트용으로 계속 `cached`일 수 있다. 기존 UTC 하루 100회 한도를 공유한다. 단일 프로세스 메모리 기준이라 재시작하면 초기화된다. 한도에 도달하면 규칙으로 처리한다.
+- 응답의 `by`와 `llm_calls`로 해석 경로를 확인한다. `trip.mode`는 후속 이벤트용으로 계속 `cached`일 수 있다. 이 예외는 서버 메모리 한도와 함께 Supabase의 하루(UTC) 100회 카운터(`supabase/migrations/20261218060000_chat_llm_budget.sql`, SQL Editor에서 한 번 실행)를 통과해야 모델을 부른다. 서버가 잠들거나 재시작해도 유지된다. 마이그레이션 전이거나 한도에 닿았거나 제공자 요청이 실패·15초 초과면 규칙으로 답한다(실패한 요청도 1회로 센다). 금액 상한은 제공자 콘솔에서 따로 건다.
+- 사용량 확인: SQL Editor에서 `select * from public.chat_llm_budget order by day desc limit 2;`
 - 실제 모델 호출은 서버 하나당 하루(UTC) 100회까지다. 이벤트마다 호출 전에 확인해 넘으면 429로 멈추고(넘쳐도 이벤트 하나, 최대 12회까지), 암호 없는 녹화 재생은 계속 된다. 서버를 재시작하면 횟수가 0으로 돌아간다.
 - 저장소가 공개라 서버 주소를 숨기는 것은 보호가 아니다. 시연 암호는 화면 코드에 넣지 않는다(공개 저장소에 그대로 보임).
 

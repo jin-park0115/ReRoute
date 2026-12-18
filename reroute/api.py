@@ -960,20 +960,21 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
         out = travel_choices.reply(s, body.text) or _schedule_request(body.text, s["state"], _now(s))
         if out is None:
             # 소유권을 확인한 여행의 의도 해석만 허용한다. 후속 이벤트 모드는 유지한다.
-            mode = s["mode"]
+            mode, store = s["mode"], None
             if (mode == "cached" and s.get("instance_id") and os.getenv("REROUTE_CHAT_LIVE") == "1"
                     and agent.config.MODEL_SMALL and agent.config.MODEL_LARGE):
-                mode = resolve_mode().mode
-            paid = mode != "cached"
-            if paid and _used_today() >= DAILY_LLM_CALLS:
-                mode, paid = None, False
-            # _session 잠금 안에서 한 건 예약한다. 실패한 외부 요청도 한도에 포함한다.
-            if paid:
+                mode, store = resolve_mode().mode, trip_memory.connect(request)
+
+            def reserve() -> bool:
+                # 모델을 부르기 직전에 1회를 잡는다(_session 잠금 안). 실패한 외부 요청도 한도에 포함한다.
+                # 채팅 예외는 재시작에도 유지되는 Supabase 카운터까지 통과해야 한다.
+                if _used_today() >= DAILY_LLM_CALLS or (store and not store.reserve_chat_call()):
+                    return False
                 _USED["calls"] += 1
-            out = chat.reply(body.text, s["state"], mode, _now(s),
-                             active_booking_cards(s["state"], s["steps"]), s.get("bookings"), s.get("chat_options"))
-            if paid and not out["llm_calls"]:
-                _USED["calls"] -= 1
+                return True
+
+            out = chat.reply(body.text, s["state"], mode, _now(s), active_booking_cards(s["state"], s["steps"]),
+                             s.get("bookings"), s.get("chat_options"), reserve)
         _say(s, "user", body.text, request_id=request_id)
         if not out.pop("_retry_schedule", False):
             s["chat_options"] = out.get("options", [])

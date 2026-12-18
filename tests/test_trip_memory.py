@@ -35,6 +35,12 @@ def db(monkeypatch):
             return httpx.Response(401)
         if url.endswith("/auth/v1/user"):
             return httpx.Response(200, json={"id": owner})
+        if url.endswith("/rest/v1/rpc/reserve_chat_llm_call"):
+            if flags.get("no_budget_table"):  # 마이그레이션 전 DB
+                return httpx.Response(404)
+            ok = flags.setdefault("budget", 0) < api.DAILY_LLM_CALLS
+            flags["budget"] += ok
+            return httpx.Response(200, json=ok)
         if url.endswith("/rest/v1/rpc/save_travel_onboarding"):
             assert method == "POST" and set(json) == {"p_trip", "p_revision", "p_memory", "p_shared_revision", "p_shared"}
             if flags["fail"]:
@@ -117,7 +123,7 @@ def db(monkeypatch):
 
     monkeypatch.setattr(httpx, "request", request)
     # 테스트용 모델은 첫 소식에만 사용한다. 챗봇은 유료 호출 없이 규칙으로 해석한다.
-    monkeypatch.setattr(chat, "interpret", lambda t, state, mode, now: (chat.by_rules(t, state, now), "rules", 0))
+    monkeypatch.setattr(chat, "interpret", lambda t, state, mode, now, reserve=None: (chat.by_rules(t, state, now), "rules", 0))
     return rows, flags
 
 
@@ -1167,6 +1173,7 @@ def test_authenticated_trip_weather_panel_follows_watch_and_correction(db, monke
 def test_public_chat_live_budget(db, monkeypatch):
     from unittest.mock import Mock
 
+    _, flags = db
     monkeypatch.setattr(chat, "interpret", interpret)
     monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://example.onrender.com")
     monkeypatch.setenv("REROUTE_MODE", "replay")
@@ -1179,23 +1186,38 @@ def test_public_chat_live_budget(db, monkeypatch):
     monkeypatch.setattr(chat.agent, "local_model", lambda: None)
     monkeypatch.setattr(api, "_USED", {"day": None, "calls": 0})
     a, b = start(), start("B")
-    api._used_today()
-    api._USED["calls"] = api.DAILY_LLM_CALLS - 1
+    flags["budget"] = api.DAILY_LLM_CALLS - 1
     model = Mock()
-    model.with_structured_output.return_value.invoke.return_value = chat.Intent(kind="unclear")
+    invoke = model.with_structured_output.return_value.invoke
+    invoke.return_value = chat.Intent(kind="unclear")
     make = Mock(return_value=model)
     monkeypatch.setattr(chat.agent, "make_model", make)
     body = {"text": "내 일정 알려줘", "request_id": str(uuid4())}
+    # 규칙으로 끝나는 말은 한도를 쓰지 않는다
     assert a.post("/chat", json={"text": "예산 3만 원으로"}).json()["llm_calls"] == 0
-    assert api._USED["calls"] == api.DAILY_LLM_CALLS - 1
+    assert flags["budget"] == api.DAILY_LLM_CALLS - 1
     result = a.post("/chat", json=body).json()
     assert result["by"] == "ai" and result["llm_calls"] == 1
-    assert result["trip"]["mode"] == "cached"
-    assert a.post("/chat", json=body).json()["llm_calls"] == 0
-    assert b.post("/chat", json=body).json()["by"] == "rules"
-    make.assert_called_once_with("replay", ambiguous=False)
-    assert api._USED["calls"] == api.DAILY_LLM_CALLS
+    assert result["trip"]["mode"] == "cached"  # 후속 이벤트는 계속 녹화 재생
+    make.assert_called_once_with("replay", ambiguous=False, timeout=chat.CHAT_TIMEOUT, max_retries=0)
+    assert a.post("/chat", json=body).json()["llm_calls"] == 0  # 같은 요청 다시 보내기
+    # 서버가 재시작해 메모리 카운터가 0이어도 DB 한도(100)에서 막힌다
     api._USED["calls"] = 0
+    assert b.post("/chat", json=body).json()["by"] == "rules"
+    assert flags["budget"] == api.DAILY_LLM_CALLS and invoke.call_count == 1
+    # 제공자 오류: 500 대신 규칙으로 답하고 1회는 한도에 남는다
+    flags["budget"] = 0
+    invoke.side_effect = ConnectionError("provider down")
+    failed = a.post("/chat", json={"text": "내일 일정 좀 정리해줘"})
+    assert failed.status_code == 200 and failed.json()["by"] == "rules"
+    assert flags["budget"] == 1
+    # 마이그레이션 전 DB: 한도를 확인할 수 없으면 모델을 부르지 않는다
+    flags["no_budget_table"] = True
+    calls = invoke.call_count
+    assert a.post("/chat", json={"text": "내일 일정 좀 정리해줘"}).json()["by"] == "rules"
+    assert invoke.call_count == calls
+    # 끄면 예전처럼 녹화 재생
+    flags["no_budget_table"] = False
     monkeypatch.setenv("REROUTE_CHAT_LIVE", "0")
     a.post("/chat", json={"text": body["text"]}).raise_for_status()
     make.assert_called_with("cached", ambiguous=False)

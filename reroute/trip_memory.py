@@ -236,6 +236,13 @@ class Store:
             raise HTTPException(503, _ERROR) from None
         return choices
 
+    def reserve_chat_call(self) -> bool:
+        """배포 채팅의 하루 모델 한도에서 1회를 잡는다. 저장소 오류(마이그레이션 전 포함)면 잡지 않은 것으로 본다."""
+        try:
+            return self._request("POST", "/rest/v1/rpc/reserve_chat_llm_call", json={}) is True
+        except HTTPException:
+            return False
+
     def create_reviewed(self, session, previous: str | None, reviews: list[dict]) -> TripRow:
         data = snapshot(session)
         rows = self._request("POST", "/rest/v1/rpc/create_trip_with_history",
