@@ -14,7 +14,7 @@ import { WeatherPanel } from '../components/chat/WeatherPanel'
 import { WeatherNotice } from '../components/common/WeatherNotice'
 import { activeWeather, weatherNotices } from '../services/tripView'
 
-const QUICK = ['오늘 일정에 변동 있어?', '호텔 체크인 괜찮아?', '렌터카는 어떻게 됐어?']
+const QUICK = ['오늘 일정에 변동 있어?', '호텔 체크인 괜찮아?', '렌터카는 어떻게 됐어?', '이동 대안 보여줘']
 
 const reason = (e: unknown) => (e instanceof ApiError && (e.status < 500 || e.status === 503) ? e.message : '서버 응답을 받지 못했어요. 잠시 뒤 다시 시도해 주세요.')
 
@@ -131,6 +131,7 @@ export function ChatPage({ r, go, askBooking, onReselect, onConnect, onAdd, onRe
     }
   }
 
+  const lastChange = trip?.schedule_log.at(-1)
   const live = trip && r.weather.data?.trip_key === (trip.instance_id ?? trip.trip_id) ? r.weather.data : undefined
   const notices = trip ? activeWeather(trip.items, live, trip.schedule_log.length ? [] : weatherNotices(trip.steps, trip.items)) : []
   const asking = askBooking && !trip?.chat.length // 답 대신 말을 걸면 버튼은 접는다
@@ -214,6 +215,10 @@ export function ChatPage({ r, go, askBooking, onReselect, onConnect, onAdd, onRe
         )}
         {trip && !trip.expires_at && !busy && !asking && (
           <div className="mt-4 flex flex-wrap gap-2" aria-label="빠른 질문" role="group">
+            {lastChange?.after && !lastChange.undo && !trip.chat.at(-1)?.card && (
+              <button type="button" className="min-h-11 rounded-3xl border border-field px-4 text-sm font-normal"
+                onClick={() => say('마지막 일정 변경 되돌리기')}>마지막 일정 변경 되돌리기</button>
+            )}
             {QUICK.map((q) => (
               <button key={q} type="button" onClick={() => say(q)} className="min-h-11 rounded-3xl border border-field px-4 text-sm font-normal">{q}</button>
             ))}

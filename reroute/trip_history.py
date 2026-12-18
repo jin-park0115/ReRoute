@@ -6,7 +6,7 @@ from typing import Literal
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
-from pydantic import AwareDatetime, BaseModel
+from pydantic import AwareDatetime, BaseModel, Field
 
 from reroute.agent.chat import mask
 from reroute.tools.timeutil import parse_aware
@@ -109,6 +109,7 @@ class Delay(BaseModel, extra="forbid"):
 
 
 class Change(BaseModel, extra="forbid"):
+    undo: bool = Field(default=False, exclude_if=lambda v: not v)
     item_id: str
     before: AwareDatetime | None
     after: AwareDatetime | None

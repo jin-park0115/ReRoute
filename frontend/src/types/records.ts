@@ -165,6 +165,8 @@ export interface HotelCheckin {
 }
 export interface ChatCard {
   card_id: string
+  reject_card_id?: string
+  travel_options?: { name: string; cost: number; arrive: IsoTime; reason: string; recommended: boolean }[]
   text: string
   buttons: string[]
   action: { type: string }
@@ -217,7 +219,7 @@ export interface ServerTrip extends Snapshot {
   steps: ServerStep[]
   preferences_log: { proposal_id: string; reason: string; chosen: string | null }[]
   chat: ChatMessage[]
-  schedule_log: { item_id: string; before: IsoTime | null; after: IsoTime | null }[]
+  schedule_log: { item_id: string; before: IsoTime | null; after: IsoTime | null; undo?: boolean }[]
   vendor_requests: { item_id: string; text: string; simulated: boolean; at: IsoTime }[]
 }
 

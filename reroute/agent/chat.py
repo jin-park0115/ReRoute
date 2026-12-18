@@ -109,7 +109,7 @@ def _minutes(t: str) -> int | None:
 
 
 def by_rules(text: str, state: TripState, now: datetime | None = None) -> Intent:
-    """녹화 없는 문장의 대체 해석. shortcut: 정해진 표현만 안다, 실제 모델이 있으면 interpret가 AI를 먼저 쓴다."""
+    """명시적 단일 명령과 녹화 없는 문장을 정해진 표현으로 해석한다."""
     t = text.strip()
     if _is_booking_card(t, state):
         return Intent(kind="booking_card")
@@ -192,8 +192,16 @@ def _flight_said(text: str, state: TripState) -> str | None:
 def _last_alternative(text: str, state: TripState) -> str | None:
     """'택시 말고 리무진으로'처럼 둘 다 나오면 뒤에 나온 것을 고른 것으로 본다. '말고' 앞의 대안은 고른 게 아니다."""
     cut = text.rfind("말고")
-    found = [(pos, a["id"]) for a in state.alternatives if (pos := text.rfind(a["name"].split()[0])) > cut]
-    return max(found)[1] if found else None
+    # 같은 위치에서 끝나는 '콜택시'와 '택시'는 더 긴 이름을 우선한다.
+    found = []
+    for option in state.alternatives:
+        name = option["name"].split()[0]
+        if option["id"] == "ALT-CALLTAXI":
+            name = "콜택시"
+        pos = text.rfind(name)
+        if pos > cut:
+            found.append((pos + len(name), len(name), option["id"]))
+    return max(found)[2] if found else None
 
 
 def _context(state: TripState) -> str:
@@ -326,12 +334,34 @@ def _guard(intent: Intent, text: str, state: TripState, now: datetime | None = N
     return intent
 
 
+def _direct_intent(text: str, state: TripState, now: datetime | None) -> Intent | None:
+    """전체 문장이 명확한 단일 요청일 때만 모델 해석을 생략한다."""
+    t = text.strip().rstrip(".!")
+    if re.fullmatch(r"(?:위탁\s*)?수하물(?:이)?\s*(?:있어|없어)요?\?", t):
+        return Intent(kind="unclear")
+    if re.fullmatch(r"(?:(?:대체편|다른\s*편|비행기\s*변경|제안)\s*)?(?:승인해줘|거절할게|거절할래|거절해줘|안\s*할게)", t):
+        return by_rules(text, state, now)
+    if re.fullmatch(r"(?:택시|리무진|시내버스)(?:로|으로)\s*해줘", t):
+        ruled = by_rules(text, state, now)
+        if ruled.alternative_id:
+            return ruled
+    if re.fullmatch(r"(?:예산\s*[0-9]+\s*만?\s*원|환승\s*[0-9]+\s*(?:번|회))(?:으로|로|까지)?", t):
+        ruled = by_rules(text, state, now)
+        if ruled.kind == "option":
+            return ruled
+    if t == "렌터카는 어떻게 됐어?" or re.fullmatch(r"(?:위탁\s*)?수하물(?:이)?\s*(?:있어|없어)요?", t):
+        return by_rules(text, state, now)
+    return None
+
+
 def interpret(text: str, state: TripState, mode: str | None, now: datetime | None = None) -> tuple[Intent, str, int]:
     """(해석, 'local'|'ai'|'rules', 유료 AI 호출 수). mode가 None이면 AI를 부르지 않는다(하루 상한 도달 등).
 
-    로컬 모델(LOCAL_MODEL)이 켜져 있으면 먼저 쓰고, 못 하면 상위 모델에 넘긴다. 꺼져 있으면 예전처럼 작은 모델.
+    명확한 단일 요청을 먼저 처리하고 로컬 모델(LOCAL_MODEL)이 켜져 있으면 사용한다. 해석하지 못하면 상위 모델에 넘긴다. 꺼져 있으면 예전처럼 작은 모델.
     """
-    if mode is None or _is_booking_card(text, state):  # 정해진 말은 AI를 부르지 않는다(읽기만 하는 명령)
+    if direct := _direct_intent(text, state, now):
+        return direct, "rules", 0
+    if mode is None or _is_booking_card(text, state):
         return by_rules(text, state, now), "rules", 0
     if intent := by_local(text, state, now):
         return _guard(intent, text, state, now), "local", 0

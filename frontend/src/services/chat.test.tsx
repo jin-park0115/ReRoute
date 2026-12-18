@@ -271,6 +271,24 @@ describe('ChatLog', () => {
     expect(draw([{ ...card, card: { ...card.card!, action: { type: 'edit_item' } } }])).toContain('앱 일정에 반영')
   })
 
+  it('이동 대안의 순서와 추천을 표시하고 거절과 취소를 구분한다', () => {
+    const travel = { arrive: '2027-05-24T15:15:00Z', cost: 12000, kept: null, deadline: null, destination: null }
+    const travel_options = [
+      { ...travel, name: '버스', cost: 3500, reason: '비용 절약', recommended: false },
+      { ...travel, name: '택시', reason: '빠른 도착', recommended: true },
+    ]
+    const proposal = { ...card, card: { ...card.card!, action: { type: 'user_approved' }, travel, travel_options, reject_card_id: 'R' } }
+    const html = draw([proposal])
+    expect(html).toMatch(/1번 버스.*3,500원.*00:15.*비용 절약.*2번 택시.*추천.*빠른 도착/)
+    for (const label of ['앱 일정에 반영', '추천 거절하기', '취소']) expect(html).toContain(label)
+    expect(draw([proposal, user])).not.toContain('<button')
+    const reject = { ...card.card!, action: { type: 'user_rejected' } }
+    expect(draw([{ ...card, card: reject }])).toContain('>거절하기</button>')
+    const swap = draw([{ ...card, card: { ...reject, travel } }])
+    expect(swap).toContain('추천 거절하고 선호 대안 저장')
+    expect(swap).not.toContain('앱 일정에 반영')
+  })
+
   const done: ChatMessage = { role: 'assistant', text: '그새 바뀌어서 바꾸지 않았어요', at: AT }
 
   it('확인 카드는 마지막 말일 때만 누를 수 있고, 업체 요청은 모의 발송이라고 쓴다', () => {
