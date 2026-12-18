@@ -261,7 +261,8 @@ def reply(s, text, now):
         ):
             return _answer("변경을 보류했어요. 기존 일정은 그대로예요.")
         match = re.fullmatch(
-            r"(첫|두|세|네|다섯|[1-5])(?:번째|번)?(?:걸로|으로|로|거)?(?:해줘|바꿔줘|보여줘)?",
+            # ‘네’ 같은 대답을 4번으로 읽지 않도록 서수 낱말은 번/번째가 있어야 한다.
+            r"(?:(첫|두|세|네|다섯)(?:번째|번)|([1-5])(?:번째|번)?)(?:걸로|으로|로|거)?(?:해줘|바꿔줘|보여줘)?",
             compact,
         )
         if match or compact in (
@@ -275,7 +276,7 @@ def reply(s, text, now):
                 return _answer("일정이나 예보가 바뀌었어요. 다시 조회해 주세요.")
             choices = ctx["options"]
             if match:
-                key = match[1]
+                key = match[1] or match[2]
                 idx = int(key) - 1 if key.isdigit() else ORDER[key]
             elif compact in ("시간만늦춰줘", "일정에서제외해줘"):
                 kind = "time" if compact.startswith("시간") else "skip"
@@ -337,19 +338,22 @@ def reply(s, text, now):
         and as_utc(i.at) > as_utc(now)
         and (getattr(i, "outdoor", False) or getattr(i, "weather_area", None))
     ]
+    def _key(i):
+        return re.sub(r"\s+", "", getattr(i, "name", "") or "")
+
+    mentioned = [i for i in state.items if _key(i) and _key(i) in compact]
+    # 이름이 겹치면 가장 길게 일치한 일정만 본다(‘해안 산책 입장권’ > ‘해안 산책’).
     mentioned = [
-        i
-        for i in state.items
-        if i.status != "cancelled"
-        and getattr(i, "name", "")
-        and re.sub(r"\s+", "", i.name) in compact
+        i for i in mentioned if not any(_key(i) in _key(o) != _key(i) for o in mentioned)
     ]
     named = [i for i in mentioned if i in items]
     if mentioned and not named and not details:
         # 사용자가 지정한 일정이 대상이 아니면 다른 일정 카드로 넘어가지 않는다.
         i = mentioned[0]
         why = (
-            "예약·입장권 일정이라 앱에서 바꿀 수 없어요"
+            "이미 취소된 일정이에요"
+            if i.status == "cancelled"
+            else "예약·입장권 일정이라 앱에서 바꿀 수 없어요"
             if i.type not in schedule.EDITABLE
             else "이미 시작했거나 지난 일정이에요"
             if not getattr(i, "at", None) or as_utc(i.at) <= as_utc(now)
@@ -506,6 +510,19 @@ def reply(s, text, now):
         + f"{getattr(item, 'name', item.id)} · {item.at[11:16]} 대안"
         + ("\n" + result["message"] if result["message"] else ""),
     )
+    if "시간만늦춰" in compact:
+        later = next(
+            (n for n, o in enumerate(options)
+             if o["kind"] == "time" and as_utc(o["at"]) > as_utc(item.at)),
+            None,
+        )
+        if later is not None:
+            return _card(ctx, later)
+        out = _card(ctx, None)
+        out["reply"] = out["card"]["text"] = (
+            "더 늦은 시간 대안이 없어요. 기존 일정은 유지했어요.\n\n" + out["reply"]
+        )
+        return out
     return _card(ctx, 0)
 
 

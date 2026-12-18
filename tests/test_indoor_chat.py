@@ -422,3 +422,41 @@ def test_review_named_ineligible_item_does_not_open_other_card(client):
     assert out["card"] is None and "애월 야외 정원 입장권" in out["reply"] and "바꿀 수 없어요" in out["reply"]
     assert next(i for i in api._S["state"].items if i.id == "APT-1").model_dump() == walk
     assert ask(client, "애월 해안 산책 실내 대안 보여줘")
+
+
+# Codex 정적 리뷰(bfd5285) 재현 테스트
+def _walk():
+    return next(i for i in api._S["state"].items if i.id == "APT-1")
+
+
+def test_codex_cancelled_name_does_not_open_other_card(client):
+    state = api._S["state"]
+    gone = _walk().model_copy(update={"id": "APT-2", "name": "해변 요가", "status": "cancelled"})
+    state.items.append(gone)
+    before = _walk().model_dump()
+    out = client.post("/chat", json={"text": "해변 요가 실내 대안 보여줘"}).json()
+    assert out["card"] is None and "취소된 일정" in out["reply"]
+    assert _walk().model_dump() == before
+
+
+def test_codex_longest_name_wins(client):
+    _walk().name = "해안 산책"
+    ticket = next(i for i in api._S["state"].items if i.id == "TKT-1")
+    ticket.name, ticket.outdoor = "해안 산책 입장권", True
+    out = client.post("/chat", json={"text": "해안 산책 입장권 실내 대안 보여줘"}).json()
+    assert out["card"] is None and "해안 산책 입장권" in out["reply"]
+
+
+def test_codex_yes_keeps_selection(client):
+    ask(client)
+    second = ask(client, "두 번째 걸로")
+    out = client.post("/chat", json={"text": "네"}).json()
+    assert out["card"] is None or out["card"]["action"]["index"] == second["action"]["index"]
+
+
+def test_codex_first_request_with_later_only():
+    c = TestClient(api.app)
+    assert c.post("/reset", json={"scenario_id": "S27"}).is_success
+    out = c.post("/chat", json={"text": "애월 해안 산책 실내 대안 보여줘, 시간만 늦춰줘"}).json()
+    card = out["card"]
+    assert card and card["action"]["index"] is None and "더 늦은 시간 대안이 없어요" in out["reply"]
