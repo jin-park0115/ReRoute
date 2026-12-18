@@ -111,3 +111,9 @@ def test_stale_first_stops_sequence(client):
     trip = _confirm(client, stale, status=409)
     assert len(trip["schedule_log"]) == 1 and not trip["chat"][-1].get("card")
     assert not any(i.get("name") == "카페" for i in trip["items"])
+
+
+def test_shift_then_check_hotel_in_spoken_korean(state):
+    first, second = split_request("저녁 약속 한 시간 미루고 호텔에도 연락해야 할지 확인해줘", state, NOW)
+    assert (first.kind, first.minutes, second.kind) == ("edit", 60, "status")
+    assert second.query == first.item_id

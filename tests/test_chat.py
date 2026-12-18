@@ -624,7 +624,8 @@ def test_local_number_text_becomes_int(s1, monkeypatch):
     assert out["card"]["action"] == {"type": "set_option", "name": "max_extra_cost", "value": 20000}
 
 
-@pytest.mark.parametrize("result", [TimeoutError("느림"), Intent(kind="unclear"), Intent(kind="option", name="max_extra_cost"),
+@pytest.mark.parametrize("result", [None, TimeoutError("느림"),
+                                    Intent(kind="edit", item_id="APT-1", minutes=30, at="2027-05-24T22:00:00+09:00"), Intent(kind="unclear"), Intent(kind="option", name="max_extra_cost"),
                                     Intent(kind="add", title="박물관")])
 def test_local_failure_goes_to_large_model(s1, monkeypatch, result):
     """꺼짐·시간 초과·모르겠음·칸 부족이면 상위 모델(ambiguous=True)에 넘긴다."""
@@ -925,3 +926,82 @@ def test_chat_travel_uses_selected_option_and_bound_hotel(client):
     hotel.location = "미정"
     assert client.post("/chat", json={"text": "택시로 해줘"}).json()["card"]["travel"]["destination"] is None
     assert "travel" not in client.post("/chat", json={"text": "거절해줘"}).json()["card"]
+
+
+@pytest.mark.parametrize("text,item,at", [
+    ("호텔 체크인 오늘 밤 11시 30분으로 바꿔줘", "HTL-1", "2027-05-24T23:30:00+09:00"),
+    ("해솔 스테이 도착을 내일 새벽 1시로 옮겨줘", "HTL-1", "2027-05-25T01:00:00+09:00"),
+    ("저녁 약속 오늘 밤 9시 반으로 옮겨줘", "APT-1", "2027-05-24T21:30:00+09:00"),
+])
+def test_model_edit_cannot_override_target_or_mix_times(s1, monkeypatch, text, item, at):
+    wrong = Intent(kind="edit", item_id="APT-1", minutes=30, at=at)
+    monkeypatch.setattr(chat, "by_local", lambda *args: wrong)
+    intent, _, _ = chat.interpret(text, s1["state"], "live", NOW)
+    assert (intent.item_id, intent.at, intent.minutes) == (item, at, None)
+
+
+def test_comparison_does_not_choose_an_alternative(s1, monkeypatch):
+    monkeypatch.setattr(chat, "by_local", lambda *args: Intent(kind="approve", alternative_id="ALT-BUS"))
+    out = chat.reply("택시랑 버스 중에 어느 걸 고를까?", s1["state"], "live", NOW)
+    assert not out.get("card") and not out.get("action")
+
+
+def test_direct_add_and_motion_sickness(s1):
+    state = s1["state"]
+    intent = chat._direct_intent("모레 오후 3시 전시회를 일정에 넣어 주세요", state, NOW)
+    assert (intent.kind, intent.title, intent.at) == ("add", "전시회", "2027-05-26T15:00:00+09:00")
+    assert chat._direct_intent("내일 9시 회의를 일정에 넣지 마", state, NOW) is None
+    assert chat._direct_intent("내일 9시 회의 말고 산책을 일정에 넣어줘", state, NOW) is None
+    assert chat._direct_intent("버스 타면 멀미가 나서 싫어", state, NOW).kind == "unclear"
+    rejection = chat._direct_intent("택시 타면 멀미가 나서 싫어", state, NOW)
+    assert (rejection.kind, rejection.reason) == ("reject", "custom")
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("친구랑 저녁 약속 30분 미루면 호텔 체크인 괜찮아?", "21:15"),
+    ("저녁 약속 15분 당기면 렌터카 찾고 갈 수 있을까?", "20:30"),
+    ("렌터카 그냥 포기하고 버스 타는 게 나을까?", "비용"),
+])
+def test_travel_what_if_is_read_only(s1, text, expected):
+    state = s1["state"]
+    before = state.model_dump()
+    out = chat.reply(text, state, "live", NOW)
+    assert expected in out["reply"]
+    assert not out["card"] and not out["action"] and not out["llm_calls"]
+    assert state.model_dump() == before
+
+
+
+@pytest.mark.parametrize("tail, hint", [
+    ("아니, 그냥 그대로 둘게", "변경하지 않았어요"),
+    ("아니, 취소할게", "약속 자체"),
+    ("아니 10분 아니면 20분 미뤄줘", "다시"),
+    ("아니 렌터카를 10분만 미뤄줘", "다시"),
+])
+def test_same_message_withdraw_or_clarify(client, tail, hint):
+    before = client.post("/reset", json={"scenario_id": "S1"}).json()
+    out = client.post("/chat", json={"text": "약속 30분 미뤄줘. " + tail}).json()
+    assert out["card"] is out["action"] is None
+    assert hint in out["reply"]
+    for key in ("items", "schedule_log", "vendor_requests"):
+        assert out["trip"][key] == before[key]
+
+
+def test_same_message_correct_shift(client):
+    text = "약속 30분 미뤄줘 아니 10분만 미뤄줘"
+    state = api._S["state"]
+    for minutes in (10, 30):
+        model = chat.Intent(kind="edit", item_id="APT-1", minutes=minutes)
+        assert chat._guard(model, text, state, NOW).minutes == 10
+    assert chat.by_rules(text, state, NOW).minutes == 10
+    out = client.post("/chat", json={"text": text}).json()
+    card = out["card"]
+    expected = "2027-05-24T20:55:00+09:00"
+    assert card["action"]["changes"]["at"] == expected
+    assert "20:45 → 20:55" in card["text"]
+    assert not out["trip"]["schedule_log"]
+    result = client.post("/chat/confirm", json={"card_id": card["card_id"]})
+    assert result.status_code == 200
+    trip = result.json()["trip"]
+    assert next(i for i in trip["items"] if i["id"] == "APT-1")["at"] == expected
+    assert len(trip["schedule_log"]) == 1
