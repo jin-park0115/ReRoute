@@ -1,0 +1,419 @@
+"""날씨 대안은 마지막 카드의 서버 측 후보만 선택한다."""
+
+import json
+import re
+from copy import deepcopy
+from datetime import timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from reroute.pipeline import indoor_search
+from reroute.tools import indoor, schedule
+from reroute.tools.timeutil import as_utc, parse_aware
+
+SAMPLE = Path(__file__).resolve().parents[2] / "sample-data" / "indoor.json"
+ACTION = "weather_choice"
+ORDER = {"첫": 0, "두": 1, "세": 2, "네": 3, "다섯": 4}
+BLOCK = re.compile("태풍|대피|강풍|폭설|홍수|이동금지|외출금지")
+
+
+def _answer(text, card=None):
+    return {"reply": text, "card": card, "action": None, "llm_calls": 0, "options": []}
+
+
+def _notice(state, item):
+    area = getattr(item, "weather_area", None) or getattr(item, "location", None)
+    watch = item.id if getattr(item, "weather_area", None) else None
+    return next(
+        (
+            r
+            for r in reversed(state.notified)
+            if r.get("weather_area") == area and r.get("weather_item") == watch
+        ),
+        None,
+    )
+
+
+def _records(s, area, day):
+    if s["scenario_id"] == "S25":
+        return json.loads(SAMPLE.read_text(encoding="utf8"))
+    return indoor_search.search(area, day)
+
+
+def _places(s, item, now, details=None):
+    state = s["state"]
+    area = getattr(item, "weather_area", None) or getattr(item, "location", None)
+    day = parse_aware(item.at).astimezone(ZoneInfo(state.tz)).date()
+    records = _records(s, area, day)
+    if details and records:
+        records = [
+            {
+                **row,
+                "one_way_min": max(row["one_way_min"] or 0, details["minutes"]),
+                "price_krw": max(row["price_krw"] or 0, details["cost"]),
+            }
+            for row in records
+            if row["id"] == details["id"] and row["name"] == details["name"]
+        ]
+    result = indoor.recommend_indoor(
+        state,
+        item.id,
+        now,
+        records,
+        travel_allowed=True,
+        budget_krw=state.traveler.get("max_extra_cost"),
+        interests=state.traveler.get("interests") or (),
+    )
+
+    if records and not details and not result["options"] and s["scenario_id"] != "S25":
+        start = parse_aware(item.at).astimezone(ZoneInfo(state.tz))
+        rows = []
+        for row in records:
+            if row.get("one_way_min") is not None and row.get("price_krw") is not None:
+                continue
+            opens, closes = row["hours"][day.isoformat()]
+            if closes <= start.strftime("%H:%M") or opens >= (
+                start
+                + timedelta(
+                    minutes=getattr(item, "duration_min", None) or schedule.DEFAULT_MIN
+                )
+            ).strftime("%H:%M"):
+                continue
+            rows.append(row)
+        result["pending"] = rows[:3]
+    return result
+
+
+def _card(context, index):
+    options = context["options"]
+    selected = options[index]
+    lines = [context["title"]]
+    for n, opt in enumerate(options):
+        lines.append(f"{n + 1}. {opt['label']} · {'선택' if n == index else '보류'}")
+    lines += [
+        selected["reason"],
+        "번호로 다른 대안을 고르거나 보류할 수 있어요. 외부 예약은 변경되지 않아요.",
+    ]
+    text = "\n".join(lines)
+    return _answer(
+        text,
+        {
+            "text": text,
+            "buttons": ["앱 일정에 반영", "보류"],
+            "action": {"type": ACTION, "index": index},
+            "choices": [o["label"] for o in options],
+            "_context": context,
+        },
+    )
+
+
+def _schedule_snapshot(state):
+    # 예약과 항공 도착 정보가 바뀌면 승인 전에 새 제안을 받아야 한다.
+    return (
+        [item.model_dump(mode="json") for item in state.items],
+        [
+            (flight.id, schedule._latest_after(state, flight))
+            for flight in schedule._plan_flights(state)
+            if getattr(flight, "arrive", None)
+        ],
+        deepcopy(state.legs),
+        list(state.plan),
+    )
+
+
+def _blocked(notice):
+    if not notice:
+        return False
+    if notice.get("hazard") in ("typhoon", "evacuation"):
+        return True
+    if "travel_allowed" in notice:
+        return notice["travel_allowed"] is not True
+    return bool(notice.get("hazard"))
+
+
+def _valid(s, ctx, now):
+    state = s["state"]
+    item = next((i for i in state.items if i.id == ctx["item_id"]), None)
+    if (
+        not item
+        or ctx["schedule"] != _schedule_snapshot(state)
+        or as_utc(item.at) <= as_utc(now)
+        or item.revision != ctx["revision"]
+        or item.at != ctx["at"]
+        or item.status == "cancelled"
+    ):
+        return None
+    notice = _notice(state, item)
+    if notice != ctx["notice"] or as_utc(now) > as_utc(ctx["expires"]):
+        return None
+    if notice and (
+        _blocked(notice)
+        or (
+            notice.get("weather_item")
+            and (
+                not notice.get("issued_at")
+                or as_utc(now) - as_utc(notice["issued_at"]) > timedelta(hours=1)
+            )
+        )
+    ):
+        return None
+    return item
+
+
+def reply(s, text, now):
+    compact = re.sub(r"\s+", "", text).rstrip(".?!")
+    pending = s.pop("indoor_pending", None)
+    details = None
+    if re.fullmatch(r"장소[1-3]번?편도[0-9]{1,4}분비용[0-9]{1,9}원", compact):
+        if (
+            not pending
+            or len(s["chat"]) != pending["length"]
+            or not _valid(s, pending, now)
+        ):
+            return _answer("이전 조회가 만료됐어요. 실내 대안을 다시 요청해 주세요.")
+        number, minutes, cost = map(int, re.findall("[0-9]+", compact))
+        if number > len(pending["rows"]) or not 0 < minutes <= 1440:
+            return _answer("장소 번호나 이동시간을 확인한 뒤 다시 조회해 주세요.")
+        row = pending["rows"][number - 1]
+        details = {
+            "id": row["id"],
+            "name": row["name"],
+            "minutes": minutes,
+            "cost": cost,
+        }
+        compact = "실내대안"
+    last = (s["chat"][-1].get("card") or {}) if s["chat"] else {}
+    saved = s["cards"].get(last.get("card_id"), {})
+    ctx = (
+        saved.get("_context") if saved.get("action", {}).get("type") == ACTION else None
+    )
+    if ctx:
+        if re.fullmatch(
+            r"(?:일단)?(?:보류|취소|거절|그대로)(?:할게|해줘|유지)?", compact
+        ):
+            return _answer("변경을 보류했어요. 기존 일정은 그대로예요.")
+        match = re.fullmatch(
+            r"(첫|두|세|네|다섯|[1-5])(?:번째|번)?(?:걸로|으로|로|거)?(?:해줘|바꿔줘|보여줘)?",
+            compact,
+        )
+        if match or compact in (
+            "다른대안",
+            "다른데는없어",
+            "다른곳은",
+            "시간만늦춰줘",
+            "일정에서제외해줘",
+        ):
+            if not _valid(s, ctx, now):
+                return _answer("일정이나 예보가 바뀌었어요. 다시 조회해 주세요.")
+            choices = ctx["options"]
+            if match:
+                key = match[1]
+                idx = int(key) - 1 if key.isdigit() else ORDER[key]
+            elif compact in ("시간만늦춰줘", "일정에서제외해줘"):
+                kind = "time" if compact.startswith("시간") else "skip"
+                idx = next(
+                    (n for n, o in enumerate(choices) if o["kind"] == kind),
+                    len(choices),
+                )
+            else:
+                alternatives = [
+                    n for n, o in enumerate(choices) if o["kind"] == "place"
+                ]
+                current = saved["action"]["index"]
+                idx = next(
+                    (n for n in alternatives if n > current),
+                    next((n for n in alternatives if n != current), len(choices)),
+                )
+            if idx >= len(choices):
+                return _answer("해당 대안은 없어요. 기존 일정은 유지했어요.")
+            return _card(ctx, idx)
+    if BLOCK.search(compact) and re.search("실내|대안|일정", compact):
+        return _answer(
+            "이동 안전을 확인할 수 없어 외출 추천을 보류할게요. 기존 일정은 그대로예요."
+        )
+    if not re.search(
+        "실내.*(?:대안|추천|찾|갈|바꿔|보여|어디|장소)|날씨대안|비대안|비오는데.*일정|날씨.*일정",
+        compact,
+    ):
+        return None
+    if re.search("말고|말아|하지마|싫|취소|보류|안해|필요없", compact):
+        return _answer("기존 일정을 그대로 유지했어요.")
+    state = s["state"]
+    items = [
+        i
+        for i in state.items
+        if i.type in schedule.EDITABLE
+        and i.status != "cancelled"
+        and getattr(i, "at", None)
+        and as_utc(i.at) > as_utc(now)
+        and (getattr(i, "outdoor", False) or getattr(i, "weather_area", None))
+    ]
+    named = [
+        i
+        for i in items
+        if getattr(i, "name", "") and re.sub(r"\s+", "", i.name) in compact
+    ]
+    affected = [
+        i for i in items if i.id in (_notice(state, i) or {}).get("weather_items", [])
+    ]
+    items = (
+        [i for i in items if i.id == pending["item_id"]]
+        if details
+        else named or affected or items
+    )
+    if len(items) != 1:
+        return _answer(
+            "야외 일정을 먼저 지정해 주세요."
+            if not items
+            else "어떤 일정인가요? 일정 이름과 함께 실내 대안을 요청해 주세요. "
+            + ", ".join(getattr(i, "name", i.id) for i in items)
+        )
+    item = items[0]
+    notice = _notice(state, item)
+    if (
+        notice
+        and notice.get("hazard")
+        and item.id not in notice.get("weather_items", [])
+    ):
+        return _answer("해당 일정은 이번 예보의 영향 대상이 아니에요.")
+    if _blocked(notice):
+        label = "[모의] " if notice.get("simulated") else ""
+        return _answer(
+            label
+            + "이동 안전을 확인할 수 없어 외출과 일정 변경을 보류했어요. 기존 일정은 그대로예요."
+        )
+    if (
+        notice
+        and notice.get("weather_item")
+        and item.id not in notice.get("weather_items", [])
+    ):
+        return _answer(
+            "현재 이 일정에 영향을 주는 예보가 확인되지 않아요. 일정은 그대로예요."
+        )
+    ctx = {
+        "schedule": _schedule_snapshot(state),
+        "item_id": item.id,
+        "revision": item.revision,
+        "at": item.at,
+        "notice": deepcopy(notice),
+        "expires": (now + timedelta(minutes=10)).isoformat(),
+    }
+    if not _valid(s, ctx, now) or (getattr(item, "weather_area", None) and not notice):
+        return _answer("최신 예보와 이동 가능 여부를 확인한 뒤 다시 시도해 주세요.")
+    check = schedule.edit_item(state, item.id, {"at": item.at}, now)
+    if not check.ok:
+        return _answer(check.message)
+    for flight in schedule._plan_flights(state):
+        if getattr(flight, "arrive", None) and as_utc(flight.arrive) <= as_utc(
+            item.at
+        ) <= as_utc(schedule._latest_after(state, flight)):
+            return _answer(
+                "변경된 항공 도착 시각과 겹쳐 대안을 보류했어요. 일정 시간을 다시 확인해 주세요."
+            )
+    result = _places(s, item, now, details)
+    if details:
+        ctx["details"] = details
+    if rows := result.get("pending"):
+        s["indoor_pending"] = {**ctx, "length": len(s["chat"]) + 2, "rows": rows}
+        lines = [
+            "Google Maps 검색 결과 · 이동시간이나 비용이 확인되지 않아 장소 교체는 보류했어요."
+        ]
+        for n, row in enumerate(rows, 1):
+            hours = next(iter(row["hours"].values()))
+            lines.append(
+                f"장소 {n} · {row['name']} · {'~'.join(hours)} · {row['source']}"
+            )
+        lines.append(
+            "지도에서 확인한 뒤 ‘장소 1 편도 10분 비용 0원’ 형식으로 총 추가 비용을 알려주세요. 숫자는 입력 예시예요."
+        )
+        result["message"] = "\n".join(lines)
+    options = []
+    for p in result["options"]:
+        cost = "가격 미확인" if p["price_krw"] is None else f"{p['price_krw']:,}원"
+        source = (
+            "예제 데이터"
+            if p["example"]
+            else "Google Maps · 사용자 확인 이동시간·비용 반영"
+            if details
+            else "Google Maps · 지역 중심 기준 차량 이동 추정"
+        )
+        options.append(
+            {
+                "kind": "place",
+                "place": p,
+                "label": f"{p['name']} · {p['arrival'][11:16]}~{p['leave'][11:16]} · {cost}",
+                "reason": f"{p['reason']}\n{source} · {p['source']}",
+            }
+        )
+    advice = s.get("rain_advice", {}).get(item.id)
+    if (
+        advice
+        and notice
+        and not notice.get("hazard")
+        and advice["source_record_id"] == notice["source_record_id"]
+        and as_utc(advice["start"]) == as_utc(item.at)
+        and advice.get("suggested_start")
+    ):
+        at = advice["suggested_start"]
+        moved = schedule.edit_item(state, item.id, {"at": at}, now)
+        if moved.ok and not moved.conflicts and item.id not in moved.at_risk:
+            options.append(
+                {
+                    "kind": "time",
+                    "at": at,
+                    "label": f"{at[11:16]}로 시간 변경",
+                    "reason": f"예상 강수 확률 {advice['peak_pct']}% → {advice['suggested_pct']}%",
+                }
+            )
+    if not options:
+        return _answer(result["message"])
+    options.append(
+        {
+            "kind": "skip",
+            "label": "앱 일정에서 제외",
+            "reason": "이 일정만 앱에서 제외해요.",
+        }
+    )
+    ctx.update(
+        options=options,
+        title=("[모의] " if notice and notice.get("simulated") else "")
+        + f"{getattr(item, 'name', item.id)} · {item.at[11:16]} 대안"
+        + ("\n" + result["message"] if result["message"] else ""),
+    )
+    return _card(ctx, 0)
+
+
+def apply(s, card, now):
+    ctx = card["_context"]
+    item = _valid(s, ctx, now)
+    stale = schedule.Result(
+        False, "예보나 일정, 장소 조건이 달라졌어요. 다시 조회해 주세요."
+    )
+    if not item:
+        return stale
+    selected = ctx["options"][card["action"]["index"]]
+    state = s["state"]
+    if selected["kind"] == "skip":
+        return schedule.remove_item(state, item.id)
+    if selected["kind"] == "place":
+        place = selected["place"]
+        if place not in _places(s, item, now, ctx.get("details"))["options"]:
+            return stale
+    result = schedule.edit_item(
+        state, item.id, {"at": selected.get("at", item.at)}, now, item.revision
+    )
+    if not result.ok or result.conflicts or item.id in result.at_risk:
+        return stale
+    if selected["kind"] == "place":
+        target = next(i for i in result.state.items if i.id == item.id)
+        target.name, target.location, target.outdoor = (
+            place["name"],
+            place["name"],
+            False,
+        )
+        target.indoor_visit = place
+        result.state.schedule_log[-1].update(
+            before_name=getattr(item, "name", item.id), after_name=place["name"]
+        )
+        result.message = f"{getattr(item, 'name', item.id)} → {place['name']} (왕복 이동 포함, 기존 시간 유지)"
+    return result

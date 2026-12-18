@@ -33,7 +33,7 @@ from reroute import (
     weather_monitor,
 )
 from reroute import travel_preferences as prefs
-from reroute.agent import agent, chat, tools_read, user_events
+from reroute.agent import agent, chat, indoor_chat, tools_read, user_events
 from reroute.config import resolve_mode
 from reroute.gates import channel_filter
 from reroute.gates.prefilter import gate_in, no_impact
@@ -170,6 +170,12 @@ def _process(s: dict, event: Event) -> Decision:
                             "decision": d.decision, "reason": d.reason, "tool_calls": d.tool_calls,
                             "llm_calls": d.llm_calls, "body": event.body, "shown": shown(state, event, d)})
             del history[:-24]
+        if d.decision == "intervene" and d.weather:
+            for advice in d.weather:
+                s.setdefault("rain_advice", {})[advice.item_id] = advice.model_dump(mode="json")
+            if "chat" in s and not s.get("restoring") and not (s["chat"] and s["chat"][-1].get("card")):
+                _say(s, "assistant", d.reason + "\n‘실내 대안 보여줘’라고 요청하면 대안을 확인할 수 있어요.")
+        if getattr(event, "weather_item", None):
             return d
     elif event.source == "slack":
         d = channel_filter.handle(event, state)
@@ -748,6 +754,7 @@ def _save_chat_card(s: dict, card: dict | None, delay: dict | None) -> None:
             card["travel"] = details
         card["card_id"] = f"CARD-{uuid.uuid4().hex[:12]}"
         s["cards"][card["card_id"]] = {**card, "_delay": delay}
+        card.pop("_context", None)
 
 
 def _clear_delay_cards(s: dict) -> None:
@@ -925,10 +932,11 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
         s["mode"] = _mode(demo_key)
         paid = s["mode"] != "cached"
         # 하루 상한에 닿았으면 AI 대신 규칙으로 해석: 대화는 계속, 유료 호출 0회
-        out = chat.reply(body.text, s["state"], None if paid and _used_today() >= DAILY_LLM_CALLS else s["mode"], _now(s),
+        out = indoor_chat.reply(s, body.text, _now(s)) or chat.reply(body.text, s["state"], None if paid and _used_today() >= DAILY_LLM_CALLS else s["mode"], _now(s),
                          active_booking_cards(s["state"], s["steps"]), s.get("bookings"), s.get("chat_options"))
         if paid:
             _USED["calls"] += out["llm_calls"]
+        s["cards"] = {k: v for k, v in s["cards"].items() if v.get("action", {}).get("type") != indoor_chat.ACTION}
         _say(s, "user", body.text, request_id=request_id)
         if "options" in out:
             s["chat_options"] = out["options"]
@@ -972,6 +980,12 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
         card = s["cards"].get(body.card_id)
         if card is None:
             raise HTTPException(404, "없거나 이미 처리한 카드")
+        weather_card = card["action"]["type"] == indoor_chat.ACTION
+        if weather_card and body.ok:
+            if "ok" not in body.model_fields_set:
+                raise HTTPException(422, "명시적으로 승인해 주세요.")
+            if not s["chat"] or (s["chat"][-1].get("card") or {}).get("card_id") != body.card_id:
+                raise HTTPException(409, "최신 카드에서 다시 선택해 주세요.")
         status, next_card = 200, None
         if not body.ok:
             text = "취소했어요. 바뀐 것은 없어요."
@@ -990,15 +1004,21 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
                 stale = [r["proposal_id"] for r in policy.recheck_after_options(s["state"]) if not r["valid"]]
                 if stale:
                     text += f" 바뀐 설정으로는 대기 중인 제안 {', '.join(stale)}이(가) 조건에 맞지 않아요."
-        elif card["action"]["type"] in ("edit_item", "add_item"):
+        elif weather_card or card["action"]["type"] in ("edit_item", "add_item"):
             # 그새 상태·시각이 바뀌었을 수 있어 확인 때 다시 검사한다
             before, now = s["state"], _now(s)
-            r = (schedule.edit_item(before, action["item_id"], action["changes"], now, action.get("revision"))
+            r = (indoor_chat.apply(s, card, now) if weather_card else
+                 schedule.edit_item(before, action["item_id"], action["changes"], now, action.get("revision"))
                  if card["action"]["type"] == "edit_item"
                  else schedule.add_item(before, action["item"], now))
             text, status = (f"바꿨어요. {r.message}" if r.ok else r.message), 200 if r.ok else 409
             if r.ok:
                 s["state"] = r.state
+                if weather_card:
+                    context = card["_context"]
+                    if context["options"][action["index"]]["kind"] != "time":
+                        weather_monitor.stop(s, context["item_id"])
+                    s.get("rain_advice", {}).pop(context["item_id"], None)
                 revised = _recalculate_after_chat_edit(s, before)
                 s["chat_options"] = []
                 if revised:

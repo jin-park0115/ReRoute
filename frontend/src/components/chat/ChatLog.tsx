@@ -9,11 +9,12 @@ interface Props {
   tz: string
   heldAt: number | null // 409로 바뀌지 않았다는 답의 위치
   busy: boolean
+  onChoose?: (text: string) => void
   onConfirm: (cardId: string, ok: boolean) => void
 }
 
 /** 서버의 대화 기록(trip.chat)을 그대로 그린다. 확인 카드는 마지막 말일 때만 누를 수 있다 */
-export function ChatLog({ chat, tz, heldAt, busy, onConfirm }: Props) {
+export function ChatLog({ chat, tz, heldAt, busy, onConfirm, onChoose }: Props) {
   return chat.map((m, i) => {
     if (m.role === 'user') return <UserBubble key={i} text={m.text} />
     const open = !!m.card && i === chat.length - 1
@@ -28,6 +29,17 @@ export function ChatLog({ chat, tz, heldAt, busy, onConfirm }: Props) {
         )}
         {i === heldAt && <div className="mb-2"><Badge>바뀌지 않음</Badge></div>}
         <p className="whitespace-pre-line break-words">{m.text}</p>
+        {open && onChoose && m.card?.action.type === 'weather_choice' && (
+          <div role="group" aria-label="날씨 대안 선택" className="flex flex-col gap-2">
+            {m.card.choices?.map((label, n) => (
+              <button key={n} type="button" disabled={busy || n === m.card?.action.index}
+                aria-pressed={n === m.card?.action.index} onClick={() => onChoose(`${n + 1}번`)}
+                className="rounded-xl border p-2 text-left aria-pressed:bg-sky-100">
+                {n === m.card?.action.index ? '✓ ' : ''}{label}
+              </button>
+            ))}
+          </div>
+        )}
         {m.card?.travel && <TravelDetails details={m.card.travel} tz={tz} open={open} />}
         {m.card?.hotel_checkin && (
           <HotelCheckinDetails key={m.card.card_id} details={m.card.hotel_checkin} tz={tz} open={open} busy={busy} />

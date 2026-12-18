@@ -179,7 +179,7 @@ export function ChatPage({ r, go, askBooking, onReselect, onConnect, onAdd, onRe
               {w.name} · 강수 확률 최대 {w.peak_pct}% · 예보 보기 ↓
             </a>
             : <WeatherNotice key={w.item_id} advice={w} tz={trip.tz} />)}
-          {trip && <ChatLog chat={trip.chat} tz={trip.tz} heldAt={heldAt} busy={busy} onConfirm={confirm} />}
+          {trip && <ChatLog chat={trip.chat} tz={trip.tz} heldAt={heldAt} busy={busy} onConfirm={confirm} onChoose={(choice) => deliver(choice, trip)} />}
           {sending && <UserBubble text={sending} />}
           {(busy || (API_URL && !trip && !error)) && (
             <p className="sub mt-4 flex items-center gap-2"><LoaderCircle size={16} className="animate-spin" aria-hidden />
