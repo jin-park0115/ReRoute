@@ -11,7 +11,9 @@ services:
     healthCheckPath: /openapi.json   # /trip은 여행을 새로 만들어 무겁다
     autoDeploy: true         # main에 머지되면 다시 배포
     envVars:
-      - key: REROUTE_PUBLIC  # 공개 서버 잠금(#40·#126): 기본 cached, 시연 암호가 맞을 때만 실제 모델. 반드시 1
+      - key: REROUTE_PUBLIC  # 공개 서버 잠금(#40·#126): 기본 cached, 채팅 예외 외에는 시연 암호 필요. 반드시 1
+        value: "1"
+      - key: REROUTE_CHAT_LIVE  # 여행 소유자의 채팅 의도 해석만 허용
         value: "1"
       # 아래는 값을 저장소에 두지 않는다(sync: false). Render 화면에서 직접 넣고, 비워 두면 녹화 재생만 된다
       - key: OPENAI_API_KEY

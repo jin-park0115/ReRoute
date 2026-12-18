@@ -64,7 +64,7 @@ from reroute.tools.alternatives import find_alternatives
 from reroute.tools.booking_trip import build_trip
 from reroute.tools.loader import ROOT, load_scenario_inputs, load_trip_state
 from reroute.tools.policy import Reason
-from reroute.tools.presentation import active_booking_cards, shown, travel_details
+from reroute.tools.presentation import active_booking_cards, shown
 from reroute.tools.timeutil import parse_aware
 from reroute.types import Decision, Event
 
@@ -766,7 +766,7 @@ def _say(s: dict, role: str, text: str, **extra) -> None:
 def _save_chat_card(s: dict, card: dict | None, delay: dict | None) -> None:
     if card is not None:
         # reset 뒤에도 겹치지 않게 한다. 지각 재계산용 기준 시각은 서버에만 둔다.
-        if details := travel_details(s["state"], s["steps"], card["action"]):
+        if details := travel_choices.card_details(s, card["action"]):
             card["travel"] = details
         card["card_id"] = f"CARD-{uuid.uuid4().hex[:12]}"
         s["cards"][card["card_id"]] = {**card, "_delay": delay}
@@ -970,14 +970,28 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
         if (watch.signal if watch else "slack_replay" in s) and slack_evidence.question(body.text, implicit=True):
             return _slack(request, s, "ask", body.text, request_id=request_id)
         s["mode"] = _mode(demo_key)
-        paid = s["mode"] != "cached"
-        # 하루 상한에 닿았으면 AI 대신 규칙으로 해석: 대화는 계속, 유료 호출 0회
         out = indoor_chat.reply(s, body.text, _now(s)) or travel_choices.reply(s, body.text) or _schedule_request(body.text, s["state"], _now(s))
         if out is None:
-            out = chat.reply(body.text, s["state"], None if paid and _used_today() >= DAILY_LLM_CALLS else s["mode"], _now(s),
-                             active_booking_cards(s["state"], s["steps"]), s.get("bookings"), s.get("chat_options"))
-        if paid:
-            _USED["calls"] += out["llm_calls"]
+            # 소유권을 확인한 여행의 의도 해석만 허용한다. 후속 이벤트 모드는 유지한다.
+            mode, store = s["mode"], None
+            if (mode == "cached" and s.get("instance_id") and os.getenv("REROUTE_CHAT_LIVE") == "1"
+                    and agent.config.MODEL_SMALL and agent.config.MODEL_LARGE):
+                mode, store = resolve_mode().mode, trip_memory.connect(request)
+
+            def reserve() -> bool:
+                # 모델을 부르기 직전에 1회를 잡는다(_session 잠금 안). 실패한 외부 요청도 한도에 포함한다.
+                # 채팅 예외는 재시작에도 유지되는 Supabase 카운터까지 통과해야 한다.
+                if _used_today() >= DAILY_LLM_CALLS or (store and not store.reserve_chat_call()):
+                    return False
+                _USED["calls"] += 1
+                return True
+
+            previous = s.get("preview_context")
+            last_id = s["chat"][-1]["id"] if s["chat"] else None
+            context = previous[1] if previous and previous[0] == last_id else None
+            query = chat.preview_followup(body.text, context, s["state"])
+            out = chat.reply(query, s["state"], mode, _now(s), active_booking_cards(s["state"], s["steps"]),
+                             s.get("bookings"), s.get("chat_options"), reserve)
         s["cards"] = {k: v for k, v in s["cards"].items() if v.get("action", {}).get("type") != indoor_chat.ACTION}
         _say(s, "user", body.text, request_id=request_id)
         if not out.pop("_retry_schedule", False):
@@ -1000,6 +1014,10 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
             out["reply"] += f" ({d.reason})"
             status = 409 if d.decision == "hold" else 200
         _say(s, "assistant", out["reply"], card=out["card"], citations=out.get("citations"), booking_card=out.get("booking_card"))
+        if preview_context := out.pop("_preview", None):
+            s["preview_context"] = (s["chat"][-1]["id"], preview_context)
+        if ref := out.pop("_travel_info", None):
+            s["travel_info"] = (s["chat"][-1]["id"], *ref)
         if retry := out.pop("_retry_card", None):
             s["travel_retry"] = (len(s["chat"]), retry)
         return JSONResponse({**out, "trip": _trip(s)}, status_code=status)

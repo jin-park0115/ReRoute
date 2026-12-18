@@ -66,7 +66,8 @@ def local_model() -> BaseChatModel | None:
                       api_key="local", temperature=0, timeout=10, max_retries=0)
 
 
-def make_model(mode: Mode = "replay", ambiguous: bool = False) -> BaseChatModel:
+def make_model(mode: Mode = "replay", ambiguous: bool = False, **limits) -> BaseChatModel:
+    """limits: 유료 호출에만 붙는 timeout·max_retries (예: 서버 잠금 안에서 부르는 채팅 해석)."""
     name = config.pick_model(ambiguous)
     if not name and mode == "cached":  # 새 클론엔 .env가 없다: 예제를 녹화한 모델 이름으로 재생
         name = config.RECORDED_MODEL
@@ -76,7 +77,7 @@ def make_model(mode: Mode = "replay", ambiguous: bool = False) -> BaseChatModel:
         # 기록만 재생: 키가 없어도 되고, 기록이 없으면 CacheMiss로 멈춘다(유료 호출 안 함)
         return _chat_model(name, api_key="cached-mode", cache=FileLLMCache(read_only=True))
     # temperature는 지정하지 않음: 추론형 모델은 기본값(1) 외에는 400 에러
-    return _chat_model(name, cache=FileLLMCache())
+    return _chat_model(name, cache=FileLLMCache(), **limits)
 
 
 def input_token_limit(max_tokens: int):
