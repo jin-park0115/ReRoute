@@ -4,18 +4,18 @@ import { FlightBooking } from '../components/flight/FlightBooking'
 import { airport, iconFor, VENDOR } from '../components/common/labels'
 import { BottomBar, Line, type LineProps, type PageProps } from '../components/common/ui'
 import { API_URL, ApiError, deleteItem } from '../services/api'
-import { altCost, altName, altTravelMin, dayKey, dayLabel, hhmm, minutesBetween, won } from '../services/tripView'
+import { allMissCheckin, altCost, altName, altTravelMin, dayKey, dayLabel, delayWarning, hhmm, minutesBetween, won } from '../services/tripView'
 
 type Row = LineProps & { at: string; key: string }
 
 export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast: (t: string) => void }) {
   const [asking, setAsking] = useState<string | null>(null) // 지울지 묻는 일정
   const [deleting, setDeleting] = useState(false)
-  const canDelete = !!API_URL && !demo
+  const canDelete = !!API_URL && !demo && !r.personalTrip?.expires_at
   const remove = async (id: string) => {
     setDeleting(true)
     try {
-      await r.openChat() // 화면과 서버의 여행을 먼저 맞춘다
+      if (!r.personalTrip) await r.openChat()
       const res = await deleteItem(id)
       toast(r.sync(res.trip) ? res.message : `${res.message} 지금 보는 화면에는 아직 남아 있어요.`)
       setAsking(null)
@@ -30,6 +30,7 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
   const t = v.impact?.new_times ?? {}
   const c = v.chosen
   const offer = v.offer
+  const missedCheckin = allMissCheckin(offer)
   const status = offer?.proposal?.status
   const hotel = v.items.find((i) => i.type === 'hotel')
   const base = v.flight?.arrive ?? ''
@@ -40,7 +41,20 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
   for (const i of v.items) {
     const risk = v.openRisks.includes(i.id)
     const icon = iconFor(i.type)
-    if (i.type === 'flight' && i.arrive) {
+    const warning = delayWarning(v, i)
+    const at = i.at ?? i.pickup_at ?? i.checkin_until
+    const deleteAction = canDelete && i.type === 'appointment' && (
+      <button type="button" aria-label={i.name + ' 지우기'} onClick={() => setAsking(i.id)}
+        className="-mr-2.5 grid size-11 flex-none place-items-center rounded-full text-mute"><Trash2 size={18} aria-hidden /></button>
+    )
+    if (warning && at) {
+      rows.push({
+        key: i.id, at, icon, time: hhmm(at, tz), title: i.type === 'hotel' ? i.name + ' 체크인 마감' : i.name,
+        detail: warning === '이동 시간 확인 필요' ? i.location : '루티에서 다음 조치를 확인해 주세요.',
+        badge: { text: warning, tone: 'warn' },
+        action: deleteAction,
+      })
+    } else if (i.type === 'flight' && i.arrive) {
       if (appliedFlight && c.depart && c.airport_arrive && i.flight === c.flight) {
         rows.push({ key: i.id + '-depart', at: c.depart, icon, time: hhmm(c.depart, tz),
           title: `${c.flight} 출발`, detail: i.vendor_status === 'confirmed' ? '항공사 변경 확인' : '항공권 변경 여부 확인 필요' })
@@ -79,10 +93,7 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
       rows.push({ key: i.id, at: i.at, icon, time: hhmm(i.at, tz), title: i.name,
         detail: risk ? '새 시간 정하기 · 약속 상대에게 연락' : i.location ?? '장소 미정',
         badge: risk ? { text: '연락 필요', tone: 'warn' } : i.chat_edited && !i.added_by ? { text: '루티가 변경', tone: 'neutral' } : undefined,
-        action: canDelete && (
-          <button type="button" aria-label={`${i.name} 지우기`} onClick={() => setAsking(i.id)}
-            className="-mr-2.5 grid size-11 flex-none place-items-center rounded-full text-mute"><Trash2 size={18} aria-hidden /></button>
-        ) })
+        action: deleteAction })
     } else if (i.type === 'hotel' && i.checkin_until) {
       const late = offer && v.impact?.at_risk.includes(i.id)
       if (appliedFlight && c.kept?.some((id) => v.items.find((item) => item.id === id)?.type === 'rental')) {
@@ -95,7 +106,7 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
           badge: { text: `${minutesBetween(c.arrive, i.checkin_until)}분 여유`, tone: 'ok' } })
       } else {
         rows.push({ key: i.id, at: i.checkin_until, icon, time: hhmm(i.checkin_until, tz), title: `${i.name} 체크인 마감`,
-          detail: late ? '마감 전에 도착할 이동 방법이 없어요' : '체크인 가능',
+          detail: missedCheckin ? '마감 전에 도착할 이동 방법이 없어요' : late ? '체크인 시간을 확인해 주세요' : '체크인 가능',
           badge: late ? { text: '마감 초과 위험', tone: 'warn' } : undefined })
       }
     } else if (i.at) {
@@ -116,8 +127,10 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
   return (
     <>
       <div className="fade-in">
-        <h1>{airport(v.flight?.location)} 여행 첫날</h1>
-        <p className="sub">{base && dayLabel(base, tz)} · {plan}</p>
+        <h1>{r.personalTrip?.scenario_id === 'custom' && r.personalTrip.label
+          ? r.personalTrip.label : airport(v.flight?.location) + ' 여행 첫날'}</h1>
+        <p className="sub">{base && dayLabel(base, tz) + ' · '}{plan}</p>
+        {!days.length && <p className="box">아직 일정이 없어요. 루티에게 “내일 오후 3시 카페 약속 추가해 줘”처럼 말해 보세요.</p>}
 
         {offer && hotel && (
           <div className="box">
@@ -133,8 +146,8 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
               </>
             ) : (
               <>
-                <h2 className="mt-1.5 mb-1.5">체크인 전에 도착할 방법이 없어요</h2>
-                <p className="sub">숙소에 늦은 체크인을 문의해 주세요.</p>
+                <h2 className="mt-1.5 mb-1.5">조건에 맞는 이동 방법이 없어요</h2>
+                <p className="sub">{missedCheckin ? '숙소에 늦은 체크인을 문의해 주세요.' : '이동 방법 비교에서 제외 이유를 확인해 주세요.'}</p>
               </>
             )}
             {c?.kind === 'flight' && !!c.unconfirmed?.length && (

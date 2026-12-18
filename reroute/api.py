@@ -28,14 +28,23 @@ from reroute import (
     flight_monitor,
     gmail_api,
     gmail_push,
+    trip_history,
     trip_memory,
     weather_monitor,
 )
 from reroute import travel_preferences as prefs
-from reroute.agent import agent, chat, tools_read, user_events
+from reroute.agent import (
+    agent,
+    chat,
+    chat_sequence,
+    chat_undo,
+    tools_read,
+    travel_choices,
+    user_events,
+)
 from reroute.config import resolve_mode
 from reroute.gates import channel_filter
-from reroute.gates.prefilter import gate_in
+from reroute.gates.prefilter import gate_in, no_impact
 from reroute.gates.recheck import pending_for_cancel
 from reroute.pipeline import (
     slack_cards,
@@ -49,12 +58,13 @@ from reroute.pipeline.gmail_flow import _unrecorded, decide
 from reroute.pipeline.gmail_flow import agent_lock as _LOCK
 from reroute.pipeline.runner import snapshot
 from reroute.pipeline.state import withdraw
-from reroute.tools import calc, policy, schedule, weather
-from reroute.tools.alternatives import find_alternatives
+from reroute.tools import calc, followup, policy, schedule, weather
+from reroute.tools.alternatives import find_alternatives, no_meeting_route
 from reroute.tools.booking_trip import build_trip
 from reroute.tools.loader import ROOT, load_scenario_inputs, load_trip_state
 from reroute.tools.policy import Reason
 from reroute.tools.presentation import active_booking_cards, shown
+from reroute.tools.timeutil import parse_aware
 from reroute.types import Decision, Event
 
 DEFAULT_SCENARIO = "S1"
@@ -93,9 +103,18 @@ def _stop_slack():
         trip_memory.stop_watches()
 
 
-# 화면 개발 서버(vite 기본 5173)에서 부를 수 있게. localhost만 허용
+# 서버가 저장한 버전을 화면이 다음 변경 요청에 돌려보낸다.
+@app.middleware("http")
+async def trip_revision(request: Request, call_next):
+    response = await call_next(request)
+    if hasattr(request.state, "trip_revision"):
+        response.headers["X-Trip-Revision"] = str(request.state.trip_revision)
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "https://reroute-demo.vercel.app"],
-                   allow_methods=["*"], allow_headers=["*"])
+                   allow_methods=["*"], allow_headers=["*"], expose_headers=["X-Trip-Revision"])
 _S: dict[str, Any] = {}  # scenario_id, mode, state, steps, seq, scenario_time, started
 _weather: weather_monitor.Monitor | None = None
 
@@ -147,6 +166,9 @@ def _process(s: dict, event: Event) -> Decision:
         d = weather.handle(event, state)
         if getattr(event, "weather_item", None):
             # 실시간 예보는 시연 녹화의 단계 번호와 승인 순서를 바꾸지 않는다.
+            if d.decision == "silent_duplicate":
+                # 감시 카드는 최신 수치로 갱신하되 같은 알림을 다시 쌓지 않는다.
+                return d
             history = s.setdefault("weather_log", [])
             last = next((row for row in reversed(history) if row["item_id"] == event.weather_item), None)
             if (last and last["source_record_id"] == event.source_record_id
@@ -168,8 +190,18 @@ def _process(s: dict, event: Event) -> Decision:
                 replay["proofs"][event.event_id] = slack_evidence.evidence(event, d, channel_filter.changes(state))
     else:
         gate = gate_in(event, state)
+        if s.get("gmail") and event.type == "flight_cancelled":
+            for p in pending_for_cancel(event, state):
+                withdraw(state, p.proposal_id)
         if not gate["pass"]:
             d = Decision(decision=gate["decision"], reason=gate["reason"])
+        elif event.type == "user_answer" and s["mode"] == "cached":
+            d = agent.run(event, state, "cached", fallback_ground=True)
+        elif s.get("restoring"):
+            tools_read.register_event(event)
+            d = agent.personalized_ground(event, state) or Decision(decision="hold", reason="최신 항공편 확인 필요")
+            if not d.proposal:
+                s.setdefault("unavailable", set()).add(event.event_id)
         elif s.get("gmail") and event.type == "flight_arrival_changed" and event.source in ("email", "kac"):
             d = decide(event, state, s["mode"])
         elif s.get("personalized") and s["mode"] == "cached" and event.type == "flight_arrival_changed":
@@ -178,6 +210,9 @@ def _process(s: dict, event: Event) -> Decision:
                 s.setdefault("unavailable", set()).add(event.event_id)
         else:
             d = agent.run(event, state, s["mode"])
+    if d.decision == "intervene" and not d.proposal and no_meeting_route(d.alternatives):
+        s.setdefault("unavailable", set()).add(event.event_id)
+        s.setdefault("events", {})[event.event_id] = event
     if paid:  # shortcut: 실패한 이벤트 도중의 호출은 못 셈(이벤트당 상한 12회가 막음)
         _USED["calls"] += d.llm_calls
     if d.proposal:
@@ -208,19 +243,21 @@ def _bookings(demo_key: str | None) -> tuple[list[dict], list, str | None, bool]
 
 
 def _gmail_news(s: dict, demo_key: str | None) -> None:
-    """Gmail로 만든 여행: 아직 처리하지 않은 소식 메일을 관문 → 에이전트로. 결항이면 그 편·운항일에서 나온 대기 제안을 먼저 철회한다."""
-    if not s.get("gmail"):
+    """Gmail로 만든 여행의 미처리 소식을 관문으로 보낸다."""
+    if not s.get("gmail") or s.get("finished_at"):
         return
+    seen = s.setdefault("gmail_seen", set())
+    closed = {p.source_event_id for p in s["state"].proposals if p.status != "pending_approval"}
     for event in gmail_api.news(s):
+        if event.event_id in closed or event.source_record_id in seen:
+            seen.add(event.source_record_id)
+            continue
         s["mode"] = _gmail_mode(demo_key)
-        if event.type == "flight_cancelled":
-            for p in pending_for_cancel(event, s["state"]):
-                withdraw(s["state"], p.proposal_id)
         try:
             _process(s, event)
         except HTTPException:  # 하루 호출 상한: 메일은 남겨 두고 다음 요청에서 다시 처리한다
             return
-        s["gmail_seen"].add(event.source_record_id)
+        seen.add(event.source_record_id)
 
 
 @lru_cache(maxsize=1)
@@ -233,29 +270,80 @@ def _booking_records() -> tuple[list[dict], list, str | None]:
     return data["cards"], read_folder(), data.get("trip_id")
 
 
-def _initialize(s: dict, scenario_id: str, demo_key: str | None, memory: trip_memory.Memory | None = None):
-    state, events = load_scenario_inputs(scenario_id)
+def _initialize(s: dict, scenario_id: str, demo_key: str | None, memory: trip_memory.Memory | None = None,
+                archive: trip_history.Itinerary | None = None):
+    if scenario_id == "custom":
+        if archive is None:
+            raise HTTPException(422, "새 여행은 여행 목록에서 만들어 주세요.")
+        state, events = load_trip_state(), []
+        state.traveler.pop("food_taste", None)
+    else:
+        state, events = load_scenario_inputs(scenario_id)
+    if archive:
+        try:
+            archive.restore(state)
+        except (ValueError, KeyError, TypeError):
+            raise HTTPException(503, "저장된 일정 형식을 확인해 주세요.") from None
+        clock = archive.clock or ("live" if scenario_id == "custom" else "demo")
+        s.update(label=archive.label, scenario_time=archive.scenario_time, approved=archive.approved, clock=clock)
+        if clock == "gmail" and not s["finished_at"] and gmail_api.trip_enabled():
+            s["gmail"] = True
+            s["gmail_booking"] = gmail_api.trip_booking(gmail_api.received(), state)
+        if not s.get("restoring") and scenario_id != "custom" and not archive.approved:
+            # 사용자가 명시적으로 시연을 다시 시작한 경우에만 새 요청으로 본다.
+            state.proposals.clear()
+    if archive or s.get("restoring"):
+        reopening = s.get("restoring")
+        s["restoring"] = True
+        if not archive and events:
+            s["scenario_time"] = events[0].occurred_at
+        # 과거 승인·명령을 실행하지 않는다. 예제의 첫 지연에 한해서만 지상 이동을 새로 계산한다.
+        if s.get("approved") or s["finished_at"] or not events or events[0].type != "flight_arrival_changed":
+            events = []
+        else:
+            events = events[:1]
+            legacy = not archive or archive.settled is None
+            if any(p.source_event_id in (None, events[0].event_id) for p in state.proposals):
+                events = []
+            elif reopening and legacy and memory and (memory.rejections or memory.cleared):
+                # 예전 거절은 원래 사건을 식별할 수 없어 자동으로 다시 제안하지 않는다.
+                s["legacy_rejection"] = True
+                events = []
     if memory is not None:
         initial = trip_memory.Memory.capture(state)
         memory.restore(state)
-        prefs.apply_preferences(state, prefs.defaults(scenario_id), s["shared"], s["overrides"])
+        if not s["finished_at"]:
+            prefs.apply_preferences(state, prefs.defaults(scenario_id), s["shared"], s["overrides"])
         s["personalized"] = bool(memory.rejections or memory.cleared or trip_memory.Memory.capture(state) != initial)
         _transport_modes(state)
     cards, mails, trip_id = _booking_records()
-    s.update(scenario_id=scenario_id, mode=_mode(demo_key), state=state, steps=[], seq=0,
+    s.update(scenario_id=scenario_id, mode="cached" if s.get("restoring") else _mode(demo_key), state=state, steps=[], seq=0,
              events={e.event_id: e for e in events}, onboarded=False, chat_options=[],
              chat=[], cards={}, bookings=chat.booking_sources(cards, mails, trip_id, state.trip_id))
     for event in events:
         # 화면에서 응답할 차례가 된 시각까지만 진행한다. 예제의 승인·거절 내용은 쓰지 않는다.
-        s["scenario_time"] = event.occurred_at
+        if not archive:
+            s["scenario_time"] = event.occurred_at
         if event.source == "user":
             break  # 승인·거절은 화면·챗봇이 /approve·/reject로 보낸다
         _process(s, event)
+    s.pop("restoring", None)
+    if archive and _weather is not None:
+        weather_monitor.restore(s)
+        if s.get("weather_watches"):
+            _weather.wake.set()
+    s.setdefault("scenario_time", datetime.now(UTC))
     if s.get("personalized"):
         for step in s["steps"]:
             if step["proposal_status"]:
                 step["personalized"] = _taste(state)
     s["started"] = monotonic()
+
+    if archive and archive.delay:
+        delay = archive.delay
+        s["active_delay"] = delay.model_dump()
+        impact = calc.person_delay(state, delay.reported_at, delay.minutes, arrival=delay.arrival)
+        s["delay_impact"] = {"at_risk": impact.at_risk, "unconfirmed": impact.unconfirmed}
 
 
 def reset(scenario_id: str = DEFAULT_SCENARIO, demo_key: str | None = None) -> None:
@@ -286,7 +374,7 @@ def reset(scenario_id: str = DEFAULT_SCENARIO, demo_key: str | None = None) -> N
 
 @contextmanager
 def _session(request: Request, demo_key: str | None, reset_id: str | None = None, *, require_open=False,
-             previous_trip_id: uuid.UUID | None = None):
+             previous_trip_id: uuid.UUID | None = None, request_id=None, allow_finished=False):
     store = trip_memory.connect(request)
     with _LOCK:
         if store is None:
@@ -301,10 +389,12 @@ def _session(request: Request, demo_key: str | None, reset_id: str | None = None
                 watch.update(_S["state"])
             return
 
-        def initialize(s, sid, memory):
-            _initialize(s, sid, demo_key, memory)
+        def initialize(s, sid, memory, archive):
+            s["restoring"] = reset_id is None
+            _initialize(s, sid, demo_key, memory, archive)
 
-        with trip_memory.journey(store, request, reset_id, None if require_open else initialize) as s:
+        with trip_memory.journey(store, request, reset_id, None if require_open else initialize,
+                                 request_id=request_id, allow_finished=allow_finished) as s:
             if s.pop("refresh_preferences", False):
                 _refresh_preferences(s)
             _gmail_news(s, demo_key)
@@ -314,7 +404,9 @@ def _session(request: Request, demo_key: str | None, reset_id: str | None = None
 
 
 def _now(s: dict) -> datetime:
-    """시연 시각에 실제로 기다린 시간을 더한 '지금'. 출발 직전의 늦은 승인·지난 시각 검사에 쓴다."""
+    """직접 만든 여행과 Gmail은 현지 시계, 예제는 시연 시작 후 경과 시간을 쓴다."""
+    if s.get("clock") in ("live", "gmail"):
+        return datetime.now(ZoneInfo(s["state"].tz))
     if "scenario_time" in s:
         return s["scenario_time"] + timedelta(seconds=monotonic() - s["started"])
     return datetime.now(UTC)
@@ -330,17 +422,29 @@ def _user_event(s: dict, type_: str, **fields) -> Decision:
     now = _now(s)
     event = Event(event_id=f"API-{s['seq']}", source="user", source_record_id=rid, type=type_,
                   trip_id=s["state"].trip_id, tz=s["state"].tz, occurred_at=now, **fields)
-    return _process(s, event)
+    decision = _process(s, event)
+    if decision.decision == "apply_approved" and s["scenario_id"] in ("S1", "S5"):
+        for item in s["state"].items:
+            if (item.id == "CAR-1" and getattr(item, "vendor_status", None) == "waiting"
+                    and item.vendor_proposal_id == fields.get("proposal_ref") and not getattr(item, "vendor_history", None)):
+                # 로컬 시연은 초기화 뒤 제안 ID가 같을 수 있어 요청마다 별도 ID를 쓴다.
+                item.demo_request_id = uuid.uuid4().hex
+    return decision
 
 
 def _trip(s: dict) -> dict:
     state = s["state"]
     extra = {}
-    if _weather is not None and weather_monitor.enabled():
+    if _weather is not None and not s.get("finished_at") and weather_monitor.enabled():
         extra["weather"] = weather_monitor.panel(s)
     if "instance_id" in s:
+        end = s.get("finished_at")
         extra.update(instance_id=s["instance_id"], options=trip_memory.Memory.capture(state).options,
+                     label=trip_history.Itinerary.capture(s).label,
+                     expires_at=(end + trip_history.RETENTION).isoformat() if end else None,
                      shared=s["shared"], shared_revision=s["shared_revision"], overrides=sorted(s["overrides"]))
+    if "delay_impact" in s:
+        extra["delay_impact"] = s["delay_impact"]
     if "slack_watch" in s or "slack_replay" in s:
         extra["slack"] = slack_cards.panel(s, _now(s))
     return {"scenario_id": s["scenario_id"], "mode": s["mode"], "trip_id": state.trip_id, "tz": state.tz,
@@ -365,6 +469,11 @@ class ApproveIn(BaseModel):
     proposal_id: str = "first_proposal"
 
 
+class DemoReplyIn(BaseModel, extra="forbid"):
+    request_id: str = Field(min_length=32, max_length=32)
+    outcome: Literal["confirmed", "declined", "timeout"]
+
+
 class RejectIn(BaseModel):
     proposal_id: str = "first_proposal"
     reason: Reason = "custom"
@@ -378,6 +487,62 @@ DemoKey = Header(None, alias="X-Demo-Key")
 def get_trip(request: Request, demo_key: str | None = DemoKey) -> dict:
     with _session(request, demo_key) as s:
         return _trip(s)
+
+
+def _fallback_transport(s: dict, proposal, at: datetime) -> str:
+    state = s["state"]
+    notice = s["events"].get(proposal.source_event_id)
+    if not notice and s["scenario_id"] in ("S1", "S5"):
+        _, events = load_scenario_inputs(s["scenario_id"])
+        notice = next((e for e in events if e.event_id == proposal.source_event_id), None)
+    if notice:
+        impact = calc.propagate_delay(state, notice)
+        if depart := impact.new_times.get("airport_exit"):
+            impact.new_times["airport_exit"] = max(at, depart)
+            options = find_alternatives(state, impact, state.traveler)
+            other = next((a for a in options if a.passed and a.id != proposal.alternative_id), None)
+            if other:
+                name = next(a["name"] for a in state.alternatives if a["id"] == other.id)
+                return (f"공항에서 숙소로 이동할 차선책은 {name}예요. 예상 비용 {other.cost:,}원, "
+                        f"숙소 도착 예상 {other.arrive:%m/%d %H:%M}. 운행 여부는 확인해 주세요.")
+    return "현재 조건에서 확인된 다른 이동편이 없어요. 숙소에 늦은 체크인 가능 여부를 문의해 주세요."
+
+
+@app.post("/chat/demo-reply")
+def demo_reply(request: Request, body: DemoReplyIn) -> JSONResponse:
+    """예제에서만 서버의 고정 회신 기록을 재생한다. 사용자 입력으로 발신자나 본문을 만들지 않는다."""
+    with _session(request, None, require_open=True) as s:
+        state = s["state"]
+        car = next((i for i in state.items if i.id == "CAR-1" and i.type == "rental"
+                    and getattr(i, "demo_request_id", None) == body.request_id), None)
+        if (s["scenario_id"] not in ("S1", "S5") or not car or getattr(car, "vendor_status", None) != "waiting"
+                or getattr(car, "vendor_history", None) or car.status == "cancelled"):
+            raise HTTPException(404, "현재 대기 중인 시연 요청이 없어요.")
+        proposal = next((p for p in state.proposals if p.proposal_id == car.vendor_proposal_id
+                         and p.status == "approved"), None)
+        if not proposal:
+            raise HTTPException(404, "승인된 요청을 찾을 수 없어요.")
+        sid = {"confirmed": "S1", "declined": "E15", "timeout": "E14"}[body.outcome]
+        _, events = load_scenario_inputs(sid)
+        event = events[-1].model_copy(update={"proposal_id": proposal.proposal_id})
+        now = _now(s)
+        if event.item != car.id or event.trip_id != state.trip_id or (
+                body.outcome != "timeout" and now >= parse_aware(car.reply_deadline)):
+            raise HTTPException(422, "회신 대상이나 시각이 현재 요청과 맞지 않아요.")
+        decision = followup.handle_followup(state, event)
+        if car.vendor_status == "waiting":
+            raise HTTPException(422, decision.reason)
+        # 마감 재생 뒤 과거 시각으로 돌아가 승인하지 않도록 시연 시계도 전진시킨다.
+        s.update(scenario_time=max(now, event.occurred_at), started=monotonic())
+        text = "시연 기록 · " + decision.reason
+        if car.vendor_status in ("declined", "timeout"):
+            outcome = ("회신 마감까지 답을 받지 못했어요." if car.vendor_status == "timeout"
+                       else "업체가 픽업 변경을 거절했어요.")
+            text = f"시연 기록 · {outcome} 픽업 시간은 그대로예요.\n" + _fallback_transport(s, proposal, s["scenario_time"])
+        s["cards"] = {k: c for k, c in s["cards"].items()
+                      if c["action"].get("item_id") != car.id and not c.get("_delay")}
+        _say(s, "assistant", text)
+        return JSONResponse({"reply": text, "trip": _trip(s), "llm_calls": 0})
 
 
 class WeatherIn(BaseModel, extra="forbid"):
@@ -514,8 +679,73 @@ def delete_memory(request: Request, demo_key: str | None = DemoKey) -> dict:
         return _trip(s)
 
 
+def _personal(request):
+    store = trip_memory.connect(request)
+    if not store:
+        raise HTTPException(401, "개인 여행 계정이 필요해요.")
+    return store
+
+
+@app.get("/trips")
+def list_trips(request: Request):
+    return _personal(request).trips()
+
+
+class NewTrip(BaseModel, extra="forbid"):
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=36)]
+
+
+@app.post("/trips")
+def new_trip(request: Request, body: NewTrip):
+    store = _personal(request)
+    with _LOCK:
+        state = load_trip_state()
+        state.items, state.plan, state.legs, state.alternatives = [], [], [], []
+        state.traveler = {"must_keep": [], "checked_bag": None, "heavy_luggage": False,
+                          "max_extra_cost": 50000, "max_transfers": 1}
+        state.trip_id = f"TRIP-{uuid.uuid4().hex}"
+        now = datetime.now(ZoneInfo(state.tz))
+        s = {"scenario_id": "custom", "mode": "cached", "state": state, "steps": [], "seq": 0, "events": {},
+             "onboarded": store.onboarded(), "chat": [], "cards": {}, "chat_options": [], "bookings": {},
+             "clock": "live", "scenario_time": now, "started": monotonic(), "label": f"{trip_history.clean(body.title)} · {now:%Y.%m.%d}"}
+        trip_memory.start_custom(store, s, None, None)
+        request.state.trip_revision = 0
+        return _trip(s)
+
+
+class CommonIn(BaseModel, extra="forbid"):
+    revision: int = Field(ge=-1)
+    options: dict
+
+
+@app.post("/preferences")
+def save_preferences(request: Request, body: CommonIn):
+    prefs.check_preferences(body.options)
+    options, revision = _personal(request).preferences(body.options, body.revision)
+    return {"options": options, "revision": revision}
+
+
+@app.delete("/chat")
+def clear_chat(request: Request):
+    with _session(request, None, allow_finished=True) as s:
+        if "instance_id" not in s:
+            raise HTTPException(401, "개인 여행 계정이 필요해요.")
+        s.update(chat=[], cards={}, chat_options=[])
+        return _trip(s)
+
+
+@app.post("/trip/finish")
+def finish_trip(request: Request):
+    with _session(request, None) as s:
+        if "instance_id" not in s:
+            raise HTTPException(401, "개인 여행 계정이 필요해요.")
+        s["finish"] = True
+        return {"finished": True}
+
+
 class ChatIn(BaseModel):
     text: str = Field(min_length=1, max_length=500)
+    request_id: uuid.UUID | None = None
 
 
 class ConfirmIn(BaseModel):
@@ -524,7 +754,20 @@ class ConfirmIn(BaseModel):
 
 
 def _say(s: dict, role: str, text: str, **extra) -> None:
-    s["chat"].append({"role": role, "text": text, "at": datetime.now(UTC).isoformat(), **extra})
+    s["chat"].append(trip_history.message(role, text, **extra))
+
+
+def _save_chat_card(s: dict, card: dict | None, delay: dict | None) -> None:
+    if card is not None:
+        # reset 뒤에도 겹치지 않게 한다. 지각 재계산용 기준 시각은 서버에만 둔다.
+        if details := travel_choices.card_details(s, card["action"]):
+            card["travel"] = details
+        card["card_id"] = f"CARD-{uuid.uuid4().hex[:12]}"
+        s["cards"][card["card_id"]] = {**card, "_delay": delay}
+
+
+def _clear_delay_cards(s: dict) -> None:
+    s["cards"] = {key: card for key, card in s["cards"].items() if not card.get("_delay")}
 
 
 class SlackIn(BaseModel, extra="forbid"):
@@ -646,15 +889,15 @@ def slack_groups(request: Request):
         return JSONResponse(account.groups(), headers={"Cache-Control": "no-store"})
 
 
-def _slack(request: Request, s: dict, action: str, value: str, lookback: str = "now") -> JSONResponse:
+def _slack(request: Request, s: dict, action: str, value: str, lookback: str = "now", *, request_id=None) -> JSONResponse:
     _check_slack_access(request)
     try:
         reply = slack_watch.control(s, action, value, _now(s), lookback)
     except slack_source.ReadError as exc:
         raise HTTPException(412, str(exc)) from None
     if action == "ask" and (question := slack_evidence.display_question(value)):
-        _say(s, "user", question)
-    _say(s, "assistant", reply)
+        _say(s, "user", question, external=True)
+    _say(s, "assistant", reply, external=True, request_id=request_id)
     return JSONResponse({"reply": reply, "by": "rules", "llm_calls": 0, "action": None,
                          "card": None, "trip": _trip(s)})
 
@@ -675,29 +918,87 @@ def post_slack_watch(request: Request, body: SlackIn) -> JSONResponse:
         return _slack(request, s, body.action, body.value, body.lookback)
 
 
+def _schedule_request(text, state, now):
+    """여러 변경은 하나씩 확인한다. 다음 의도는 실행 카드와 함께 서버에만 둔다."""
+    if chat_undo.is_undo(text):
+        preview = chat_undo.preview(state, now, text)
+        card = preview.get("card")
+        return {"intent": {"kind": "undo"}, "by": "rules", "llm_calls": 0,
+                "reply": card["text"] if card else preview["reply"], "card": card, "action": None}
+    pair = chat_sequence.split_request(text, state, now)
+    if not pair:
+        return None
+    first, second = pair
+    out = {"intent": {"kind": "sequence"}, "by": "rules", "llm_calls": 0, "card": None, "action": None}
+    if first.kind not in ("edit", "add"):
+        return {**out, "reply": "요청을 하나씩 확인할게요. 먼저 바꿀 일정과 시간을 알려 주세요."}
+    result = chat.respond(first, state, now)
+    card = result["card"]
+    if not card or card["action"]["type"] not in ("edit_item", "add_item"):
+        return {**out, "reply": (result["reply"] if not card else "업체 예약은 앱에서 변경할 수 없어요.")
+                + " 다음 요청은 아직 처리하지 않았어요."}
+    note = "다음 요청은 이 변경을 확인한 뒤 검토할게요."
+    card["text"] += "\n" + note
+    return {**out, "card": card, "reply": card["text"], "_next": second.model_dump()}
+
+
 @app.post("/chat")
 def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) -> JSONResponse:
     """말 한 줄 → 해석(AI 또는 규칙) → 답. 바꾸는 명령은 확인 카드만 돌려준다(실행은 /chat/confirm)."""
     command = slack_watch.command(body.text)
-    with _session(request, demo_key, require_open=command is not None) as s:
+    with _session(request, demo_key, require_open=command is not None, request_id=body.request_id) as s:
+        request_id = str(body.request_id) if body.request_id else None
+        if request_id:
+            for index, message in enumerate(s["chat"]):
+                if message.get("request_id") != request_id:
+                    continue
+                answer = index + 1 if message["role"] == "user" else index
+                if answer >= len(s["chat"]) or s["chat"][answer]["role"] != "assistant":
+                    raise HTTPException(412, "이전 답변을 찾을 수 없어요. 여행을 다시 열어 주세요.")
+                return JSONResponse({"reply": s["chat"][answer]["text"], "llm_calls": 0,
+                                     "card": None, "action": None, "trip": _trip(s)})
         if command:
-            return _slack(request, s, *command)
+            return _slack(request, s, *command, request_id=request_id)
         watch = s.get("slack_watch")
         if (watch.signal if watch else "slack_replay" in s) and slack_evidence.question(body.text, implicit=True):
-            return _slack(request, s, "ask", body.text)
+            return _slack(request, s, "ask", body.text, request_id=request_id)
         s["mode"] = _mode(demo_key)
-        paid = s["mode"] != "cached"
-        # 하루 상한에 닿았으면 AI 대신 규칙으로 해석: 대화는 계속, 유료 호출 0회
-        out = chat.reply(body.text, s["state"], None if paid and _used_today() >= DAILY_LLM_CALLS else s["mode"], _now(s),
-                         active_booking_cards(s["state"], s["steps"]), s.get("bookings"), s.get("chat_options"))
-        if paid:
-            _USED["calls"] += out["llm_calls"]
-        _say(s, "user", body.text)
-        if "options" in out:
-            s["chat_options"] = out["options"]
-        if out["card"]:
-            out["card"]["card_id"] = f"CARD-{uuid.uuid4().hex[:12]}"  # reset 뒤에도 겹치지 않게(순번은 reset마다 0부터)
-            s["cards"][out["card"]["card_id"]] = out["card"]
+        out = travel_choices.reply(s, body.text) or _schedule_request(body.text, s["state"], _now(s))
+        if out is None:
+            # 소유권을 확인한 여행의 의도 해석만 허용한다. 후속 이벤트 모드는 유지한다.
+            mode, store = s["mode"], None
+            if (mode == "cached" and s.get("instance_id") and os.getenv("REROUTE_CHAT_LIVE") == "1"
+                    and agent.config.MODEL_SMALL and agent.config.MODEL_LARGE):
+                mode, store = resolve_mode().mode, trip_memory.connect(request)
+
+            def reserve() -> bool:
+                # 모델을 부르기 직전에 1회를 잡는다(_session 잠금 안). 실패한 외부 요청도 한도에 포함한다.
+                # 채팅 예외는 재시작에도 유지되는 Supabase 카운터까지 통과해야 한다.
+                if _used_today() >= DAILY_LLM_CALLS or (store and not store.reserve_chat_call()):
+                    return False
+                _USED["calls"] += 1
+                return True
+
+            previous = s.get("preview_context")
+            last_id = s["chat"][-1]["id"] if s["chat"] else None
+            context = previous[1] if previous and previous[0] == last_id else None
+            query = chat.preview_followup(body.text, context, s["state"])
+            out = chat.reply(query, s["state"], mode, _now(s), active_booking_cards(s["state"], s["steps"]),
+                             s.get("bookings"), s.get("chat_options"), reserve)
+        _say(s, "user", body.text, request_id=request_id)
+        if not out.pop("_retry_schedule", False):
+            s["chat_options"] = out.get("options", [])
+        if out.pop("_delay_impact", None) is not None:
+            # 새 지각 신고가 이전 신고의 대기 카드와 표시를 대체한다.
+            s.pop("active_delay", None)
+            s.pop("delay_impact", None)
+            _clear_delay_cards(s)
+            s["chat_options"] = []
+        _save_chat_card(s, out["card"], out.pop("_delay", None))
+        if following := out.pop("_next", None):
+            s["cards"][out["card"]["card_id"]]["_next"] = following
+        if out["card"] and (out["card"].get("travel") or out["card"]["action"]["type"] == "user_rejected"):
+            travel_choices.attach(s, out["card"], out.pop("_choice_ids", []))
         status = 200
         if out["action"]:  # 질문 답: 바꾸는 명령이 아니라 바로 기존 경로로
             action = dict(out["action"])
@@ -705,6 +1006,12 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
             out["reply"] += f" ({d.reason})"
             status = 409 if d.decision == "hold" else 200
         _say(s, "assistant", out["reply"], card=out["card"], citations=out.get("citations"), booking_card=out.get("booking_card"))
+        if preview_context := out.pop("_preview", None):
+            s["preview_context"] = (s["chat"][-1]["id"], preview_context)
+        if ref := out.pop("_travel_info", None):
+            s["travel_info"] = (s["chat"][-1]["id"], *ref)
+        if retry := out.pop("_retry_card", None):
+            s["travel_retry"] = (len(s["chat"]), retry)
         return JSONResponse({**out, "trip": _trip(s)}, status_code=status)
 
 
@@ -724,14 +1031,16 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
                 edited = s["state"].schedule_log[-1]["item_id"]
                 if any(edited in (step["shown"]["impact"] or {}).get("at_risk", []) for step in s["steps"]):
                     _recalculate(s)
-            _say(s, "assistant", text)
+            _say(s, "assistant", text, external=True)
             return JSONResponse({"reply": text, "trip": _trip(s), "llm_calls": 0}, status_code=status)
     with _session(request, demo_key) as s:
         s["mode"] = _mode(demo_key)
         card = s["cards"].get(body.card_id)
         if card is None:
             raise HTTPException(404, "없거나 이미 처리한 카드")
-        status = 200
+        if body.ok and not travel_choices.is_current(s, card):
+            raise HTTPException(404, "이동 제안이 바뀌었어요. 최신 대안을 다시 확인해 주세요.")
+        status, next_card, next_options = 200, None, []
         if not body.ok:
             text = "취소했어요. 바뀐 것은 없어요."
         elif (action := dict(card["action"])).pop("type") == "set_option":
@@ -749,14 +1058,47 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
                 stale = [r["proposal_id"] for r in policy.recheck_after_options(s["state"]) if not r["valid"]]
                 if stale:
                     text += f" 바뀐 설정으로는 대기 중인 제안 {', '.join(stale)}이(가) 조건에 맞지 않아요."
-        elif card["action"]["type"] in ("edit_item", "add_item"):
+        elif card["action"]["type"] in ("edit_item", "add_item", "undo_schedule"):
             # 그새 상태·시각이 바뀌었을 수 있어 확인 때 다시 검사한다
-            r = (schedule.edit_item(s["state"], action["item_id"], action["changes"], _now(s), action.get("revision"))
-                 if card["action"]["type"] == "edit_item"
-                 else schedule.add_item(s["state"], action["item"], _now(s)))
+            before, now = s["state"], _now(s)
+            if card["action"]["type"] == "undo_schedule":
+                r = chat_undo.confirm(before, card["action"], now)
+            elif card["action"]["type"] == "edit_item":
+                r = schedule.edit_item(before, action["item_id"], action["changes"], now, action.get("revision"))
+                if r.ok:
+                    item = next(i for i in r.state.items if i.id == action["item_id"])
+                    reason, blocked = weather.option_check(before, item, parse_aware(item.at), now)
+                    if blocked:
+                        r = schedule.Result(False, f"{reason}. 이전 카드는 적용하지 않았어요.")
+            else:
+                r = schedule.add_item(before, action["item"], now)
+            text, status = (f"바꿨어요. {r.message}" if r.ok else r.message), 200 if r.ok else 409
             if r.ok:
                 s["state"] = r.state
-            text, status = (f"바꿨어요. {r.message}" if r.ok else r.message), 200 if r.ok else 409
+                revised = _recalculate_after_chat_edit(s, before)
+                s["chat_options"] = []
+                if revised:
+                    text += "\n" + "\n".join(revised)
+                if delay := (card.get("_delay") or s.get("active_delay")):
+                    _clear_delay_cards(s)
+                    out = chat.delay_followup(s["state"], delay["reported_at"], delay["minutes"],
+                                              {"reply": "", "card": None, "action": None},
+                                              arrival=delay["arrival"], now=now)
+                    s["active_delay"] = delay
+                    s["delay_impact"] = out["_delay_impact"]
+                    text += "\n" + out["reply"]
+                    next_card = out["card"]
+                    _save_chat_card(s, next_card, out.get("_delay"))
+                    next_options = out.get("options", [])
+                if following := card.get("_next"):
+                    if next_card or next_options:
+                        text += "\n먼저 남은 지연 위험을 확인해 주세요. 두 번째 요청은 다시 말씀해 주세요."
+                    else:
+                        follow = chat_sequence.respond_next(chat.Intent.model_validate(following), s["state"], now)
+                        text += "\n" + follow["reply"]
+                        next_card = follow["card"]
+                        _save_chat_card(s, next_card, None)
+                        next_options = follow.get("options", [])
         elif card["action"]["type"] == "vendor_request":
             # 실제 발송은 없다(#69는 해커톤 이후): 시연용 모의 발송 기록만 남긴다
             s["state"].vendor_requests = [*getattr(s["state"], "vendor_requests", []), {
@@ -767,7 +1109,10 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
             text, status = d.reason, 409 if d.decision == "hold" else 200
         # 실행이 끝난 뒤에만 지운다: 하루 상한(429) 등으로 막히면 카드가 남아 cached로 다시 확인 가능
         s["cards"].pop(body.card_id, None)  # 한 카드는 한 번만
-        _say(s, "assistant", text)
+        if paired := card.get("_paired"):
+            s["cards"].pop(paired, None)
+        s["chat_options"] = next_options
+        _say(s, "assistant", text, **({"card": next_card} if next_card else {}))
         return JSONResponse({"reply": text, "trip": _trip(s)}, status_code=status)
 
 
@@ -816,13 +1161,44 @@ def _taste(state) -> dict:
     return {"budget": state.traveler.get("max_extra_cost"), "decide_style": state.traveler.get("decide_style", "compare")}
 
 
-def _recalculate(s: dict) -> None:
+def _recalculate_after_chat_edit(s: dict, before) -> list[str]:
+    """이미 평가한 운항 변경 중 일정 수정으로 영향이 바뀐 것만 다시 판단한다."""
+    pending = {p.source_event_id for p in before.proposals if p.status == "pending_approval"}
+    candidates = pending | s.get("unavailable", set())
+    after, affected = s["state"], set()
+    edited = after.schedule_log[-1]["item_id"]
+    required = set(after.traveler.get("must_keep", []))
+
+    def candidate_terms(state, impact, event):
+        options = find_alternatives(state, impact, state.traveler, event=event)
+        return [(a.id, a.passed, a.arrive, a.depart, a.airport_arrive, a.cost, a.transfers,
+                 a.at_risk, required.intersection(a.unconfirmed or []),
+                 a.reason if a.kind == "ground" and a.kept is not None else None) for a in options]
+
+    for source in candidates:
+        if not (event := s["events"].get(source)):
+            continue
+        old, new = calc.propagate_delay(before, event), calc.propagate_delay(after, event)
+        # 무관한 장소 미정 안내는 기존 제안을 교체할 근거가 아니다.
+        if (edited in old.at_risk or edited in new.at_risk or old.at_risk != new.at_risk
+                or old.new_times != new.new_times or old.transfer_time_unknown != new.transfer_time_unknown
+                or candidate_terms(before, old, event) != candidate_terms(after, new, event)):
+            affected.add(source)
+    if not affected:
+        return []
+    _recalculate(s, affected)
+    return [f"기존 이동 제안 재계산: {step['reason']}" for step in s["steps"] if step["after_event"] in affected]
+
+
+def _recalculate(s: dict, affected: set[str] | None = None) -> None:
     """설정·기억·일정 변경 후 대기 중이거나 조건 때문에 숨긴 제안만 다시 계산한다."""
     state = s["state"].model_copy(deep=True)
     _transport_modes(state)
     pending = {p.source_event_id: p for p in state.proposals if p.status == "pending_approval"}
     # 저장된 예산으로 처음부터 추천이 없었어도 조건을 풀면 다시 비교한다.
     sources = set(pending) | s.get("unavailable", set())
+    if affected is not None:
+        sources &= affected
     for step in s["steps"]:
         source = step["after_event"]
         event = s["events"].get(source)
@@ -830,30 +1206,44 @@ def _recalculate(s: dict) -> None:
             continue
         previous = pending.get(source)
         if previous:
-            state.proposals.remove(previous)
+            if affected is None:
+                state.proposals.remove(previous)
+            else:
+                previous.status = "withdrawn"
         private = "instance_id" in s
-        if private and previous:
+        if (private or affected is not None) and previous:
             s["cards"] = {k: c for k, c in s["cards"].items()
                           if c["action"].get("proposal_ref") != previous.proposal_id}
         base = next((n for n in state.notified if n["event_id"] == source), None)
         if base:
             base.pop("flight_offer", None)
-        # 개인화 지상 이동은 원문·거절 이력 검증을 거친다. 항공편은 기존 예약 검사를 유지한다.
-        d = agent.personalized_ground(event, state) if private else None
-        if d is None:
-            d = _unrecorded(event, state)
-            choice = next((a for a in d.alternatives if d.proposal and a.id == d.proposal.alternative_id), None)
-            if choice is None or (choice.kind == "flight" and not user_events.remember_flight(state, event, choice)):
-                impact = calc.propagate_delay(state, event)
-                d = Decision(decision="intervene", reason="고른 취향에 맞는 이동 방법 없음", impact=impact,
-                             alternatives=find_alternatives(state, impact, state.traveler, event=event))
+        impact = calc.propagate_delay(state, event) if affected is not None else None
+        if impact is not None and not impact.at_risk:
+            if not impact.unconfirmed and no_impact("flight_change", event, state):
+                d = Decision(decision="silent_no_impact", reason="일정 변경 후 남은 위험이 없어요.", impact=impact)
             else:
-                d.reason += f" · {choice.reason}"
-                d.proposal.source_event_id = source
-                d.proposal.rental_item_ids = [x.item_id for x in d.drafts if x.kind == "vendor_request"]
+                d = Decision(decision="hold", reason="일정 변경 후 남은 위험을 판단하려면 일정 정보를 확인해야 해요.",
+                             impact=impact)
+        else:
+            # 개인화 지상 이동은 원문·거절 이력 검증을 거친다. 항공편은 기존 예약 검사를 유지한다.
+            d = agent.personalized_ground(event, state) if private else None
+            if d is None:
+                d = _unrecorded(event, state)
+                choice = next((a for a in d.alternatives if d.proposal and a.id == d.proposal.alternative_id), None)
+                # 이동편이 없어도 검증된 업체 문의는 남긴다.
+                if (choice is None and not d.drafts) or (
+                    choice and choice.kind == "flight" and not user_events.remember_flight(state, event, choice)
+                ):
+                    impact = impact or calc.propagate_delay(state, event)
+                    d = Decision(decision="intervene", reason="고른 취향에 맞는 이동 방법 없음", impact=impact,
+                                 alternatives=find_alternatives(state, impact, state.traveler, event=event))
+                elif choice:
+                    d.reason += f" · {choice.reason}"
+                    d.proposal.source_event_id = source
+                    d.proposal.rental_item_ids = [x.item_id for x in d.drafts if x.kind == "vendor_request"]
         unavailable = s.setdefault("unavailable", set())
         if d.proposal:
-            if private:
+            if private or affected is not None or any(p.proposal_id == d.proposal.proposal_id for p in state.proposals):
                 d.proposal.proposal_id = f"PRP-{uuid.uuid4().hex}"
             state.proposals.append(d.proposal)
             unavailable.discard(source)
@@ -941,10 +1331,17 @@ def create_trip(request: Request, body: CreateTripIn, demo_key: str | None = Dem
         onboarded = False
         previous = None
         if store and "X-Trip-Id" in request.headers:
-            with trip_memory.journey(store, request) as current:
-                onboarded = current["onboarded"]
-                previous = current["instance_id"]
-            choices = store.booking_choices(uuid.UUID(previous))
+            target = trip_memory.requested_trip(request)
+            try:
+                with trip_memory.journey(store, request) as current:
+                    onboarded = current["onboarded"]
+                    previous = current["instance_id"]
+            except HTTPException as exc:
+                if exc.status_code != 410:
+                    raise
+                # 소유권 확인을 마친 구버전 예약 여행이다. 기존 행을 덮어쓰지 않는다.
+                onboarded = store.onboarded()
+            choices = store.booking_choices(target)
             if any(c["id"] in body.selected and choices.get(_review_key(c)) is False for c in cards):
                 raise HTTPException(412, "이미 제외한 예약이 있어요. 예약 목록을 다시 열어 주세요.")
         elif store:
@@ -955,6 +1352,7 @@ def create_trip(request: Request, body: CreateTripIn, demo_key: str | None = Dem
             onboarded = _S["onboarded"]
         if store:
             template.traveler["must_keep"] = []
+            template.traveler.pop("food_taste", None)
         try:
             state = build_trip(template, [Card.model_validate(c) for c in cards], body.selected)
         except ValueError as e:
@@ -967,11 +1365,12 @@ def create_trip(request: Request, body: CreateTripIn, demo_key: str | None = Dem
              "bookings": chat.booking_sources(picked, mails, booking_trip, booking_trip)}  # 고른 예약 메일만 근거로
         if from_gmail:
             # 실제 메일함의 여행은 실제 시각으로 돈다. 이후 소식 메일은 세션을 열 때마다 관문·에이전트로 들어간다
-            s["gmail"] = True
-            s["gmail_booking"] = gmail_api.trip_booking(mails, state)
+            s.update(gmail=True, clock="gmail", created_at=datetime.now(ZoneInfo(state.tz)))
+            s["gmail_booking"] = gmail_api.trip_booking([m for m in mails if m.record_id in body.selected], state)
         else:
             s.update(scenario_time=min(times, default=datetime.now(UTC)), started=monotonic())
         if store:
+            request.state.trip_revision = 0
             reviews = []
             for card in cards:
                 if card["status"] == "excluded" or card["kind"] == "other":

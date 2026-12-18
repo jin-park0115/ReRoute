@@ -1,0 +1,1 @@
+{"scenario_id":"S31","event_id":"EVT-S31-1","mode":"cached","decision":"hold","reason":"애월 해안 산책 일정은 시간대별 예보가 부족해 판단을 보류해요.","at_risk":[],"proposal_status":null,"tool_calls":["rain_risk"],"llm_calls":0,"citations":[],"ts":"2026-12-18T05:47:32.820080Z"}

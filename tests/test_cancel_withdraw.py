@@ -22,49 +22,30 @@ def _trip():
     return state, flight, other
 
 
-def _cancel(text, state):
-    mail = gmail.Mail(record_id="mail-cancel", sender="대한항공", verified=True, subject="[운항 정보] 안내",
-                      text=text, received_at=datetime.fromisoformat("2027-05-24T08:00+09:00"))
-    event, _ = gmail.to_event(mail, state)
-    assert event.type == "flight_cancelled"
-    return event
-
-
 @pytest.mark.parametrize(("text", "withdrawn"), [
-    ("5월 25일 KE1207편이 기상 악화로 결항되었습니다.", False),  # 같은 편명, 다른 날
+    ("5월 25일 KE1207편이 기상 악화로 결항되었습니다.", False),
     ("5월 24일 KE1207편이 기상 악화로 결항되었습니다.", True),
-    ("KE1207편이 기상 악화로 결항되었습니다.", True),  # 날짜 없음 → 그 편명 제안은 거둔다
+    ("KE1207편이 기상 악화로 결항되었습니다.", False),
+    ("KE1207편이 결항되었습니다.\n본 메일은 2027년 5월 24일 기준 정보입니다.", False),
     ("Flight KE1207 on May 24 has been cancelled.", True),
     ("OZ8901편이 기상 악화로 결항되었습니다.", False),  # 다른 편
 ])
-def test_cancellation_matches_flight_and_operating_date(text, withdrawn):
-    state, flight, _ = _trip()
-    event = _cancel(text, state)
-    assert pending_for_cancel(event, state) == ([flight] if withdrawn else [])
-
-
-def test_mail_tail_date_is_not_the_operating_date():
-    state, flight, _ = _trip()
-    event = _cancel("KE1207편이 기상 악화로 결항되었습니다.\n본 메일은 2027년 5월 20일 기준 정보입니다.", state)
-    assert pending_for_cancel(event, state) == [flight]
+def test_cancellation_matches_flight_and_operating_date(monkeypatch, text, withdrawn):
+    state, flight, other = _trip()
+    next(i for i in state.items if i.type == "flight").depart = "2027-05-24T16:00:00+09:00"
+    mail = gmail.Mail(record_id="mail-cancel", sender="대한항공", verified=True, subject="[운항 정보] 안내",
+                      text=text, received_at=datetime.fromisoformat("2027-05-24T08:00+09:00"))
+    monkeypatch.setattr(api.gmail_api, "received", lambda: [mail])
+    monkeypatch.setenv("REROUTE_MODE", "cached")
+    s = {"gmail": True, "state": state, "steps": [], "events": {}}
+    api._gmail_news(s, None)
+    assert flight.status == ("withdrawn" if withdrawn else "pending_approval")
+    assert other.status == "pending_approval"
+    assert mail.record_id in s["gmail_seen"]
 
 
 def test_other_trip_withdraws_nothing():
     state, _, _ = _trip()
-    event = _cancel("KE1207편이 기상 악화로 결항되었습니다.", state).model_copy(update={"trip_id": "other"})
+    _, (notice, _) = load_scenario_inputs("S4")
+    event = notice.model_copy(update={"type": "flight_cancelled", "trip_id": "other"})
     assert pending_for_cancel(event, state) == []
-
-
-@pytest.mark.parametrize(("text", "flight_status"), [
-    ("5월 25일 KE1207편이 기상 악화로 결항되었습니다.", "pending_approval"),
-    ("5월 24일 KE1207편이 기상 악화로 결항되었습니다.", "withdrawn"),
-])
-def test_gmail_news_keeps_unrelated_proposals(monkeypatch, text, flight_status):
-    state, flight, other = _trip()
-    event = _cancel(text, state)
-    s = {"gmail": True, "state": state, "gmail_seen": set()}
-    monkeypatch.setattr(api.gmail_api, "news", lambda s: [event])
-    monkeypatch.setattr(api, "_process", lambda s, e: None)
-    api._gmail_news(s, None)
-    assert (flight.status, other.status) == (flight_status, "pending_approval")
-    assert event.source_record_id in s["gmail_seen"]

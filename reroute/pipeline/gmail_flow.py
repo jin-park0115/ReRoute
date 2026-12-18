@@ -37,8 +37,15 @@ def _unrecorded(event: Event, state: TripState) -> Decision:
     sources = {event.source_record_id: event.body}
     drafts, checks = filter_drafts(build_drafts(event, state, impact, best, sources), sources,
                                    context=rental_context(state, impact), event_source_id=event.source_record_id)
-    if not impact.at_risk or not best or not drafts or not all(c["ok"] for c in checks):
+    if not impact.at_risk or not drafts or not all(c["ok"] for c in checks):
         return Decision(decision="hold", reason="위험 일정과 대안 또는 초안 근거 확인 필요")
+    if not best:
+        if impact.transfer_time_unknown or not alternatives.no_meeting_route(options):
+            return Decision(decision="hold", reason="위험 일정과 대안 또는 초안 근거 확인 필요")
+        return remember(state, event, Decision(
+            decision="intervene", reason="약속과 이동 조건을 모두 충족하는 이동편이 없어요.",
+            impact=impact, alternatives=options, at_risk=impact.at_risk, drafts=drafts,
+        ))
     proposal = Proposal(proposal_id=f"PRP-{event.event_id}", alternative_id=best.id, source_event_id=event.event_id,
                         rental_item_ids=[d.item_id for d in drafts if d.kind == "vendor_request" and d.item_id])
     decision = Decision(decision="intervene", reason=" · ".join(impact.calc_steps), impact=impact,

@@ -1,0 +1,20 @@
+{
+  "area": "서귀포 안덕",
+  "timezone": "Asia/Seoul",
+  "issued_at": "2027-05-29T10:15:00+09:00",
+  "hourly": {
+    "time": [
+      "2027-05-29T15:00"
+    ],
+    "precipitation_probability": [
+      81
+    ],
+    "metrics": [
+      {
+        "precipitation_mm": 32,
+        "wind_ms": 4.5,
+        "gust_ms": 8.5
+      }
+    ]
+  }
+}

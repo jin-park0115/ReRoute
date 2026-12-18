@@ -14,6 +14,12 @@ EVAL = ROOT / "eval" / "scenarios_eval.json"
 # 기존 파일(S1~S7, E01~E17)은 그대로 두고, 새 시나리오는 트랙 폴더의 자기 파일에만 넣는다(#105)
 BASE = {"dev": DATA / "events.json", "eval": EVAL}
 TRACKS = {"dev": DATA / "scenarios", "eval": ROOT / "eval" / "scenarios"}
+WEATHER_SAMPLES = {
+    "jeju", "heavy-rain", "wind", "mock-typhoon", "below", "below-repeat", "combined",
+    "eval-seongsan-rain", "eval-hallim-gust", "eval-pyoseon-marginal",
+    "eval-gujwa-downpour", "eval-daejeong-downpour", "eval-jocheon-wind",
+    "eval-jocheon-wind-update", "eval-andeok-rain", "eval-andeok-clearing",
+}
 
 
 def scenario_files(kind: str) -> list[Path]:
@@ -31,9 +37,9 @@ def load_all_scenarios(kind: str) -> list[dict]:
                 raise ValueError(f"scenario_id 중복: {sid} ({seen[sid]}, {path.name})")
             seen[sid] = path.name
             for event in row.get("events", []):
-                if event.get("source") == "weather" and event.get("forecast_id") == "jeju":
+                if event.get("source") == "weather" and event.get("forecast_id") in WEATHER_SAMPLES:
                     # 고정 예제만 읽는다. 채점기와 실행기가 같은 시간별 원문을 본다.
-                    data = json.loads((DATA / "weather/jeju.json").read_text(encoding="utf-8"))
+                    data = json.loads((DATA / "weather" / (event["forecast_id"] + ".json")).read_text(encoding="utf-8"))
                     event.update(forecast=data, body=Forecast.parse(data).text(event["tz"]))
             rows.append(row)
     return rows
@@ -108,6 +114,10 @@ def apply_overrides(state_dict: dict, overrides: dict) -> dict:
                 items[item_id]["reservation_id"] = value
             case ["items", item_id, "depart"] if item_id in items and items[item_id]["type"] == "flight":
                 items[item_id]["depart"] = parse_aware(value).isoformat()
+            case ["items", item_id, "location"] if item_id in items and items[item_id]["type"] == "ticket":
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError("입장권의 장소가 필요합니다")
+                items[item_id]["location"] = value
             case ["items", item_id, "outdoor"] if item_id in items:
                 if type(value) is not bool:
                     raise ValueError("야외 여부는 true 또는 false만 허용합니다")

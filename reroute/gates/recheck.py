@@ -4,7 +4,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from reroute.pipeline.normalize import normalize
-from reroute.tools.timeutil import parse_aware
+from reroute.tools.flight_match import resolve_flight
 from reroute.types import Event, Proposal, TripState
 
 
@@ -17,39 +17,27 @@ def source_record(proposal: Proposal, state: TripState) -> dict | None:
 
 
 def pending_for_flight(event: Event, state: TripState) -> list[Proposal]:
-    """정정과 무영향 판단 모두 원문과 동일한 여행·편명·현지 운항일만 비교한다."""
-    pending = [p for p in state.proposals if p.status == "pending_approval"]
-    if not pending:
-        return []
+    """정정·결항·무영향 판단 모두 원문과 동일한 여행·편명·현지 운항일만 비교한다."""
+    if event.type == "flight_cancelled":
+        return pending_for_cancel(event, state)
     key = normalize(event, state).key
     if key is None:
         return []
-    flight = (key.trip_id, key.flight, key.flight_date.isoformat())
-    return [p for p in pending if (base := source_record(p, state)) and base.get("key")
-            and _flight(base) == flight]
+    return _pending_for_key(state, (key.trip_id, key.flight, key.flight_date.isoformat()))
 
 
 def pending_for_cancel(event: Event, state: TripState) -> list[Proposal]:
-    """결항 소식과 같은 여행·편명의 예약에서 나온 대기 제안. 운항일이 적혀 있으면 그날 예약 것만.
-
-    날짜는 출발일·도착일 어느 쪽으로 적혀도 등록 항공편의 현지 도착일(제안 근거의 flight_date)로 맞춘다.
-    날짜가 없으면 그 편명의 제안은 모두 거둔다(결항일 수 있는 항공편에 기댄 제안을 남기지 않게)."""
-    if event.trip_id != state.trip_id or not event.flight:
+    """Withdraw only proposals tied to the booking identified by the cancellation."""
+    if (event.type != "flight_cancelled" or event.source not in ("email", "kac")
+            or not event.sender_verified or not event.before or not resolve_flight(state, event)):
         return []
-    days = None
-    if stated := getattr(event, "flight_date", None):
-        zone = ZoneInfo(state.tz)
-        days = {str(stated)}
-        for item in state.items:
-            if item.type == "flight" and getattr(item, "flight", None) == event.flight and getattr(item, "arrive", None):
-                ends = [parse_aware(t).astimezone(zone).date().isoformat()
-                        for t in (getattr(item, "depart", None), item.arrive) if t]
-                if str(stated) in ends:
-                    days.add(ends[-1])
+    day = event.before.astimezone(ZoneInfo(state.tz)).date().isoformat()
+    return _pending_for_key(state, (event.trip_id, event.flight, day))
+
+
+def _pending_for_key(state: TripState, flight: tuple) -> list[Proposal]:
     return [p for p in state.proposals if p.status == "pending_approval"
-            and (base := source_record(p, state)) and base.get("key")
-            and base["key"]["trip_id"] == state.trip_id and base["key"]["flight"] == event.flight
-            and (days is None or base["key"]["flight_date"] in days)]
+            and (base := source_record(p, state)) and base.get("key") and _flight(base) == flight]
 
 
 def superseded_question(original: Event, question: dict, state: TripState) -> bool:

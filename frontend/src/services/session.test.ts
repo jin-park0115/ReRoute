@@ -47,6 +47,28 @@ describe('개인 여행 세션', () => {
     expect(network.mock.calls[4][1].method).toBe('DELETE')
   })
 
+  it('여행 전환 뒤 이전 채팅창의 전송을 차단하고 선택한 여행 ID와 버전만 보낸다', async () => {
+    vi.stubGlobal('sessionStorage', {
+      getItem: (k: string) => memory.get(k) ?? null,
+      setItem: (k: string, v: string) => memory.set(k, v),
+      removeItem: (k: string) => memory.delete(k),
+    })
+    const japan = { instance_id: 'japan', scenario_id: 'custom' }
+    const network = vi.fn().mockResolvedValueOnce(result(identity('A')))
+      .mockResolvedValueOnce(result({ instance_id: 'jeju', scenario_id: 'S1' }))
+      .mockResolvedValueOnce(new Response(JSON.stringify(japan), { headers: { 'X-Trip-Revision': '3' } }))
+      .mockResolvedValueOnce(result({ trip: japan, reply: '확인' }))
+    vi.stubGlobal('fetch', network)
+    const api = await import('./api')
+    await api.getTrip()
+    await api.chooseTrip({ id: 'japan', label: '일본', scenario_id: 'custom', finished_at: null })
+    expect(() => api.sendChat('제주', 'old', 'jeju')).toThrow()
+    await api.sendChat('일본 일정', 'new', 'japan')
+    expect(network).toHaveBeenCalledTimes(4)
+    expect(network.mock.calls[3][1].headers).toMatchObject({ 'X-Trip-Id': 'japan', 'X-Trip-Revision': '3' })
+    expect(JSON.parse(network.mock.calls[3][1].body)).toEqual({ text: '일본 일정', request_id: 'new' })
+  })
+
   it('예약 확인은 여행별 선택을 읽고 서버 장애 시 예제 목록을 노출하지 않는다', async () => {
     const bookings = { cards: [{ id: 'example', status: 'check' }], picked: ['example'] }
     const network = vi.fn().mockResolvedValueOnce(result(identity('A')))
@@ -161,6 +183,30 @@ describe('개인 여행 세션', () => {
     expect(network.mock.calls[3][1].headers['X-Trip-Id']).toBe('new')
     await expect(resumed.getTrip()).rejects.toMatchObject({ status: 410 })
     await expect(resumed.clearMemory()).rejects.toMatchObject({ status: 412 })
+  })
+
+  it('이전 예약을 다시 선택할 때만 해당 여행을 조회하고 생성에 성공해야 전환한다', async () => {
+    vi.stubGlobal('sessionStorage', {
+      getItem: (k: string) => memory.get(k) ?? null,
+      setItem: (k: string, v: string) => memory.set(k, v),
+    })
+    const network = vi.fn().mockResolvedValueOnce(result(identity('A')))
+      .mockResolvedValueOnce(result({ instance_id: 'current', scenario_id: 'S1' }))
+      .mockResolvedValueOnce(result({ cards: [], picked: [] }))
+      .mockResolvedValueOnce(result({ detail: '선택 확인' }, 422))
+      .mockResolvedValueOnce(result({ instance_id: 'current', scenario_id: 'S1' }))
+      .mockResolvedValueOnce(result({ instance_id: 'fresh', scenario_id: 'custom' }))
+      .mockResolvedValueOnce(result({ instance_id: 'fresh', scenario_id: 'custom' }))
+    vi.stubGlobal('fetch', network)
+    const api = await import('./api')
+    await api.getTrip()
+    await api.getBookings('legacy')
+    await expect(api.createTrip({}, 'legacy')).rejects.toMatchObject({ status: 422 })
+    expect((await api.getTrip()).instance_id).toBe('current')
+    await api.createTrip({ hotel: {} }, 'legacy')
+    expect((await api.getTrip()).instance_id).toBe('fresh')
+    expect(network.mock.calls.slice(2).map(([, init]) => init.headers['X-Trip-Id']))
+      .toEqual(['legacy', 'legacy', 'current', 'legacy', 'fresh'])
   })
 
   it('갱신 실패는 새 익명 계정을 만들지 않고 중단한다', async () => {

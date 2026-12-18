@@ -5,7 +5,7 @@ import { Badge, BottomBar, Evidence, type PageProps } from '../components/common
 import { FlightBooking } from '../components/flight/FlightBooking'
 import { FlightChoice } from '../components/flight/FlightChoice'
 import { BudgetCompare } from '../components/alternatives/BudgetCompare'
-import { altArrival, altCost, altName, altTravelMin, hhmm, minutesBetween, ro, won } from '../services/tripView'
+import { allMissCheckin, altArrival, altCost, altName, altTravelMin, hhmm, minutesBetween, ro, won } from '../services/tripView'
 
 export function AlternativesPage({ r, trip, go, demo }: PageProps) {
   const v = r.view!
@@ -64,7 +64,12 @@ export function AlternativesPage({ r, trip, go, demo }: PageProps) {
 
         {!offer && <div className="box"><b>지금은 비교할 이동 방법이 없어요</b><p className="sub">일정에 변경이 생기면 대안을 찾아 드릴게요.</p></div>}
         {offer && !passed.length && (
-          <div className="box"><b>조건에 맞는 이동 방법이 없어요</b><p className="sub">아래 제외 이유를 확인하고 숙소에 늦은 체크인을 문의해 주세요.</p></div>
+          <div className="box">
+            <b>조건에 맞는 이동 방법이 없어요</b>
+            <p className="sub">{allMissCheckin(offer)
+              ? '모든 이동편이 체크인 마감을 넘겨요. 숙소에 늦은 체크인을 문의해 주세요.'
+              : '이동편별로 어떤 조건을 충족하지 못했는지 확인해 주세요.'}</p>
+          </div>
         )}
 
         {hasFlight && (
@@ -112,15 +117,15 @@ export function AlternativesPage({ r, trip, go, demo }: PageProps) {
 
         {onlyBest && <button type="button" className="link" onClick={() => setAll(true)}>다른 방법 {passed.length - 1}개도 보기</button>}
 
-        {pick && hotel?.checkin_until && (
+        {pick && (
           <div className="box">
-            <b>체크인까지 {minutesBetween(pick.arrive, hotel.checkin_until)}분 여유가 있어요</b>
+            {hotel?.checkin_until && <b>체크인까지 {minutesBetween(pick.arrive, hotel.checkin_until)}분 여유가 있어요</b>}
             <p className="sub">{pick.reason}</p>
           </div>
         )}
 
         {excluded.length > 0 && (
-          <details className="box">
+          <details className="box" open={!passed.length}>
             <summary>제외한 이동 방법 {excluded.length}개</summary>
             <ul className="mt-2 space-y-2">
               {excluded.map((a) => (
@@ -134,18 +139,20 @@ export function AlternativesPage({ r, trip, go, demo }: PageProps) {
         )}
         <Evidence summary="추천 이유와 근거" steps={v.impact?.calc_steps} quotes={offer?.citations} sources={v.sources} />
         <BudgetCompare r={r} trip={trip} />
-        <p className="sub mt-4">
+        {passed.length > 0 && <p className="sub mt-4">
           {pending && rejectingFlight ? '항공편 변경 제안을 거절하고 기존 편으로 이동해요. 렌터카와 약속은 따로 조정해야 해요.'
             : flightPick ? '항공사에 보낼 변경 문의는 연락 초안에서 확인할 수 있어요.'
             : pending ? '반영하면 앱 일정이 바뀌고 렌터카 업체 회신을 기다려요. 예약 변경과 메시지 발송은 직접 해 주세요.'
             : '이동 계획이 정해졌어요. 렌터카와 약속은 연락 초안에서 확인해 주세요.'}
-        </p>
+        </p>}
       </div>
       <BottomBar page="alternatives" go={go} cta={offer && passed.length ? (
         <>
           {cta}
           {pending && flightPick && action && <p className="mt-1 text-center text-xs text-sub">앱 일정만 바뀌어요. 항공권 변경은 항공사에 직접 해 주세요.</p>}
         </>
+      ) : offer?.drafts.some((d) => d.kind === 'vendor_request') ? (
+        <button type="button" className="primary" onClick={() => go('messages')}>렌터카 문의 초안 확인하기　→</button>
       ) : undefined} />
     </>
   )

@@ -94,7 +94,7 @@ export function useReplay(demo: boolean) {
 
   /** 챗봇이 바꾼 서버 상태를 모든 화면에 반영한다. 못 하면(다른 여행·서버가 화면보다 뒤) false */
   const sync = useCallback((trip: ServerTrip) => {
-    const serverSchedule = !demo && (!runs[trip.scenario_id] || (!!trip.weather && !trip.steps.length))
+    const serverSchedule = !demo && (!runs[trip.scenario_id] || trip.scenario_id !== runId || !trip.steps.length || pos > trip.steps.length)
     const merged = runs[runId] ? mergeTrip(runs[runId], pos, trip, serverSchedule) : null
     linked.current = !!merged
     syncWeather(trip.weather, !!merged)
