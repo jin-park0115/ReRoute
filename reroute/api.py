@@ -960,18 +960,28 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
         if (watch.signal if watch else "slack_replay" in s) and slack_evidence.question(body.text, implicit=True):
             return _slack(request, s, "ask", body.text, request_id=request_id)
         s["mode"] = _mode(demo_key)
-        paid = s["mode"] != "cached"
-        # 하루 상한에 닿았으면 AI 대신 규칙으로 해석: 대화는 계속, 유료 호출 0회
         out = travel_choices.reply(s, body.text) or _schedule_request(body.text, s["state"], _now(s))
         if out is None:
+            # 소유권을 확인한 여행의 의도 해석만 허용한다. 후속 이벤트 모드는 유지한다.
+            mode, store = s["mode"], None
+            if (mode == "cached" and s.get("instance_id") and os.getenv("REROUTE_CHAT_LIVE") == "1"
+                    and agent.config.MODEL_SMALL and agent.config.MODEL_LARGE):
+                mode, store = resolve_mode().mode, trip_memory.connect(request)
+
+            def reserve() -> bool:
+                # 모델을 부르기 직전에 1회를 잡는다(_session 잠금 안). 실패한 외부 요청도 한도에 포함한다.
+                # 채팅 예외는 재시작에도 유지되는 Supabase 카운터까지 통과해야 한다.
+                if _used_today() >= DAILY_LLM_CALLS or (store and not store.reserve_chat_call()):
+                    return False
+                _USED["calls"] += 1
+                return True
+
             previous = s.get("preview_context")
             last_id = s["chat"][-1]["id"] if s["chat"] else None
             context = previous[1] if previous and previous[0] == last_id else None
             query = chat.preview_followup(body.text, context, s["state"])
-            out = chat.reply(query, s["state"], None if paid and _used_today() >= DAILY_LLM_CALLS else s["mode"], _now(s),
-                             active_booking_cards(s["state"], s["steps"]), s.get("bookings"), s.get("chat_options"))
-        if paid:
-            _USED["calls"] += out["llm_calls"]
+            out = chat.reply(query, s["state"], mode, _now(s), active_booking_cards(s["state"], s["steps"]),
+                             s.get("bookings"), s.get("chat_options"), reserve)
         _say(s, "user", body.text, request_id=request_id)
         if not out.pop("_retry_schedule", False):
             s["chat_options"] = out.get("options", [])

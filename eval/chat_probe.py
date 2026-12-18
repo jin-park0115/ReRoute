@@ -62,10 +62,10 @@ def run_case(text, state, now, mode):
             raise RuntimeError("LOCAL_MODEL is not configured")
         return tracked(model, "local")
 
-    def upper(requested, ambiguous=False):
+    def upper(requested, ambiguous=False, **limits):
         if mode == "local":
             return _RulesFallback()
-        return tracked(upper_factory(requested, ambiguous=mode == "upper" or ambiguous), "upper")
+        return tracked(upper_factory(requested, ambiguous=mode == "upper" or ambiguous, **limits), "upper")
 
     chat_factory = agent._chat_model
 

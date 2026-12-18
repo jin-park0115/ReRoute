@@ -19,6 +19,7 @@ create function cron.schedule(text,text,text) returns void language sql as $$
     insert into cron.jobs values ($3)
 $$;
 \ir ../supabase/migrations/20261217081115_persist_trip_history.sql
+\ir ../supabase/migrations/20261218060000_chat_llm_budget.sql
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-000000000001';
 insert into public.trip_memory (scenario_id, memory) values ('S5','{}') returning id as trip_a \gset
@@ -206,4 +207,27 @@ begin
         raise exception '30일 자동 삭제 범위 오류';
     end if;
 end $$;
+-- 채팅 모델 호출 하루 한도: 로그인 사용자는 100회까지만 잡고, 표는 직접 못 건드리며, 미인증은 못 부른다.
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-000000000001';
+do $$
+begin
+    for i in 1..100 loop
+        if not public.reserve_chat_llm_call() then raise exception '한도 전에 거절'; end if;
+    end loop;
+    if public.reserve_chat_llm_call() then raise exception '하루 한도 초과 허용'; end if;
+    begin
+        update public.chat_llm_budget set calls = 0;
+        raise exception '한도 표 직접 수정 허용';
+    exception when insufficient_privilege then null;
+    end;
+end $$;
+set local role anon;
+do $$
+begin
+    perform public.reserve_chat_llm_call();
+    raise exception '미인증 한도 사용 허용';
+exception when insufficient_privilege then null;
+end $$;
+reset role;
 rollback;

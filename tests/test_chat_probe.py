@@ -6,7 +6,7 @@ from langchain_core.messages import AIMessage
 
 from eval.chat_probe import run_case
 from eval.chat_routing import NOW
-from reroute.agent import agent
+from reroute.agent import agent, chat
 from reroute.tools.loader import load_trip_state
 
 
@@ -30,7 +30,7 @@ def test_attempts(monkeypatch, mode, local, upper):
                            "output_tokens": 2 if upper else None, "local_input_tokens": None, "local_output_tokens": None}
     assert upper_factory.call_count == upper
     if upper:
-        upper_factory.assert_called_once_with("live", ambiguous=True)
+        upper_factory.assert_called_once_with("live", ambiguous=True, timeout=chat.CHAT_TIMEOUT, max_retries=0)
     if not local:
         local_factory.assert_not_called()
     assert agent.make_model is upper_factory

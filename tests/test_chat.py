@@ -131,14 +131,14 @@ class _Fake:
 
 
 def test_ai_intent_is_used(s1, monkeypatch):
-    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False: _Fake(Intent(kind="approve")))
+    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False, **_: _Fake(Intent(kind="approve")))
     out = chat.reply("그렇게 진행해", s1["state"], mode="replay")
     assert (out["by"], out["llm_calls"]) == ("ai", 1) and out["card"]["action"]["type"] == "user_approved"
 
 
 @pytest.mark.parametrize("result", [CacheMiss("녹화 없음"), None])
 def test_no_recording_falls_back_to_rules(s1, monkeypatch, result):
-    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False: _Fake(result))
+    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False, **_: _Fake(result))
     out = chat.reply("렌터카는 어떻게 됐어?", s1["state"], mode="cached")
     assert out["by"] == "rules" and "제안 단계" in out["reply"]
 
@@ -375,7 +375,7 @@ def test_rules_find_sources(s1, text, source):
     ("따로 산 표 못 타면?", "분리 발권 연결편", "FK-AIR-SEPARATE-TICKET"),
 ])
 def test_ai_query_finds_tricky_phrases(s1, monkeypatch, text, query, source):
-    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False: _Fake(Intent(kind="ask", query=query)))
+    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False, **_: _Fake(Intent(kind="ask", query=query)))
     out = chat.reply(text, s1["state"], mode="replay")
     assert out["by"] == "ai" and out["citations"][0]["source_record_id"] == source
 
@@ -387,7 +387,7 @@ def test_quotes_are_verbatim_and_listed(s1):
 
 
 def test_no_source_no_answer(s1, monkeypatch):
-    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False: _Fake(Intent(kind="ask", query="스노클링 장비")))
+    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False, **_: _Fake(Intent(kind="ask", query="스노클링 장비")))
     out = chat.reply("스노클링 장비 빌릴 수 있어?", s1["state"], mode="replay")
     assert out["citations"] == [] and out["reply"] == chat.NOT_FOUND and out["card"] is None
 
@@ -417,7 +417,7 @@ def test_chat_log_keeps_citations(client):
     "다른 항공편 찾아줘", "그 편 말고", "비행기표 새로 끊어야 돼?", "예약준비카드",  # 마지막은 #134 서버 테스트용
 ])
 def test_booking_card_words_skip_ai(s1, monkeypatch, text):
-    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False: _Fake(AssertionError("AI 호출")))
+    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False, **_: _Fake(AssertionError("AI 호출")))
     out = chat.reply(text, s1["state"], mode="replay")
     assert (out["intent"]["kind"], out["llm_calls"]) == ("booking_card", 0)
 
@@ -511,7 +511,7 @@ def test_flight_approve_picks_flight_proposal(s1):
 def test_vague_words_go_to_ai(s1, monkeypatch, text):
     """규칙에 없는 애매한 말은 AI에 맡긴다(규칙이 먼저 가로채지 않음)."""
     calls = []
-    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False: calls.append(1) or _Fake(Intent(kind="booking_card")))
+    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False, **_: calls.append(1) or _Fake(Intent(kind="booking_card")))
     out = chat.reply(text, s1["state"], mode="replay", booking_cards=[{"flight": "KE9002"}])
     assert calls and out["by"] == "ai" and out["booking_card"] == {"flight": "KE9002"}
 
@@ -605,7 +605,7 @@ def _local_on(monkeypatch, result):
     """로컬 모델은 result를, 유료 모델은 unclear를 돌려준다. 유료 모델을 부른 ambiguous 값을 기록."""
     big = []
     monkeypatch.setattr(chat.agent, "local_model", lambda: _FakeLocal(result))
-    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False: big.append(ambiguous) or _Fake(Intent(kind="unclear")))
+    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False, **_: big.append(ambiguous) or _Fake(Intent(kind="unclear")))
     return big
 
 
@@ -636,7 +636,7 @@ def test_local_failure_goes_to_large_model(s1, monkeypatch, result):
 
 def test_local_off_keeps_small_model(s1, monkeypatch):
     big = []
-    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False: big.append(ambiguous) or _Fake(Intent(kind="status")))
+    monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False, **_: big.append(ambiguous) or _Fake(Intent(kind="status")))
     assert chat.reply("렌터카 어떻게 됐어?", s1["state"], mode="replay")["by"] == "ai" and big == [False]
 
 
@@ -783,7 +783,7 @@ def test_chat_edit_resumes_delay_without_adding_it_twice(client, monkeypatch, tr
     next(i for i in state.items if i.id == "HTL-1").checkin_until = f"2027-05-24T{deadline}:00+09:00"
     next(leg for leg in state.legs if leg["from"] == "APT-1")["travel_min"] = travel
     monkeypatch.setattr(api, "_now", lambda _: _at(20, 0))
-    monkeypatch.setattr(chat, "interpret", lambda text, state, mode, now: (chat.by_rules(text, state, now), "rules", 0))
+    monkeypatch.setattr(chat, "interpret", lambda text, state, mode, now, reserve=None: (chat.by_rules(text, state, now), "rules", 0))
 
     first = client.post("/chat", json={"text": "늦잠 자서 1시간 늦어"}).json()
     assert "_delay" not in first and "_delay_impact" not in first
@@ -867,7 +867,7 @@ def test_chat_edit_cancel_keeps_old_proposal_and_schedule(client):
 
 def test_chat_add_unrelated_appointment_keeps_pending_proposal(client, monkeypatch):
     old = client.post("/chat", json={"text": "택시로 해줘"}).json()["card"]
-    monkeypatch.setattr(chat, "interpret", lambda text, state, mode, now: (chat.by_rules(text, state, now), "rules", 0))
+    monkeypatch.setattr(chat, "interpret", lambda text, state, mode, now, reserve=None: (chat.by_rules(text, state, now), "rules", 0))
     new = client.post("/chat", json={"text": "내일 10시 카페 약속 추가해줘"}).json()["card"]
     r = client.post("/chat/confirm", json={"card_id": new["card_id"], "ok": True})
     assert r.status_code == 200
@@ -880,7 +880,7 @@ def test_chat_add_unrelated_appointment_keeps_pending_proposal(client, monkeypat
 
 def test_new_delay_invalidates_the_old_vendor_request_card(client, monkeypatch):
     monkeypatch.setattr(api, "_now", lambda _: _at(18, 30))
-    monkeypatch.setattr(chat, "interpret", lambda text, state, mode, now: (chat.by_rules(text, state, now), "rules", 0))
+    monkeypatch.setattr(chat, "interpret", lambda text, state, mode, now, reserve=None: (chat.by_rules(text, state, now), "rules", 0))
     old = client.post("/chat", json={"text": "늦잠 자서 1시간 늦어"}).json()["card"]
     assert old["action"]["type"] == "vendor_request"
 
