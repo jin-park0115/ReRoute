@@ -287,6 +287,66 @@
    },
    "log": "S25.jsonl",
    "state": "S25.state.json"
+  },
+  {
+   "id": "S26",
+   "scenario_id": "S26",
+   "title": "폭우가 이어지는 야외 일정과 대체 시간 부족",
+   "budget": null,
+   "options": {
+    "max_extra_cost": 50000,
+    "max_transfers": 1,
+    "checked_bag": true,
+    "heavy_luggage": true,
+    "must_keep": [
+     "TKT-1"
+    ],
+    "preferred_transport": "any",
+    "notify_by": "app",
+    "allow_flight_change": true
+   },
+   "log": "S26.jsonl",
+   "state": "S26.state.json"
+  },
+  {
+   "id": "S27",
+   "scenario_id": "S27",
+   "title": "강수 확률이 낮아도 강풍·돌풍이 불 때 산책 앞당기기",
+   "budget": null,
+   "options": {
+    "max_extra_cost": 50000,
+    "max_transfers": 1,
+    "checked_bag": true,
+    "heavy_luggage": true,
+    "must_keep": [
+     "TKT-1"
+    ],
+    "preferred_transport": "any",
+    "notify_by": "app",
+    "allow_flight_change": true
+   },
+   "log": "S27.jsonl",
+   "state": "S27.state.json"
+  },
+  {
+   "id": "S28",
+   "scenario_id": "S28",
+   "title": "모의 태풍 특보로 외부 이동 추천 보류",
+   "budget": null,
+   "options": {
+    "max_extra_cost": 50000,
+    "max_transfers": 1,
+    "checked_bag": true,
+    "heavy_luggage": true,
+    "must_keep": [
+     "TKT-1"
+    ],
+    "preferred_transport": "any",
+    "notify_by": "app",
+    "allow_flight_change": true
+   },
+   "log": "S28.jsonl",
+   "state": "S28.state.json"
   }
  ]
 }

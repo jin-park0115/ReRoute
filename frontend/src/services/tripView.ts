@@ -143,7 +143,7 @@ function findLast<T>(arr: T[], ok: (x: T) => unknown): T | undefined {
 }
 
 function sourceLabel(e: TripEvent) {
-  if (e.source === 'weather') return '시간별 강수 확률'
+  if (e.source === 'weather') return e.body?.includes('강수·바람') ? '시간별 강수·바람 예보' : '시간별 강수 확률'
   if (e.source === 'user') return '내 답변'
   const who = e.type === 'vendor_reply' || e.type === 'reply_timeout' ? '업체' : '항공사'
   return `${who} ${e.source === 'sms' ? '문자' : '메일'}`

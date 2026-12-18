@@ -7,6 +7,9 @@ from reroute.types import Decision, Event, Proposal, TripState
 def shown(state: TripState, event: Event, d: Decision) -> dict:
     """화면·챗봇용 정보만 더한다. 모델 입력과 채점용 로그는 유지한다."""
     result = d.model_dump(mode="json", by_alias=True, include={"impact", "alternatives", "drafts", "weather"})
+    if d.weather:
+        # 공통 Decision의 기본형에서 잘리는 기상별 판정 근거도 기록한다.
+        result["weather"] = [report.model_dump(mode="json") for report in d.weather]
     if event.source == "weather" and d.decision in ("intervene", "silent_no_impact"):
         result["weather_area"] = event.forecast["area"]
     if d.proposal:

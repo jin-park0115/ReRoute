@@ -70,7 +70,7 @@ export function HomePage({ r, trip, go }: PageProps) {
   const [title, sub] = needsDelayFollowup
     ? ['지각 영향으로\n확인할 일정이 있어요', '루티에서 남은 일정과 다음 조치를 확인해 주세요.']
     : weatherOnly
-      ? ['야외 일정에\n비 예보가 있어요', '시간대별 강수 확률과 다른 일정을 함께 확인했어요.']
+      ? ['야외 일정에\n기상 변수가 있어요', '일정별 예보와 이동 시 주의할 점을 확인해 주세요.']
     : HEAD[v.stage](v, trip)
   const run = r.run!
   const alerts = openAlerts(deriveAlerts(run, r.pos, v.tz))

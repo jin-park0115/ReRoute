@@ -177,7 +177,7 @@ export function ChatPage({ r, go, askBooking, onReselect, onConnect, onAdd, onRe
           )}
           {trip && notices.map(w => live?.watches.length
             ? <a key={w.item_id} className="box block text-sm font-semibold text-primary" href={`#weather-${w.item_id}`}>
-              {w.name} · 강수 확률 최대 {w.peak_pct}% · 예보 보기 ↓
+              {w.name} · {w.hazards?.join(' · ') ?? '비'} · {w.restrict_travel ? '이동 추천 보류' : '예보 보기 ↓'}
             </a>
             : <WeatherNotice key={w.item_id} advice={w} tz={trip.tz} />)}
           {trip && <ChatLog chat={trip.chat} tz={trip.tz} heldAt={heldAt} busy={busy} onConfirm={confirm} />}

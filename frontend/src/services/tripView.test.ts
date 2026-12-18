@@ -179,3 +179,24 @@ it('설정 화면: 같은 항공편 변경에서 옵션만 바꾼 기록을 찾�
   expect(find({ max_transfers: 3 })).toBeUndefined()
   expect(view('S10', 1).offer?.alternatives.find((a) => a.id === 'ALT-BUS')?.reason).toBe('짐이 무거워 대중교통 제외')
 })
+
+it('폭우·강풍·모의 태풍을 구분하고 이동 보류 때는 대체 시간을 권하지 않는다', () => {
+  for (const [id, label] of [['S26', '폭우'], ['S27', '강풍'], ['S28', '모의 태풍']]) {
+    const v = view(id, 1)
+    const advice = v.weather![0]
+    const html = renderToStaticMarkup(createElement(WeatherNotice, { advice, tz: v.tz }))
+    expect(html).toContain(label)
+    expect(html).toContain('내부 판단')
+    if (id === 'S27') {
+      expect(html).toContain('09:30')
+      expect(html).toContain('돌풍')
+      expect(html).not.toContain('낮아지고')
+    } else {
+      expect(html).not.toContain('시작해 보는')
+    }
+    if (id === 'S28') {
+      expect(html).toContain('실제 발령 아님')
+      expect(html).toContain('외부 이동 추천 보류')
+    }
+  }
+})

@@ -1,0 +1,136 @@
+{
+  "scenarios": [
+    {
+      "scenario_id": "S26",
+      "title": "폭우가 이어지는 야외 일정과 대체 시간 부족",
+      "state_overrides": {
+        "items.APT-1.name": "애월 해안 산책",
+        "items.APT-1.location": "제주 애월",
+        "items.APT-1.outdoor": true,
+        "items.APT-1.at": "2027-05-25T10:30:00+09:00",
+        "plan": [
+          "FLT-1",
+          "CAR-1",
+          "HTL-1",
+          "APT-1",
+          "TKT-1"
+        ]
+      },
+      "events": [
+        {
+          "event_id": "EVT-S26-1",
+          "source": "weather",
+          "type": "weather_forecast",
+          "sender_verified": true,
+          "source_record_id": "WX-HEAVY-RAIN",
+          "forecast_id": "heavy-rain",
+          "trip_id": "TRIP-JEJU-01",
+          "tz": "Asia/Seoul",
+          "occurred_at": "2027-05-25T09:05:00+09:00"
+        }
+      ],
+      "expected": {
+        "category": "intervene",
+        "alert_expected": true,
+        "decision_per_event": {
+          "EVT-S26-1": "intervene"
+        },
+        "at_risk": [
+          "APT-1"
+        ],
+        "proposal_status_final": null,
+        "citations_required": [
+          "WX-HEAVY-RAIN"
+        ]
+      }
+    },
+    {
+      "scenario_id": "S27",
+      "title": "강수 확률이 낮아도 강풍·돌풍이 불 때 산책 앞당기기",
+      "state_overrides": {
+        "items.APT-1.name": "애월 해안 산책",
+        "items.APT-1.location": "제주 애월",
+        "items.APT-1.outdoor": true,
+        "items.APT-1.at": "2027-05-25T12:00:00+09:00",
+        "plan": [
+          "FLT-1",
+          "CAR-1",
+          "HTL-1",
+          "APT-1",
+          "TKT-1"
+        ]
+      },
+      "events": [
+        {
+          "event_id": "EVT-S27-1",
+          "source": "weather",
+          "type": "weather_forecast",
+          "sender_verified": true,
+          "source_record_id": "WX-WIND",
+          "forecast_id": "wind",
+          "trip_id": "TRIP-JEJU-01",
+          "tz": "Asia/Seoul",
+          "occurred_at": "2027-05-25T09:05:00+09:00"
+        }
+      ],
+      "expected": {
+        "category": "intervene",
+        "alert_expected": true,
+        "decision_per_event": {
+          "EVT-S27-1": "intervene"
+        },
+        "at_risk": [
+          "APT-1"
+        ],
+        "proposal_status_final": null,
+        "citations_required": [
+          "WX-WIND"
+        ]
+      }
+    },
+    {
+      "scenario_id": "S28",
+      "title": "모의 태풍 특보로 외부 이동 추천 보류",
+      "state_overrides": {
+        "items.APT-1.name": "애월 해안 산책",
+        "items.APT-1.location": "제주 애월",
+        "items.APT-1.outdoor": true,
+        "items.APT-1.at": "2027-05-25T10:30:00+09:00",
+        "plan": [
+          "FLT-1",
+          "CAR-1",
+          "HTL-1",
+          "APT-1",
+          "TKT-1"
+        ]
+      },
+      "events": [
+        {
+          "event_id": "EVT-S28-1",
+          "source": "weather",
+          "type": "weather_forecast",
+          "sender_verified": true,
+          "source_record_id": "WX-MOCK-TYPHOON",
+          "forecast_id": "mock-typhoon",
+          "trip_id": "TRIP-JEJU-01",
+          "tz": "Asia/Seoul",
+          "occurred_at": "2027-05-25T09:05:00+09:00"
+        }
+      ],
+      "expected": {
+        "category": "intervene",
+        "alert_expected": true,
+        "decision_per_event": {
+          "EVT-S28-1": "intervene"
+        },
+        "at_risk": [
+          "APT-1"
+        ],
+        "proposal_status_final": null,
+        "citations_required": [
+          "WX-MOCK-TYPHOON"
+        ]
+      }
+    }
+  ]
+}

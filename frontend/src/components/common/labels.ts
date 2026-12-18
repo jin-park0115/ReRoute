@@ -55,7 +55,7 @@ const DECISION: Partial<Record<DecisionKind, string>> = {
 /** 이벤트를 처리한 직후 띄울 한 줄 */
 export function decisionToast(log: RunLogLine | undefined, event: TripEvent): string {
   if (!log) return '새 소식이 도착했어요'
-  if (event.source === 'weather' && log.decision === 'intervene') return '야외 일정에 비 예보가 있어요'
+  if (event.source === 'weather' && log.decision === 'intervene') return '야외 일정의 기상 예보를 확인해 주세요'
   if (event.type === 'reply_timeout') return '업체 회신 마감이 지났어요'
   if (event.type === 'vendor_reply' && log.decision !== 'resume_resolved') return '업체 회신을 확인해 주세요'
   if (log.decision === 'hold') return log.reason.startsWith('질문:') ? '확인이 필요한 정보가 있어요' : '지금은 반영할 수 없어요. 최신 정보를 확인해 주세요'

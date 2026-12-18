@@ -31,9 +31,9 @@ def load_all_scenarios(kind: str) -> list[dict]:
                 raise ValueError(f"scenario_id 중복: {sid} ({seen[sid]}, {path.name})")
             seen[sid] = path.name
             for event in row.get("events", []):
-                if event.get("source") == "weather" and event.get("forecast_id") == "jeju":
+                if event.get("source") == "weather" and event.get("forecast_id") in ("jeju", "heavy-rain", "wind", "mock-typhoon"):
                     # 고정 예제만 읽는다. 채점기와 실행기가 같은 시간별 원문을 본다.
-                    data = json.loads((DATA / "weather/jeju.json").read_text(encoding="utf-8"))
+                    data = json.loads((DATA / "weather" / (event["forecast_id"] + ".json")).read_text(encoding="utf-8"))
                     event.update(forecast=data, body=Forecast.parse(data).text(event["tz"]))
             rows.append(row)
     return rows

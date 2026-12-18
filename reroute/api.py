@@ -1041,6 +1041,11 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
                 r = chat_undo.confirm(before, card["action"], now)
             elif card["action"]["type"] == "edit_item":
                 r = schedule.edit_item(before, action["item_id"], action["changes"], now, action.get("revision"))
+                if r.ok:
+                    item = next(i for i in r.state.items if i.id == action["item_id"])
+                    reason, blocked = weather.option_check(before, item, parse_aware(item.at), now)
+                    if blocked:
+                        r = schedule.Result(False, f"{reason}. 이전 카드는 적용하지 않았어요.")
             else:
                 r = schedule.add_item(before, action["item"], now)
             text, status = (f"바꿨어요. {r.message}" if r.ok else r.message), 200 if r.ok else 409

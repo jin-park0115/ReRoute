@@ -673,7 +673,10 @@ def respond(intent: Intent, state: TripState, now: datetime | None = None,
                 # 카드에는 미리 본 절대 시각과 그때의 버전을 담는다: 확인 시 '지금 + 분'으로 다시 계산하지 않게
                 seen = next(i for i in state.items if i.id == intent.item_id)
                 shown = next(i for i in r.state.items if i.id == intent.item_id)
-                note = weather.option_note(state, seen, parse_aware(shown.at), now or datetime.now(UTC))
+                note, blocked = weather.option_check(state, seen, parse_aware(shown.at), now or datetime.now(UTC))
+                if blocked:
+                    out["reply"] = f"{note}. 시간 변경을 보류했어요."
+                    return out
                 message = f"{r.message} {note}." if note else r.message
                 out["card"] = {"text": f"{message} 이렇게 바꿀까요?",
                                "action": {"type": "edit_item", "item_id": intent.item_id, "changes": {"at": shown.at},
