@@ -45,7 +45,7 @@ from reroute.agent import (
 from reroute.config import resolve_mode
 from reroute.gates import channel_filter
 from reroute.gates.prefilter import gate_in, no_impact
-from reroute.gates.recheck import pending_for_flight
+from reroute.gates.recheck import pending_for_flight, superseded_question
 from reroute.pipeline import (
     slack_cards,
     slack_evidence,
@@ -1027,11 +1027,16 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
             text, status = slack_cards.confirm(s, body.card_id, body.ok, _now(s))
             if status == 404:
                 raise HTTPException(404, text)
+            next_card = None
             if status == 200 and body.ok and s["state"] is not previous_state:
-                edited = s["state"].schedule_log[-1]["item_id"]
-                if any(edited in (step["shown"]["impact"] or {}).get("at_risk", []) for step in s["steps"]):
-                    _recalculate(s)
-            _say(s, "assistant", text, external=True)
+                revised = _recalculate_after_chat_edit(s, previous_state)
+                if revised:
+                    text += "\n" + "\n".join(revised)
+                    if next_card := travel_choices.meeting_card(s, previous_state):
+                        _save_chat_card(s, next_card, None)
+                        travel_choices.attach(s, next_card, [])
+                        text += "\n" + next_card["text"]
+            _say(s, "assistant", text, external=True, **({"card": next_card} if next_card else {}))
             return JSONResponse({"reply": text, "trip": _trip(s), "llm_calls": 0}, status_code=status)
     with _session(request, demo_key) as s:
         s["mode"] = _mode(demo_key)
@@ -1176,7 +1181,12 @@ def _recalculate_after_chat_edit(s: dict, before) -> list[str]:
                  a.reason if a.kind == "ground" and a.kept is not None else None) for a in options]
 
     for source in candidates:
-        if not (event := s["events"].get(source)):
+        if not (event := s["events"].get(source)) or event.trip_id != before.trip_id:
+            continue
+        # 후보가 없으면 정정 때 철회되는 제안도 없다. 같은 편·운항일의 이전 통지를 되살리지 않는다.
+        base = next((n for n in before.notified if n["event_id"] == source), None)
+        if base and base.get("key") and superseded_question(event, base, before):
+            s.get("unavailable", set()).discard(source)
             continue
         old, new = calc.propagate_delay(before, event), calc.propagate_delay(after, event)
         # 무관한 장소 미정 안내는 기존 제안을 교체할 근거가 아니다.
@@ -1186,8 +1196,25 @@ def _recalculate_after_chat_edit(s: dict, before) -> list[str]:
             affected.add(source)
     if not affected:
         return []
+    steps = [step for step in s["steps"] if step["after_event"] in affected]
+    # 공항 출발 시각에는 여유가 있어도 개별 이동편은 약속에 늦을 수 있다.
+    prior = {step["after_event"]: {a["id"] for a in step["shown"]["alternatives"] if a["pass"]}
+             for step in steps}
     _recalculate(s, affected)
-    return [f"기존 이동 제안 재계산: {step['reason']}" for step in s["steps"] if step["after_event"] in affected]
+    names = {a["id"]: a.get("name", a["id"]) for a in after.alternatives}
+    messages = []
+    for step in steps:
+        data = step["shown"]
+        added = [a for a in data["alternatives"] if a["pass"] and edited in (a.get("kept") or [])
+                 and a["id"] not in prior[step["after_event"]]]
+        if added and data.get("proposal_id"):
+            for option in added:
+                name = names.get(option["id"], option["id"])
+                messages.append(f"{name} 이용이 새로 가능해졌어요. {option['reason']}")
+            messages.append("이동편은 아직 확정되지 않았어요. 원하는 이동편을 별도로 승인해 주세요.")
+        else:
+            messages.append(f"기존 이동 제안 재계산: {step['reason']}")
+    return messages
 
 
 def _recalculate(s: dict, affected: set[str] | None = None) -> None:
@@ -1249,6 +1276,8 @@ def _recalculate(s: dict, affected: set[str] | None = None) -> None:
             unavailable.discard(source)
         else:
             unavailable.add(source)
+        if affected is not None and "alerts" in s:
+            alerts.update(s["alerts"], state, event, d, recalculated_at=_now(s))
         step.update(reason=d.reason, decision=d.decision, proposal_status=d.proposal.status if d.proposal else None,
                     shown=shown(state, event, d), personalized=_taste(state))
     s["state"] = state

@@ -188,9 +188,10 @@ def _risk_note(before: TripState, after: TripState, item_id: str) -> tuple[str, 
         at = _local(item.at, after)
         if depart.date() == at.date() and at >= depart:
             gap = _mins(at, depart)
-            reason = "약속 장소가 정해지지 않아" if not getattr(item, "location", None) else "약속 장소까지 이동 시간이 반영되지 않아"
-            return (f" 공항 출발 예상 {depart:%H:%M}부터 약속까지 {gap}분이에요."
-                    f" {reason} 제시간에 도착할지는 확인이 필요해요."), new.at_risk
+            note = f" 공항 출발 예상 {depart:%H:%M}부터 약속까지 {gap}분이에요."
+            if not getattr(item, "location", None):
+                return note + " 약속 장소가 정해지지 않아 제시간에 도착할지는 확인이 필요해요.", new.at_risk
+            return note + " 이 안에 약속 장소까지 이동해야 해요.", new.at_risk
     if old and item_id in old.at_risk:
         return " 지각 위험이 사라져요.", new.at_risk
     return "", new.at_risk

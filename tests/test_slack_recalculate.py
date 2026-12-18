@@ -1,0 +1,182 @@
+"""#230 Slack 합의와 약속 승인, 이동편 승인을 구분한다."""
+
+from copy import deepcopy
+from datetime import datetime
+from threading import Event
+
+import pytest
+from fastapi.testclient import TestClient
+
+from reroute import api
+from reroute.pipeline import slack, slack_source, slack_watch
+from reroute.tools.loader import load_scenario_inputs
+from reroute.types import Proposal
+
+
+@pytest.fixture
+def room(monkeypatch):
+    for key in ("SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY", "REROUTE_SLACK_LIVE"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("REROUTE_MODE", "cached")
+    monkeypatch.setattr(api.tools_read, "_RECORDS", {})
+    session = {"personalized": True}
+    monkeypatch.setattr(api, "_S", session)
+    state, events = api.load_scenario_inputs("S1")
+    apt = next(i for i in state.items if i.id == "APT-1")
+    apt.at, apt.location = "2027-05-24T22:00:00+09:00", "해솔 스테이 정문"
+    state.plan = ["FLT-1", "CAR-1", "HTL-1", "APT-1", "TKT-1"]
+    state.legs.append({"from": "HTL-1", "to": apt.id, "travel_min": 0})
+    state.traveler.update(max_extra_cost=10000, max_transfers=1)
+    monkeypatch.setattr(api, "load_scenario_inputs", lambda sid: (state, events))
+    api._initialize(session, "S1", None)
+    watch = session["slack_watch"] = slack_watch.Watch()
+    watch.channel = slack_source.Channel("C123", "그룹 DM", live=True)
+    watch.signal = Event()
+    watch.started_at = session["scenario_time"]
+    watch.generation = "test"
+    messages = [("A", "저녁 약속 10시 반으로 미룰까?"), ("B", "싫어"), ("C", "좋아"), ("B", "그래 ㅇㅋ")]
+    timestamp = int(datetime.fromisoformat("2027-05-24T19:10:00+09:00").timestamp())
+
+    def read(channel, trip, cursor, start, signal, since):
+        assert channel.id == "C123"
+        n = cursor or 0
+        batch = [{"ts": f"{timestamp + i * 60}.000001", "user": f"U{who}", "text": text}
+                 for i, (who, text) in enumerate(messages[n:n + 1], n)]
+        return slack.to_events(batch, channel.id, trip), n + len(batch)
+
+    monkeypatch.setattr(slack_source, "read", read)
+    with TestClient(api.app) as client:
+        for index in range(len(messages)):
+            assert watch.refresh_before_approval(state)
+            notice = client.get("/slack/watch").json()["notices"][0]
+            if index < 2:
+                assert "card" not in notice
+            assert apt.at.endswith("22:00:00+09:00") and not session["state"].proposals
+        yield client, notice["card"]["card_id"], messages
+
+
+def confirm(client, card, ok=True):
+    return client.post("/chat/confirm", json={"card_id": card, "ok": ok})
+
+
+@pytest.mark.parametrize("private", [False, True])
+def test_no_route_then_slack_approval_then_separate_transport_approval(room, private):
+    client, card, _ = room
+    if private:
+        # 저장소 없이도 개인 여행의 원문·선호 검증 경로와 여행별 카드 서명을 함께 거친다.
+        api._S.update(instance_id="00000000-0000-4000-8000-000000000001", shared={}, shared_revision=0,
+                      overrides=set(), finished_at=None)
+        assert confirm(client, card).status_code == 409
+        card = client.get("/slack/watch").json()["notices"][0]["card"]["card_id"]
+    original = api._S["steps"][0]["shown"]
+    assert "APT-1" not in original["impact"]["at_risk"]
+    assert not any(a["pass"] for a in original["alternatives"])
+    assert "10분 지각" in next(a["reason"] for a in original["alternatives"] if a["id"] == "ALT-LIMO")
+    response = confirm(client, card)
+    assert response.status_code == 200
+    data = response.json()
+    assert data["llm_calls"] == 0 and not data["trip"]["vendor_requests"]
+    for fact in ("22:00 → 22:30", "리무진 버스", "새로", "5,500원", "22:10", "20분 여유", "별도로 승인"):
+        assert fact in data["reply"]
+    assert "이동 시간이 반영되지 않아" not in data["reply"]
+    assert not api._S["unavailable"]
+    proposal, = api._S["state"].proposals
+    assert proposal.status == "pending_approval" and proposal.alternative_id == "ALT-LIMO"
+    assert data["trip"]["steps"][0]["shown"]["proposal_id"] == proposal.proposal_id
+    alert, = api.alerts.opened(data["trip"]["alerts"])
+    assert alert["proposal_id"] == proposal.proposal_id and alert["cta"] == "alternatives"
+    transport = data["trip"]["chat"][-1]["card"]
+    assert transport["action"] == {"type": "user_approved", "proposal_ref": proposal.proposal_id}
+    assert transport["travel"]["cost"] == 5500 and proposal.proposal_id not in data["reply"]
+    assert confirm(client, card).status_code == 404
+    assert len(api._S["state"].schedule_log) == len(api._S["state"].proposals) == 1
+    assert not any(getattr(i, "vendor_status", None) == "waiting" for i in api._S["state"].items)
+    assert confirm(client, transport["card_id"]).status_code == 200
+    assert api._S["state"].proposals[0].status == "approved"
+    assert not api.alerts.opened(api._S["alerts"])
+    assert confirm(client, transport["card_id"]).status_code == 404
+    approval = {"proposal_id": proposal.proposal_id}
+    # 차단된 재요청도 이벤트 기록에는 남지만 일정·제안·업체 요청은 바뀌지 않는다.
+    approved = api._S["state"].model_dump(exclude={"notified"})
+    assert client.post("/approve", json=approval).status_code == 409
+    assert api._S["state"].model_dump(exclude={"notified"}) == approved
+
+
+@pytest.mark.parametrize("case", ["거절", "번복", "조회 실패", "일정 버전 변경"])
+def test_no_recalculation_when_not_applied(room, case, monkeypatch):
+    client, card, messages = room
+    if case == "번복":
+        messages.append(("A", "원래대로 하자"))
+    elif case == "조회 실패":
+        def fail(*args, **kwargs):
+            raise slack_source.ReadError("요청 제한", 60)
+
+        monkeypatch.setattr(slack_source, "read", fail)
+    elif case == "일정 버전 변경":
+        next(i for i in api._S["state"].items if i.id == "APT-1").revision += 1
+    monkeypatch.setattr(api, "_recalculate", lambda *args: pytest.fail("미승인 일정 재계산"))
+    before, steps = api._S["state"].model_dump(), deepcopy(api._S["steps"])
+    result = confirm(client, card, case != "거절")
+    assert result.status_code == (200 if case == "거절" else 409)
+    assert api._S["state"].model_dump() == before and api._S["steps"] == steps
+
+
+@pytest.mark.parametrize("case", ["재확인", "거절"])
+def test_new_transport_card_can_be_refused_or_invalidated(room, case):
+    client, card, _ = room
+    trip = confirm(client, card).json()["trip"]
+    transport = trip["chat"][-1]["card"]
+    if case == "재확인":
+        api._S["state"].traveler["max_extra_cost"] = 3000
+        assert confirm(client, transport["card_id"]).status_code == 404
+    else:
+        assert confirm(client, transport["reject_card_id"]).status_code == 200
+        assert api._S["state"].proposals[0].status == "rejected"
+        assert confirm(client, transport["card_id"]).status_code == 404
+    assert api._S["state"].schedule_log == trip["schedule_log"]
+    assert not any(getattr(i, "vendor_status", None) == "waiting" for i in api._S["state"].items)
+
+
+def test_newer_flight_correction_cannot_revive_a_hidden_route(room):
+    client, card, _ = room
+    _, events = load_scenario_inputs("S4")
+    correction = api._process(api._S, events[-1])
+    assert correction.decision == "silent_no_impact"
+    assert confirm(client, card).status_code == 409
+    updated = client.get("/slack/watch").json()["notices"][0]["card"]["card_id"]
+    result = confirm(client, updated)
+    assert result.status_code == 200 and "22:30" in result.json()["reply"]
+    assert not api._S["state"].proposals
+    assert "리무진" not in result.json()["reply"]
+
+
+def test_only_pending_proposals_on_affected_trip_are_replaced(room):
+    client, card, _ = room
+    session = api._S
+    session["state"].traveler["max_extra_cost"] = 50000
+    api._recalculate(session)
+    state = session["state"]
+    old, = state.proposals
+    foreign = Proposal(proposal_id="other", alternative_id="ALT-TAXI", source_event_id="other-event")
+    waiting = Proposal(proposal_id="waiting", alternative_id="ALT-TAXI", status="approved", source_event_id="done")
+    state.proposals.extend([foreign, waiting])
+    session["events"]["other-event"] = session["events"][old.source_event_id].model_copy(
+        update={"event_id": "other-event", "trip_id": "other-trip"})
+    session["steps"].append({**deepcopy(session["steps"][0]), "after_event": "other-event"})
+    other_step = deepcopy(session["steps"][-1])
+    session["alerts"].append({**session["alerts"][0], "id": "ALR-2", "event_id": "other-event"})
+    session["cards"] = {p.proposal_id: {"action": {"type": "user_approved", "proposal_ref": p.proposal_id}}
+                        for p in (old, foreign)}
+    rental = next(i for i in state.items if i.id == "CAR-1")
+    rental.vendor_status, rental.vendor_proposal_id = "waiting", waiting.proposal_id
+    state.vendor_requests = [{"item_id": rental.id, "simulated": True, "text": "기존 문의"}]
+    assert confirm(client, card).status_code == 200
+    current = session["state"]
+    assert next(i for i in current.items if i.id == rental.id) == rental
+    assert current.vendor_requests == state.vendor_requests
+    assert session["steps"][-1] == other_step and list(session["cards"]) == ["other"]
+    assert foreign in current.proposals and waiting in current.proposals
+    assert session["alerts"][1]["status"] == "open"
+    assert "card" not in session["chat"][-1]
+    assert next(p for p in current.proposals if p.proposal_id == old.proposal_id).status == "withdrawn"
+    assert confirm(client, old.proposal_id).status_code == 404
