@@ -182,6 +182,15 @@ def _risk_note(before: TripState, after: TripState, item_id: str) -> tuple[str, 
     if item_id in new.at_risk:
         when = f" 공항 출발 {_local(exit_at, after):%H:%M}보다 이르러" if exit_at else ""
         return f"{when} 지각 위험이 있어요.", new.at_risk
+    item = next((i for i in after.items if i.id == item_id), None)
+    if exit_at and item and item.type == "appointment" and getattr(item, "at", None):
+        depart = _local(exit_at, after)
+        at = _local(item.at, after)
+        if depart.date() == at.date() and at >= depart:
+            gap = _mins(at, depart)
+            reason = "약속 장소가 정해지지 않아" if not getattr(item, "location", None) else "약속 장소까지 이동 시간이 반영되지 않아"
+            return (f" 공항 출발 예상 {depart:%H:%M}부터 약속까지 {gap}분이에요."
+                    f" {reason} 제시간에 도착할지는 확인이 필요해요."), new.at_risk
     if old and item_id in old.at_risk:
         return " 지각 위험이 사라져요.", new.at_risk
     return "", new.at_risk

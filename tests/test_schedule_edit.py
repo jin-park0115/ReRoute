@@ -27,12 +27,14 @@ def _at(state, item_id):
     return next(i for i in state.items if i.id == item_id).at
 
 
-def test_shift_appointment_clears_risk(s1):
+def test_shift_appointment_clears_exit_conflict_only(s1):
     before = s1.model_dump()
     r = schedule.edit_item(s1, "APT-1", {"shift_min": 30}, NOW)
     assert r.ok and _at(r.state, "APT-1") == "2027-05-24T21:15:00+09:00"
     assert next(i for i in r.state.items if i.id == "APT-1").revision == 2
-    assert "20:45 → 21:15" in r.message and "지각 위험이 사라져요" in r.message
+    assert "20:45 → 21:15" in r.message and "공항 출발 예상 20:50부터 약속까지 25분" in r.message
+    assert "약속 장소가 정해지지 않아" in r.message and "지각 위험이 사라져요" not in r.message
+    assert "APT-1" not in r.at_risk
     assert r.state.schedule_log == [{"item_id": "APT-1", "before": "2027-05-24T20:45:00+09:00",
                                      "after": "2027-05-24T21:15:00+09:00"}]
     assert s1.model_dump() == before  # 원본 불변

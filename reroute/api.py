@@ -63,7 +63,7 @@ from reroute.tools.alternatives import find_alternatives
 from reroute.tools.booking_trip import build_trip
 from reroute.tools.loader import ROOT, load_scenario_inputs, load_trip_state
 from reroute.tools.policy import Reason
-from reroute.tools.presentation import active_booking_cards, shown, travel_details
+from reroute.tools.presentation import active_booking_cards, shown
 from reroute.tools.timeutil import parse_aware
 from reroute.types import Decision, Event
 
@@ -166,6 +166,9 @@ def _process(s: dict, event: Event) -> Decision:
         d = weather.handle(event, state)
         if getattr(event, "weather_item", None):
             # 실시간 예보는 시연 녹화의 단계 번호와 승인 순서를 바꾸지 않는다.
+            if d.decision == "silent_duplicate":
+                # 감시 카드는 최신 수치로 갱신하되 같은 알림을 다시 쌓지 않는다.
+                return d
             history = s.setdefault("weather_log", [])
             last = next((row for row in reversed(history) if row["item_id"] == event.weather_item), None)
             if (last and last["source_record_id"] == event.source_record_id
@@ -754,7 +757,7 @@ def _say(s: dict, role: str, text: str, **extra) -> None:
 def _save_chat_card(s: dict, card: dict | None, delay: dict | None) -> None:
     if card is not None:
         # reset 뒤에도 겹치지 않게 한다. 지각 재계산용 기준 시각은 서버에만 둔다.
-        if details := travel_details(s["state"], s["steps"], card["action"]):
+        if details := travel_choices.card_details(s, card["action"]):
             card["travel"] = details
         card["card_id"] = f"CARD-{uuid.uuid4().hex[:12]}"
         s["cards"][card["card_id"]] = {**card, "_delay": delay}
@@ -973,7 +976,11 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
                 _USED["calls"] += 1
                 return True
 
-            out = chat.reply(body.text, s["state"], mode, _now(s), active_booking_cards(s["state"], s["steps"]),
+            previous = s.get("preview_context")
+            last_id = s["chat"][-1]["id"] if s["chat"] else None
+            context = previous[1] if previous and previous[0] == last_id else None
+            query = chat.preview_followup(body.text, context, s["state"])
+            out = chat.reply(query, s["state"], mode, _now(s), active_booking_cards(s["state"], s["steps"]),
                              s.get("bookings"), s.get("chat_options"), reserve)
         _say(s, "user", body.text, request_id=request_id)
         if not out.pop("_retry_schedule", False):
@@ -996,6 +1003,10 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
             out["reply"] += f" ({d.reason})"
             status = 409 if d.decision == "hold" else 200
         _say(s, "assistant", out["reply"], card=out["card"], citations=out.get("citations"), booking_card=out.get("booking_card"))
+        if preview_context := out.pop("_preview", None):
+            s["preview_context"] = (s["chat"][-1]["id"], preview_context)
+        if ref := out.pop("_travel_info", None):
+            s["travel_info"] = (s["chat"][-1]["id"], *ref)
         if retry := out.pop("_retry_card", None):
             s["travel_retry"] = (len(s["chat"]), retry)
         return JSONResponse({**out, "trip": _trip(s)}, status_code=status)
@@ -1051,6 +1062,11 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
                 r = chat_undo.confirm(before, card["action"], now)
             elif card["action"]["type"] == "edit_item":
                 r = schedule.edit_item(before, action["item_id"], action["changes"], now, action.get("revision"))
+                if r.ok:
+                    item = next(i for i in r.state.items if i.id == action["item_id"])
+                    reason, blocked = weather.option_check(before, item, parse_aware(item.at), now)
+                    if blocked:
+                        r = schedule.Result(False, f"{reason}. 이전 카드는 적용하지 않았어요.")
             else:
                 r = schedule.add_item(before, action["item"], now)
             text, status = (f"바꿨어요. {r.message}" if r.ok else r.message), 200 if r.ok else 409
