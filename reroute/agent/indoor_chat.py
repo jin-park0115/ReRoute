@@ -337,11 +337,25 @@ def reply(s, text, now):
         and as_utc(i.at) > as_utc(now)
         and (getattr(i, "outdoor", False) or getattr(i, "weather_area", None))
     ]
-    named = [
+    mentioned = [
         i
-        for i in items
-        if getattr(i, "name", "") and re.sub(r"\s+", "", i.name) in compact
+        for i in state.items
+        if i.status != "cancelled"
+        and getattr(i, "name", "")
+        and re.sub(r"\s+", "", i.name) in compact
     ]
+    named = [i for i in mentioned if i in items]
+    if mentioned and not named and not details:
+        # 사용자가 지정한 일정이 대상이 아니면 다른 일정 카드로 넘어가지 않는다.
+        i = mentioned[0]
+        why = (
+            "예약·입장권 일정이라 앱에서 바꿀 수 없어요"
+            if i.type not in schedule.EDITABLE
+            else "이미 시작했거나 지난 일정이에요"
+            if not getattr(i, "at", None) or as_utc(i.at) <= as_utc(now)
+            else "야외 일정이 아니라 날씨 대안 대상이 아니에요"
+        )
+        return _answer(f"{i.name}: {why}. 기존 일정은 그대로예요.")
     affected = [
         i for i in items if i.id in (_notice(state, i) or {}).get("weather_items", [])
     ]
@@ -355,7 +369,10 @@ def reply(s, text, now):
             "야외 일정을 먼저 지정해 주세요."
             if not items
             else "어떤 일정인가요? 일정 이름과 함께 실내 대안을 요청해 주세요. "
-            + ", ".join(getattr(i, "name", i.id) for i in items)
+            + ", ".join(
+                f"{getattr(i, 'name', i.id)}({str(i.at)[5:10]} {str(i.at)[11:16]})"
+                for i in items
+            )
         )
     item = items[0]
     notice = _notice(state, item)

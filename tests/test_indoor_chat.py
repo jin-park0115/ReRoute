@@ -412,3 +412,13 @@ def test_review_late_request_after_skip_needs_new_choice():
     walk = next(i for i in api._S["state"].items if i.id == "APT-1")
     assert walk.status != "cancelled" and walk.at.startswith("2027-05-25T12:00")
     assert confirm(c, again, ok=False).is_success  # 보류는 계속 가능
+
+
+def test_review_named_ineligible_item_does_not_open_other_card(client):
+    ticket = next(i for i in api._S["state"].items if i.id == "TKT-1")
+    ticket.name, ticket.outdoor = "애월 야외 정원 입장권", True
+    walk = next(i for i in api._S["state"].items if i.id == "APT-1").model_dump()
+    out = client.post("/chat", json={"text": "애월 야외 정원 입장권 실내 대안 보여줘"}).json()
+    assert out["card"] is None and "애월 야외 정원 입장권" in out["reply"] and "바꿀 수 없어요" in out["reply"]
+    assert next(i for i in api._S["state"].items if i.id == "APT-1").model_dump() == walk
+    assert ask(client, "애월 해안 산책 실내 대안 보여줘")
