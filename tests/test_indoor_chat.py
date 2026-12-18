@@ -460,3 +460,25 @@ def test_codex_first_request_with_later_only():
     out = c.post("/chat", json={"text": "애월 해안 산책 실내 대안 보여줘, 시간만 늦춰줘"}).json()
     card = out["card"]
     assert card and card["action"]["index"] is None and "더 늦은 시간 대안이 없어요" in out["reply"]
+
+
+def test_codex_bare_number_with_unpriced_places_does_not_cancel(client, monkeypatch):
+    monkeypatch.setitem(api._S, "scenario_id", "custom")
+    monkeypatch.setattr(indoor_search, "enabled", lambda: True)
+    monkeypatch.setenv("REROUTE_GOOGLE_PLACES_KEY", "fake")
+    monkeypatch.delenv("REROUTE_KAKAO_REST_KEY", raising=False)
+    day = {"year": 2027, "month": 5, "day": 25}
+    hours = {"periods": [{"open": {"date": day, "hour": 9}, "close": {"date": day, "hour": 18}}]}
+    places = [{"id": f"g{n}", "primaryType": "library", "businessStatus": "OPERATIONAL",
+               "googleMapsUri": f"https://maps.google.com/?cid={n}", "displayName": {"text": f"도서관{n}"},
+               "currentOpeningHours": hours} for n in (1, 2)]
+    monkeypatch.setattr(httpx, "post", lambda url, **kw: httpx.Response(
+        200, request=httpx.Request("POST", url),
+        json={"places": places, "routingSummaries": [{"legs": [{"duration": "300s"}]}] * 2}))
+    first = ask(client)
+    assert first and "장소 2 · 도서관2" in first["text"]
+    out = client.post("/chat", json={"text": "2번"}).json()
+    card = out["card"]
+    assert card and card["action"]["index"] == first["action"]["index"] and "장소 2" in out["reply"]
+    assert ask(client, "장소 2 비용 1000원")  # 비용 보완 흐름은 그대로
+    assert next(i for i in api._S["state"].items if i.id == "APT-1").status != "cancelled"

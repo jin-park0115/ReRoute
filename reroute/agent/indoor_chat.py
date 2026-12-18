@@ -275,6 +275,15 @@ def reply(s, text, now):
             if not _valid(s, ctx, now):
                 return _answer("일정이나 예보가 바뀌었어요. 다시 조회해 주세요.")
             choices = ctx["options"]
+            if match and ctx.get("place_rows") and pending:
+                # 장소 번호와 카드 번호가 둘 다 화면에 있어 ‘N번’만으로는 어느 쪽인지 알 수 없다.
+                s["indoor_pending"] = {**pending, "length": len(s["chat"]) + 2}
+                out = _card(ctx, saved["action"]["index"])
+                out["reply"] = out["card"]["text"] = (
+                    "‘장소 N’과 카드 항목 번호가 겹쳐요. 장소는 ‘장소 N 비용 3000원’처럼, "
+                    "카드 항목은 아래 버튼으로 골라 주세요.\n\n" + out["reply"]
+                )
+                return out
             if match:
                 key = match[1] or match[2]
                 idx = int(key) - 1 if key.isdigit() else ORDER[key]
@@ -427,6 +436,7 @@ def reply(s, text, now):
         ctx["details"] = details
     if rows := result.get("pending"):
         s["indoor_pending"] = {**ctx, "length": len(s["chat"]) + 2, "rows": rows}
+        ctx["place_rows"] = len(rows)
         lines = [
             "Google Maps 검색 결과 · 이동시간이나 비용이 확인되지 않아 장소 교체는 보류했어요."
         ]
