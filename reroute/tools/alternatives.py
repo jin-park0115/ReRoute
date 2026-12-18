@@ -120,12 +120,17 @@ def _meetings(state: TripState, hotel: Item, depart: datetime) -> Iterator[tuple
     """숙소에서 이어지는 약속. 역방향 이동 시간이나 비슷한 지명으로 거리를 추정하지 않는다."""
     zone = ZoneInfo(state.tz)
     day = depart.astimezone(zone).date()
-    following = state.plan[state.plan.index(hotel.id) + 1:] if hotel.id in state.plan else []
+    hotel_index = state.plan.index(hotel.id) if hotel.id in state.plan else None
+    preceding = set(state.plan[:hotel_index]) if hotel_index is not None else set()
+    following = set(state.plan[hotel_index + 1:]) if hotel_index is not None else set()
     legs = {leg["to"]: leg.get("travel_min") for leg in state.legs if leg["from"] == hotel.id}
     for item in state.items:
         if item.type != "appointment" or item.status == "cancelled" or not getattr(item, "at", None):
             continue
         at = parse_aware(item.at).astimezone(zone)
+        # 이전 약속의 지각 여부는 지연 계산에 맡기고, 숙소에서 이어질 약속만 비교한다.
+        if item.id in preceding or as_utc(at) < as_utc(depart):
+            continue
         location = getattr(item, "location", None)
         if not location and (item.id in legs or (item.id in following and at.date() == day)):
             # 약속 장소가 사라지면 이전에 등록한 구간도 현재 위치의 근거가 될 수 없다.

@@ -5,7 +5,7 @@ import { Badge, BottomBar, Evidence, type PageProps } from '../components/common
 import { FlightBooking } from '../components/flight/FlightBooking'
 import { FlightChoice } from '../components/flight/FlightChoice'
 import { BudgetCompare } from '../components/alternatives/BudgetCompare'
-import { altArrival, altCost, altName, altTravelMin, hhmm, minutesBetween, ro, won } from '../services/tripView'
+import { allMissCheckin, altArrival, altCost, altName, altTravelMin, hhmm, minutesBetween, ro, won } from '../services/tripView'
 
 export function AlternativesPage({ r, trip, go, demo }: PageProps) {
   const v = r.view!
@@ -64,7 +64,12 @@ export function AlternativesPage({ r, trip, go, demo }: PageProps) {
 
         {!offer && <div className="box"><b>지금은 비교할 이동 방법이 없어요</b><p className="sub">일정에 변경이 생기면 대안을 찾아 드릴게요.</p></div>}
         {offer && !passed.length && (
-          <div className="box"><b>조건에 맞는 이동 방법이 없어요</b><p className="sub">이동편별로 어떤 조건을 충족하지 못했는지 확인해 주세요.</p></div>
+          <div className="box">
+            <b>조건에 맞는 이동 방법이 없어요</b>
+            <p className="sub">{allMissCheckin(offer)
+              ? '모든 이동편이 체크인 마감을 넘겨요. 숙소에 늦은 체크인을 문의해 주세요.'
+              : '이동편별로 어떤 조건을 충족하지 못했는지 확인해 주세요.'}</p>
+          </div>
         )}
 
         {hasFlight && (

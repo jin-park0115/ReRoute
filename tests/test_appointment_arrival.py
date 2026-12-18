@@ -6,7 +6,7 @@ import pytest
 from conftest import ScriptedModel, _call
 
 from reroute.agent import agent, tools_read
-from reroute.tools.alternatives import find_alternatives
+from reroute.tools.alternatives import find_alternatives, no_meeting_route
 from reroute.tools.calc import propagate_delay
 from reroute.tools.loader import load_scenario_inputs
 from reroute.tools.presentation import shown
@@ -57,6 +57,27 @@ def test_meeting_boundary_and_onward_leg(time, minutes, passed):
     assert bus.arrive.strftime("%H:%M") == "22:10"
     assert ("정각" if passed else "1분 지각") in bus.reason
     assert (bus.kept if passed else bus.at_risk) == ["APT-1"]
+
+
+@pytest.mark.parametrize(("time", "before_hotel", "has_leg"), [
+    ("09:00", False, True), ("09:00", False, False),
+    ("21:30", True, True), ("21:30", True, False),
+])
+def test_past_or_before_hotel_meeting_does_not_block_ground_routes(time, before_hotel, has_leg):
+    state, event, _ = trip(time, 10, "식당")
+    if before_hotel:
+        state.plan = ["FLT-1", "CAR-1", "APT-1", "HTL-1", "TKT-1"]
+    if not has_leg:
+        state.legs.pop()
+    options = list(candidates(state, event).values())
+    assert {a.id for a in options if a.passed} == {"ALT-TAXI", "ALT-LIMO"}
+    assert not no_meeting_route(options)
+    assert all(a.kept is None and "약속" not in a.reason for a in options)
+
+
+def test_meeting_at_airport_exit_is_not_in_the_past():
+    state, event, _ = trip("20:50")
+    assert no_meeting_route(list(candidates(state, event).values()))
 
 
 def test_unknown_not_zero_and_reverse_leg_is_not_used():

@@ -4,7 +4,7 @@ import { FlightBooking } from '../components/flight/FlightBooking'
 import { airport, iconFor, VENDOR } from '../components/common/labels'
 import { BottomBar, Line, type LineProps, type PageProps } from '../components/common/ui'
 import { API_URL, ApiError, deleteItem } from '../services/api'
-import { altCost, altName, altTravelMin, dayKey, dayLabel, delayWarning, hhmm, minutesBetween, won } from '../services/tripView'
+import { allMissCheckin, altCost, altName, altTravelMin, dayKey, dayLabel, delayWarning, hhmm, minutesBetween, won } from '../services/tripView'
 
 type Row = LineProps & { at: string; key: string }
 
@@ -30,6 +30,7 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
   const t = v.impact?.new_times ?? {}
   const c = v.chosen
   const offer = v.offer
+  const missedCheckin = allMissCheckin(offer)
   const status = offer?.proposal?.status
   const hotel = v.items.find((i) => i.type === 'hotel')
   const base = v.flight?.arrive ?? ''
@@ -105,7 +106,7 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
           badge: { text: `${minutesBetween(c.arrive, i.checkin_until)}분 여유`, tone: 'ok' } })
       } else {
         rows.push({ key: i.id, at: i.checkin_until, icon, time: hhmm(i.checkin_until, tz), title: `${i.name} 체크인 마감`,
-          detail: late ? '마감 전에 도착할 이동 방법이 없어요' : '체크인 가능',
+          detail: missedCheckin ? '마감 전에 도착할 이동 방법이 없어요' : late ? '체크인 시간을 확인해 주세요' : '체크인 가능',
           badge: late ? { text: '마감 초과 위험', tone: 'warn' } : undefined })
       }
     } else if (i.at) {
@@ -146,7 +147,7 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
             ) : (
               <>
                 <h2 className="mt-1.5 mb-1.5">조건에 맞는 이동 방법이 없어요</h2>
-                <p className="sub">이동 방법 비교에서 제외 이유를 확인해 주세요.</p>
+                <p className="sub">{missedCheckin ? '숙소에 늦은 체크인을 문의해 주세요.' : '이동 방법 비교에서 제외 이유를 확인해 주세요.'}</p>
               </>
             )}
             {c?.kind === 'flight' && !!c.unconfirmed?.length && (

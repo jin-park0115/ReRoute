@@ -2,7 +2,7 @@ import { iconFor, VENDOR } from '../components/common/labels'
 import { BottomBar, Evidence, Line, type LineProps, type PageProps } from '../components/common/ui'
 import { HeroCarousel } from '../components/home/HeroCarousel'
 import { deriveAlerts, nextItem, openAlerts } from '../services/alerts'
-import { activeWeather, altName, dayLabel, delayWarning, hhmm, minutesBetween, ro, when, type Trip, type TripView } from '../services/tripView'
+import { activeWeather, allMissCheckin, altName, dayLabel, delayWarning, hhmm, minutesBetween, ro, when, type Trip, type TripView } from '../services/tripView'
 import type { Item } from '../types/records'
 import { WeatherNotice } from '../components/common/WeatherNotice'
 
@@ -53,7 +53,8 @@ function itemLine(i: Item, v: TripView, trip: Trip, base: string): LineProps | n
     const c = v.chosen
     return {
       icon, time: hhmm(i.checkin_until, v.tz), title: '체크인 마감',
-      detail: c ? `${altName(trip, c)}${c.kind === 'flight' ? ' + 택시 직행' : ''} 이용 시 ${hhmm(c.arrive, v.tz)} 도착` : late ? '마감 전에 도착할 이동 방법이 없어요' : i.name,
+      detail: c ? `${altName(trip, c)}${c.kind === 'flight' ? ' + 택시 직행' : ''} 이용 시 ${hhmm(c.arrive, v.tz)} 도착`
+        : allMissCheckin(v.offer) ? '숙소에 늦은 체크인을 문의해 주세요.' : late ? '체크인 시간을 확인해 주세요' : i.name,
       badge: late ? { text: '마감 초과 위험', tone: 'warn' } : c ? { text: `${minutesBetween(c.arrive, i.checkin_until)}분 여유`, tone: 'ok' } : undefined,
     }
   }

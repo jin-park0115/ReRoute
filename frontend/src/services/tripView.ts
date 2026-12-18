@@ -15,6 +15,13 @@ export interface Offer {
   citations: Citation[]
 }
 
+/** 택시 한 대의 마감 위험과 구분해 Python이 기록한 모든 후보의 제외 사유를 확인한다. */
+export function allMissCheckin(offer: Offer | null): boolean {
+  const options = offer?.alternatives ?? []
+  return options.length > 0 && options.every((a) =>
+    !a.pass && a.kind !== 'flight' && a.reason.includes('체크인 마감 초과('))
+}
+
 export interface Vendor {
   status: NonNullable<Item['vendor_status']>
   card?: string

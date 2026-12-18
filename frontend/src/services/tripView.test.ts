@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { AlternativesPage } from '../pages/AlternativesPage'
+import { HomePage } from '../pages/HomePage'
+import { ItineraryPage } from '../pages/ItineraryPage'
 import type { Replay } from '../hooks/useReplay'
 import { WeatherNotice } from '../components/common/WeatherNotice'
 import { describe, expect, it } from 'vitest'
@@ -151,6 +153,34 @@ it('S6 통과한 대안이 없으면 제안 없이 개입', () => {
   expect(v.offer?.alternatives.some((a) => a.pass)).toBe(false)
 })
 
+function routePages(run: Run) {
+  const runId = run.entry.id
+  const r: Partial<Replay> = {
+    run, runId, pos: 1, view: deriveView(run, 1, index.trip), actions: [], runs: { [runId]: run },
+    weather: { linked: false } as Replay['weather'],
+  }
+  const props = { r: r as Replay, trip: index.trip, go: () => {}, demo: true }
+  return [
+    renderToStaticMarkup(createElement(AlternativesPage, props)),
+    renderToStaticMarkup(createElement(ItineraryPage, { ...props, toast: () => {} })),
+    renderToStaticMarkup(createElement(HomePage, props)),
+  ]
+}
+
+it('S6 모든 이동편이 마감을 넘기면 홈·비교·일정 화면에 늦은 체크인 문의를 안내한다', () => {
+  for (const html of routePages(runs.S6)) {
+    expect(html).toContain('숙소에 늦은 체크인을 문의해 주세요.')
+  }
+})
+
+it('택시가 마감을 넘겨도 다른 이동편이 예산만 초과하면 늦은 체크인을 권하지 않는다', () => {
+  const run = structuredClone(runs.S6)
+  const early = run.record.steps[0].shown.alternatives[0]
+  early.reason = '예산 초과'
+  early.arrive = '2027-05-24T22:55:00+09:00'
+  for (const html of routePages(run)) expect(html).not.toContain('늦은 체크인')
+})
+
 it('약속과 예산을 함께 만족하는 후보가 없으면 제외 이유와 문의 초안만 안내한다', () => {
   const run = structuredClone(runs.S1)
   const step = run.record.steps[0]
@@ -159,9 +189,8 @@ it('약속과 예산을 함께 만족하는 후보가 없으면 제외 이유와
     a.pass = false
     a.reason = a.id === 'ALT-LIMO' ? '22:10 도착, 10분 지각' : '예산 초과'
   }
-  const v = deriveView(run, 1, index.trip)
-  const r: Partial<Replay> = { run, runId: 'S1', view: v, actions: [], runs: { S1: run } }
-  const html = renderToStaticMarkup(createElement(AlternativesPage, { r: r as Replay, trip: index.trip, go: () => {}, demo: true }))
+  const [html, itinerary] = routePages(run)
+  expect(itinerary).not.toContain('늦은 체크인')
   expect(html).toContain('22:10 도착, 10분 지각')
   expect(html).toContain('예산 초과')
   expect(html).toContain('렌터카 문의 초안 확인하기')
