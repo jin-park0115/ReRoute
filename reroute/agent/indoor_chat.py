@@ -45,15 +45,43 @@ def _places(s, item, now, details=None):
     area = getattr(item, "weather_area", None) or getattr(item, "location", None)
     day = parse_aware(item.at).astimezone(ZoneInfo(state.tz)).date()
     records = _records(s, area, day)
+    if records and s["scenario_id"] != "S25" and area in indoor_search.AREAS:
+        from reroute.pipeline import indoor_routes
+
+        lat, lon = indoor_search.AREAS[area]
+        if details:
+            records = [r for r in records if r["id"] == details["id"]]
+        indoor_routes.enrich(
+            records, {"latitude": lat, "longitude": lon}, parse_aware(item.at)
+        )
+        for row in records:
+            if row.get("mode"):
+                fare = "미확인" if row["fare"] is None else f"{row['fare']:,}원"
+                admission = (
+                    "미확인" if row["admission"] is None else f"{row['admission']:,}원"
+                )
+                row["route_text"] = (
+                    f"지역 중심 기준 {row['mode']} 갈 때 {row['one_way_min']}분, 올 때 {row['return_min']}분 · 왕복 예상 운임 {fare} · 입장료 {admission}"
+                )
+                if row["mode"] == "택시":
+                    row["route_text"] += " (카카오 현재 교통 기준)"
     if details and records:
         records = [
             {
                 **row,
                 "one_way_min": max(row["one_way_min"] or 0, details["minutes"]),
-                "price_krw": max(row["price_krw"] or 0, details["cost"]),
+                "return_min": max(row.get("return_min", 0), details["minutes"]),
+                "price_krw": max(
+                    row["price_krw"] or row.get("fare") or 0,
+                    details["cost"]
+                    + ((row.get("fare") or 0) if details.get("admission_only") else 0),
+                ),
             }
             for row in records
-            if row["id"] == details["id"] and row["name"] == details["name"]
+            if row["id"] == details["id"]
+            and row["name"] == details["name"]
+            and (not details.get("admission_only") or row.get("fare") is not None)
+            and (details["minutes"] or row.get("one_way_min"))
         ]
     result = indoor.recommend_indoor(
         state,
@@ -79,7 +107,16 @@ def _places(s, item, now, details=None):
                 )
             ).strftime("%H:%M"):
                 continue
+            if row.get("one_way_min"):
+                budget = state.traveler.get("max_extra_cost")
+                if budget is not None and (row.get("fare") or 0) > budget:
+                    continue
+                if not indoor.recommend_indoor(
+                    state, item.id, now, [row], travel_allowed=True
+                )["options"]:
+                    continue
             rows.append(row)
+        rows.sort(key=lambda r: not r.get("one_way_min"))
         result["pending"] = rows[:3]
     return result
 
@@ -164,22 +201,37 @@ def reply(s, text, now):
     compact = re.sub(r"\s+", "", text).rstrip(".?!")
     pending = s.pop("indoor_pending", None)
     details = None
-    if re.fullmatch(r"장소[1-3]번?편도[0-9]{1,4}분비용[0-9]{1,9}원", compact):
+    if re.fullmatch(
+        r"장소[1-3]번?(?:편도[0-9]{1,4}분)?(?:비용|입장료)[0-9]{1,9}원", compact
+    ):
         if (
             not pending
             or len(s["chat"]) != pending["length"]
             or not _valid(s, pending, now)
         ):
             return _answer("이전 조회가 만료됐어요. 실내 대안을 다시 요청해 주세요.")
-        number, minutes, cost = map(int, re.findall("[0-9]+", compact))
-        if number > len(pending["rows"]) or not 0 < minutes <= 1440:
+        number, *times, cost = map(int, re.findall("[0-9]+", compact))
+        minutes = times[0] if times else 0
+        if (
+            number > len(pending["rows"])
+            or minutes > 1440
+            or (
+                not minutes
+                and (times or not pending["rows"][number - 1].get("one_way_min"))
+            )
+        ):
             return _answer("장소 번호나 이동시간을 확인한 뒤 다시 조회해 주세요.")
         row = pending["rows"][number - 1]
+        if "입장료" in compact and row.get("fare") is None:
+            return _answer(
+                "운임을 확인하지 못했어요. 대안을 다시 조회해 총비용을 알려주세요."
+            )
         details = {
             "id": row["id"],
             "name": row["name"],
             "minutes": minutes,
             "cost": cost,
+            "admission_only": "입장료" in compact,
         }
         compact = "실내대안"
     last = (s["chat"][-1].get("card") or {}) if s["chat"] else {}
@@ -320,11 +372,18 @@ def reply(s, text, now):
         ]
         for n, row in enumerate(rows, 1):
             hours = next(iter(row["hours"].values()))
+            route = row.get("route_text", "")
+            if row.get("fare") is not None:
+                route += f" · 입장료만 알려주세요 (예시 ‘장소 {n} 입장료 0원’)"
+            elif row.get("one_way_min"):
+                route += f" · 총비용만 입력 가능 (장소 {n} 비용 3000원 예시)"
+            else:
+                route += f" · 편도 시간과 총비용을 알려주세요 (예시 ‘장소 {n} 편도 10분 비용 3000원’)"
             lines.append(
-                f"장소 {n} · {row['name']} · {'~'.join(hours)} · {row['source']}"
+                f"장소 {n} · {row['name']} · {'~'.join(hours)} · {route} · {row['source']}"
             )
         lines.append(
-            "지도에서 확인한 뒤 ‘장소 1 편도 10분 비용 0원’ 형식으로 총 추가 비용을 알려주세요. 숫자는 입력 예시예요."
+            "지도에서 확인한 값으로 입력해 주세요. 예시 금액은 실제 요금과 다를 수 있어요."
         )
         result["message"] = "\n".join(lines)
     options = []
@@ -333,9 +392,9 @@ def reply(s, text, now):
         source = (
             "예제 데이터"
             if p["example"]
-            else "Google Maps · 사용자 확인 이동시간·비용 반영"
+            else "Google Maps · 사용자 확인 비용 반영"
             if details
-            else "Google Maps · 지역 중심 기준 차량 이동 추정"
+            else "Google Maps · 지역 중심 기준 이동 추정"
         )
         options.append(
             {

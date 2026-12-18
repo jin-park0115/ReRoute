@@ -20,6 +20,7 @@ class Place(BaseModel):
     indoor: bool
     hours: dict[str, list[str] | None]  # ISO 날짜, 휴무는 null
     one_way_min: int = Field(gt=0, le=1440)
+    return_min: int | None = Field(default=None, gt=0, le=1440)
     visit_min: int = Field(gt=0, le=1440)
     price_krw: int | None = Field(ge=0)
     tags: list[str]
@@ -83,7 +84,8 @@ def recommend_indoor(
             continue
         arrival = add_minutes(start, place.one_way_min)
         leave = add_minutes(arrival, place.visit_min)
-        back = add_minutes(leave, place.one_way_min)
+        inbound = place.return_min or place.one_way_min
+        back = add_minutes(leave, inbound)
         if (
             as_utc(arrival) < as_utc(opens)
             or as_utc(leave) > as_utc(closes)
@@ -91,7 +93,9 @@ def recommend_indoor(
         ):
             continue
         matched = sorted(set(interests).intersection(place.tags))
-        reason = f"왕복 {2 * place.one_way_min}분과 관람 {place.visit_min}분이 기존 일정 안에 들어가요."
+        reason = f"왕복 {inbound + place.one_way_min}분과 관람 {place.visit_min}분이 기존 일정 안에 들어가요."
+        if row.get("route_text"):
+            reason += " " + row["route_text"]
         if matched:
             reason += f" 관심사({', '.join(matched)})와 맞아요."
         options[place.id] = {

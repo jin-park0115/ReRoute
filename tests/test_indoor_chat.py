@@ -50,7 +50,7 @@ def test_decline(client):
     assert confirm(client, ask(client), ok=False).is_success
 
 
-@pytest.mark.parametrize("missing", [False, True])
+@pytest.mark.parametrize("missing", [False, True, "transit", "taxi"])
 def test_search_again(client, monkeypatch, missing):
     monkeypatch.setitem(api._S, "scenario_id", "custom")
     monkeypatch.setenv("REROUTE_GOOGLE_PLACES_KEY", "fake")
@@ -72,9 +72,47 @@ def test_search_again(client, monkeypatch, missing):
     if missing:
         place.pop("priceLevel")
         mock_hazard("heavy_rain", True)
+    routed = missing in ("transit", "taxi")
+    monkeypatch.delenv("REROUTE_KAKAO_REST_KEY", raising=False)
+    if routed:
+        place["location"] = {"latitude": 33.4, "longitude": 126.4}
+    if missing == "taxi":
+        monkeypatch.setenv("REROUTE_KAKAO_REST_KEY", "fake")
     calls = []
+    legs = []
+
+    def get(url, **kwargs):
+        assert kwargs["headers"]["Authorization"] == "KakaoAK fake"
+        legs.append(kwargs["params"])
+        return httpx.Response(
+            200,
+            request=httpx.Request("GET", url),
+            json={
+                "routes": [
+                    {"summary": {"duration": 300, "fare": {"taxi": 1200, "toll": 100}}}
+                ]
+            },
+        )
+
+    monkeypatch.setattr(httpx, "get", get)
 
     def post(url, **kwargs):
+        if "routes.googleapis.com" in url:
+            legs.append(kwargs["json"])
+            return httpx.Response(
+                200,
+                request=httpx.Request("POST", url),
+                json={
+                    "routes": [
+                        {
+                            "duration": "300s" if len(legs) % 2 else "420s",
+                            "travelAdvisory": {
+                                "transitFare": {"currencyCode": "KRW", "units": "1100"}
+                            },
+                        }
+                    ]
+                },
+            )
         calls.append(kwargs["json"])
         assert "애월 해안 산책" not in str(kwargs)
         return httpx.Response(
@@ -93,7 +131,16 @@ def test_search_again(client, monkeypatch, missing):
     if missing:
         assert card is None
         assert "도서관" in api._S["chat"][-1]["text"]
-        card = ask(client, "장소 1 편도 5분 비용 1000원")
+        if routed:
+            assert legs[0]["origin"] == legs[1]["destination"]
+            card = ask(client, "장소 1 입장료 1000원")
+            assert ("3,200원" if missing == "transit" else "3,600원") in card[
+                "choices"
+            ][0]
+            if missing == "transit":
+                assert "올 때 7분" in card["text"]
+        else:
+            card = ask(client, "장소 1 편도 5분 비용 1000원")
     assert "도서관" in card["choices"][0]
     place["businessStatus"] = "CLOSED_TEMPORARILY"
     assert confirm(client, card, ok=True).status_code == 409

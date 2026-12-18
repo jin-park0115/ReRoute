@@ -1,4 +1,4 @@
-"""지역 대표 좌표로 실내 시설을 검색한다. 일정과 사용자의 위치는 전송하지 않는다."""
+"""지역 대표 좌표로 실내 시설을 검색한다. 일정명과 사용자의 위치는 전송하지 않는다."""
 
 import math
 import os
@@ -16,7 +16,7 @@ TYPES = {
     "library": "독서",
 }
 FIELDS = (
-    "places.id,places.displayName,places.primaryType,places.googleMapsUri,"
+    "places.location,places.id,places.displayName,places.primaryType,places.googleMapsUri,"
     "places.businessStatus,places.currentOpeningHours,places.priceLevel,routingSummaries.legs.duration"
 )
 VISIT_MIN = {"art_gallery": 40, "aquarium": 90, "movie_theater": 150, "library": 40}
@@ -91,6 +91,7 @@ def search(area: str, day: date) -> list[dict] | None:
                     rows.append(
                         {
                             "id": place["id"],
+                            "coords": place.get("location"),
                             "name": place["displayName"]["text"],
                             "area": area,
                             "indoor": True,
