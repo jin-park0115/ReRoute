@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from reroute import api, gmail_api, trip_memory
 from reroute.agent import chat, tools_read, user_events
+from reroute.agent.chat import interpret
 from reroute.types import Event
 
 
@@ -1161,3 +1162,40 @@ def test_authenticated_trip_weather_panel_follows_watch_and_correction(db, monke
     assert finished["expires_at"] and "weather" not in finished
     assert not list(trip_memory.weather_sessions())
     assert a.post("/weather/watch", json=watch).status_code == 412
+
+
+def test_public_chat_live_budget(db, monkeypatch):
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(chat, "interpret", interpret)
+    monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://example.onrender.com")
+    monkeypatch.setenv("REROUTE_MODE", "replay")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-only")
+    monkeypatch.setenv("LLM_MODEL", "test-model")
+    monkeypatch.setenv("LLM_MODEL_LARGE", "test-model")
+    monkeypatch.setenv("REROUTE_CHAT_LIVE", "1")
+    monkeypatch.setattr(chat.agent.config, "MODEL_SMALL", "test-model")
+    monkeypatch.setattr(chat.agent.config, "MODEL_LARGE", "test-model")
+    monkeypatch.setattr(chat.agent, "local_model", lambda: None)
+    monkeypatch.setattr(api, "_USED", {"day": None, "calls": 0})
+    a, b = start(), start("B")
+    api._used_today()
+    api._USED["calls"] = api.DAILY_LLM_CALLS - 1
+    model = Mock()
+    model.with_structured_output.return_value.invoke.return_value = chat.Intent(kind="unclear")
+    make = Mock(return_value=model)
+    monkeypatch.setattr(chat.agent, "make_model", make)
+    body = {"text": "내 일정 알려줘", "request_id": str(uuid4())}
+    assert a.post("/chat", json={"text": "예산 3만 원으로"}).json()["llm_calls"] == 0
+    assert api._USED["calls"] == api.DAILY_LLM_CALLS - 1
+    result = a.post("/chat", json=body).json()
+    assert result["by"] == "ai" and result["llm_calls"] == 1
+    assert result["trip"]["mode"] == "cached"
+    assert a.post("/chat", json=body).json()["llm_calls"] == 0
+    assert b.post("/chat", json=body).json()["by"] == "rules"
+    make.assert_called_once_with("replay", ambiguous=False)
+    assert api._USED["calls"] == api.DAILY_LLM_CALLS
+    api._USED["calls"] = 0
+    monkeypatch.setenv("REROUTE_CHAT_LIVE", "0")
+    a.post("/chat", json={"text": body["text"]}).raise_for_status()
+    make.assert_called_with("cached", ambiguous=False)
