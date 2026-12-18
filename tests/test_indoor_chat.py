@@ -310,3 +310,74 @@ def test_live_missing_and_duplicate(client):
     weather_monitor._clear_forecast(state, item.id)
     assert confirm(client, card, ok=True).status_code == 409
     assert ask(client) is None
+
+
+# #225 리뷰 회귀 테스트
+@pytest.mark.parametrize("scenario", ["S28", "S31", "S32"])
+def test_review_restricted_holds_before_search(monkeypatch, scenario):
+    from reroute.agent import indoor_chat
+
+    c = TestClient(api.app)
+    assert c.post("/reset", json={"scenario_id": scenario}).is_success
+    monkeypatch.setattr(indoor_chat, "_records", lambda *a: pytest.fail("검색하면 안 돼요"))
+    out = c.post("/chat", json={"text": "애월 해안 산책 실내 대안 보여줘"}).json()
+    assert out["card"] is None and "보류" in out["reply"]
+
+
+def test_review_missing_forecast_rejects_open_card(client):
+    from reroute.tools import weather
+
+    card = ask(client)
+    before = [i.model_dump() for i in api._S["state"].items]
+    _, (event,) = api.load_scenario_inputs("S25")
+    event.forecast["issued_at"] = "2027-05-25T09:04:00+09:00"
+    event.forecast["hourly"]["precipitation_probability"][0] = None
+    event.source_record_id += "-GAP"
+    event.body = weather.Forecast.parse(event.forecast).text(event.tz)
+    assert api._process(api._S, event).decision == "hold"
+    assert confirm(client, card, ok=True).status_code == 409
+    assert [i.model_dump() for i in api._S["state"].items] == before
+
+
+def test_review_later_only_and_wind_basis():
+    c = TestClient(api.app)
+    assert c.post("/reset", json={"scenario_id": "S27"}).is_success
+    card = ask(c, "애월 해안 산책 실내 대안 보여줘")
+    assert "앞당기기" in card["text"] and "돌풍" in card["text"]
+    out = c.post("/chat", json={"text": "시간만 늦춰줘"}).json()
+    assert out["card"] is None and "더 늦은 시간 대안이 없어요" in out["reply"]
+    walk = next(i for i in api._S["state"].items if i.id == "APT-1")
+    assert walk.at.startswith("2027-05-25T12:00")
+
+
+def test_review_refreshed_numbers_keep_time_option(client):
+    from reroute.tools import weather
+
+    assert any("늦추기" in c for c in ask(client)["choices"])
+    _, (event,) = api.load_scenario_inputs("S25")
+    pct = event.forecast["hourly"]["precipitation_probability"]
+    pct[pct.index(max(pct))] += 1
+    event.forecast["issued_at"] = "2027-05-25T09:04:00+09:00"
+    event.source_record_id += "-NEW"
+    event.body = weather.Forecast.parse(event.forecast).text(event.tz)
+    assert api._process(api._S, event).decision == "silent_duplicate"
+    assert any("늦추기" in c for c in ask(client)["choices"])
+
+
+def test_review_cost_only_input_keeps_candidate(client, monkeypatch):
+    monkeypatch.setitem(api._S, "scenario_id", "custom")
+    monkeypatch.setattr(indoor_search, "enabled", lambda: True)
+    monkeypatch.setenv("REROUTE_GOOGLE_PLACES_KEY", "fake")
+    monkeypatch.delenv("REROUTE_KAKAO_REST_KEY", raising=False)
+    day = {"year": 2027, "month": 5, "day": 25}
+    place = {"id": "g1", "primaryType": "library", "businessStatus": "OPERATIONAL",
+             "googleMapsUri": "https://maps.google.com/?cid=1", "displayName": {"text": "도서관"},
+             "currentOpeningHours": {"periods": [{"open": {"date": day, "hour": 9},
+                                                  "close": {"date": day, "hour": 18}}]}}
+    monkeypatch.setattr(httpx, "post", lambda url, **kw: httpx.Response(
+        200, request=httpx.Request("POST", url),
+        json={"places": [place], "routingSummaries": [{"legs": [{"duration": "300s"}]}]}))
+    first = ask(client)  # S25에는 시간 대안이 있어 카드와 함께 장소 입력 안내가 나온다
+    assert "장소 1 · 도서관" in (first["text"] if first else api._S["chat"][-1]["text"])
+    card = ask(client, "장소 1 비용 1000원")
+    assert card and "도서관" in card["choices"][0]

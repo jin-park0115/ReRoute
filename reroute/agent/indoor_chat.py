@@ -8,7 +8,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from reroute.pipeline import indoor_search
-from reroute.tools import indoor, schedule
+from reroute.tools import indoor, schedule, weather
 from reroute.tools.timeutil import as_utc, parse_aware
 
 SAMPLE = Path(__file__).resolve().parents[2] / "sample-data" / "indoor.json"
@@ -77,7 +77,9 @@ def _places(s, item, now, details=None):
             {
                 **row,
                 "one_way_min": max(row["one_way_min"] or 0, details["minutes"]),
-                "return_min": max(row.get("return_min", 0), details["minutes"]),
+                "return_min": max(row["return_min"], details["minutes"])
+                if row.get("return_min")
+                else details["minutes"] or None,
                 "price_krw": max(
                     row["price_krw"] or row.get("fare") or row.get("admission") or 0,
                     details["cost"]
@@ -175,6 +177,11 @@ def _blocked(notice):
     return bool(notice.get("hazard"))
 
 
+def _restricted(state, item, start, now):
+    """#224의 일정별 판단: 이동 위험, 예보 누락이면 참이다."""
+    return weather.option_check(state, item, start, now)[1]
+
+
 def _valid(s, ctx, now):
     state = s["state"]
     item = next((i for i in state.items if i.id == ctx["item_id"]), None)
@@ -189,6 +196,8 @@ def _valid(s, ctx, now):
         return None
     notice = _notice(state, item)
     if notice != ctx["notice"] or as_utc(now) > as_utc(ctx["expires"]):
+        return None
+    if _restricted(state, item, parse_aware(item.at), now):
         return None
     if notice and (
         _blocked(notice)
@@ -271,9 +280,24 @@ def reply(s, text, now):
             elif compact in ("시간만늦춰줘", "일정에서제외해줘"):
                 kind = "time" if compact.startswith("시간") else "skip"
                 idx = next(
-                    (n for n, o in enumerate(choices) if o["kind"] == kind),
+                    (
+                        n
+                        for n, o in enumerate(choices)
+                        if o["kind"] == kind
+                        and (kind == "skip" or as_utc(o["at"]) > as_utc(ctx["at"]))
+                    ),
                     len(choices),
                 )
+                if idx >= len(choices) and kind == "time":
+                    earlier = [o for o in choices if o["kind"] == "time"]
+                    return _answer(
+                        "더 늦은 시간 대안이 없어요. 기존 일정은 유지했어요."
+                        + (
+                            f" 앞당기려면 카드에서 ‘{earlier[0]['label']}’ 항목을 직접 선택해 주세요."
+                            if earlier
+                            else ""
+                        )
+                    )
             else:
                 alternatives = [
                     n for n, o in enumerate(choices) if o["kind"] == "place"
@@ -335,10 +359,12 @@ def reply(s, text, now):
         and item.id not in notice.get("weather_items", [])
     ):
         return _answer("해당 일정은 이번 예보의 영향 대상이 아니에요.")
-    if _blocked(notice):
-        label = "[모의] " if notice.get("simulated") else ""
+    note, restricted = weather.option_check(state, item, parse_aware(item.at), now)
+    if _blocked(notice) or restricted:
+        label = "[모의] " if notice and notice.get("simulated") else ""
         return _answer(
             label
+            + (f"{note}. " if restricted and note else "")
             + "이동 안전을 확인할 수 없어 외출과 일정 변경을 보류했어요. 기존 일정은 그대로예요."
         )
     if (
@@ -422,13 +448,24 @@ def reply(s, text, now):
     ):
         at = advice["suggested_start"]
         moved = schedule.edit_item(state, item.id, {"at": at}, now)
-        if moved.ok and not moved.conflicts and item.id not in moved.at_risk:
+        later_note, later_blocked = weather.option_check(state, item, parse_aware(at), now)
+        if (
+            moved.ok
+            and not moved.conflicts
+            and item.id not in moved.at_risk
+            and not later_blocked
+        ):
+            now_basis = ", ".join(advice.get("evidence") or []) or (
+                f"강수 확률 최대 {advice['peak_pct']}%"
+            )
             options.append(
                 {
                     "kind": "time",
                     "at": at,
-                    "label": f"{at[11:16]}로 시간 변경",
-                    "reason": f"예상 강수 확률 {advice['peak_pct']}% → {advice['suggested_pct']}%",
+                    "label": f"{at[11:16]}로 "
+                    + ("늦추기" if as_utc(at) > as_utc(item.at) else "앞당기기"),
+                    "reason": f"현재 {item.at[11:16]}: {now_basis} → {at[11:16]}: "
+                    + (later_note or f"강수 확률 최대 {advice['suggested_pct']}%"),
                 }
             )
     if not options:
@@ -465,6 +502,10 @@ def apply(s, card, now):
         place = selected["place"]
         if place not in _places(s, item, now, ctx.get("details"))["options"]:
             return stale
+    if selected["kind"] == "time" and _restricted(
+        state, item, parse_aware(selected["at"]), now
+    ):
+        return stale
     result = schedule.edit_item(
         state, item.id, {"at": selected.get("at", item.at)}, now, item.revision
     )

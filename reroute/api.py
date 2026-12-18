@@ -165,6 +165,10 @@ def _process(s: dict, event: Event) -> Decision:
         raise HTTPException(429, f"오늘 실제 모델 호출 상한({DAILY_LLM_CALLS}회)에 닿았습니다. 시연 암호 없이 부르면 녹화 재생으로 동작합니다.")
     if event.source == "weather":
         d = weather.handle(event, state)
+        if d.decision in ("intervene", "silent_duplicate") and d.weather:
+            # 새 알림을 보내지 않아도 최신 근거와 시간 대안은 갱신한다(원문 ID를 알림과 맞춘다).
+            for advice in d.weather:
+                s.setdefault("rain_advice", {})[advice.item_id] = advice.model_dump(mode="json")
         if getattr(event, "weather_item", None):
             # 실시간 예보는 시연 녹화의 단계 번호와 승인 순서를 바꾸지 않는다.
             if d.decision == "silent_duplicate":
@@ -182,11 +186,9 @@ def _process(s: dict, event: Event) -> Decision:
                             "decision": d.decision, "reason": d.reason, "tool_calls": d.tool_calls,
                             "llm_calls": d.llm_calls, "body": event.body, "shown": shown(state, event, d)})
             del history[:-24]
-        if d.decision == "intervene" and d.weather:
-            for advice in d.weather:
-                s.setdefault("rain_advice", {})[advice.item_id] = advice.model_dump(mode="json")
-            if "chat" in s and not s.get("restoring") and not (s["chat"] and s["chat"][-1].get("card")):
-                _say(s, "assistant", d.reason + "\n‘실내 대안 보여줘’라고 요청하면 대안을 확인할 수 있어요.")
+        if (d.decision == "intervene" and d.weather and "chat" in s and not s.get("restoring")
+                and not (s["chat"] and s["chat"][-1].get("card"))):
+            _say(s, "assistant", d.reason + "\n‘실내 대안 보여줘’라고 요청하면 대안을 확인할 수 있어요.")
         if getattr(event, "weather_item", None):
             return d
     elif event.source == "slack":
