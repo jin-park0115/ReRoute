@@ -1,0 +1,2 @@
+{"scenario_id":"S30","event_id":"EVT-S30-1","mode":"cached","decision":"silent_no_impact","reason":"기상 위험 기준에 해당하는 예정된 야외 일정이 없어요.","at_risk":[],"proposal_status":null,"tool_calls":["rain_risk"],"llm_calls":0,"citations":[],"ts":"2026-12-18T05:47:32.803812Z"}
+{"scenario_id":"S30","event_id":"EVT-S30-2","mode":"cached","decision":"silent_duplicate","reason":"위험과 추천이 같아 근거만 갱신했어요.","at_risk":[],"proposal_status":null,"tool_calls":["rain_risk"],"llm_calls":0,"citations":[],"ts":"2026-12-18T05:47:32.803938Z"}

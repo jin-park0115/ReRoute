@@ -18,7 +18,7 @@ export function Header({ trip, onTrip, onSettings, onBookings }: {
       </span>
       <span className="flex items-center gap-1">
         <button type="button" onClick={onTrip} className="flex min-h-11 items-center">
-          <span className="rounded-3xl bg-chip px-[13px] py-[9px] text-[13px] font-semibold">{trip}　›</span>
+          <span className="max-w-[30vw] truncate rounded-3xl bg-chip px-[13px] py-[9px] text-[13px] font-semibold" title={trip}>{trip}　›</span>
         </button>
         {onBookings && (
           <button type="button" onClick={onBookings} aria-label="예약 확인" className="grid size-11 place-items-center rounded-full text-icon">
@@ -66,7 +66,7 @@ export function Line({ icon: Icon, time, title, detail, badge, muted, action }: 
 }
 
 const NAV: [Page, string, LucideIcon][] = [
-  ['home', '오늘', House], ['chat', '루티', Headset], ['itinerary', '내 일정', CalendarDays],
+  ['home', '홈', House], ['chat', '루티', Headset], ['itinerary', '내 일정', CalendarDays],
 ]
 
 /** 하단 고정 CTA + 탭. 본문은 이 높이만큼 아래 여백을 둔다(main의 pb) */

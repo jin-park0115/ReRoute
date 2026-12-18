@@ -21,11 +21,9 @@ export const SCREENS: { title: string; cards: TasteCard[] }[] = [
     card('flex', 'flight', '비행기 바꿔도 돼요', '더 나은 편이 있다면요', { allow_flight_change: true }),
     card('fixed', 'flight', '비행기는 그대로', '예약한 편을 탈래요', { allow_flight_change: false }),
   ] },
-  { title: '이번 여행은 어때요?', cards: [
+  { title: '평소 짐과 이동 수단은 어때요?', cards: [
     card('heavy', 'bag', '짐이 많아요', '맡기는 짐이 있고 무거워요', { checked_bag: true, heavy_luggage: true }),
     card('light', 'bag', '가볍게 떠나요', '기내 가방만 들고 가요', { checked_bag: false, heavy_luggage: false }),
-    card('drive', 'drive', '운전할 수 있어요', '렌터카도 좋아요', { can_drive: true }),
-    card('no-drive', 'drive', '운전은 안 해요', '다른 사람이나 교통편으로', { can_drive: false }),
     card('taxi', 'transport', '택시가 편해요', '문 앞까지 한 번에', { preferred_transport: 'taxi' }),
     card('limousine', 'transport', '리무진이 좋아요', '앉아서 편하게', { preferred_transport: 'limousine' }),
     card('public', 'transport', '대중교통이 좋아요', '버스·지하철로', { preferred_transport: 'public' }),

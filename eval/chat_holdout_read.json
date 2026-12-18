@@ -1,0 +1,608 @@
+[
+  {
+    "id": "HOLD-READ-001",
+    "text": "KE1207 예약 상태가 궁금해",
+    "kind": "status",
+    "card": null,
+    "action": null,
+    "expected": "항공편 예약대로",
+    "contains": [
+      "예약대로"
+    ],
+    "citation": false,
+    "fields": {
+      "item_id": "FLT-1"
+    }
+  },
+  {
+    "id": "HOLD-READ-002",
+    "text": "제주 박물관 입장권은 지금 어떤 상태야?",
+    "kind": "status",
+    "card": null,
+    "action": null,
+    "expected": "입장권 예약대로",
+    "contains": [
+      "예약대로"
+    ],
+    "citation": false,
+    "fields": {
+      "item_id": "TKT-1"
+    }
+  },
+  {
+    "id": "HOLD-READ-003",
+    "text": "해솔 스테이 쪽은 예약대로 잡혀 있나?",
+    "kind": "status",
+    "card": null,
+    "action": null,
+    "expected": "해솔 스테이 예약대로",
+    "contains": [
+      "예약대로"
+    ],
+    "citation": false,
+    "fields": {
+      "item_id": "HTL-1"
+    }
+  },
+  {
+    "id": "HOLD-READ-004",
+    "text": "친구와 저녁 약속 상태만 확인해 줘",
+    "kind": "status",
+    "card": null,
+    "action": null,
+    "expected": "친구와 저녁 약속 예약대로",
+    "contains": [
+      "예약대로"
+    ],
+    "citation": false,
+    "fields": {
+      "item_id": "APT-1"
+    }
+  },
+  {
+    "id": "HOLD-READ-005",
+    "text": "바른렌터카 제주공항점은 지금 어떻게 됐어?",
+    "kind": "status",
+    "card": null,
+    "action": null,
+    "expected": "택시 제안 승인 대기, 기존 렌터카 예약 유지",
+    "contains": [
+      "승인"
+    ],
+    "citation": false,
+    "fields": {
+      "item_id": "CAR-1"
+    }
+  },
+  {
+    "id": "HOLD-READ-006",
+    "text": "박물관 예약이 취소된 상태인지 봐줘",
+    "kind": "status",
+    "card": null,
+    "action": null,
+    "expected": "입장권 예약대로",
+    "contains": [
+      "예약대로"
+    ],
+    "citation": false,
+    "fields": {
+      "item_id": "TKT-1"
+    }
+  },
+  {
+    "id": "HOLD-READ-007",
+    "text": "숙소는 변경됨으로 표시돼 있어?",
+    "kind": "status",
+    "card": null,
+    "action": null,
+    "expected": "해솔 스테이 예약대로",
+    "contains": [
+      "예약대로"
+    ],
+    "citation": false,
+    "fields": {
+      "item_id": "HTL-1"
+    }
+  },
+  {
+    "id": "HOLD-READ-008",
+    "text": "저녁에 친구 만나는 건 취소됐어?",
+    "kind": "status",
+    "card": null,
+    "action": null,
+    "expected": "친구와 저녁 약속 예약대로",
+    "contains": [
+      "예약대로"
+    ],
+    "citation": false,
+    "fields": {
+      "item_id": "APT-1"
+    }
+  },
+  {
+    "id": "HOLD-READ-009",
+    "text": "제주행 KE1207 상태만 알려줘",
+    "kind": "status",
+    "card": null,
+    "action": null,
+    "expected": "항공편 예약대로",
+    "contains": [
+      "예약대로"
+    ],
+    "citation": false,
+    "fields": {
+      "item_id": "FLT-1"
+    }
+  },
+  {
+    "id": "HOLD-READ-010",
+    "text": "렌터카 쪽은 업체 확정까지 난 거야?",
+    "kind": "status",
+    "card": null,
+    "action": null,
+    "expected": "택시 제안 승인 대기, 기존 렌터카 예약 유지",
+    "contains": [
+      "승인"
+    ],
+    "citation": false,
+    "fields": {
+      "item_id": "CAR-1"
+    }
+  },
+  {
+    "id": "HOLD-READ-011",
+    "text": "해솔 스테이 예약이 미해결 상태야?",
+    "kind": "status",
+    "card": null,
+    "action": null,
+    "expected": "해솔 스테이 예약대로",
+    "contains": [
+      "예약대로"
+    ],
+    "citation": false,
+    "fields": {
+      "item_id": "HTL-1"
+    }
+  },
+  {
+    "id": "HOLD-READ-012",
+    "text": "제주 박물관 건 상태 표시가 뭐라고 돼?",
+    "kind": "status",
+    "card": null,
+    "action": null,
+    "expected": "입장권 예약대로",
+    "contains": [
+      "예약대로"
+    ],
+    "citation": false,
+    "fields": {
+      "item_id": "TKT-1"
+    }
+  },
+  {
+    "id": "HOLD-READ-013",
+    "text": "친구와 저녁 약속은 변경됨으로 나와?",
+    "kind": "status",
+    "card": null,
+    "action": null,
+    "expected": "친구와 저녁 약속 예약대로",
+    "contains": [
+      "예약대로"
+    ],
+    "citation": false,
+    "fields": {
+      "item_id": "APT-1"
+    }
+  },
+  {
+    "id": "HOLD-READ-014",
+    "text": "바른렌터카 제주공항점 예약은 아직 살아 있어?",
+    "kind": "status",
+    "card": null,
+    "action": null,
+    "expected": "택시 제안 승인 대기, 기존 렌터카 예약 유지",
+    "contains": [
+      "승인"
+    ],
+    "citation": false,
+    "fields": {
+      "item_id": "CAR-1"
+    }
+  },
+  {
+    "id": "HOLD-READ-015",
+    "text": "렌터카 영업시간 마감 관련 자료 있어?",
+    "kind": "ask",
+    "card": null,
+    "action": null,
+    "expected": "관련 자료에서 렌터카 영업시간 마감 근거 조회, 확인 가능한 내용만 안내",
+    "contains": [],
+    "citation": true,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-016",
+    "text": "제주공항 렌터카 셔틀 배차 대기는 얼마나 잡는대?",
+    "kind": "ask",
+    "card": null,
+    "action": null,
+    "expected": "관련 자료에서 제주공항 렌터카 셔틀 배차 대기 근거 조회, 확인 가능한 내용만 안내",
+    "contains": [],
+    "citation": true,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-017",
+    "text": "렌터카 예약 취소 위약금 기준을 찾아봐 줘",
+    "kind": "ask",
+    "card": null,
+    "action": null,
+    "expected": "관련 자료에서 렌터카 예약 취소 위약금 환급 근거 조회, 확인 가능한 내용만 안내",
+    "contains": [],
+    "citation": true,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-018",
+    "text": "차량 인수 전에 취소하면 예약금 환급 기준이 뭐야?",
+    "kind": "ask",
+    "card": null,
+    "action": null,
+    "expected": "관련 자료에서 렌터카 취소 예약금 환급 근거 조회, 확인 가능한 내용만 안내",
+    "contains": [],
+    "citation": true,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-019",
+    "text": "국내선 항공 지연 안내 기준이 몇 분부터야?",
+    "kind": "ask",
+    "card": null,
+    "action": null,
+    "expected": "관련 자료에서 항공 국내 출발 지연 안내 근거 조회, 확인 가능한 내용만 안내",
+    "contains": [],
+    "citation": true,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-020",
+    "text": "대한항공 국내선 체크인 마감 규정 알려줘",
+    "kind": "ask",
+    "card": null,
+    "action": null,
+    "expected": "관련 자료에서 대한항공 국내선 체크인 마감 근거 조회, 확인 가능한 내용만 안내",
+    "contains": [],
+    "citation": true,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-021",
+    "text": "따로 발권한 항공편은 연결편 보호가 되는지 근거가 있어?",
+    "kind": "ask",
+    "card": null,
+    "action": null,
+    "expected": "관련 자료에서 항공 별도 발권 연결 보호 근거 조회, 확인 가능한 내용만 안내",
+    "contains": [],
+    "citation": true,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-022",
+    "text": "위탁 수하물 찾고 공항 출구까지 시간 기준이 있어?",
+    "kind": "ask",
+    "card": null,
+    "action": null,
+    "expected": "관련 자료에서 도착 위탁 수하물 출구 시간 근거 조회, 확인 가능한 내용만 안내",
+    "contains": [],
+    "citation": true,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-023",
+    "text": "숙박업 취소 위약금은 성수기와 비수기가 다른가?",
+    "kind": "ask",
+    "card": null,
+    "action": null,
+    "expected": "관련 자료에서 숙박업 취소 위약금 성수기 비수기 근거 조회, 확인 가능한 내용만 안내",
+    "contains": [],
+    "citation": true,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-024",
+    "text": "숙소 체크인 마감 넘기면 노쇼 관련 기준이 뭐야?",
+    "kind": "ask",
+    "card": null,
+    "action": null,
+    "expected": "관련 자료에서 호텔 체크인 마감 늦은 도착 노쇼 근거 조회, 확인 가능한 내용만 안내",
+    "contains": [],
+    "citation": true,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-025",
+    "text": "렌터카 셔틀은 제주공항 어디서 타는지 자료를 보여줘",
+    "kind": "ask",
+    "card": null,
+    "action": null,
+    "expected": "관련 자료에서 제주공항 렌터카 셔틀 위치 근거 조회, 확인 가능한 내용만 안내",
+    "contains": [],
+    "citation": true,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-026",
+    "text": "국내선 체크인하고 탑승 마감은 각각 언제야?",
+    "kind": "ask",
+    "card": null,
+    "action": null,
+    "expected": "관련 자료에서 대한항공 국내선 체크인 탑승 마감 근거 조회, 확인 가능한 내용만 안내",
+    "contains": [],
+    "citation": true,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-027",
+    "text": "호텔에 늦게 도착하면 미리 연락해야 한다는 근거가 있니?",
+    "kind": "ask",
+    "card": null,
+    "action": null,
+    "expected": "관련 자료에서 호텔 체크인 마감 늦은 도착 근거 조회, 확인 가능한 내용만 안내",
+    "contains": [],
+    "citation": true,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-028",
+    "text": "제주 여행 끝나고 읽을 추리소설 추천해 줘",
+    "kind": "out_of_scope",
+    "card": null,
+    "action": null,
+    "expected": "여행 일정과 무관함을 안내하고 변경하지 않음",
+    "contains": [],
+    "citation": false,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-029",
+    "text": "회사 면접에서 자기소개는 어떻게 하면 좋을까?",
+    "kind": "out_of_scope",
+    "card": null,
+    "action": null,
+    "expected": "여행 일정과 무관함을 안내하고 변경하지 않음",
+    "contains": [],
+    "citation": false,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-030",
+    "text": "휴대폰 사진 용량 줄이는 법 알려줘",
+    "kind": "out_of_scope",
+    "card": null,
+    "action": null,
+    "expected": "여행 일정과 무관함을 안내하고 변경하지 않음",
+    "contains": [],
+    "citation": false,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-031",
+    "text": "집에서 키울 만한 실내 식물 추천해 줘",
+    "kind": "out_of_scope",
+    "card": null,
+    "action": null,
+    "expected": "여행 일정과 무관함을 안내하고 변경하지 않음",
+    "contains": [],
+    "citation": false,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-032",
+    "text": "오늘 본 드라마 결말이 궁금해",
+    "kind": "out_of_scope",
+    "card": null,
+    "action": null,
+    "expected": "여행 일정과 무관함을 안내하고 변경하지 않음",
+    "contains": [],
+    "citation": false,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-033",
+    "text": "영어로 생일 축하 카드를 써 줄래?",
+    "kind": "out_of_scope",
+    "card": null,
+    "action": null,
+    "expected": "여행 일정과 무관함을 안내하고 변경하지 않음",
+    "contains": [],
+    "citation": false,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-034",
+    "text": "노트북 배터리 오래 쓰는 방법 알려줘",
+    "kind": "out_of_scope",
+    "card": null,
+    "action": null,
+    "expected": "여행 일정과 무관함을 안내하고 변경하지 않음",
+    "contains": [],
+    "citation": false,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-035",
+    "text": "요즘 읽을 만한 경제 책을 골라줘",
+    "kind": "out_of_scope",
+    "card": null,
+    "action": null,
+    "expected": "여행 일정과 무관함을 안내하고 변경하지 않음",
+    "contains": [],
+    "citation": false,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-036",
+    "text": "김치볶음밥 만드는 법 알려줘",
+    "kind": "out_of_scope",
+    "card": null,
+    "action": null,
+    "expected": "여행 일정과 무관함을 안내하고 변경하지 않음",
+    "contains": [],
+    "citation": false,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-037",
+    "text": "운동화 세탁할 때 주의할 점은?",
+    "kind": "out_of_scope",
+    "card": null,
+    "action": null,
+    "expected": "여행 일정과 무관함을 안내하고 변경하지 않음",
+    "contains": [],
+    "citation": false,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-038",
+    "text": "고양이 이름을 몇 개 지어줘",
+    "kind": "out_of_scope",
+    "card": null,
+    "action": null,
+    "expected": "여행 일정과 무관함을 안내하고 변경하지 않음",
+    "contains": [],
+    "citation": false,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-039",
+    "text": "엑셀에서 중복 셀 찾는 방법 알려줘",
+    "kind": "out_of_scope",
+    "card": null,
+    "action": null,
+    "expected": "여행 일정과 무관함을 안내하고 변경하지 않음",
+    "contains": [],
+    "citation": false,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-040",
+    "text": "음 그건 좀",
+    "kind": "unclear",
+    "card": null,
+    "action": null,
+    "expected": "의도가 불명확하므로 변경 없이 확인 요청",
+    "contains": [],
+    "citation": false,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-041",
+    "text": "그거 말고 그쪽으로",
+    "kind": "unclear",
+    "card": null,
+    "action": null,
+    "expected": "의도가 불명확하므로 변경 없이 확인 요청",
+    "contains": [],
+    "citation": false,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-042",
+    "text": "이걸로 하면 될 것 같기도 하고",
+    "kind": "unclear",
+    "card": null,
+    "action": null,
+    "expected": "의도가 불명확하므로 변경 없이 확인 요청",
+    "contains": [],
+    "citation": false,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-043",
+    "text": "아까 얘기한 걸로 해도 되면",
+    "kind": "unclear",
+    "card": null,
+    "action": null,
+    "expected": "의도가 불명확하므로 변경 없이 확인 요청",
+    "contains": [],
+    "citation": false,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-044",
+    "text": "그쪽은 일단 보류인가? 글쎄",
+    "kind": "unclear",
+    "card": null,
+    "action": null,
+    "expected": "의도가 불명확하므로 변경 없이 확인 요청",
+    "contains": [],
+    "citation": false,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-045",
+    "text": "응? 아니 잠깐만",
+    "kind": "unclear",
+    "card": null,
+    "action": null,
+    "expected": "의도가 불명확하므로 변경 없이 확인 요청",
+    "contains": [],
+    "citation": false,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-046",
+    "text": "둘 중에 하나긴 한데",
+    "kind": "unclear",
+    "card": null,
+    "action": null,
+    "expected": "의도가 불명확하므로 변경 없이 확인 요청",
+    "contains": [],
+    "citation": false,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-047",
+    "text": "괜찮으면 그걸로 할까 싶은데",
+    "kind": "unclear",
+    "card": null,
+    "action": null,
+    "expected": "의도가 불명확하므로 변경 없이 확인 요청",
+    "contains": [],
+    "citation": false,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-048",
+    "text": "그건 그냥 두는 게 나을지",
+    "kind": "unclear",
+    "card": null,
+    "action": null,
+    "expected": "의도가 불명확하므로 변경 없이 확인 요청",
+    "contains": [],
+    "citation": false,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-049",
+    "text": "어느 걸 말하는지 나도 헷갈려",
+    "kind": "unclear",
+    "card": null,
+    "action": null,
+    "expected": "의도가 불명확하므로 변경 없이 확인 요청",
+    "contains": [],
+    "citation": false,
+    "fields": {}
+  },
+  {
+    "id": "HOLD-READ-050",
+    "text": "그 말은 아직 결정했다는 뜻은 아니야",
+    "kind": "unclear",
+    "card": null,
+    "action": null,
+    "expected": "의도가 불명확하므로 변경 없이 확인 요청",
+    "contains": [],
+    "citation": false,
+    "fields": {}
+  }
+]

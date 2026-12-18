@@ -1,8 +1,8 @@
 // 서버(#110, Render #125) 연결. 주소는 빌드 환경변수 VITE_API_URL로 받는다. 없거나 꺼져 있으면 화면은 기록 재생만 한다.
 // 시연 암호(X-Demo-Key)는 화면 코드에 넣지 않는다: 화면에서 부르는 서버는 항상 녹화 재생(cached)이다.
-import { authHeaders, personal, remember, withTripScope, type Scope } from './session'
+import { authHeaders, forget, personal, remember, withTripScope, type Scope } from './session'
 import type { OptionName, Traveler } from './onboarding'
-import type { Proposal, Run, RunLogLine, ServerStep, ServerTrip, Step, TripEvent } from '../types/records'
+import type { BookingRecord, Proposal, Run, RunLogLine, ServerStep, ServerTrip, Step, TripEvent, WeatherPanelStatus } from '../types/records'
 
 export const API_URL = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '')
 
@@ -11,39 +11,92 @@ export class ApiError extends Error {
   constructor(readonly status: number, message: string) { super(message) }
 }
 
-// 이 탭에서 만든 예약 여행만 이어 연다. 원문·일정·토큰은 보관하지 않는다.
+// 탭에는 선택한 여행 ID만 둔다. 일정과 대화는 해당 계정에서 다시 읽는다.
+const revisions = new Map<string, number>()
 const customKey = 'reroute.active.custom.' + API_URL
 let active: Scope | undefined = personal && typeof sessionStorage !== 'undefined'
   ? JSON.parse(sessionStorage.getItem(customKey) ?? 'null') ?? undefined : undefined
+
+// HTTPS 로컬 프록시에서만 여행 탭을 구분한다. Slack 토큰은 브라우저로 오지 않는다.
+function localTab(): Record<string, string> {
+  if (API_URL !== '/api' || typeof window === 'undefined' || !['127.0.0.1', 'localhost'].includes(location.hostname)) return {}
+  const key = 'reroute.slack.tab'
+  const id = sessionStorage.getItem(key) || crypto.randomUUID().replaceAll('-', '')
+  sessionStorage.setItem(key, id)
+  return { 'X-Slack-Session': id }
+}
 
 /** held: 409(적용 안 됨). 본문 형식이 같아 그대로 쓴다 */
 async function send<T>(path: string, init?: RequestInit, ms = 15000, scope = active): Promise<{ held: boolean; body: T }> {
   if (personal && !API_URL) throw new ApiError(503, 'API 주소를 확인해 주세요.')
   const secure = personal && path !== '/openapi.json'
   if (secure && !scope) throw new ApiError(412, '먼저 여행을 열어 주세요.')
+  const version = scope?.id ? revisions.get(scope.id) : undefined
   const headers = secure ? await authHeaders(scope!) : {}
+  const check: Record<string, string> = secure && init?.method && version !== undefined
+    ? { 'X-Trip-Revision': String(version) } : {}
   const res = await fetch(API_URL + path, {
     cache: 'no-store', redirect: 'error',
-    ...init, headers: { ...headers, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(ms),
+    ...init, headers: { ...localTab(), ...headers, ...check, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(ms),
   })
   if (!res.ok && res.status !== 409) {
-    if (res.status === 410 && scope?.scenario === 'custom' && scope === active) {
-      sessionStorage.removeItem(customKey)
-      active = undefined
+    if (secure && scope?.id && path === '/trip' && !init && [404, 410].includes(res.status)) {
+      forget(scope)
+      if (scope.id === active?.id) {
+        sessionStorage.removeItem(customKey)
+        active = undefined
+      }
     }
     const detail = await res.json().then((b) => b.detail ?? b.error, () => null)
     throw new ApiError(res.status, typeof detail === 'string' ? detail : `${path}: ${res.status}`)
   }
-  return { held: res.status === 409, body: (await res.json()) as T }
+  const body = await res.json()
+  const revision = res.headers?.get?.('X-Trip-Revision')
+  const id = body.instance_id ?? body.trip?.instance_id ?? scope?.id
+  if (secure && id && revision != null && (init?.method || path === '/trip')) {
+    revisions.set(id, Number(revision))
+  }
+  return { held: res.status === 409, body: body as T }
 }
 const call = async <T,>(path: string, init?: RequestInit, ms?: number) => (await send<T>(path, init, ms)).body
 const postBody = (body: object): RequestInit => ({ method: 'POST', body: JSON.stringify(body) })
 
+// 단일 여행 모드에서 연결한 탭만 살아 있음을 알린다. Slack 메시지는 읽지 않는다.
+export function keepSlackTab() {
+  if (personal || API_URL !== '/api') return
+  const timer = window.setInterval(() => {
+    if (sessionStorage.getItem('reroute.slack.connected')) {
+      void call<{ connected: boolean }>('/slack/heartbeat', postBody({})).then(({ connected }) => {
+        if (!connected) sessionStorage.removeItem('reroute.slack.connected')
+      }).catch(() => { /* 서버가 응답을 받지 못하면 자동 만료 */ })
+    }
+  }, 30000)
+  return () => window.clearInterval(timer)
+}
+
+/** 여행을 연 계정과 동일한 범위에서만 예약 확인 기록을 읽는다. */
+function bookingScope(legacyId?: string) {
+  if (!legacyId) return active
+  if (!personal || !active) throw new ApiError(412, '먼저 계정을 연결해 주세요.')
+  return { owner: active.owner, scenario: 'custom', id: legacyId }
+}
+
+// Gmail 모드: 서버가 새로 켜진 뒤 첫 조회는 예약 메일을 모델로 읽어 15초를 넘는다(메일당 한 번). 그래서 60초
+export async function getBookings(legacyId?: string) {
+  if (personal && !active) await getTrip()
+  const scope = active
+  const { body: data } = await send<BookingRecord & { picked?: string[] }>('/bookings', undefined, 60000, bookingScope(legacyId))
+  if (personal && (active?.owner !== scope?.owner || active?.id !== scope?.id)) {
+    throw new ApiError(412, '여행이 바뀌었어요. 예약 목록을 다시 열어 주세요.')
+  }
+  return data
+}
+
 /** 고른 예약 카드로 새 여행(#166). selected: 카드 ID → 고친 값 */
-export async function createTrip(selected: Record<string, Record<string, string>>): Promise<OnboardingTrip> {
+export async function createTrip(selected: Record<string, Record<string, string>>, legacyId?: string): Promise<OnboardingTrip> {
   if (!API_URL) throw new Error('여행 생성 서버가 연결되지 않았어요.')
   const scope = active
-  const trip = await call<OnboardingTrip>('/trip', postBody({ selected }))
+  const { body: trip } = await send<OnboardingTrip>('/trip', postBody({ selected }), 60000, bookingScope(legacyId))
   if (personal) {
     if (!scope || scope !== active || !trip.instance_id || trip.scenario_id !== 'custom') {
       throw new ApiError(412, '새 여행 정보를 다시 확인해 주세요.')
@@ -97,7 +150,7 @@ export async function processOnServer(run: Run, pos: number, event: TripEvent): 
 // ---- 서버 응답 → 기록 형식 ----
 const toStep = (trip: ServerTrip, s: ServerStep, event: TripEvent): Step => ({
   after_event: s.after_event, event: { ...event, event_id: s.after_event }, shown: s.shown,
-  proposals: trip.proposals, items: trip.items, notified: trip.notified,
+  proposals: trip.proposals, items: trip.items, notified: trip.notified, delay_impact: trip.delay_impact,
 })
 
 const toLog = (run: Run, trip: ServerTrip, s: ServerStep, recordedId?: string, proposalRef?: string): RunLogLine => ({
@@ -110,16 +163,26 @@ const USER_TYPE: Partial<Record<ServerStep['decision'], string>> = { apply_appro
 
 /** 챗봇이 바꾼 서버 상태를 다른 화면도 보게 기록에 합친다(#111). run은 원래 기록.
  *  서버가 다른 여행이거나 화면(pos)보다 뒤처져 있으면 null: 그때는 다른 화면에 반영하지 않는다. */
-export function mergeTrip(run: Run, pos: number, trip: ServerTrip): { run: Run; pos: number } | null {
-  // 선택한 예약에는 예제의 지연·승인 단계가 없다. 예제 제안이 새 일정에 남지 않게 한다.
-  if (trip.scenario_id === 'custom') {
-    const initial = { items: trip.items, proposals: trip.proposals, notified: trip.notified }
-    const record = { scenario_id: 'custom', budget: trip.options?.max_extra_cost ?? null, initial, steps: [] }
-    return { run: { ...run, record, log: [] }, pos: 0 }
-  }
-  if (run.entry.id !== run.record.scenario_id || trip.scenario_id !== run.entry.id) return null
+export function mergeTrip(run: Run, pos: number, trip: ServerTrip, serverSchedule = false): { run: Run; pos: number } | null {
   const edited = new Set(trip.schedule_log.map((l) => l.item_id))
   const now: ServerTrip = { ...trip, items: trip.items.map((i) => (edited.has(i.id) ? { ...i, chat_edited: true } : i)) }
+  // 복원한 여행과 녹화 파일 없는 Slack·날씨 여행에 이전 예제의 이벤트를 섞지 않는다.
+  const replayed = now.items.some((i) => i.demo_request_id && i.vendor_status !== 'waiting')
+  const restored = trip.instance_id && !trip.steps.length && trip.scenario_id === run.entry.id
+  if (restored || trip.scenario_id === 'custom' || trip.scenario_id === 'weather-live'
+    || (serverSchedule && (trip.instance_id || trip.weather || ('slack' in trip && trip.slack)))) {
+    // Gmail로 만든 여행: 서버가 처리한 소식(이벤트 요약이 붙은 단계)과 그 뒤 사용자 행동을 그대로 보여 준다.
+    // 예약으로 만든 여행은 제안 없이 시작하므로, 처음 상태에는 제안·알림을 비워 둬야 어느 소식이 제안을 냈는지 찾는다
+    const served = trip.steps.some((s) => s.event) ? trip.steps : []
+    const initial = { items: now.items, proposals: served.length ? [] : trip.proposals, notified: served.length ? [] : trip.notified, delay_impact: trip.delay_impact }
+    const steps = served.map((s) => toStep(now, s, s.event ?? {
+      event_id: s.after_event, source: 'user', source_record_id: s.after_event, type: USER_TYPE[s.decision] ?? 'user_answer',
+      trip_id: served.find((x) => x.event)?.event?.trip_id ?? '', tz: trip.tz, occurred_at: new Date().toISOString(),
+    }))
+    const record = { scenario_id: trip.scenario_id, budget: trip.options?.max_extra_cost ?? null, initial, steps }
+    return { run: { ...run, record, log: served.map((s) => toLog(run, trip, s)) }, pos: steps.length }
+  }
+  if (run.entry.id !== run.record.scenario_id || trip.scenario_id !== run.entry.id) return null
   // 적용되지 않은 사용자 행동(hold)은 바뀐 것이 없어 단계로 세지 않는다. 다시 묻는 질문은 남긴다
   const served = trip.steps.filter((s) => !(s.after_event.startsWith('API-') && s.decision === 'hold' && !s.reason.startsWith('질문:')))
   if (!served.length || served.length < pos) return null
@@ -129,7 +192,7 @@ export function mergeTrip(run: Run, pos: number, trip: ServerTrip): { run: Run; 
   // 녹화 시점의 상태를 유지하되, 제안 ID와 추천은 이 여행에 발급된 값으로 맞춘다.
   const bindProposal = (p: Proposal) => {
     const source = p.source_event_id ?? p.proposal_id.replace(/^PRP-/, '')
-    const current = trip.proposals.find((q) => q.source_event_id === source)
+    const current = trip.proposals.findLast((q) => q.source_event_id === source)
     return current ? { ...current, status: p.status } : p
   }
   let follows = true // 사용자 행동이 기록과 같으면 그 뒤 소식도 기록으로 이어 갈 수 있다
@@ -138,13 +201,15 @@ export function mergeTrip(run: Run, pos: number, trip: ServerTrip): { run: Run; 
     const rec = run.record.steps[i]
     const decision = run.log.find((l) => l.event_id === rec?.after_event)?.decision
     if (!s.after_event.startsWith('API-')) {
-      if (rec?.after_event !== s.after_event || (!trip.instance_id && decision !== s.decision)) return null
-      if (trip.instance_id) {
+      if (rec?.after_event !== s.after_event || (!trip.instance_id && !s.personalized && decision !== s.decision)) return null
+      if (trip.instance_id || s.personalized) {
         const proposals = rec.proposals.map(bindProposal)
         const previous = log.findIndex((row) => row.event_id === s.after_event)
         if (previous >= 0) log[previous] = { ...log[previous], reason: s.reason, decision: s.decision, llm_calls: s.llm_calls }
         steps.push({ ...rec, shown: s.shown, proposals, personalized: s.personalized })
-      } else steps.push(s.personalized ? { ...rec, shown: s.shown, personalized: s.personalized } : rec)
+        // 추천이 사라진 뒤에는 녹화된 승인·회신을 이어서 보여 주지 않는다.
+        if (s.personalized && decision !== s.decision) follows = false
+      } else steps.push(rec)
       continue
     }
     const type = USER_TYPE[s.decision] ?? 'user_answer'
@@ -158,10 +223,10 @@ export function mergeTrip(run: Run, pos: number, trip: ServerTrip): { run: Run; 
     }))
     log.push(toLog(run, trip, s, same ? rec.after_event : undefined))
   }
-  steps.push({ ...steps.pop()!, proposals: now.proposals, items: now.items, notified: now.notified })
+  steps.push({ ...steps.pop()!, proposals: now.proposals, items: now.items, notified: now.notified, delay_impact: now.delay_impact })
   // 뒤 소식의 기록에는 챗봇이 바꾼 일정이 없어 그 일정만 덮어쓴다
   const mine = now.items.filter((i) => i.chat_edited)
-  const rest = follows ? run.record.steps.slice(served.length) : []
+  const rest = follows && !replayed ? run.record.steps.slice(served.length) : []
   const upcoming = rest.map((s) => {
     if (!trip.instance_id) {
       const proposals = s.proposals.map((p) => ({ ...p, alternative_id:
@@ -178,30 +243,106 @@ export function mergeTrip(run: Run, pos: number, trip: ServerTrip): { run: Run; 
 }
 
 // ---- 여행 상태와 챗봇(#33·#111) ----
-export interface OnboardingTrip extends ServerTrip { traveler: Traveler; onboarded: boolean }
+export interface SlackNotice {
+  card?: { card_id: string; impact: string; type?: 'vendor_request' }
+  blocked?: string
+  resolution?: 'applied' | 'declined' | 'simulated'
+  title: string
+  change: 'new' | 'changed' | 'cancelled' | 'none'
+  phase: 'confirmed' | 'proposed' | 'clue' | 'inferred' | 'withdrawn' | 'conflict'
+  label: string
+  summary: string
+  evidence: string
+  place: string
+}
+
+export interface SlackStatus {
+  connected?: boolean
+  notices?: SlackNotice[]
+  phase: 'stopped' | 'ready' | 'running' | 'error' | 'replay'
+  channel: string | null
+  channel_id: string | null
+  live: boolean
+  active: boolean
+  last_ok: string | null
+  ticket: string | null
+  error: string | null
+  received: number
+  history_count?: number
+  range_label?: string | null
+  today?: string
+  timezone?: string
+}
+export type SlackAction = 'select' | 'start' | 'stop' | 'status' | 'disconnect'
+export type SlackGroup = { id: string; name: string }
+export const beginSlack = () => call<{ url: string }>('/slack/oauth/start', postBody({}))
+export const finishSlack = (state: string, code: string) =>
+  call<{ connected: boolean }>('/slack/oauth/finish', postBody({ state, code })).then(result => {
+    if (!personal && API_URL === '/api' && result.connected) sessionStorage.setItem('reroute.slack.connected', '1')
+    return result
+  })
+export const getSlackGroups = () => call<SlackGroup[]>('/slack/groups', postBody({}), 30000)
+export const getSlackWatch = () => call<SlackStatus>('/slack/watch')
+export const controlSlack = (action: SlackAction, value = '', lookback?: string, consent?: boolean) =>
+  chat('/slack/watch', { action, value, consent, lookback: action === 'start' ? lookback : undefined })
+
+export interface OnboardingTrip extends ServerTrip {
+  traveler: Traveler; onboarded: boolean; slack?: SlackStatus
+  shared?: Traveler; shared_revision?: number; overrides?: string[]
+}
+export interface TripSummary { needs_reselection?: boolean; id: string; label: string | null; scenario_id: string; finished_at: string | null }
+export const listTrips = () => call<TripSummary[]>('/trips')
+export const clearChat = () => call<OnboardingTrip>('/chat', { method: 'DELETE' })
+export const finishTrip = () => call('/trip/finish', postBody({})).then(() => getTrip())
+export const saveCommon = (options: Traveler, revision: number) =>
+  call('/preferences', postBody({ options, revision })).then(() => getTrip())
+
+/** 30일이 지난 여행을 다시 열면 선택만 해제한다. 다른 여행에 자동으로 쓰지 않는다. */
+export async function chooseTrip(target: TripSummary | string) {
+  const prior = active
+  if (!personal || !prior) throw new ApiError(412, '먼저 계정을 연결해 주세요.')
+  const scope = typeof target === 'string' ? { owner: prior.owner, scenario: 'custom' }
+    : { owner: prior.owner, scenario: target.scenario_id, id: target.id }
+  const seq = ++lastOpen
+  const { body } = typeof target === 'string'
+    ? await send<OnboardingTrip>('/trips', postBody({ title: target }), 30000, scope)
+    : await send<OnboardingTrip>('/trip', undefined, 30000, scope)
+  if (seq !== lastOpen || !body.instance_id || (scope.id && scope.id !== body.instance_id) || scope.scenario !== body.scenario_id) {
+    throw new ApiError(412, '여행이 바뀌었어요. 다시 선택해 주세요.')
+  }
+  active = { ...scope, id: body.instance_id }
+  sessionStorage.setItem(customKey, JSON.stringify(active))
+  return body
+}
+
+export const readWeather = () => call<WeatherPanelStatus>('/weather/watch')
+export const watchWeather = (action: 'start' | 'stop', item_id: string, area: string, trip_key: string) =>
+  call<WeatherPanelStatus>('/weather/watch', postBody({ action, item_id, area, trip_key }))
+
 let lastOpen = 0
 const opening = new Map<string, Promise<OnboardingTrip>>()
 
 async function loadTrip(scenario: string, reset: boolean): Promise<OnboardingTrip> {
   const seq = ++lastOpen
   const open = (scope: Scope) => fetchTrip(scope, reset, seq)
-  // 예약으로 만든 여행은 이 탭에만 보관한다.
-  if (scenario === 'custom' && active?.scenario === 'custom') return open(active)
+  if (scenario === active?.scenario && active.id) return open(active)
   return withTripScope(scenario, open)
 }
 
 async function fetchTrip(scope: Scope, reset: boolean, seq: number): Promise<OnboardingTrip> {
   const { scenario } = scope
   const create = reset || !scope.id
+  const previous = active?.scenario === 'custom' && active.owner === scope.owner && scenario !== 'custom'
+    ? active.id : undefined
   const { body } = await send<OnboardingTrip>(create ? '/reset' : '/trip',
-    create ? postBody({ scenario_id: scenario }) : undefined, 60000, scope)
+    create ? postBody({ scenario_id: scenario, previous_trip_id: previous }) : undefined, 60000, scope)
   if (!body.instance_id || (scope.id && body.instance_id !== scope.id) || body.scenario_id !== scenario) {
     throw new ApiError(412, '여행 정보를 다시 확인해 주세요.')
   }
   // 화면을 바꿨더라도 이미 생성한 여행은 다음 탭이 찾을 수 있어야 한다.
   if (scenario !== 'custom' && !scope.id) remember(scope, body.instance_id)
   if (seq !== lastOpen) throw new ApiError(412, '다른 여행으로 이동했어요.')
-  if (scenario !== 'custom') {
+  if (scenario !== 'custom' && scope.id !== active?.id) {
     if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(customKey)
   }
   active = { ...scope, id: body.instance_id }
@@ -229,7 +370,9 @@ export async function actOnServer(event: TripEvent): Promise<ServerTrip> {
 
 export const setOption = async (name: OptionName, value: unknown) =>
   (await call<{ traveler: Traveler }>('/options', postBody({ name, value }))).traveler
-export const finishOnboarding = () => call<OnboardingTrip>('/onboarding/done', postBody({}))
+export const finishOnboarding = (options?: Traveler, shared_revision?: number) =>
+  call<OnboardingTrip>('/onboarding/done', postBody(options ? { options, shared_revision } : {}))
+export const followCommon = (name: string) => call<OnboardingTrip>('/options/' + name, { method: 'DELETE' })
 /** 직접 추가(#167). at은 여행지 시각(2027-05-25T10:00) */
 export const addItem = (name: string, at: string) => call<{ message: string; trip: OnboardingTrip }>('/items', postBody({ name, at }))
 
@@ -241,5 +384,10 @@ async function chat(path: string, body: object): Promise<ChatResult> {
   const res = await send<Omit<ChatResult, 'held'>>(path, postBody(body))
   return { ...res.body, held: res.held }
 }
-export const sendChat = (text: string) => chat('/chat', { text })
+export const sendChat = (text: string, request_id?: string, tripId?: string) => {
+  if (personal && tripId !== active?.id) throw new ApiError(412, '여행을 다시 확인해 주세요.')
+  return chat('/chat', { text, request_id })
+}
+export type DemoOutcome = 'confirmed' | 'declined' | 'timeout'
+export const replayReply = (request_id: string, outcome: DemoOutcome) => chat('/chat/demo-reply', { request_id, outcome })
 export const confirmCard = (card_id: string, ok: boolean) => chat('/chat/confirm', { card_id, ok })

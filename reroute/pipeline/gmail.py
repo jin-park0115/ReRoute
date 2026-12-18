@@ -123,7 +123,7 @@ def to_event(mail: Mail, state: TripState, *, read=None) -> tuple[Event | None, 
         day = _date(line, received) or _flight_day(state, flight, before, received) or _date(whole, received) or received.date()
         start = local_time(day, before.zfill(5), state.tz)
         end = local_time(day, after.zfill(5), state.tz)
-        if end <= start:  # 자정을 넘긴 도착
+        if start - end > timedelta(hours=12):  # 이전 지연이 줄어든 정정과 자정 통과를 구별
             end = local_time(day + timedelta(days=1), after.zfill(5), state.tz)
         known = _arrivals(state, flight, day)
         if known and start not in known:  # 같은 날 같은 편인데 원래 시각이 도착 시각이 아님: 출발 변경일 수 있다
@@ -277,11 +277,39 @@ def _flight_day(state: TripState, flight: str, before: str, received: datetime):
     return None
 
 
+_KO_DATE = r"(?:(\d{4})년\s*)?(\d{1,2})월\s*(\d{1,2})일"
+_EN_DATE = r"\b([A-Z][a-z]{2})[a-z]*\.?\s+(\d{1,2})(?:,?\s+(\d{4}))?\b"
+
+
+def cancellation_day(mail: Mail, flight: str, tz: str) -> date | None:
+    """결항 대상 편명과 함께 적힌 날짜 또는 운항일만 쓴다. 수신일·메일 꼬리로 추정하지 않는다."""
+    days = set()
+    received = mail.received_at.astimezone(ZoneInfo(tz))
+    for line in [mail.subject, *mail.text.splitlines()]:
+        if line.strip().startswith((">", "--")):
+            break
+        numbers = set(re.findall(_FLIGHT_NO, line))
+        if numbers - {flight}:
+            return None
+        labeled = re.search(r"운항일|탑승일|출발일|flight date", line, re.IGNORECASE)
+        if not labeled and (flight not in numbers or re.search(r"발송|접수|기준|환불|기한|까지|예약일", line)):
+            continue
+        for match in re.finditer(rf"{_KO_DATE}|{_EN_DATE}|\d{{4}}-\d{{2}}-\d{{2}}", line):
+            raw = match[0]
+            try:
+                day = date.fromisoformat(raw) if "-" in raw else _date(raw, received)
+            except (ValueError, OverflowError):
+                return None
+            if day:
+                days.add(day)
+    return next(iter(days)) if len(days) == 1 else None
+
+
 def _date(line: str, received: datetime):
     """메일 속 날짜. 연도가 있으면 그대로, 없으면 받은 날 기준 다가올 날짜(일주일 넘게 지난 날이면 다음 해)."""
-    if m := re.search(r"(?:(\d{4})년\s*)?(\d{1,2})월\s*(\d{1,2})일", line):
+    if m := re.search(_KO_DATE, line):
         year, month, day = m[1], int(m[2]), int(m[3])
-    elif (m := re.search(r"\b([A-Z][a-z]{2})[a-z]*\.?\s+(\d{1,2})(?:,?\s+(\d{4}))?\b", line)) and m[1].lower() in _MONTHS:
+    elif (m := re.search(_EN_DATE, line)) and m[1].lower() in _MONTHS:
         year, month, day = m[3], _MONTHS[m[1].lower()], int(m[2])
     else:
         return None

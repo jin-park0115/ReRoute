@@ -1,0 +1,43 @@
+{
+  "scenarios": [
+    {
+      "scenario_id": "S25",
+      "title": "야외 산책 시간의 비 예보와 강수 확률이 낮은 대안 비교",
+      "state_overrides": {
+        "items.APT-1.name": "애월 해안 산책",
+        "items.APT-1.location": "제주 애월",
+        "items.APT-1.outdoor": true,
+        "items.APT-1.at": "2027-05-25T10:30:00+09:00",
+        "plan": ["FLT-1", "CAR-1", "HTL-1", "APT-1", "TKT-1"]
+      },
+      "events": [
+        {
+          "event_id": "EVT-S25-1",
+          "source": "weather",
+          "type": "weather_forecast",
+          "sender_verified": true,
+          "source_record_id": "WX-JEJU-0525-09",
+          "forecast_id": "jeju",
+          "trip_id": "TRIP-JEJU-01",
+          "tz": "Asia/Seoul",
+          "occurred_at": "2027-05-25T09:05:00+09:00"
+        }
+      ],
+      "expected": {
+        "category": "intervene",
+        "alert_expected": true,
+        "decision_per_event": {"EVT-S25-1": "intervene"},
+        "at_risk": ["APT-1"],
+        "proposal_status_final": null,
+        "citations_required": ["WX-JEJU-0525-09"],
+        "weather": {
+          "item_id": "APT-1",
+          "hazards": ["비"],
+          "severity": "caution",
+          "restrict_travel": false,
+          "suggested_start": "2027-05-25T12:00:00+09:00"
+        }
+      }
+    }
+  ]
+}

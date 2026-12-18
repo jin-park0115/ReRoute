@@ -2,6 +2,13 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { AlternativesPage } from '../pages/AlternativesPage'
+import { HomePage } from '../pages/HomePage'
+import { ItineraryPage } from '../pages/ItineraryPage'
+import type { Replay } from '../hooks/useReplay'
+import { WeatherNotice } from '../components/common/WeatherNotice'
 import { describe, expect, it } from 'vitest'
 import type { Alternative, RecordIndex, Run, StateRecord } from '../types/records'
 import { heroScene } from '../components/common/labels'
@@ -15,6 +22,32 @@ const runs: Record<string, Run> = Object.fromEntries(index.scenarios.map((e) => 
   entry: e, record: JSON.parse(read(e.state)) as StateRecord, log: parseLog(read(e.log)),
 }]))
 const view = (id: string, pos: number) => deriveView(runs[id], pos, index.trip)
+
+it('S25 야외 일정 예보와 대안을 지각 위험이나 교통 제안과 구분한다', () => {
+  expect(view('S25', 0).weather).toEqual([])
+  const v = view('S25', 1)
+  expect(v.weather).toMatchObject([{ peak_pct: 70, suggested_pct: 30, suggested_start: '2027-05-25T12:00:00+09:00' }])
+  expect(v.openRisks).toEqual([])
+  expect(v.offer).toBeNull()
+  expect(v.sources['WX-JEJU-0525-09'].label).toBe('시간별 강수 확률')
+  const html = renderToStaticMarkup(createElement(WeatherNotice, { advice: v.weather![0], tz: v.tz }))
+  for (const part of ['애월 해안 산책', '70%', '12:00', '30%', '제주 박물관 입장권', '기존 일정은 그대로']) {
+    expect(html).toContain(part)
+  }
+})
+
+it('중복 예보는 무시하고 정정 예보나 일정 변경 뒤에는 옛 추천을 숨긴다', () => {
+  const run = structuredClone(runs.S25)
+  const step = run.record.steps[0]
+  const next = structuredClone(step)
+  next.shown = { impact: null, drafts: [], alternatives: [] }
+  run.record.steps.push(next)
+  expect(deriveView(run, 2, index.trip).weather).toHaveLength(1)
+  next.shown.weather_area = '제주 애월'
+  expect(deriveView(run, 2, index.trip).weather).toEqual([])
+  step.items.find((i) => i.id === 'APT-1')!.at = '2027-05-25T12:00:00+09:00'
+  expect(deriveView(run, 1, index.trip).weather).toEqual([])
+})
 
 it('항공편은 공항과 숙소 도착 시각을 구분하고 변경 비용의 범위를 표시한다', () => {
   const flight: Alternative = {
@@ -120,6 +153,51 @@ it('S6 통과한 대안이 없으면 제안 없이 개입', () => {
   expect(v.offer?.alternatives.some((a) => a.pass)).toBe(false)
 })
 
+function routePages(run: Run) {
+  const runId = run.entry.id
+  const r: Partial<Replay> = {
+    run, runId, pos: 1, view: deriveView(run, 1, index.trip), actions: [], runs: { [runId]: run },
+    weather: { linked: false } as Replay['weather'],
+  }
+  const props = { r: r as Replay, trip: index.trip, go: () => {}, demo: true }
+  return [
+    renderToStaticMarkup(createElement(AlternativesPage, props)),
+    renderToStaticMarkup(createElement(ItineraryPage, { ...props, toast: () => {} })),
+    renderToStaticMarkup(createElement(HomePage, props)),
+  ]
+}
+
+it('S6 모든 이동편이 마감을 넘기면 홈·비교·일정 화면에 늦은 체크인 문의를 안내한다', () => {
+  for (const html of routePages(runs.S6)) {
+    expect(html).toContain('숙소에 늦은 체크인을 문의해 주세요.')
+  }
+})
+
+it('택시가 마감을 넘겨도 다른 이동편이 예산만 초과하면 늦은 체크인을 권하지 않는다', () => {
+  const run = structuredClone(runs.S6)
+  const early = run.record.steps[0].shown.alternatives[0]
+  early.reason = '예산 초과'
+  early.arrive = '2027-05-24T22:55:00+09:00'
+  for (const html of routePages(run)) expect(html).not.toContain('늦은 체크인')
+})
+
+it('약속과 예산을 함께 만족하는 후보가 없으면 제외 이유와 문의 초안만 안내한다', () => {
+  const run = structuredClone(runs.S1)
+  const step = run.record.steps[0]
+  step.proposals = []
+  for (const a of step.shown.alternatives) {
+    a.pass = false
+    a.reason = a.id === 'ALT-LIMO' ? '22:10 도착, 10분 지각' : '예산 초과'
+  }
+  const [html, itinerary] = routePages(run)
+  expect(itinerary).not.toContain('늦은 체크인')
+  expect(html).toContain('22:10 도착, 10분 지각')
+  expect(html).toContain('예산 초과')
+  expect(html).toContain('렌터카 문의 초안 확인하기')
+  expect(html).not.toContain('이동 계획이 정해졌어요')
+  expect(html).not.toContain('늦은 체크인')
+})
+
 it('예산 1만 원이면 리무진 추천, 택시는 예산 초과로 제외', () => {
   expect(budgetVariants(runs, 'S1').map((r) => r.entry.id)).toContain('S1-b10000')
   const v = view('S1-b10000', 1)
@@ -149,4 +227,44 @@ it('설정 화면: 같은 항공편 변경에서 옵션만 바꾼 기록을 찾�
   expect(find({ max_extra_cost: 10000, max_transfers: 2 })).toBe('S10')
   expect(find({ max_transfers: 3 })).toBeUndefined()
   expect(view('S10', 1).offer?.alternatives.find((a) => a.id === 'ALT-BUS')?.reason).toBe('짐이 무거워 대중교통 제외')
+})
+
+it('폭우·강풍·모의 태풍을 구분하고 이동 보류 때는 대체 시간을 권하지 않는다', () => {
+  for (const [id, label] of [['S26', '폭우'], ['S27', '강풍'], ['S28', '모의 태풍']]) {
+    const v = view(id, 1)
+    const advice = v.weather![0]
+    const html = renderToStaticMarkup(createElement(WeatherNotice, { advice, tz: v.tz }))
+    expect(html).toContain(label)
+    expect(html).toContain('내부 판단')
+    if (id === 'S27') {
+      expect(html).toContain('09:30')
+      expect(html).toContain('풍속 최대 3m/s')
+      expect(html).toContain('돌풍 최대 6m/s')
+      expect(html).not.toContain('낮아지고')
+    } else {
+      expect(html).not.toContain('시작해 보는')
+    }
+    if (id === 'S28') {
+      expect(html).toContain('실제 발령 아님')
+      expect(html).toContain('외부 이동 추천 보류')
+    }
+  }
+})
+
+
+it('같은 지역의 다음 날 예보 누락은 당일 모의 태풍 경고를 지우지 않는다', () => {
+  expect(view('S31', 1).weatherMissing).toEqual(['애월 해안 산책'])
+  const mixed = view('S32', 1)
+  expect(mixed.weatherMissing).toEqual(['애월 야외 정원 입장권'])
+  expect(mixed.weather).toMatchObject([{ item_id: 'APT-1', restrict_travel: true }])
+  expect(view('S33', 1).weather).toMatchObject([{ hazards: ['폭우', '돌풍'], restrict_travel: false }])
+  expect(view('S30', 2).weather).toEqual([])
+})
+
+it('같은 발표의 최신 근거만 표시하고 같은 일정 카드를 쌓지 않는다', () => {
+  const run = structuredClone(runs.S27)
+  const next = structuredClone(run.record.steps[0])
+  next.shown.weather![0].suggested_gust_ms = 7
+  run.record.steps.push(next)
+  expect(deriveView(run, 2, index.trip).weather).toMatchObject([{ suggested_gust_ms: 7 }])
 })

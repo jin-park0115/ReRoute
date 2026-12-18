@@ -1,6 +1,7 @@
 // 기록 재생 상태: 어떤 기록의 몇 번째 이벤트까지 처리했는지. 화면 데이터는 tripView가 만든다.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { actOnServer, API_URL, getTrip, mergeTrip, processOnServer, resetTrip } from '../services/api'
+import { useWeather } from './useWeather'
 import { personal } from '../services/session'
 import { loadAll } from '../services/records'
 import { deriveView, nextEvent, userActions, type UserAction } from '../services/tripView'
@@ -31,6 +32,8 @@ export function useReplay(demo: boolean) {
   const restart = useRef(false) // 화면만 처음부터 돌려서, 챗봇을 열 때 서버도 초기화해야 함
   const [connectionError, setConnectionError] = useState('')
   const [personalTrip, setPersonalTrip] = useState<ServerTrip | null>(null)
+  const weather = useWeather()
+  const { syncWeather } = weather
   const timer = useRef<number>(undefined)
 
   const start = useCallback((id: string, runs: Record<string, Run>, at?: number) => {
@@ -39,12 +42,13 @@ export function useReplay(demo: boolean) {
     setArrival(null)
     setServed(null)
     setPersonalTrip(null)
+    syncWeather()
     setConnectionError('')
     linked.current = false
     setRunId(id)
     setPos(Math.min(at ?? (demo ? 0 : 1), runs[id]?.record.steps.length ?? 0))
     setSession((s) => s + 1)
-  }, [demo])
+  }, [demo, syncWeather])
 
   const fetchAll = useCallback(() => {
     setLoad({ status: 'loading' })
@@ -65,7 +69,7 @@ export function useReplay(demo: boolean) {
   const run = (served?.entry.id === runId ? served : runs[runId]) as Run | undefined
   const view = useMemo(() => (run && load.status === 'ready' ? deriveView(run, pos, load.index.trip) : null), [run, pos, load])
   const next = run ? nextEvent(run, pos) : undefined
-  const actions = useMemo(() => run?.record.scenario_id === 'custom' ? [] : userActions(runs, runId, pos), [runs, runId, pos, run])
+  const actions = useMemo(() => !run?.record.steps.length ? [] : userActions(runs, runId, pos), [runs, runId, pos, run])
 
   /** 기록의 다음 이벤트를 처리한다. 사용자 행동이면 그 행동이 있는 기록(id)으로 이어 간다 */
   const advance = useCallback((id = runId, from?: Run) => {
@@ -90,8 +94,10 @@ export function useReplay(demo: boolean) {
 
   /** 챗봇이 바꾼 서버 상태를 모든 화면에 반영한다. 못 하면(다른 여행·서버가 화면보다 뒤) false */
   const sync = useCallback((trip: ServerTrip) => {
-    const merged = runs[runId] ? mergeTrip(runs[runId], pos, trip) : null
+    const serverSchedule = !demo && (!runs[trip.scenario_id] || trip.scenario_id !== runId || !trip.steps.length || pos > trip.steps.length)
+    const merged = runs[runId] ? mergeTrip(runs[runId], pos, trip, serverSchedule) : null
     linked.current = !!merged
+    syncWeather(trip.weather, !!merged)
     if (trip.instance_id) {
       setPersonalTrip(trip)
       setConnectionError('')
@@ -100,7 +106,7 @@ export function useReplay(demo: boolean) {
     setServed(merged.run)
     setPos(merged.pos)
     return true
-  }, [runs, runId, pos])
+  }, [runs, runId, pos, demo, syncWeather])
 
   /** 사용자 행동. 서버가 있으면 승인·거절을 서버가 처리하고, 안 되면(꺼짐·다른 상태·없는 행동) 기록으로 이어 간다 */
   const act = useCallback((a: UserAction) => {
@@ -186,7 +192,7 @@ export function useReplay(demo: boolean) {
   }, [session, ready, runId, openChat])
 
   return {
-    personalTrip, connectionError,
+    personalTrip, connectionError, weather,
     load, runs, run, runId, pos, view, next, actions, busy, arrival, session,
     retry: fetchAll,
     resetAfterChat: () => { restart.current = false; start(runId, runs) },

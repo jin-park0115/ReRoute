@@ -4,7 +4,9 @@ import re
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from reroute.gates.recheck import source_record
 from reroute.pipeline.state import find_proposal, move
+from reroute.tools.calc import after_pickup, confirmed_pickup, pickup_card
 from reroute.tools.timeutil import add_minutes, as_utc, local_time, parse_aware
 from reroute.types import Citation, Decision, Event, Item, Proposal, TripState
 
@@ -16,9 +18,19 @@ def _rental(state: TripState, item_id: str) -> Item:
     raise ValueError("해당 여행에 없는 렌터카 예약")
 
 
-def _deadline(state: TripState, car: Item) -> datetime:
-    # 거절·시간 초과는 종료 상태다. 이전 회신과 새 요청을 구분할 이력이 생기기 전에는 재요청하지 않는다.
-    if car.status not in ("booked", "at_risk") or getattr(car, "vendor_status", "not_requested") != "not_requested":
+def _deadline(state: TripState, car: Item, proposal: Proposal) -> datetime:
+    if confirmed_pickup(car):
+        # 과거 승인이나 다른 차량의 경고로 확정된 예약을 다시 열 수 없다.
+        record = source_record(proposal, state) or {}
+        alert = record.get("pickup_alerts", {}).get(car.id)
+        previous = getattr(car, "vendor_proposal_id", None)
+        if (not alert or not previous or previous == proposal.proposal_id or not alert.get("request")
+                or car.id not in (proposal.rental_item_ids or []) or alert.get("proposal") != previous
+                or car.id in record.get("repeated_pickups", []) or not getattr(car, "pickup_at", None)
+                or alert.get("revision") != car.revision or not alert.get("pickup")
+                or as_utc(alert["pickup"]) != as_utc(car.pickup_at)):
+            raise ValueError("현재 픽업의 새 위험과 승인 대상 확인 필요")
+    elif car.status not in ("booked", "at_risk") or getattr(car, "vendor_status", "not_requested") != "not_requested":
         raise ValueError("요청할 수 없는 렌터카 예약")
     day = parse_aware(car.pickup_at).astimezone(ZoneInfo(state.tz)).date()
     return local_time(day, "22:00", state.tz)
@@ -34,7 +46,7 @@ def request_targets(state: TripState, proposal: Proposal, approved_at: datetime)
     if len(set(targets)) != len(targets):
         raise ValueError("중복된 업체 요청 대상")
     # 마감이 지난 차량 뒤에 잘못된 대상이 있어도 놓치지 않도록 먼저 전부 검증한다.
-    deadlines = [_deadline(state, _rental(state, item_id)) for item_id in targets]
+    deadlines = [_deadline(state, _rental(state, item_id), proposal) for item_id in targets]
     if any(as_utc(approved_at) >= as_utc(deadline) for deadline in deadlines):
         return None
     return targets
@@ -53,7 +65,7 @@ def register_followup(
     if proposal.rental_item_ids is not None and item_id not in proposal.rental_item_ids:
         raise ValueError("승인한 요청 대상이 아닙니다")
     proposal_id = proposal.proposal_id
-    deadline = _deadline(state, car)
+    deadline = _deadline(state, car, proposal)
     if as_utc(approved_at) >= as_utc(deadline):
         raise ValueError("회신 마감이 지난 요청")
     key = f"timeout-{item_id}-{proposal_id}"
@@ -63,6 +75,14 @@ def register_followup(
         occurred_at=deadline, tz=state.tz,
     )
     # Item의 확장 필드에 보관해 상태를 직렬화한 뒤에도 회신을 이어 간다.
+    if confirmed_pickup(car):
+        # 기존 요청은 확정으로 보존하고 새 승인에 대해서만 별도 회신 대기를 시작한다.
+        car.vendor_history = [*getattr(car, "vendor_history", []), {
+            "proposal_id": car.vendor_proposal_id, "status": car.vendor_status,
+            "pickup_at": car.pickup_at, "revision": car.revision,
+        }]
+        car.vendor_status = "not_requested"
+        car.status = "at_risk"
     move(car, "vendor_status", "waiting")
     car.vendor_proposal_id = proposal_id
     car.vendor_requested_at = approved_at.isoformat()
@@ -109,6 +129,8 @@ def handle_followup(state: TripState, event: Event) -> Decision:
         return Decision(decision="silent_duplicate", reason="대기 중인 업체 요청 없음")
     proposal_id = car.vendor_proposal_id
     proposal = find_proposal(state, proposal_id)
+    if getattr(car, "vendor_history", None) and getattr(event, "proposal_id", None) != proposal_id:
+        return Decision(decision="hold", reason="재요청 회신의 제안 ID 확인 필요")
     if (proposal is None or proposal.status != "approved"
             or (proposal.rental_item_ids is not None and car.id not in proposal.rental_item_ids)
             or getattr(event, "proposal_id", proposal_id) != proposal_id
@@ -134,25 +156,15 @@ def handle_followup(state: TripState, event: Event) -> Decision:
         if pickup is None:
             return Decision(decision="hold", reason="픽업 가능 여부와 일시 확인 대기")
         done = add_minutes(pickup, car.duration_min)
-        risks, steps = [], [f"{pickup:%m/%d %H:%M} 픽업, {done:%H:%M} 인수 완료"]
-        for ticket in state.items:
-            if ticket.type == "rental" or not getattr(ticket, "at", None):
-                continue
-            if ticket.id not in state.traveler.get("must_keep", []) or ticket.status == "cancelled":
-                continue
-            at = parse_aware(ticket.at).astimezone(ZoneInfo(state.tz))
-            travel = next((leg["travel_min"] for leg in state.legs
-                           if leg["from"] == car.id and leg["to"] == ticket.id), None)
-            if as_utc(add_minutes(done, travel or 0)) > as_utc(at):
-                risks.append(ticket.id)
-            steps.append(f"{at:%H:%M} {ticket.name}" + (" (이동 시간 미확인)" if travel is None else ""))
+        risks, steps = after_pickup(state, car, done)
+        steps.insert(0, f"{pickup:%m/%d %H:%M} 픽업, {done:%H:%M} 인수 완료")
         if sum(i.type == "rental" for i in state.items) > 1:
             steps.insert(0, car.name)
         move(car, "status", "rescheduled")
         move(car, "vendor_status", "confirmed")
         car.pickup_at = pickup.isoformat()
         car.revision += 1
-        car.home_card = "후속 일정 확인 필요" if risks else "해결됨"
+        car.home_card = pickup_card(state, car, risks)
         return Decision(decision="intervene" if risks else "resume_resolved",
                         reason=" → ".join(steps), at_risk=risks,
                         citations=[Citation(source_record_id=event.source_record_id, quote=text)])

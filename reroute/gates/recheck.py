@@ -1,8 +1,10 @@
 """승인 직전 재확인 (#20): 제안의 근거 원문·제안 ID·현재 상태를 다시 본다."""
 
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from reroute.pipeline.normalize import normalize
+from reroute.tools.flight_match import resolve_flight
 from reroute.types import Event, Proposal, TripState
 
 
@@ -15,16 +17,37 @@ def source_record(proposal: Proposal, state: TripState) -> dict | None:
 
 
 def pending_for_flight(event: Event, state: TripState) -> list[Proposal]:
-    """정정과 무영향 판단 모두 원문과 동일한 여행·편명·현지 운항일만 비교한다."""
+    """정정·결항·무영향 판단 모두 원문과 동일한 여행·편명·현지 운항일만 비교한다."""
     pending = [p for p in state.proposals if p.status == "pending_approval"]
     if not pending:
         return []
-    key = normalize(event, state).key
-    if key is None:
-        return []
-    flight = (key.trip_id, key.flight, key.flight_date.isoformat())
+    if event.type == "flight_cancelled":
+        # 결항은 시각 변경 키가 없다. 확인된 원문으로 예약이 하나로 정해진 경우만 철회한다.
+        if (event.source not in ("email", "kac") or not event.sender_verified or not event.before
+                or not resolve_flight(state, event)):
+            return []
+        flight = (event.trip_id, event.flight, event.before.astimezone(ZoneInfo(state.tz)).date().isoformat())
+    else:
+        key = normalize(event, state).key
+        if key is None:
+            return []
+        flight = (key.trip_id, key.flight, key.flight_date.isoformat())
     return [p for p in pending if (base := source_record(p, state)) and base.get("key")
             and _flight(base) == flight]
+
+
+def superseded_question(original: Event, question: dict, state: TripState) -> bool:
+    """질문 이후에 같은 편·현지 운항일의 새 통지가 접수됐으면 과거 입력을 재실행하지 않는다."""
+    key = normalize(original, state).key
+    if not key:
+        return True
+    flight = (key.trip_id, key.flight, key.flight_date.isoformat())
+    for record in reversed(state.notified):
+        if record is question:
+            return False
+        if record.get("key") and _flight(record) == flight:
+            return True
+    return True
 
 
 def recheck(proposal: Proposal, state: TripState) -> dict[str, Any]:

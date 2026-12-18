@@ -21,8 +21,8 @@ export function ConnectPage({ go, onGmail, onSample }: Props) {
         <button type="button" className={`${row} bg-choice`} onClick={onGmail}>
           <Mail size={28} strokeWidth={1.8} aria-hidden />
           <span className="min-w-0 flex-1">
-            <b className="block">Gmail 연결하기</b>
-            <small className="text-[13px] font-normal text-sub">항공권 예약과 도착 변경 메일을 읽어요. 지금은 시연 계정만 열 수 있어요.</small>
+            <b className="block">Gmail에서 예약 불러오기</b>
+            <small className="text-[13px] font-normal text-sub">테스트 Gmail의 예약 메일을 읽어 여행을 만들어요.</small>
           </span>
           <ChevronRight size={20} aria-hidden />
         </button>

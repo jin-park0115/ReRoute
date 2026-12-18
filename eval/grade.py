@@ -5,6 +5,7 @@ import json
 import re
 import sys
 from collections import Counter
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +26,36 @@ ITEM_IDS = {item["id"] for item in read_json(ROOT / "sample-data/trip_state.json
 ITEM_ID_PATTERN = re.compile(r"(?<![A-Za-z0-9_-])[A-Z]+-[0-9]+(?![A-Za-z0-9_-])")
 
 
-def grade(scenario: dict[str, Any], log: list[dict[str, Any]]) -> dict[str, Any]:
+def same_start(expected, actual):
+    if expected is None or actual is None:
+        return expected is actual
+    try:
+        return datetime.fromisoformat(expected) == datetime.fromisoformat(actual)
+    except (TypeError, ValueError):
+        return False
+
+
+def compare_weather(expected, cards):
+    if expected is None:
+        return ["카드가 없어야 함"] if cards else []
+
+    card = next((card for card in cards if card.get("item_id") == expected["item_id"]), None)
+    if card is None:
+        return ["해당 항목의 날씨 카드 없음"]
+
+    reasons = []
+    if set(expected["hazards"]) != set(card.get("hazards") or []):
+        reasons.append("hazards 불일치")
+    for field in ("severity", "restrict_travel"):
+        if expected[field] != card.get(field):
+            reasons.append(f"{field} 불일치")
+    if not same_start(expected["suggested_start"], card.get("suggested_start")):
+        reasons.append("suggested_start 불일치")
+    return reasons
+
+
+def grade(scenario: dict[str, Any], log: list[dict[str, Any]],
+          steps: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     expected = scenario["expected"]
     decisions = expected["decision_per_event"]
     item_ids = ITEM_IDS | {i["id"] for i in scenario.get("state_overrides", {}).get("add_items", [])}
@@ -84,6 +114,14 @@ def grade(scenario: dict[str, Any], log: list[dict[str, Any]]) -> dict[str, Any]
         at_risk.clear()
     expected_risk = set(expected["at_risk"])
     missing = [eid for eid in positions if eid not in seen]
+    weather_match, weather_mismatches = None, []
+    if "weather" in expected:
+        if not steps:
+            weather_mismatches.append("화면 기록 없음")
+        elif not missing:
+            cards = steps[-1].get("shown", {}).get("weather") or []
+            weather_mismatches = compare_weather(expected["weather"], cards)
+            weather_match = not weather_mismatches
     modes = list(dict.fromkeys(line["mode"] for line in log))
     return {
         "scenario_id": scenario["scenario_id"],
@@ -93,6 +131,8 @@ def grade(scenario: dict[str, Any], log: list[dict[str, Any]]) -> dict[str, Any]
         "at_risk_expected": sorted(expected_risk),
         "at_risk_actual": sorted(at_risk),
         "at_risk_match": None if missing else at_risk == expected_risk,
+        "weather_match": weather_match,
+        "weather_mismatches": weather_mismatches,
         "incomplete_events": missing,
         "mismatches": mismatches,
         "false_alarm": None if expected["alert_expected"] else any(d in ALERTS for d in actual),
@@ -123,7 +163,9 @@ def load_results(runs_dir):
         if sid not in scenarios or any(row["scenario_id"] != sid for row in log):
             raise ValueError(f"{path} scenario_id 확인 필요")
         group, scenario = scenarios[sid]
-        row = grade(scenario, log)
+        state_path = path.with_suffix(".state.json")
+        steps = read_json(state_path).get("steps") if state_path.exists() else None
+        row = grade(scenario, log, steps)
         row.update(set=group, run_id=path.stem, synthetic=row["synthetic"] or
                    path.stem.startswith("synthetic-"))
         results.append(row)
@@ -140,6 +182,8 @@ def load_results(runs_dir):
                 "at_risk_expected": sorted(expected["at_risk"]),
                 "at_risk_actual": [],
                 "at_risk_match": None,
+                "weather_match": None,
+                "weather_mismatches": [],
                 "skip_reason": reason,
                 "expected_decisions": [
                     expected["decision_per_event"][event["event_id"]] for event in scenario["events"]
@@ -183,6 +227,7 @@ def summarize(results, include_synthetic=False):
                 "accuracy": ratio(selected, "correct"),
                 "false_alarm_rate": ratio(selected, "false_alarm"),
                 "at_risk_match": ratio(selected, "at_risk_match"),
+                "weather": ratio(selected, "weather_match"),
                 "duplicate": sum(r["duplicate"] for r in selected),
                 "unsupported_claims": sum(r["unsupported_claims"] for r in selected),
                 "claims": sum(r["claims"] for r in selected),
@@ -217,6 +262,7 @@ def markdown(report):
                 expected = ", ".join(row["at_risk_expected"])
                 actual = ", ".join(row["at_risk_actual"])
                 reasons.append(f"위험 항목 불일치(정답 [{expected}] / 실제 [{actual}])")
+            reasons.extend(row["weather_mismatches"])
             mode = row.get("mode", "")
             cells = [row["run_id"], row["scenario_id"], ", ".join(mode) if isinstance(mode, list) else mode,
                      " → ".join(row["expected_decisions"]), " → ".join(row.get("actual_decisions", [])),
@@ -226,7 +272,7 @@ def markdown(report):
         metrics = data["metrics"]
         lines.append("")
         for label, key in [("판단 정확도", "accuracy"), ("오경고율", "false_alarm_rate"),
-                           ("위험 항목 일치", "at_risk_match")]:
+                           ("위험 항목 일치", "at_risk_match"), ("날씨 결과 일치", "weather")]:
             rate = metrics[key]
             fraction = f"{rate['numerator']}/{rate['denominator']}"
             lines.append(f"- {label} {fraction}" + ("" if rate["denominator"] else " (미측정)"))

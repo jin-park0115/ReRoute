@@ -1,0 +1,20 @@
+{
+  "area": "제주 구좌",
+  "timezone": "Asia/Seoul",
+  "issued_at": "2027-05-27T12:15:00+09:00",
+  "hourly": {
+    "time": [
+      "2027-05-27T16:00"
+    ],
+    "precipitation_probability": [
+      89
+    ],
+    "metrics": [
+      {
+        "precipitation_mm": 38,
+        "wind_ms": 6,
+        "gust_ms": 12
+      }
+    ]
+  }
+}

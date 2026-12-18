@@ -4,6 +4,7 @@ export type DecisionKind =
   | 'intervene' | 'hold' | 'silent_duplicate' | 'silent_no_impact'
   | 'resume_silent' | 'resume_resolved' | 'correct' | 'apply_approved' | 'record_rejection'
   | 'extract_fact' | 'ignore_private' | 'ignore_sensitive' | 'clue_only_unverified' | 'not_followed'
+  | 'change_confirmed' | 'change_proposed'
 export type Mode = 'replay' | 'live' | 'cached'
 export type ItemStatus = 'booked' | 'at_risk' | 'rescheduled' | 'cancelled' | 'unresolved'
 export type ProposalStatus = 'pending_approval' | 'approved' | 'rejected' | 'expired' | 'withdrawn'
@@ -14,6 +15,19 @@ export type DraftKind = 'schedule_diff' | 'vendor_request' | 'late_notice' | 'ho
 export type IsoTime = string
 
 export interface Citation { source_record_id: string; quote: string }
+
+/** 동행 채널 대화에서 읽은 일정 변화(#119, Decision.schedule_change). 반영은 확인 카드(#33)를 거친다 */
+export interface ScheduleChange {
+  change: 'new' | 'changed' | 'cancelled' | 'none'
+  status: 'confirmed' | 'proposed' | 'clue'
+  item_id: string | null
+  item: string
+  before: IsoTime | null
+  after: IsoTime | null
+  who: string | null
+  why: string | null  // 바뀐 사유. 정해 둔 말로만(아파서·병원에 가야 해서)
+  quote?: string  // 감지에 쓴 짧은 발췌. 감지 목록·CLI 출력에는 없음
+}
 
 /** runs/<id>.jsonl 한 줄 (RunLogLine) */
 export interface RunLogLine {
@@ -33,7 +47,7 @@ export interface RunLogLine {
 /** Event: 입력 데이터라 정해지지 않은 필드도 그대로 들어온다 */
 export interface TripEvent {
   event_id: string
-  source: 'email' | 'sms' | 'user' | 'vendor_reply' | 'slack'
+  source: 'email' | 'sms' | 'user' | 'vendor_reply' | 'slack' | 'kac' | 'weather'
   source_record_id: string
   sender_verified?: boolean
   trip_id: string
@@ -56,6 +70,7 @@ export interface TripEvent {
 }
 
 export interface Item {
+  outdoor?: boolean
   id: string
   type: string
   status: ItemStatus
@@ -68,6 +83,7 @@ export interface Item {
   closes?: string
   at?: IsoTime
   checkin_until?: IsoTime
+  demo_request_id?: string
   vendor_status?: VendorStatus
   reply_deadline?: IsoTime
   home_card?: string
@@ -78,6 +94,27 @@ export interface Item {
 export interface Proposal { source_event_id?: string; proposal_id: string; alternative_id: string; status: ProposalStatus }
 
 export interface Impact { at_risk: string[]; calc_steps: string[]; new_times: Record<string, IsoTime> }
+export interface WeatherAdvice {
+  // S25 등 기존 녹화에는 기상별 판정 필드가 없다.
+  suggested_wind_ms?: number | null
+  suggested_gust_ms?: number | null
+  hazards?: string[]
+  severity?: 'high' | 'caution'
+  restrict_travel?: boolean
+  evidence?: string[]
+  provider?: string
+  item_id: string
+  name: string
+  area: string
+  start: IsoTime
+  end: IsoTime
+  peak_pct: number
+  suggested_start: IsoTime | null
+  suggested_pct: number | null
+  source_record_id: string
+  issued_at: IsoTime
+  comparisons: string[]
+}
 
 /** B 트랙 새 옵션(#105). 기록에 없으면 기본값: preferred_transport 'any', notify_by 'app', allow_flight_change true */
 export interface TravelerOptions { preferred_transport?: string; notify_by?: string; allow_flight_change?: boolean }
@@ -119,15 +156,39 @@ export interface Alternative {
 
 export interface Draft { kind: DraftKind; text: string; citations: Citation[]; needs_vendor_confirmation: boolean }
 
+export interface DelayImpact { at_risk: string[]; unconfirmed: string[] }
+
 export interface Snapshot {
+  delay_impact?: DelayImpact
   proposals: Proposal[]
   items: Item[]
   notified: { event_id: string; revision: number | null }[]
 }
 
 /** reroute/api.py의 trip.chat 한 줄과 확인 카드. 카드의 명령은 서버가 실행하므로 화면은 종류만 본다 */
-export interface ChatCard { card_id: string; text: string; buttons: string[]; action: { type: string } }
+export interface HotelCheckin {
+  deadline: IsoTime | null
+  estimated_arrival: IsoTime | null
+  inquiry: string
+}
+export interface ChatCard {
+  card_id: string
+  reject_card_id?: string
+  travel_options?: { name: string; cost: number; arrive: IsoTime; reason: string; recommended: boolean }[]
+  text: string
+  buttons: string[]
+  action: { type: string }
+  travel?: {
+    cost: number
+    arrive: IsoTime
+    kept: string[] | null
+    deadline: IsoTime | null
+    destination: string | null
+  }
+  hotel_checkin?: HotelCheckin
+}
 export interface ChatMessage {
+  historical_card?: boolean
   role: 'user' | 'assistant'
   text: string
   at: IsoTime
@@ -137,8 +198,27 @@ export interface ChatMessage {
 }
 
 /** reroute/api.py _trip(): 지금 상태, 처리한 이벤트들, 대화 기록 */
-export interface ServerStep { personalized?: Step['personalized']; after_event: string; decision: DecisionKind; reason: string; llm_calls: number; shown: Step['shown'] }
+export interface ServerStep { personalized?: Step['personalized']; after_event: string; decision: DecisionKind; reason: string; llm_calls: number; shown: Step['shown']; event?: TripEvent }
+export interface WeatherPanelStatus {
+  trip_key: string
+  areas: string[]
+  now: string
+  watches: {
+    item_id: string
+    area: string
+    status: 'checking' | 'waiting' | 'ok' | 'missing' | 'error'
+    checked: string | null
+    next_check: string | null
+    peak_pct: number | null
+    advice: WeatherAdvice | null
+  }[]
+  history: { event_id: string; at: string; reason: string; body: string }[]
+}
 export interface ServerTrip extends Snapshot {
+  label?: string
+  expires_at?: string | null
+  weather?: WeatherPanelStatus
+  trip_id?: string
   instance_id?: string
   options?: Partial<UserOptions>
   scenario_id: string
@@ -147,7 +227,7 @@ export interface ServerTrip extends Snapshot {
   steps: ServerStep[]
   preferences_log: { proposal_id: string; reason: string; chosen: string | null }[]
   chat: ChatMessage[]
-  schedule_log: { item_id: string; before: IsoTime | null; after: IsoTime | null }[]
+  schedule_log: { item_id: string; before: IsoTime | null; after: IsoTime | null; undo?: boolean }[]
   vendor_requests: { item_id: string; text: string; simulated: boolean; at: IsoTime }[]
 }
 
@@ -156,7 +236,7 @@ export interface Step extends Snapshot {
   personalized?: { budget: number | null; decide_style: 'pick' | 'compare' } // 고른 취향으로 다시 계산함(#167)
   after_event: string
   event: TripEvent
-  shown: { impact: Impact | null; alternatives: Alternative[]; drafts: Draft[] }
+  shown: { impact: Impact | null; alternatives: Alternative[]; drafts: Draft[]; weather_area?: string; weather_missing?: string[]; weather?: WeatherAdvice[] }
 }
 
 export interface StateRecord { scenario_id: string; budget: number | null; initial: Snapshot; steps: Step[] }

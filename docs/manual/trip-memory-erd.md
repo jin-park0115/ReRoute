@@ -1,0 +1,75 @@
+# ReRoute 여행 데이터 ERD
+
+#198에서 만든 `travel_preferences`에 온보딩 두 화면의 공통 취향을 저장한다. #199에서는 `trip_memory`에 일정, 대화, 최근 저장 시각, 종료 시각을 추가했다. Supabase의 `auth.users`는 연결에 사용하는 기본 키만 표시한다.
+
+```mermaid
+erDiagram
+    AUTH_USERS ||--o| USER_ONBOARDING : "첫 설정"
+    AUTH_USERS ||--o| TRAVEL_PREFERENCES : "공통 취향"
+    AUTH_USERS ||--o{ TRIP_MEMORY : "소유"
+    AUTH_USERS ||--o{ BOOKING_REVIEW : "확인"
+    TRIP_MEMORY ||--o{ BOOKING_REVIEW : "예약 선택"
+
+    AUTH_USERS {
+        uuid id PK "사용자 ID"
+    }
+    USER_ONBOARDING {
+        uuid user_id PK, FK "사용자"
+        boolean onboarding_done "온보딩 완료"
+        timestamptz completed_at "첫 완료 시각"
+    }
+    TRAVEL_PREFERENCES {
+        uuid user_id PK, FK "사용자"
+        jsonb options "명시한 공통 취향"
+        integer revision "설정 버전"
+    }
+    TRIP_MEMORY {
+        uuid id PK "여행 UUID"
+        uuid user_id FK "소유자"
+        text scenario_id "예제 ID 또는 custom"
+        jsonb memory "설정과 거절 기록"
+        bigint revision "여행 버전"
+        jsonb itinerary "일정, 이동 구간, 처리한 제안"
+        jsonb chat_log "루티 대화 순서"
+        timestamptz updated_at "최근 저장 시각"
+        timestamptz finished_at "종료 시각"
+    }
+    BOOKING_REVIEW {
+        uuid user_id PK, FK "사용자"
+        uuid trip_id PK, FK "여행 UUID"
+        text source PK "gmail 또는 slack"
+        text source_record_id PK "원문 식별자"
+        boolean picked "선택 여부"
+        timestamptz reviewed_at "확인 시각"
+    }
+```
+
+## 여행별 JSON 항목
+
+- `travel_preferences.options`에 `preferred_transport`, `decide_style`, `buffer_min`, `max_extra_cost`, `checked_bag`, `heavy_luggage`, `allow_flight_change` 중 사용자가 지정한 항목을 저장한다.
+- `trip_memory.memory`는 `options`, 거절 이력 `rejections`, 삭제한 제안 ID `cleared`를 담는다. `options`에는 공통 취향 7종, 환승 상한, 운전 가능 여부, 필수 일정, 알림 방식이 들어갈 수 있다. 여행별 지정값은 `overrides`와 `overrides_version`으로 구분한다.
+- `trip_memory.itinerary`는 `trip_id`, `label`, `tz`, `items`, `plan`, `legs`, `scenario_time`, `clock`, `approved`, `settled`를 담는다. `settled`에는 처리가 끝난 제안의 ID, 상태, 대안, 원래 사건과 요청 대상이 남는다. 업체 요청은 일정 항목의 `vendor_proposal_id`와 `vendor_requested_at`으로 회신과 연결한다. 이 안의 `trip_id`는 시나리오 내부 값이다. 다른 테이블에서 참조하는 여행 UUID는 `trip_memory.id`다.
+- `trip_memory.chat_log`는 `id`, `role`, `text`, `at`, `historical_card`, 선택적 `request_id`를 가진 메시지의 배열이다. 같은 사용자라도 제주와 일본의 여행 UUID가 다르면 서로 다른 행에 쌓인다.
+- `finished_at`이 비어 있으면 진행 중이다. 종료 시각부터 720시간 뒤 해당 행과 연결된 예약 선택을 삭제한다. [보관 정책과 복원 방법](trip-memory.md)
+
+## 공항 운항 감시
+
+다음 세 테이블은 `reroute_kac` 스키마에 있으며 개인 여행과 외래 키로 연결되지 않는다.
+
+```mermaid
+erDiagram
+    WATCH {
+        text id PK "운항일과 항공편 식별자"
+        jsonb value "감시 상태"
+        timestamptz updated_at "갱신 시각"
+    }
+    BUDGET {
+        date day PK "호출 기준일"
+        integer used "호출 횟수"
+        timestamptz last_call "최근 호출"
+    }
+    CONFIG {
+        boolean singleton PK "단일 설정"
+        text token "서버 인증값"
+    }
+```

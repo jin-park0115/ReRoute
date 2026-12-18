@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from reroute.tools import schedule
+from reroute.tools import schedule, weather
 from reroute.tools.timeutil import add_minutes, as_utc, local_time, parse_aware
 from reroute.types import Item, TripState
 
@@ -60,9 +60,17 @@ def _edit_option(oid: str, orig: TripState, item_id: str, new_at: datetime, want
         return Option(oid, label, False, r.message, shift, at=new_at)
     if any(c.kind == kind for c in r.conflicts):
         return Option(oid, label, False, "옮겨도 충돌이 남아요.", shift, at=new_at)
-    card = {"text": f"{r.message} 이렇게 바꿀까요?",
+    item = _item(orig, item_id)
+    note, blocked = weather.option_check(orig, item, new_at, now)
+    if blocked:
+        return Option(oid, label, False, note, shift, at=new_at)
+    message = r.message
+    if note:
+        label += f" · {note}"
+        message += f" {note}."
+    card = {"text": f"{message} 이렇게 바꿀까요?",
             "action": {"type": "edit_item", "item_id": item_id, "changes": {"at": new_at.isoformat()},
-                       "revision": _item(orig, item_id).revision}}
+                       "revision": item.revision}}
     return Option(oid, label, True, "", shift, card=card, at=new_at)
 
 
@@ -159,6 +167,25 @@ def for_change(state: TripState, item_id: str, new_at: datetime, now: datetime,
                 o.reason = f"도착({_hm(arrive, _local(o.at, state))})보다 이른 시각이에요."
     # 통과한 것 → 업체 확인이 없는 것(내가 바꿀 수 있는 것) → 덜 옮기는 것 → id
     return conflict, sorted(found, key=lambda o: (not o.passed, o.vendor, o.shift_min, o.id))
+
+
+def vendor_inquiry(state: TripState, item: Item, wanted: datetime, now: datetime) -> dict | None:
+    """동행자 합의는 예약 변경 권한이 아니다. 같은 업체에 보낼 문의 초안만 만든다."""
+    if item.type == "rental" and getattr(item, "pickup_at", None):
+        conflict, options = for_change(state, item.id, wanted, now)
+        if conflict:
+            option = next((o for o in options if o.passed and o.vendor and o.card
+                           and o.card["action"]["item_id"] == item.id), None)
+            if not option:
+                return None
+            return {**option.card, "text": f"합의한 시각은 영업시간과 맞지 않아요. 대안으로 {option.label} · "
+                                           + option.card["text"]}
+        draft = _rental_request(_local(item.pickup_at, state), item, wanted)
+    else:
+        name = getattr(item, "flight", None) or _name(item)
+        target = {"flight": "항공편", "hotel": "체크인", "rental": "픽업"}[item.type]
+        draft = f"[{name}] {target} 시각을 {wanted:%m/%d %H:%M}으로 변경할 수 있는지 확인 부탁드립니다."
+    return _vendor_option("A", item, "변경 가능 여부 문의", draft, 0).card
 
 
 def text(found: list[Option]) -> str:

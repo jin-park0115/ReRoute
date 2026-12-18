@@ -21,13 +21,15 @@ GMAIL_PUSH_EMAIL=demo@gmail.com
 GMAIL_PUSH_DB=/persistent/gmail/push.sqlite3
 GMAIL_TOKEN_FILE=/secrets/token.json
 GMAIL_SENDERS_FILE=/secrets/senders.json
-REROUTE_GMAIL_KEY=SERVER_ONLY_DEMO_KEY
+REROUTE_GMAIL_TRIP=1
 ```
 
 서버 시작 시 `watch`를 등록하고 저장된 history ID부터 읽는다. 서버는 5분마다 누락을 확인하고 만료가 가까운 watch를 갱신한다. Pub/Sub가 실패한 요청을 재전송하며, history ID가 만료되면 받은편지함을 다시 조회한다. 최초 연결은 최근 7일 최대 20건을 가져온다.
 
-현재 시연 서버는 **단일 프로세스**로 실행하고 SQLite 경로에 영속 디스크를 연결해야 한다. 무료 Render 서비스의 임시 디스크와 절전은 이 조건을 충족하지 않는다. DB에는 확인된 발신자의 파싱된 메일이 저장되므로 접근을 제한하고 보관 정책에 따라 삭제한다. 승인과 가상 발송 상태는 기존 서버 메모리에 남아 재시작 시 사라진다.
+현재 시연 서버는 **단일 프로세스**로 실행하고 SQLite 경로에 영속 디스크를 연결해야 한다. 무료 Render 서비스의 임시 디스크와 절전은 이 조건을 충족하지 않는다. DB에는 확인된 발신자의 파싱된 메일이 저장되므로 접근을 제한하고 보관 정책에 따라 삭제한다. 받은 메일은 여행 화면을 열 때 같은 여행의 관문·에이전트로 들어간다.
 
-서버를 시작한 뒤 등록된 발신자로 메일을 보내고 `/gmail` 화면에서 새로고침해 결과를 확인한다. watch 오류는 서버 로그, 푸시 오류는 Pub/Sub 구독의 전달 지표에서 확인한다.
+서버를 시작한 뒤 등록된 발신자로 메일을 보내고 루티 화면을 다시 열어 결과를 확인한다. watch 오류는 서버 로그, 푸시 오류는 Pub/Sub 구독의 전달 지표에서 확인한다.
 
 공식 문서: [Gmail push](https://developers.google.com/workspace/gmail/api/guides/push), [Pub/Sub 인증](https://cloud.google.com/pubsub/docs/authenticate-push-subscriptions).
+
+항공편 교차 검증과 감시 작업 설정은 [한국공항공사 운항정보](kac-monitor.md)를 참고한다.
