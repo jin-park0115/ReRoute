@@ -179,3 +179,43 @@ it('설정 화면: 같은 항공편 변경에서 옵션만 바꾼 기록을 찾�
   expect(find({ max_transfers: 3 })).toBeUndefined()
   expect(view('S10', 1).offer?.alternatives.find((a) => a.id === 'ALT-BUS')?.reason).toBe('짐이 무거워 대중교통 제외')
 })
+
+it('폭우·강풍·모의 태풍을 구분하고 이동 보류 때는 대체 시간을 권하지 않는다', () => {
+  for (const [id, label] of [['S26', '폭우'], ['S27', '강풍'], ['S28', '모의 태풍']]) {
+    const v = view(id, 1)
+    const advice = v.weather![0]
+    const html = renderToStaticMarkup(createElement(WeatherNotice, { advice, tz: v.tz }))
+    expect(html).toContain(label)
+    expect(html).toContain('내부 판단')
+    if (id === 'S27') {
+      expect(html).toContain('09:30')
+      expect(html).toContain('풍속 최대 3m/s')
+      expect(html).toContain('돌풍 최대 6m/s')
+      expect(html).not.toContain('낮아지고')
+    } else {
+      expect(html).not.toContain('시작해 보는')
+    }
+    if (id === 'S28') {
+      expect(html).toContain('실제 발령 아님')
+      expect(html).toContain('외부 이동 추천 보류')
+    }
+  }
+})
+
+
+it('같은 지역의 다음 날 예보 누락은 당일 모의 태풍 경고를 지우지 않는다', () => {
+  expect(view('S31', 1).weatherMissing).toEqual(['애월 해안 산책'])
+  const mixed = view('S32', 1)
+  expect(mixed.weatherMissing).toEqual(['애월 야외 정원 입장권'])
+  expect(mixed.weather).toMatchObject([{ item_id: 'APT-1', restrict_travel: true }])
+  expect(view('S33', 1).weather).toMatchObject([{ hazards: ['폭우', '돌풍'], restrict_travel: false }])
+  expect(view('S30', 2).weather).toEqual([])
+})
+
+it('같은 발표의 최신 근거만 표시하고 같은 일정 카드를 쌓지 않는다', () => {
+  const run = structuredClone(runs.S27)
+  const next = structuredClone(run.record.steps[0])
+  next.shown.weather![0].suggested_gust_ms = 7
+  run.record.steps.push(next)
+  expect(deriveView(run, 2, index.trip).weather).toMatchObject([{ suggested_gust_ms: 7 }])
+})

@@ -24,6 +24,7 @@ export interface Vendor {
 
 export interface TripView {
   weather?: WeatherAdvice[]
+  weatherMissing?: string[]
   tz: string
   budget: number | null
   maxTransfers: number
@@ -143,27 +144,32 @@ function findLast<T>(arr: T[], ok: (x: T) => unknown): T | undefined {
 }
 
 function sourceLabel(e: TripEvent) {
-  if (e.source === 'weather') return '시간별 강수 확률'
+  if (e.source === 'weather') return e.body?.includes('강수·바람') ? '시간별 강수·바람 예보' : '시간별 강수 확률'
   if (e.source === 'user') return '내 답변'
   const who = e.type === 'vendor_reply' || e.type === 'reply_timeout' ? '업체' : '항공사'
   return `${who} ${e.source === 'sms' ? '문자' : '메일'}`
 }
 
-/** 새 예보가 해당 지역의 이전 알림을 대체한다. 중복·보류는 기존 알림을 지우지 않는다. */
+/** 지역별 최신 카드 전체를 사용한다. 새 알림이 없어도 예보 수치는 갱신된다. */
 export function weatherNotices(steps: Pick<Step, 'shown'>[], items: Item[]) {
   const latest = new Map<string, WeatherAdvice[]>()
   for (const { shown } of steps) {
     if (!shown.weather_area) continue
-    const previous = latest.get(shown.weather_area)
-    const incoming = shown.weather ?? []
-    // 같은 발표에서 새로 추가된 야외 일정만 따로 알린 경우 기존 알림도 유지한다.
-    if (previous?.length && incoming.length && previous[0].issued_at === incoming[0].issued_at) {
-      latest.set(shown.weather_area, [...previous, ...incoming])
-    } else latest.set(shown.weather_area, incoming)
+    latest.set(shown.weather_area, shown.weather ?? [])
   }
   return [...latest.values()].flat().filter((w) => items.some((i) =>
     i.id === w.item_id && i.outdoor && i.status !== 'cancelled' && i.location === w.area &&
     i.at && Date.parse(i.at) === Date.parse(w.start)))
+}
+
+/** 예보가 비어 있는 일정만 따로 표시한다. 같은 지역의 다른 경고는 유지한다. */
+export function missingWeather(steps: Pick<Step, 'shown'>[], items: Item[]) {
+  const latest = new Map<string, string[]>()
+  for (const { shown } of steps) {
+    if (shown.weather_area) latest.set(shown.weather_area, shown.weather_missing ?? [])
+  }
+  return items.filter(i => i.status !== 'cancelled' && i.outdoor && i.location && latest.get(i.location)?.includes(i.id))
+    .map(i => i.name || i.id)
 }
 
 /** 실시간 감지에는 입력한 장소 대신 사용자가 따로 고른 지역을 쓴다. 지난 판단 기록은 알림이 아니다. */
@@ -263,6 +269,7 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
     arrivalSource: !appliedFlight && flightStep?.event.body ? { source_record_id: flightStep.event.source_record_id, quote: flightStep.event.body } : undefined,
     impact, impactCitations: analysis ? logOf(analysis)?.citations ?? [] : [],
     openRisks, delayImpact, offer, chosen, rejection, question, vendor, last, sources, weather: weatherNotices(steps, snap.items),
+    weatherMissing: missingWeather(steps, snap.items),
   }
 }
 

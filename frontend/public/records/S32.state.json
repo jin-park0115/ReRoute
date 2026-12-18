@@ -1,0 +1,255 @@
+{
+ "scenario_id": "S32",
+ "budget": 50000,
+ "initial": {
+  "preferences_log": [],
+  "proposals": [],
+  "items": [
+   {
+    "id": "FLT-1",
+    "type": "flight",
+    "status": "booked",
+    "revision": 1,
+    "flight": "KE1207",
+    "arrive": "2027-05-24T18:00:00+09:00",
+    "location": "CJU",
+    "baggage_min_checked": 20,
+    "baggage_min_none": 10
+   },
+   {
+    "id": "CAR-1",
+    "type": "rental",
+    "status": "booked",
+    "revision": 1,
+    "name": "바른렌터카 제주공항점",
+    "pickup_at": "2027-05-24T19:00:00+09:00",
+    "opens": "08:00",
+    "closes": "20:00",
+    "duration_min": 20
+   },
+   {
+    "id": "APT-1",
+    "type": "appointment",
+    "status": "booked",
+    "revision": 1,
+    "name": "애월 해안 산책",
+    "at": "2027-05-25T10:30:00+09:00",
+    "duration_min": 60,
+    "location": "제주 애월",
+    "outdoor": true
+   },
+   {
+    "id": "HTL-1",
+    "type": "hotel",
+    "status": "booked",
+    "revision": 1,
+    "name": "해솔 스테이",
+    "checkin_until": "2027-05-24T23:00:00+09:00"
+   },
+   {
+    "id": "TKT-1",
+    "type": "ticket",
+    "status": "booked",
+    "revision": 1,
+    "name": "애월 야외 정원 입장권",
+    "at": "2027-05-26T14:00:00+09:00",
+    "location": "제주 애월",
+    "outdoor": true
+   }
+  ],
+  "notified": []
+ },
+ "steps": [
+  {
+   "after_event": "EVT-S32-1",
+   "event": {
+    "event_id": "EVT-S32-1",
+    "source": "weather",
+    "source_record_id": "WX-MOCK-TYPHOON",
+    "sender_verified": true,
+    "trip_id": "TRIP-JEJU-01",
+    "type": "weather_forecast",
+    "flight": null,
+    "before": null,
+    "after": null,
+    "tz": "Asia/Seoul",
+    "occurred_at": "2027-05-25T09:05:00+09:00",
+    "forecast_id": "mock-typhoon",
+    "forecast": {
+     "area": "제주 애월",
+     "timezone": "Asia/Seoul",
+     "issued_at": "2027-05-25T09:00:00+09:00",
+     "hourly": {
+      "time": [
+       "2027-05-25T10:00",
+       "2027-05-25T11:00",
+       "2027-05-25T12:00",
+       "2027-05-25T13:00",
+       "2027-05-25T14:00",
+       "2027-05-25T15:00",
+       "2027-05-25T16:00"
+      ],
+      "precipitation_probability": [
+       10,
+       10,
+       10,
+       10,
+       10,
+       10,
+       10
+      ],
+      "metrics": [
+       {
+        "precipitation_mm": 0,
+        "wind_ms": 3,
+        "gust_ms": 6,
+        "mock_typhoon": true
+       },
+       {
+        "precipitation_mm": 0,
+        "wind_ms": 3,
+        "gust_ms": 6,
+        "mock_typhoon": true
+       },
+       {
+        "precipitation_mm": 0,
+        "wind_ms": 3,
+        "gust_ms": 6,
+        "mock_typhoon": true
+       },
+       {
+        "precipitation_mm": 0,
+        "wind_ms": 3,
+        "gust_ms": 6,
+        "mock_typhoon": true
+       },
+       {
+        "precipitation_mm": 0,
+        "wind_ms": 3,
+        "gust_ms": 6,
+        "mock_typhoon": true
+       },
+       {
+        "precipitation_mm": 0,
+        "wind_ms": 3,
+        "gust_ms": 6,
+        "mock_typhoon": true
+       },
+       {
+        "precipitation_mm": 0,
+        "wind_ms": 3,
+        "gust_ms": 6,
+        "mock_typhoon": true
+       }
+      ]
+     }
+    },
+    "body": "제주 애월 시간별 강수·바람 예보\n05/25 09:00~10:00 10% · 강수량 0mm · 시작 풍속 3m/s · 최대 돌풍 6m/s · 모의 태풍 특보(시연용)\n05/25 10:00~11:00 10% · 강수량 0mm · 시작 풍속 3m/s · 최대 돌풍 6m/s · 모의 태풍 특보(시연용)\n05/25 11:00~12:00 10% · 강수량 0mm · 시작 풍속 3m/s · 최대 돌풍 6m/s · 모의 태풍 특보(시연용)\n05/25 12:00~13:00 10% · 강수량 0mm · 시작 풍속 3m/s · 최대 돌풍 6m/s · 모의 태풍 특보(시연용)\n05/25 13:00~14:00 10% · 강수량 0mm · 시작 풍속 3m/s · 최대 돌풍 6m/s · 모의 태풍 특보(시연용)\n05/25 14:00~15:00 10% · 강수량 0mm · 시작 풍속 3m/s · 최대 돌풍 6m/s · 모의 태풍 특보(시연용)\n05/25 15:00~16:00 10% · 강수량 0mm · 시작 풍속 3m/s · 최대 돌풍 6m/s · 모의 태풍 특보(시연용)"
+   },
+   "shown": {
+    "drafts": [],
+    "impact": {
+     "at_risk": [
+      "APT-1"
+     ],
+     "calc_steps": [
+      "애월 해안 산책 10:30~11:30 · 시연용 모의 태풍 특보 · 실제 발령 아님"
+     ],
+     "new_times": {}
+    },
+    "alternatives": [],
+    "weather": [
+     {
+      "item_id": "APT-1",
+      "name": "애월 해안 산책",
+      "area": "제주 애월",
+      "start": "2027-05-25T10:30:00+09:00",
+      "end": "2027-05-25T11:30:00+09:00",
+      "peak_pct": 10,
+      "suggested_start": null,
+      "suggested_pct": null,
+      "source_record_id": "WX-MOCK-TYPHOON",
+      "issued_at": "2027-05-25T09:00:00+09:00",
+      "comparisons": [],
+      "hazards": [
+       "모의 태풍"
+      ],
+      "severity": "high",
+      "restrict_travel": true,
+      "evidence": [
+       "시연용 모의 태풍 특보 · 실제 발령 아님"
+      ],
+      "provider": "예제",
+      "suggested_wind_ms": null,
+      "suggested_gust_ms": null
+     }
+    ],
+    "weather_area": "제주 애월",
+    "weather_missing": [
+     "TKT-1"
+    ]
+   },
+   "preferences_log": [],
+   "proposals": [],
+   "items": [
+    {
+     "id": "FLT-1",
+     "type": "flight",
+     "status": "booked",
+     "revision": 1,
+     "flight": "KE1207",
+     "arrive": "2027-05-24T18:00:00+09:00",
+     "location": "CJU",
+     "baggage_min_checked": 20,
+     "baggage_min_none": 10
+    },
+    {
+     "id": "CAR-1",
+     "type": "rental",
+     "status": "booked",
+     "revision": 1,
+     "name": "바른렌터카 제주공항점",
+     "pickup_at": "2027-05-24T19:00:00+09:00",
+     "opens": "08:00",
+     "closes": "20:00",
+     "duration_min": 20
+    },
+    {
+     "id": "APT-1",
+     "type": "appointment",
+     "status": "booked",
+     "revision": 1,
+     "name": "애월 해안 산책",
+     "at": "2027-05-25T10:30:00+09:00",
+     "duration_min": 60,
+     "location": "제주 애월",
+     "outdoor": true
+    },
+    {
+     "id": "HTL-1",
+     "type": "hotel",
+     "status": "booked",
+     "revision": 1,
+     "name": "해솔 스테이",
+     "checkin_until": "2027-05-24T23:00:00+09:00"
+    },
+    {
+     "id": "TKT-1",
+     "type": "ticket",
+     "status": "booked",
+     "revision": 1,
+     "name": "애월 야외 정원 입장권",
+     "at": "2027-05-26T14:00:00+09:00",
+     "location": "제주 애월",
+     "outdoor": true
+    }
+   ],
+   "notified": [
+    {
+     "event_id": "EVT-S32-1",
+     "revision": null
+    }
+   ]
+  }
+ ]
+}

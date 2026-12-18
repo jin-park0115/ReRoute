@@ -1,4 +1,4 @@
-"""Open-Meteo 시간별 강수 확률. 공개된 지역별 좌표만 전송한다."""
+"""Open-Meteo 시간별 강수·바람 예보. 공개된 지역별 좌표만 전송한다."""
 
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -18,6 +18,7 @@ AREAS = {
     "일본 도쿄": (35.68, 139.69), "일본 오사카": (34.69, 135.50), "일본 교토": (35.01, 135.77),
     "일본 후쿠오카": (33.59, 130.40), "일본 삿포로": (43.06, 141.35), "일본 나하": (26.21, 127.68),
 }
+UNITS = {"precipitation_probability": "%", "precipitation": "mm", "wind_speed_10m": "m/s", "wind_gusts_10m": "m/s"}
 INTERVAL = timedelta(minutes=30)
 HORIZON = timedelta(days=7)
 
@@ -26,17 +27,27 @@ def fetch(area: str) -> Forecast:
     """현지 날짜 경계와 무관하게 UTC로 읽는다. 조회 시각은 공급자의 발표 시각과 구분한다."""
     lat, lon = AREAS[area]
     response = httpx.get(URL, params={
-        "latitude": lat, "longitude": lon, "hourly": "precipitation_probability",
+        "latitude": lat, "longitude": lon, "hourly": ",".join(UNITS),
+        "wind_speed_unit": "ms", "precipitation_unit": "mm",
         "timezone": "GMT", "forecast_days": 9,
     }, timeout=8, follow_redirects=False)
     response.raise_for_status()
     data = response.json()
-    if data["utc_offset_seconds"] != 0 or data["hourly_units"]["precipitation_probability"] != "%":
+    if data["utc_offset_seconds"] != 0 or any(data["hourly_units"][k] != v for k, v in UNITS.items()):
         raise ValueError("예보의 시간대 또는 확률 단위를 확인해 주세요.")
     if not (abs(data["latitude"] - lat) <= 0.5 and abs(data["longitude"] - lon) <= 0.5):
         raise ValueError("예보 지역이 일치하지 않아요.")
+    # 강수량과 돌풍은 직전 한 시간, 풍속은 정각 순간값이다. 같은 구간의 시작 풍속을 붙인다.
+    hourly = data["hourly"]
+    times = [datetime.fromisoformat(t) for t in hourly["time"]]
+    wind = dict(zip(times, hourly["wind_speed_10m"], strict=True))
+    metrics = []
+    for t, mm, gust in zip(times, hourly["precipitation"], hourly["wind_gusts_10m"], strict=True):
+        speed = wind.get(t - timedelta(hours=1))
+        metrics.append(None if None in (mm, speed, gust) else
+                       {"precipitation_mm": mm, "wind_ms": speed, "gust_ms": gust})
     return Forecast.parse({"area": area, "timezone": "UTC", "issued_at": datetime.now(UTC),
-                           "hourly": data["hourly"]})
+                           "hourly": {**hourly, "metrics": metrics}})
 
 
 @dataclass
@@ -74,17 +85,15 @@ class Cache:
 
 
 def event_for(state: TripState, item: Item, forecast: Forecast, now: datetime) -> Event:
-    """일정과 그 뒤 세 시간의 후보만 인용한다. 같은 값의 재조회는 같은 원문 ID를 쓴다."""
+    """일정과 그 전후 세 시간의 후보만 인용한다. 같은 값의 재조회는 같은 원문 ID를 쓴다."""
     start = as_utc(item.at)
     end = start + timedelta(minutes=getattr(item, "duration_min", None) or 60)
     stop = end + timedelta(hours=3)
-    hours = {t: p for t, p in forecast.hours.items() if start < t and t - timedelta(hours=1) < stop}
-    subset = Forecast(forecast.area, forecast.issued_at, hours)
+    hours = {t: p for t, p in forecast.hours.items() if start - timedelta(hours=3) < t and t - timedelta(hours=1) < stop}
+    subset = Forecast.parse(forecast.payload(hours))
     body = subset.text(state.tz)
     digest = sha256(f"{start.isoformat()}|{end.isoformat()}|{body}".encode()).hexdigest()[:20]
     return Event(event_id=f"WX-{uuid4().hex}", source="weather", type="weather_forecast",
                  trip_id=state.trip_id, sender_verified=True, occurred_at=now, tz=state.tz,
                  source_record_id=f"OPEN-METEO-{digest}", body=body, weather_item=item.id,
-                 forecast={"area": forecast.area, "timezone": "UTC", "issued_at": forecast.issued_at.isoformat(),
-                           "hourly": {"time": [t.isoformat() for t in hours],
-                                      "precipitation_probability": list(hours.values())}})
+                 forecast=forecast.payload(hours))
