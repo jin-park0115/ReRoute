@@ -472,14 +472,26 @@ def _reply(event: Event, state: TripState) -> Decision | None:
     before = parse_aware(rec["before"]) if rec.get("before") else None
     base = {k: rec.get(k) for k in ("change", "item_id", "item")} | {"before": before, "after": after}
     who = getattr(event, "author", None)
+
+    def agree(agreement_quote: str) -> Decision:
+        if holdouts := _holdouts(state, rec, who):
+            # A 제안 → B 반대 → C 동의: B의 반대가 풀리지 않았으니 확정하지 않고 사람에게 다시 묻는다
+            label = f"{', '.join(holdouts)}{_HOLDOUT}"
+            changes(state).append({"event_id": event.event_id, **base | {"before": rec.get("before"), "after": rec.get("after")},
+                                   "status": "clue", "who": who, "why": label, "at": str(event.occurred_at), **_talk(event)})
+            shown = ScheduleChange(**base, status="clue", who=who, why=label, quote=agreement_quote)
+            return Decision(decision="clue_only_unverified", citations=_cite(event, agreement_quote), schedule_change=shown,
+                            reason=f"{rec['item']} · {label} · 일정 그대로, 사람이 확인")
+        agreed = ScheduleChange(**base, status="confirmed", who=who, why=rec.get("why"), quote=agreement_quote)
+        return _schedule(event, state, agreed, _cite(event, agreed.quote))
+
     own = _detect_quiet(event, state)
     if own is not None and own.status != "clue":
         # "그래 9시로 하자": 다른 사람이 같은 제안을 되풀이 → 동의로 확정. 다른 변화를 말하면 보통 감지로 넘긴다
         if not (rec["status"] == "proposed" and who is not None and who != rec.get("who")
                 and (own.change, own.item_id, own.after) == (rec["change"], rec["item_id"], after)):
             return None
-        agreed = ScheduleChange(**base, status="confirmed", who=who, why=rec.get("why"), quote=own.quote)
-        return _schedule(event, state, agreed, _cite(event, agreed.quote))
+        return agree(own.quote)
     if rec["status"] == "proposed" and _gave_up(text):
         # "취소할까 했는데 그냥 가자", "취소 안 해도 돼", "안 미뤄도 돼": 제안을 단념 → 닫고 일정 그대로
         quote = next(m.group(0) for p in (GIVE_UP, schedule_change.CANCEL_NEGATED, schedule_change.NEG_MOVE)
@@ -524,16 +536,7 @@ def _reply(event: Event, state: TripState) -> Decision | None:
             shown = ScheduleChange(**base, status="clue", who=who, why=label, quote=yes.group(0))
             return Decision(decision="clue_only_unverified", citations=_cite(event, yes.group(0)), schedule_change=shown,
                             reason=f"{rec['item']} · {label} · 일정 그대로, 사람이 확인")
-        if holdouts := _holdouts(state, rec, who):
-            # A 제안 → B 반대 → C 동의: B의 반대가 풀리지 않았으니 확정하지 않고 사람에게 다시 묻는다
-            label = f"{', '.join(holdouts)}{_HOLDOUT}"
-            changes(state).append({"event_id": event.event_id, **base | {"before": rec.get("before"), "after": rec.get("after")},
-                                   "status": "clue", "who": who, "why": label, "at": str(event.occurred_at), **_talk(event)})
-            shown = ScheduleChange(**base, status="clue", who=who, why=label, quote=yes.group(0))
-            return Decision(decision="clue_only_unverified", citations=_cite(event, yes.group(0)), schedule_change=shown,
-                            reason=f"{rec['item']} · {label} · 일정 그대로, 사람이 확인")
-        agreed = ScheduleChange(**base, status="confirmed", who=who, why=rec.get("why"), quote=yes.group(0))
-        return _schedule(event, state, agreed, _cite(event, agreed.quote))
+        return agree(yes.group(0))
     label = ("확정 뒤 반대 의견" if rec["status"] == "confirmed"
              else "제안을 거둠" if who is not None and who == rec.get("who") else _OBJECTION)
     changes(state).append({"event_id": event.event_id, **base | {"before": rec.get("before"), "after": rec.get("after")},
