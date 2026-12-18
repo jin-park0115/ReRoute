@@ -145,8 +145,8 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
               </>
             ) : (
               <>
-                <h2 className="mt-1.5 mb-1.5">체크인 전에 도착할 방법이 없어요</h2>
-                <p className="sub">숙소에 늦은 체크인을 문의해 주세요.</p>
+                <h2 className="mt-1.5 mb-1.5">조건에 맞는 이동 방법이 없어요</h2>
+                <p className="sub">이동 방법 비교에서 제외 이유를 확인해 주세요.</p>
               </>
             )}
             {c?.kind === 'flight' && !!c.unconfirmed?.length && (

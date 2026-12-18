@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { AlternativesPage } from '../pages/AlternativesPage'
+import type { Replay } from '../hooks/useReplay'
 import { WeatherNotice } from '../components/common/WeatherNotice'
 import { describe, expect, it } from 'vitest'
 import type { Alternative, RecordIndex, Run, StateRecord } from '../types/records'
@@ -147,6 +149,24 @@ it('S6 통과한 대안이 없으면 제안 없이 개입', () => {
   const v = view('S6', 1)
   expect(v).toMatchObject({ stage: 'intervene', chosen: null })
   expect(v.offer?.alternatives.some((a) => a.pass)).toBe(false)
+})
+
+it('약속과 예산을 함께 만족하는 후보가 없으면 제외 이유와 문의 초안만 안내한다', () => {
+  const run = structuredClone(runs.S1)
+  const step = run.record.steps[0]
+  step.proposals = []
+  for (const a of step.shown.alternatives) {
+    a.pass = false
+    a.reason = a.id === 'ALT-LIMO' ? '22:10 도착, 10분 지각' : '예산 초과'
+  }
+  const v = deriveView(run, 1, index.trip)
+  const r: Partial<Replay> = { run, runId: 'S1', view: v, actions: [], runs: { S1: run } }
+  const html = renderToStaticMarkup(createElement(AlternativesPage, { r: r as Replay, trip: index.trip, go: () => {}, demo: true }))
+  expect(html).toContain('22:10 도착, 10분 지각')
+  expect(html).toContain('예산 초과')
+  expect(html).toContain('렌터카 문의 초안 확인하기')
+  expect(html).not.toContain('이동 계획이 정해졌어요')
+  expect(html).not.toContain('늦은 체크인')
 })
 
 it('예산 1만 원이면 리무진 추천, 택시는 예산 초과로 제외', () => {

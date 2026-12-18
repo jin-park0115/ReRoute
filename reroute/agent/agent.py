@@ -262,6 +262,9 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
     elif sum(i.type == "rental" for i in state.items) > 1:
         prompt += ("\n렌터카 예약이 여러 건입니다. 계산 도구가 위험으로 판정한 항목만 안내하고, "
                    "이동 대안은 도구의 첫 통과 후보 ID로 제안하세요.")
+    if alternatives.no_meeting_route(alts):
+        prompt += ("\n약속과 이동 조건을 모두 만족하는 지상 후보가 없습니다. alternative_id는 비워 두고, "
+                   "계산상 위험한 일정과 별도로 준비할 수 있는 문의를 안내하세요.")
     if compare_memory:
         prompt += ("\n사용자가 같은 조건에서 이동편을 다시 비교해 달라고 요청했습니다. "
                    "get_trip_state, get_user_policy로 여행 상태와 이번 여행의 거절 이력을 읽고 "
@@ -332,9 +335,10 @@ def _ground_result(event, state, impact, alts):
     # 개인별로 달라진 입력에는 일치하는 녹화가 없다. 계산한 후보도 같은 검증과 초안 절차를 거친다.
     shown = {"impact": impact, "alternatives": alts, "llm_calls": 0, "tool_calls": ["propagate_delay", "find_alternatives"]}
     best = next((a for a in alts if a.passed), None)
-    if not best or not impact.at_risk or impact.transfer_time_unknown:
+    if not impact.at_risk or impact.transfer_time_unknown or (not best and not alternatives.no_meeting_route(alts)):
         return Decision(decision="hold", reason="개인 설정으로 추천 가능한 이동편 확인 필요", **shown)
-    choice = AgentOutput(decision="intervene", reason=f"개인 설정으로 다시 계산 · {best.reason}", alternative_id=best.id)
+    choice = AgentOutput(decision="intervene", alternative_id=best.id if best else None,
+                         reason=f"개인 설정으로 다시 계산 · {best.reason}" if best else "약속과 이동 조건을 모두 충족하는 이동편이 없어요.")
     return _checked(event, state, impact, alts, choice, shown)
 
 

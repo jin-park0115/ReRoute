@@ -59,7 +59,7 @@ from reroute.pipeline.gmail_flow import agent_lock as _LOCK
 from reroute.pipeline.runner import snapshot
 from reroute.pipeline.state import withdraw
 from reroute.tools import calc, followup, policy, schedule, weather
-from reroute.tools.alternatives import find_alternatives
+from reroute.tools.alternatives import find_alternatives, no_meeting_route
 from reroute.tools.booking_trip import build_trip
 from reroute.tools.loader import ROOT, load_scenario_inputs, load_trip_state
 from reroute.tools.policy import Reason
@@ -210,6 +210,9 @@ def _process(s: dict, event: Event) -> Decision:
                 s.setdefault("unavailable", set()).add(event.event_id)
         else:
             d = agent.run(event, state, s["mode"])
+    if d.decision == "intervene" and not d.proposal and no_meeting_route(d.alternatives):
+        s.setdefault("unavailable", set()).add(event.event_id)
+        s.setdefault("events", {})[event.event_id] = event
     if paid:  # shortcut: 실패한 이벤트 도중의 호출은 못 셈(이벤트당 상한 12회가 막음)
         _USED["calls"] += d.llm_calls
     if d.proposal:
@@ -1169,7 +1172,8 @@ def _recalculate_after_chat_edit(s: dict, before) -> list[str]:
     def candidate_terms(state, impact, event):
         options = find_alternatives(state, impact, state.traveler, event=event)
         return [(a.id, a.passed, a.arrive, a.depart, a.airport_arrive, a.cost, a.transfers,
-                 a.at_risk, required.intersection(a.unconfirmed or [])) for a in options]
+                 a.at_risk, required.intersection(a.unconfirmed or []),
+                 a.reason if a.kind == "ground" and a.kept is not None else None) for a in options]
 
     for source in candidates:
         if not (event := s["events"].get(source)):
@@ -1226,11 +1230,14 @@ def _recalculate(s: dict, affected: set[str] | None = None) -> None:
             if d is None:
                 d = _unrecorded(event, state)
                 choice = next((a for a in d.alternatives if d.proposal and a.id == d.proposal.alternative_id), None)
-                if choice is None or (choice.kind == "flight" and not user_events.remember_flight(state, event, choice)):
+                # 이동편이 없어도 검증된 업체 문의는 남긴다.
+                if (choice is None and not d.drafts) or (
+                    choice and choice.kind == "flight" and not user_events.remember_flight(state, event, choice)
+                ):
                     impact = impact or calc.propagate_delay(state, event)
                     d = Decision(decision="intervene", reason="고른 취향에 맞는 이동 방법 없음", impact=impact,
                                  alternatives=find_alternatives(state, impact, state.traveler, event=event))
-                else:
+                elif choice:
                     d.reason += f" · {choice.reason}"
                     d.proposal.source_event_id = source
                     d.proposal.rental_item_ids = [x.item_id for x in d.drafts if x.kind == "vendor_request"]
