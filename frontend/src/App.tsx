@@ -53,12 +53,14 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
   const [edits, setEdits] = useState<Record<string, string>>({})
   // 온보딩(#167): 서버가 처음이라고 하면 취향부터 고른다. 값은 고르기 전 설정
   const [taste, setTaste] = useState<Traveler | 'checking' | null>(startOnboarding ? (API_URL ? 'checking' : {}) : demo && API_URL ? 'checking' : null)
+  const [legacyId, setLegacyId] = useState<string>()
   const [askBooking, setAskBooking] = useState(false)
   const [sharedRevision, setSharedRevision] = useState<number>()
   const [filling, setFilling] = useState<'connect' | 'add' | null>(null) // 루티 탭 안에서 일정을 채우는 중: 읽을 곳 고르기·직접 추가
   const { toast, node: toastNode } = useToast()
   const go = (p: Page) => {
     setPage(p)
+    setLegacyId(undefined)
     setFilling(null)
     window.scrollTo(0, 0)
   }
@@ -68,6 +70,8 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
     setPage(entryPage)
     setEdits({})
   }, [entryPage, r.session])
+
+  useEffect(() => { setEdits({}) }, [r.personalTrip?.instance_id])
 
   const [resumed, setResumed] = useState<OnboardingTrip | null>(null) // 온보딩을 끝낸 여행을 다시 열었음
 
@@ -110,7 +114,7 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
   const v = r.view
   const trip = r.load.status === 'ready' ? r.load.index.trip : null
   let body
-  if (page === 'bookings') body = <BookingsPage go={go} toast={toast} onCreate={r.sync} /> // 여행 기록과 따로 읽는다
+  if (page === 'bookings') body = <BookingsPage legacyId={legacyId} go={go} toast={toast} onCreate={r.sync} /> // 여행 기록과 따로 읽는다
   else if (r.load.status === 'loading') body = <Busy text="여행 정보를 불러오고 있어요" />
   else if (r.load.status === 'error') body = <ErrorState onRetry={r.retry} />
   else if (!v || !trip) body = <EmptyState />
@@ -122,7 +126,8 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
         : page === 'alternatives' ? <AlternativesPage key={r.session} {...props} />
           : page === 'chat' && filling === 'add' ? <AddItemPage {...props} onDone={(p) => { setAskBooking(false); go(p) }} />
           : page === 'chat' && filling === 'connect' ? <ConnectPage go={go} onGmail={() => { setAskBooking(false); go('bookings') }} onSample={() => { setAskBooking(false); go('bookings') }} />
-          : page === 'chat' ? <ChatPage key={r.session} {...props} askBooking={askBooking} onConnect={() => { setFilling('connect'); window.scrollTo(0, 0) }}
+          : page === 'chat' ? <ChatPage key={r.session} {...props} askBooking={askBooking}
+            onReselect={id => { go('bookings'); setLegacyId(id) }} onConnect={() => { setFilling('connect'); window.scrollTo(0, 0) }}
             onAdd={() => { setFilling('add'); window.scrollTo(0, 0) }}
             onRestart={(t) => { setAskBooking(false); setSharedRevision(t.shared_revision); setTaste(t.traveler) }} />
           : page === 'settings' ? <SettingsPage key={r.session} {...props} toast={toast} />
@@ -147,7 +152,7 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
   return (
     <main className="mx-auto min-h-dvh max-w-[440px] bg-white px-[21px] pb-[calc(184px+env(safe-area-inset-bottom))] min-[600px]:shadow-[0_0_55px_#173c431a] max-[370px]:px-3.5">
       {demo && <DemoPanel r={r} />}
-      <Header trip={`${airport(v?.flight?.location) || '내'} 여행`} onTrip={() => go('itinerary')} onSettings={trip ? () => go('settings') : undefined}
+      <Header trip={r.personalTrip?.label?.split(' · ')[0] || `${airport(v?.flight?.location) || '내'} 여행`} onTrip={() => go('itinerary')} onSettings={trip ? () => go('settings') : undefined}
         onBookings={() => go('bookings')} />
       {r.connectionError && <p role="alert" className="box text-warn">{r.connectionError}</p>}
       {body}

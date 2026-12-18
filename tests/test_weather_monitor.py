@@ -40,21 +40,45 @@ def live(monkeypatch):
     return now
 
 
+@pytest.mark.parametrize("case", ["past", "cancelled", "unknown_area", "finished", "disabled"])
+def test_restore_skips_inactive_weather_watches(monkeypatch, live, case):
+    s = example()
+    item = next(i for i in s["state"].items if i.id == "APT-1")
+    item.weather_area = JEJU
+    if case == "past":
+        item.at = NOW.isoformat()
+    elif case == "cancelled":
+        item.status = "cancelled"
+    elif case == "unknown_area":
+        item.weather_area = "없는 지역"
+    elif case == "finished":
+        s["finished_at"] = NOW
+    elif case == "disabled":
+        monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://example.invalid")
+    wm.restore(s)
+    assert not s.get("weather_watches")
+
+
 @pytest.mark.parametrize("area", [JEJU, TOKYO])
 def test_request_sends_only_public_coordinates_and_hourly_options(monkeypatch, live, area):
     def get(url, params, **kwargs):
         assert url == "https://api.open-meteo.com/v1/forecast"
         lat, lon = meteo.AREAS[area]
-        assert params == {"latitude": lat, "longitude": lon, "hourly": "precipitation_probability",
-                          "timezone": "GMT", "forecast_days": 9}
+        assert params == {"latitude": lat, "longitude": lon, "hourly": "precipitation_probability,precipitation,wind_speed_10m,wind_gusts_10m",
+                          "wind_speed_unit": "ms", "precipitation_unit": "mm", "timezone": "GMT", "forecast_days": 9}
         assert not kwargs["follow_redirects"] and kwargs["timeout"] <= 10
         return httpx.Response(200, request=httpx.Request("GET", url),
                               json={"latitude": lat, "longitude": lon, "utc_offset_seconds": 0,
-                                    "hourly_units": {"precipitation_probability": "%"},
-                                    "hourly": {"time": ["2027-05-25T02:00"], "precipitation_probability": [60]}})
+                                    "hourly_units": {"precipitation_probability": "%", "precipitation": "mm",
+                                                     "wind_speed_10m": "m/s", "wind_gusts_10m": "m/s"},
+                                    "hourly": {"time": ["2027-05-25T01:00", "2027-05-25T02:00"],
+                                               "precipitation_probability": [None, 60], "precipitation": [0, 11],
+                                               "wind_speed_10m": [12, 2], "wind_gusts_10m": [0, 18]}})
 
     monkeypatch.setattr(meteo.httpx, "get", get)
-    assert meteo.fetch(area).hours == {NOW + timedelta(hours=3): 60}
+    result = meteo.fetch(area)
+    assert result.hours == {NOW + timedelta(hours=3): 60}
+    assert result.metrics[NOW + timedelta(hours=3)] == {"precipitation_mm": 11, "wind_ms": 12, "gust_ms": 18}
 
 
 @pytest.mark.parametrize("key", ["CI", "REROUTE_PUBLIC", "RENDER_EXTERNAL_URL"])
@@ -271,3 +295,34 @@ def test_watch_api_with_real_clock_trip(monkeypatch, live):
     stopped = client.post("/weather/watch", json={"action": "stop", "item_id": target}).json()
     assert stopped["watches"] == []
     assert not option_note(state, item, NOW + timedelta(hours=4), NOW)
+
+
+def test_earlier_time_expires_even_with_cached_forecast(monkeypatch, live):
+    s = example()
+    s["state"], (event,) = load_scenario_inputs("S27")
+    live[0] = event.occurred_at.astimezone(UTC)
+    f = Forecast.parse(event.forecast)
+    monkeypatch.setattr(meteo, "fetch", lambda _: f)
+    monitor = wm.Monitor(Lock(), lambda: [s], api._process)
+    wm.start(s, "APT-1", JEJU, live[0])
+    monitor.tick()
+    assert "T09:30" in wm.panel(s)["watches"][0]["advice"]["suggested_start"]
+    live[0] += timedelta(minutes=25)
+    assert wm.panel(s)["watches"][0]["status"] == "checking"
+    monitor.tick()
+    assert "T10:00" in wm.panel(s)["watches"][0]["advice"]["suggested_start"]
+
+
+def test_live_small_changes_refresh_card_without_another_notification(monkeypatch, live):
+    session = example()
+    monitor = wm.Monitor(Lock(), lambda: [session], api._process)
+    wm.start(session, "APT-1", JEJU, NOW)
+    monkeypatch.setattr(meteo, "fetch", lambda area: forecast(area, live[0], pct))
+    for pct in (70, 71, 72):
+        monitor.tick()
+        panel = wm.panel(session)
+        assert len(panel["history"]) == 1
+        advice = panel["watches"][0]["advice"]
+        assert advice["peak_pct"] == pct and "T12:00" in advice["suggested_start"]
+        assert datetime.fromisoformat(advice["issued_at"]) == live[0]
+        live[0] += meteo.INTERVAL

@@ -3,7 +3,6 @@ import { hhmm } from '../../services/tripView'
 import type { TimelineDay, TimelineRow } from './Timeline'
 
 const hourOf = (at: string, tz: string) => Number(hhmm(at, tz).slice(0, 2))
-const shown = (r: TimelineRow) => r.shownAt ?? r.at
 
 // 종류마다 파스텔 바탕 + 같은 계열 막대. 바뀐 일정은 연한 주황 바탕과 '변경'
 const BAR: Record<string, string> = {
@@ -29,7 +28,7 @@ function segments(busy: Set<number>, from: number, to: number) {
 const hh = (h: number) => `${String(h).padStart(2, '0')}:00`
 
 export function TimeGrid({ days, tz, open }: { days: TimelineDay[]; tz: string; open: (row: TimelineRow) => void }) {
-  const hours = days.flatMap((d) => d.rows.map((r) => hourOf(shown(r), tz)))
+  const hours = days.flatMap((d) => d.rows.map((r) => hourOf(r.at, tz)))
   const segs = segments(new Set(hours), Math.min(...hours), Math.max(...hours) + 1)
   const cols = `44px repeat(${days.length}, minmax(${days.length > 2 ? 128 : 0}px, 1fr))`
 
@@ -50,18 +49,18 @@ export function TimeGrid({ days, tz, open }: { days: TimelineDay[]; tz: string; 
             {s.busy ? hh(s.from) : s.to - s.from > 1 ? '⋯' : hh(s.from)}
           </div>,
           ...days.map((d) => {
-            const here = d.rows.filter((r) => s.busy && hourOf(shown(r), tz) === s.from)
-              .sort((a, b) => Date.parse(shown(a)) - Date.parse(shown(b)))
+            const here = d.rows.filter((r) => s.busy && hourOf(r.at, tz) === s.from)
+              .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
             return (
               <div key={`${s.from}-${d.key}`} className={`flex flex-col gap-1.5 border-t border-l border-line ${s.busy ? 'p-1.5' : 'h-7'}`}>
                 {here.map((r) => {
-                  const changed = !r.muted && (!!r.shownAt || r.badge?.tone === 'warn')
+                  const changed = !r.muted && (r.delayed || r.badge?.tone === 'warn')
                   const look = r.muted ? MUTED : `text-ink ${changed ? CHANGED : BAR[r.category] ?? 'bg-chip before:bg-primary'}`
                   return (
-                    <button key={r.key} type="button" onClick={() => open(r)} aria-label={`${hhmm(shown(r), tz)} ${r.title}`}
+                    <button key={r.key} type="button" onClick={() => open(r)} aria-label={`${hhmm(r.at, tz)} ${r.title}`}
                       className={`relative overflow-hidden rounded-xl py-2 pr-2 pl-3 text-left before:absolute before:inset-y-2 before:left-1 before:w-[3px] before:rounded-full ${look}`}>
                       <small className={`flex items-center gap-1 text-[11px] font-semibold tabular-nums ${r.muted ? 'line-through' : ''}`}>
-                        <span className="text-sub">{hhmm(shown(r), tz)}</span>
+                        <span className="text-sub">{hhmm(r.at, tz)}</span>
                         {changed && <span className="text-[10px] font-bold text-warn">· 변경</span>}
                       </small>
                       <b className="line-clamp-2 text-[13px] leading-snug break-keep">{r.title}</b>

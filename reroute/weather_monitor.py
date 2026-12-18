@@ -52,6 +52,10 @@ class Watch:
     source_id: str | None = None
     status: str = "checking"
 
+    def expired_suggestion(self, now: datetime) -> bool:
+        at = (self.advice or {}).get("suggested_start")
+        return bool(at and as_utc(at) <= now)
+
 
 def stop(session, item_id: str):
     if not session.get("weather_watches", {}).pop(item_id, None):
@@ -79,6 +83,21 @@ def start(session, item_id: str, area: str, now: datetime):
     watches[item_id] = Watch(uuid4().hex, area)
 
 
+def restore(session):
+    """여행을 다시 열 때 유효한 일정·지역만 새 감시로 복원한다. 예보는 다시 조회한다."""
+    if session.get("finished_at") or not enabled():
+        return
+    now = clock()
+    for item in session["state"].items:
+        if not (area := getattr(item, "weather_area", None)):
+            continue
+        try:
+            start(session, item.id, area, now)
+        except (ValueError, TypeError):
+            # 지난 일정, 취소한 일정, 더 이상 제공하지 않는 지역은 건너뛴다.
+            del item.weather_area
+
+
 def _active(session, now):
     watches = session.get("weather_watches", {})
     for item_id, watch in list(watches.items()):
@@ -97,6 +116,8 @@ def panel(session):
         status = "checking" if changed else watch.status
         if as_utc(item.at) > now + open_meteo.HORIZON:
             status = "waiting"
+        elif status == "ok" and watch.expired_suggestion(now):
+            status = "checking"
         elif status == "ok" and watch.checked and now - watch.checked > timedelta(hours=1):
             status = "error"
         rows.append({"item_id": item.id, "area": watch.area, "status": status,
@@ -146,7 +167,8 @@ class Monitor:
                 for item, watch in _active(session, now):
                     if as_utc(item.at) > now + open_meteo.HORIZON:
                         continue
-                    if not watch.due or watch.due <= now or watch.schedule != _schedule(session["state"]):
+                    if (not watch.due or watch.due <= now or watch.schedule != _schedule(session["state"])
+                            or watch.expired_suggestion(now)):
                         pending.setdefault(watch.area, set()).add(watch.token)
         for area, tokens in pending.items():
             if self.stopped.is_set() or not enabled():
@@ -176,15 +198,16 @@ class Monitor:
         forecast = entry.forecast
         start = as_utc(item.at)
         end = start + timedelta(minutes=getattr(item, "duration_min", None) or 60)
-        peak = forecast.peak(start, end, complete=True) if forecast else None
-        if peak is None:
+        window = forecast.window(start, end) if forecast else None
+        if not window:
             _clear_forecast(state, item.id)
             watch.status = "missing" if forecast else "error"
             watch.source_id = watch.advice = watch.peak = None
             return
+        peak, _ = window
         event = open_meteo.event_for(state, item, forecast, now)
         watch.checked, watch.peak, watch.status = forecast.issued_at, peak, "ok"
-        if not changed and event.source_record_id == watch.source_id:
+        if not changed and not watch.expired_suggestion(now) and event.source_record_id == watch.source_id:
             # 공급자가 발표 버전을 주지 않는다. 조회 시각만 갱신하고 알림은 반복하지 않는다.
             if watch.advice:
                 watch.advice = {**watch.advice, "issued_at": forecast.issued_at.isoformat()}
@@ -204,3 +227,6 @@ class Monitor:
                 r["issued_at"] = forecast.issued_at.isoformat()
                 r["weather_hours"] = {t.isoformat(): p for t, p in forecast.hours.items()
                                       if (t - timedelta(hours=1)).astimezone(zone).date() == day}
+                if forecast.metrics is not None:
+                    r["weather_metrics"] = {t.isoformat(): row for t, row in forecast.metrics.items()
+                                            if t.isoformat() in r["weather_hours"]}

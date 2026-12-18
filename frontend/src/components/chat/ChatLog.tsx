@@ -1,4 +1,6 @@
-import type { ChatMessage } from '../../types/records'
+import { useState } from 'react'
+import { dayLabel, hhmm } from '../../services/tripView'
+import type { ChatMessage, HotelCheckin } from '../../types/records'
 import { Badge, Evidence } from '../common/ui'
 import { FlightBooking } from '../flight/FlightBooking'
 
@@ -14,9 +16,12 @@ interface Props {
 export function ChatLog({ chat, tz, heldAt, busy, onConfirm }: Props) {
   return chat.map((m, i) => {
     if (m.role === 'user') return <UserBubble key={i} text={m.text} />
-    const open = !!m.card && i === chat.length - 1
+    const card = m.card
+    const open = !!card && i === chat.length - 1
+    const rejectId = card?.action.type === 'user_approved' && card.reject_card_id
     return (
       <div key={i} className="box mr-8 rounded-tl-md">
+        {m.historical_card && <Badge tone="neutral">지난 카드 · 다시 실행할 수 없어요</Badge>}
         {m.card && (
           <div className="mb-2 flex flex-wrap gap-1.5">
             <Badge tone={open ? 'warn' : 'neutral'}>{open ? '확인 필요' : chat[i + 1].role === 'assistant' ? '처리한 카드' : '지난 카드'}</Badge>
@@ -25,14 +30,35 @@ export function ChatLog({ chat, tz, heldAt, busy, onConfirm }: Props) {
         )}
         {i === heldAt && <div className="mb-2"><Badge>바뀌지 않음</Badge></div>}
         <p className="whitespace-pre-line break-words">{m.text}</p>
+        {!!m.card?.travel_options?.length && (
+          <ol aria-label="이동 대안" className="mt-3 space-y-2 text-sm">
+            {m.card.travel_options.map((option, index) => (
+              <li key={index} className="rounded-xl border border-field bg-white p-3">
+                <b>{index + 1}번 {option.name}</b> {option.recommended && <Badge>추천</Badge>}
+                <p>추가 비용 {option.cost.toLocaleString('ko-KR')}원 · {localTime(option.arrive, tz)} 도착 예상</p>
+                <p className="sub">{option.reason}</p>
+              </li>
+            ))}
+          </ol>
+        )}
+        {m.card?.travel && <TravelDetails details={m.card.travel} tz={tz} open={open} />}
+        {m.card?.hotel_checkin && (
+          <HotelCheckinDetails key={m.card.card_id} details={m.card.hotel_checkin} tz={tz} open={open} busy={busy} />
+        )}
         {open && (
-          <div className="mt-3 flex gap-2">
-            {m.card!.buttons.map((label, k) => (
-              <button key={label} type="button" disabled={busy} onClick={() => onConfirm(m.card!.card_id, k === 0)}
+          <div className={rejectId ? 'mt-3 grid gap-2' : 'mt-3 flex gap-2'}>
+            {card.buttons.map((label, k) => (
+              <button key={label} type="button" disabled={busy} onClick={() => onConfirm(card.card_id, k === 0)}
                 className={`min-h-11 flex-1 rounded-xl px-3 disabled:opacity-45 ${k === 0 ? 'bg-primary text-white' : 'border border-field bg-white'}`}>
-                {label}
+                {k === 0 ? confirmLabel(card, label) : label}
               </button>
             ))}
+            {rejectId && (
+              <button type="button" disabled={busy} onClick={() => onConfirm(rejectId, true)}
+                className="row-start-2 min-h-11 rounded-xl border border-field bg-white px-3 disabled:opacity-45">
+                추천 거절하기
+              </button>
+            )}
           </div>
         )}
         {!!m.citations?.length && (
@@ -43,6 +69,68 @@ export function ChatLog({ chat, tz, heldAt, busy, onConfirm }: Props) {
       </div>
     )
   })
+}
+
+function confirmLabel(card: NonNullable<ChatMessage['card']>, label: string) {
+  if (card.action.type === 'user_rejected') return card.travel ? '추천 거절하고 선호 대안 저장' : '거절하기'
+  return card.travel || ['edit_item', 'add_item'].includes(card.action.type) ? '앱 일정에 반영' : label
+}
+
+const localTime = (at: string | null, tz: string) => at
+    ? <time dateTime={at}>{dayLabel(at, tz).split(' · ')[0]} {hhmm(at, tz)}</time>
+    : '확인 필요'
+
+function TravelDetails({ details, tz, open }: {
+  details: NonNullable<NonNullable<ChatMessage['card']>['travel']>
+  tz: string
+  open: boolean
+}) {
+  const { arrive, cost, kept, deadline, destination } = details
+  return (
+    <div className="mt-3 rounded-xl bg-white p-3 text-sm">
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+        <dt>숙소 도착 예상</dt><dd>{localTime(arrive, tz)}</dd>
+        <dt>추가 비용</dt><dd>{cost.toLocaleString('ko-KR')}원</dd>
+        <dt>유지 가능 일정</dt><dd>{kept ? kept.join(', ') || '없음' : '확인 필요'}</dd>
+        <dt>결정 마감</dt><dd>{localTime(deadline, tz)}</dd>
+      </dl>
+      {open && destination && (
+        <a className="mt-2 inline-block break-words text-primary underline" target="_blank" rel="noopener noreferrer"
+          href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(destination)}`}>
+          지도에서 보기 · {destination}
+        </a>
+      )}
+    </div>
+  )
+}
+
+function HotelCheckinDetails({ details, tz, open, busy }: { details: HotelCheckin; tz: string; open: boolean; busy: boolean }) {
+  const [copyStatus, setCopyStatus] = useState('')
+  async function copyInquiry() {
+    try {
+      await navigator.clipboard.writeText(details.inquiry)
+      setCopyStatus('문의 문구를 복사했어요.')
+    } catch {
+      setCopyStatus('복사하지 못했어요. 위 문의 문구를 직접 복사해 주세요.')
+    }
+  }
+
+  return (
+    <div className="mt-3 rounded-xl border border-field p-3">
+      <dl className="grid grid-cols-[1fr_auto] gap-x-2 gap-y-1">
+        <dt>체크인 마감</dt><dd>{localTime(details.deadline, tz)}</dd>
+        <dt>숙소 도착 예상</dt><dd>{localTime(details.estimated_arrival, tz)}</dd>
+      </dl>
+      {open && (
+        <>
+          <button type="button" className="link min-h-11 disabled:opacity-45" disabled={busy} onClick={copyInquiry}>
+            체크인 문의 문구 복사
+          </button>
+          <p className="text-sm text-sub" role="status">{copyStatus}</p>
+        </>
+      )}
+    </div>
+  )
 }
 
 export function UserBubble({ text }: { text: string }) {

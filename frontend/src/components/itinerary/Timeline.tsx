@@ -4,8 +4,7 @@ import { duration, minutesBetween } from '../../services/tripView'
 import type { LineProps, Tone } from '../common/ui'
 import { Badge } from '../common/ui'
 
-// shownAt: 실제 시각이 정렬 기준(at)과 다를 때(지연된 항공편) 시간표에 놓을 자리
-export type TimelineRow = LineProps & { at: string; key: string; category: string; shownAt?: string }
+export type TimelineRow = LineProps & { at: string; key: string; category: string; delayed?: boolean }
 export interface TimelineDay { key: string; label: string; date: string; rows: TimelineRow[] }
 
 // 지도 핀과 같은 색

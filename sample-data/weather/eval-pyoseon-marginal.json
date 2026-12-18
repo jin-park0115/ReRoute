@@ -1,0 +1,20 @@
+{
+  "area": "서귀포 표선",
+  "timezone": "Asia/Seoul",
+  "issued_at": "2027-05-27T06:35:00+09:00",
+  "hourly": {
+    "time": [
+      "2027-05-27T09:00"
+    ],
+    "precipitation_probability": [
+      59
+    ],
+    "metrics": [
+      {
+        "precipitation_mm": 9.8,
+        "wind_ms": 9.7,
+        "gust_ms": 14.8
+      }
+    ]
+  }
+}

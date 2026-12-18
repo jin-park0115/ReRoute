@@ -12,7 +12,10 @@ SHARED = frozenset({
 
 
 def defaults(scenario_id):
-    original = load_trip_state(None if scenario_id == "custom" else scenario_id)
+    if scenario_id == "custom":
+        # 제주 예제의 위탁 수하물과 무거운 짐을 사용자의 다른 여행에 가정하지 않는다.
+        return {"max_extra_cost": 50000, "checked_bag": None, "heavy_luggage": False}
+    original = load_trip_state(scenario_id)
     return {key: original.traveler[key] for key in SHARED if key in original.traveler}
 
 

@@ -1,5 +1,7 @@
 """도착 기한과 개인 기준을 먼저 적용하고 통과한 이동편을 순서대로 반환한다."""
 
+from collections.abc import Iterator
+from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -7,7 +9,7 @@ from reroute.tools.calc import pickup_done, propagate_delay
 from reroute.tools.flight_booking import booking_conditions, flight_route
 from reroute.tools.policy import preferred_choice
 from reroute.tools.timeutil import add_minutes, as_utc, parse_aware
-from reroute.types import TRAVELER_DEFAULTS, Alternative, Event, Impact, TripState
+from reroute.types import TRAVELER_DEFAULTS, Alternative, Event, Impact, Item, TripState
 
 MIN_FLIGHT_PREP_MIN = 60  # 예제에서 공지 후 공항 이동과 수속에 확보하는 최소 시간
 MODE_LABEL = {"taxi": "택시", "limousine": "리무진", "public": "대중교통"}
@@ -114,6 +116,68 @@ def _flight_candidates(state: TripState, event: Event, rules: dict[str, Any]) ->
     return results
 
 
+def _meetings(state: TripState, hotel: Item, depart: datetime) -> Iterator[tuple[Item, datetime, int | None]]:
+    """숙소에서 이어지는 약속. 역방향 이동 시간이나 비슷한 지명으로 거리를 추정하지 않는다."""
+    zone = ZoneInfo(state.tz)
+    day = depart.astimezone(zone).date()
+    hotel_index = state.plan.index(hotel.id) if hotel.id in state.plan else None
+    preceding = set(state.plan[:hotel_index]) if hotel_index is not None else set()
+    following = set(state.plan[hotel_index + 1:]) if hotel_index is not None else set()
+    legs = {leg["to"]: leg.get("travel_min") for leg in state.legs if leg["from"] == hotel.id}
+    for item in state.items:
+        if item.type != "appointment" or item.status == "cancelled" or not getattr(item, "at", None):
+            continue
+        at = parse_aware(item.at).astimezone(zone)
+        # 이전 약속의 지각 여부는 지연 계산에 맡기고, 숙소에서 이어질 약속만 비교한다.
+        if item.id in preceding or as_utc(at) < as_utc(depart):
+            continue
+        location = getattr(item, "location", None)
+        if not location and (item.id in legs or (item.id in following and at.date() == day)):
+            # 약속 장소가 사라지면 이전에 등록한 구간도 현재 위치의 근거가 될 수 없다.
+            minutes = None
+        elif item.id in legs:
+            # 명시한 0분은 같은 장소, None은 구간 미확인이다.
+            minutes = legs[item.id]
+        elif location and location in (hotel.id, getattr(hotel, "name", None)):
+            minutes = 0
+        else:
+            # 기존 장소 미정 약속은 지연 계산에서만 안내한다. 다른 날 일정까지 막지 않는다.
+            if not location or at.date() != day:
+                continue
+            minutes = None
+        yield item, at, minutes
+
+
+def _meeting_check(meetings: list[tuple[Item, datetime, int | None]], arrival: datetime, buffer: int):
+    """숙소 도착과 약속 도착을 구분해 후보별 근거와 항목 ID를 남긴다."""
+    kept, risks, unknown, details = [], [], [], []
+    for item, at, minutes in meetings:
+        label = f"{getattr(item, 'name', None) or '약속'} {at:%m/%d %H:%M}"
+        if type(minutes) is not int or minutes < 0:
+            unknown.append(item.id)
+            details.append(f"{label} · 약속 장소와 숙소에서의 이동 시간 확인 필요")
+            continue
+        reach = add_minutes(arrival, minutes).astimezone(at.tzinfo)
+        gap = as_utc(at) - as_utc(reach)
+        if gap < timedelta():
+            late = -gap // timedelta(minutes=1)
+            note = f"{late}분 지각" if late else "1분 미만 지각"
+        else:
+            note = f"{gap // timedelta(minutes=1)}분 여유" if gap else "정각"
+            if gap < timedelta(minutes=buffer):
+                note += f" (설정한 여유 {buffer}분 미달)"
+        # 일정 편집과 같이 여유가 빠듯하면 경고하고 실제 지각만 제외한다.
+        (risks if gap < timedelta() else kept).append(item.id)
+        route = f"숙소에서 {minutes}분 이동 → {reach:%m/%d %H:%M} 도착" if minutes else "숙소와 같은 장소"
+        details.append(f"{label} · {route}, {note}")
+    return kept, risks, unknown, details
+
+
+def no_meeting_route(options: list[Alternative]) -> bool:
+    """약속까지 검사한 지상 후보가 모두 탈락하면 이동편 없이 독립적인 문의만 준비한다."""
+    return any(a.kept is not None for a in options) and not any(a.passed or a.kind == "flight" for a in options)
+
+
 def find_alternatives(
     state: TripState, impact: Impact, policy: dict[str, Any], *, event: Event | None = None,
 ) -> list[Alternative]:
@@ -127,7 +191,7 @@ def find_alternatives(
     if depart is None:
         return []
     hotel = next((i for i in state.items if i.type == "hotel" and i.status != "cancelled"), None)
-    deadline = parse_aware(hotel.checkin_until) if hotel else None
+    deadline = parse_aware(hotel.checkin_until) if getattr(hotel, "checkin_until", None) else None
     rules = {**state.traveler, **policy}
     budget = rules.get("max_extra_cost")
     transfers = rules.get("max_transfers")
@@ -137,6 +201,7 @@ def find_alternatives(
     if priority not in ("fastest", "cheapest"):
         raise ValueError(f"지원하지 않는 이동 기준: {priority}")
 
+    meetings = list(_meetings(state, hotel, depart)) if hotel else []
     candidates = []
     for option in state.alternatives:
         arrival = add_minutes(depart, option["travel_min"])
@@ -149,11 +214,20 @@ def find_alternatives(
             reasons.append(f"환승 한도 초과({changes}회 > {transfers}회)")
         if rules.get("heavy_luggage") and option.get("mode") == "public":
             reasons.append("짐이 무거워 대중교통 제외")
-        if deadline and as_utc(arrival) > as_utc(deadline):
+        missed_checkin = deadline is not None and as_utc(arrival) > as_utc(deadline)
+        if missed_checkin:
             reasons.append(f"체크인 마감 초과({arrival:%m/%d %H:%M} 도착, {deadline:%m/%d %H:%M} 마감)")
+        kept, risks, unknown, details = _meeting_check(meetings, arrival, rules.get("buffer_min") or 0)
+        passed = not (reasons or risks or unknown)
+        if passed:
+            reasons.append(f"조건 충족 · {cost:,}원 · 환승 {changes}회 · {arrival:%H:%M} 도착")
+        elif meetings and not missed_checkin:
+            reasons.append(f"숙소 {arrival:%m/%d %H:%M} 도착")
         candidates.append(Alternative(
-            id=option["id"], cost=cost, transfers=changes, arrive=arrival, passed=not reasons,
-            reason=", ".join(reasons) or f"조건 충족 · {cost:,}원 · 환승 {changes}회 · {arrival:%H:%M} 도착",
+            id=option["id"], cost=cost, transfers=changes, arrive=arrival, passed=passed,
+            reason=", ".join(reasons + details),
+            kept=kept if meetings else None, at_risk=risks if meetings else None,
+            unconfirmed=unknown if meetings else None,
         ))
 
     if event is not None:

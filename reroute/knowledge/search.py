@@ -52,3 +52,24 @@ def search_failure_knowledge(
         result.update(source_type=item["source"]["type"], quote=item["condition"], score=score)
         results.append(result)
     return results
+
+# 일반 규정이나 소요 시간에 관한 질문만 원문 그대로 검색한다.
+_TOPICS = (
+    (r"셔틀", r"대기|이동|어디|배차"),
+    (r"영업소", r"인수|마감"),
+    (r"수하물", r"출구"),
+    (r"호텔|숙소", r"노쇼|위약금|마감.*넘기"),
+    (r"대한항공", r"국내선.*(?:체크인|탑승)"),
+    (r"따로|별도|분리", r"발권|연결 보호"),
+    (r"지연|결항", r"통지|통보"),
+    (r"렌터카|자동차대여업", r"예약금|공제"),
+)
+
+
+def is_knowledge_question(text: str) -> bool:
+    t = text.strip()
+    if not re.search(r"\?$|나요$|언제|얼마|몇\s*분|어디|어떻게\s*돼", t):
+        return False
+    if re.search(r"(?:^|\s)(?:내|제|우리|저희)(?:\s|가)|예약(?!금)|메일|오늘|지금|해\s*줘|해\s*주세요|[A-Z]{2}\d", t):
+        return False
+    return any(re.search(a, t) and re.search(b, t) for a, b in _TOPICS)

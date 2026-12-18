@@ -9,20 +9,24 @@ import { TimeGrid } from '../components/itinerary/TimeGrid'
 import { AIRPORTS, PLACES } from '../services/places'
 import { Timeline, type TimelineDay, type TimelineRow } from '../components/itinerary/Timeline'
 import { API_URL, ApiError, deleteItem } from '../services/api'
-import { altCost, altName, altTravelMin, dayKey, dayLabel, hhmm, minutesBetween, won } from '../services/tripView'
+import { allMissCheckin, altCost, altName, altTravelMin, dayKey, dayLabel, delayWarning, hhmm, minutesBetween, won } from '../services/tripView'
 
-type Row = LineProps & { at: string; key: string; shownAt?: string }
+type Row = LineProps & { at: string; key: string; delayed?: boolean }
 
 // 카드 둘째 줄의 분류. 항목 종류별, 공항→숙소 이동 줄은 '이동'
 const CATEGORY: Record<string, string> = { flight: '항공', rental: '렌터카', appointment: '약속', hotel: '숙소', ticket: '입장권' }
 
+export function selectDay(days: TimelineDay[], key: string | null) {
+  return days.find((day) => day.key === key) ?? days[0]
+}
+
 export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast: (t: string) => void }) {
   const [asking, setAsking] = useState<string | null>(null) // 지울지 묻는 일정
   const [deleting, setDeleting] = useState(false)
-  const [dayIdx, setDayIdx] = useState(0) // 지도와 목록에 보일 날
+  const [selectedKey, setSelectedKey] = useState<string | null>(null) // 지도와 목록에 보일 날
   const [grid, setGrid] = useState(false) // 전체 시간표(지도·시트 없이 격자만)
   const openRow = (row: TimelineRow) => { // 시간표 블록을 누르면 그날 목록에서 그 일정으로
-    setDayIdx(Math.max(0, days.findIndex((d) => d.rows.some((x) => x.key === row.key))))
+    setSelectedKey(dayKey(row.at, tz))
     setGrid(false)
     goRow(row.key, 50)
   }
@@ -32,17 +36,15 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
     el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
     el?.animate([{ backgroundColor: 'rgb(139 127 214 / 0.18)' }, { backgroundColor: 'transparent' }], { duration: 1400, easing: 'ease-out' })
   }, wait)
-  // 아래 시트는 세 자리에 멈춘다: 끝까지 내림(지도 크게) · 지도 아래(기본, lift 0) · 끝까지 올림(상단바 바로 아래).
-  // lift > 0 이면 시트가 그만큼 위로 올라 지도를 덮고, lift < 0 이면 지도가 그만큼 커진다
   const sheet = useRef<HTMLDivElement>(null)
-  const [range, setRange] = useState({ up: 200, down: MAP_MAX - 260 })
+  const [range, setRange] = useState({ up: 60, down: MAP_MAX - 260 })
   const measure = () => {
     const el = sheet.current
     if (!el) return range
     const top0 = el.getBoundingClientRect().top + lift // lift 0일 때 시트 윗변
     const bar = document.querySelector('header')?.getBoundingClientRect().bottom ?? 0
     const next = {
-      up: Math.max(0, Math.round(top0 - bar)),
+      up: Math.max(0, Math.min(260 - 200, Math.round(top0 - bar))),
       down: Math.max(0, Math.min(MAP_MAX - 260, Math.round(window.innerHeight - 150 - top0))), // 아래 탭바 위로 시트 손잡이가 보이게
     }
     setRange(next)
@@ -73,11 +75,11 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
     if (!d.moved) setLift(d.from !== 0 ? 0 : d.up) // 누르기만 하면 기본 ↔ 끝까지 올림
     else setLift((l) => [-d.down, 0, d.up].reduce((a, b) => (Math.abs(b - l) < Math.abs(a - l) ? b : a)))
   }
-  const canDelete = !!API_URL && !demo
+  const canDelete = !!API_URL && !demo && !r.personalTrip?.expires_at
   const remove = async (id: string) => {
     setDeleting(true)
     try {
-      await r.openChat() // 화면과 서버의 여행을 먼저 맞춘다
+      if (!r.personalTrip) await r.openChat()
       const res = await deleteItem(id)
       toast(r.sync(res.trip) ? res.message : `${res.message} 지금 보는 화면에는 아직 남아 있어요.`)
       setAsking(null)
@@ -92,6 +94,7 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
   const t = v.impact?.new_times ?? {}
   const c = v.chosen
   const offer = v.offer
+  const missedCheckin = allMissCheckin(offer)
   const status = offer?.proposal?.status
   const hotel = v.items.find((i) => i.type === 'hotel')
   const base = v.flight?.arrive ?? ''
@@ -102,7 +105,20 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
   for (const i of v.items) {
     const risk = v.openRisks.includes(i.id)
     const icon = iconFor(i.type)
-    if (i.type === 'flight' && i.arrive) {
+    const warning = delayWarning(v, i)
+    const at = i.at ?? i.pickup_at ?? i.checkin_until
+    const deleteAction = canDelete && i.type === 'appointment' && (
+      <button type="button" aria-label={i.name + ' 지우기'} onClick={() => setAsking(i.id)}
+        className="-mr-2.5 grid size-11 flex-none place-items-center rounded-full text-mute"><Trash2 size={18} aria-hidden /></button>
+    )
+    if (warning && at) {
+      rows.push({
+        key: i.id, at, icon, time: hhmm(at, tz), title: i.type === 'hotel' ? i.name + ' 체크인 마감' : i.name,
+        detail: warning === '이동 시간 확인 필요' ? i.location : '루티에서 다음 조치를 확인해 주세요.',
+        badge: { text: warning, tone: 'warn' },
+        action: deleteAction,
+      })
+    } else if (i.type === 'flight' && i.arrive) {
       if (appliedFlight && c.depart && c.airport_arrive && i.flight === c.flight) {
         rows.push({ key: i.id + '-depart', at: c.depart, icon, time: hhmm(c.depart, tz),
           title: `${c.flight} 출발`, detail: i.vendor_status === 'confirmed' ? '항공사 변경 확인' : '항공권 변경 여부 확인 필요' })
@@ -112,8 +128,8 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
         continue
       }
       const now = v.arrival ?? i.arrive
-      rows.push({ // 정렬은 원래 도착 기준: 항공편이 하루의 첫 줄
-        key: i.id, at: i.arrive, shownAt: now !== i.arrive ? now : undefined, icon, title: `${airport(i.location)}공항 도착`,
+      rows.push({
+        key: i.id, at: now, delayed: now !== i.arrive, icon, title: `${airport(i.location)}공항 도착`,
         time: now !== i.arrive ? <>{old(i.arrive)} {hhmm(now, tz)}</> : hhmm(now, tz),
         detail: t.airport_exit ? `수하물 찾고 ${hhmm(t.airport_exit, tz)} 공항 출발` : `${i.flight}`,
       })
@@ -141,10 +157,7 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
       rows.push({ key: i.id, at: i.at, icon, time: hhmm(i.at, tz), title: i.name,
         detail: risk ? '새 시간 정하기 · 약속 상대에게 연락' : i.location ?? '장소 미정',
         badge: risk ? { text: '연락 필요', tone: 'warn' } : i.chat_edited && !i.added_by ? { text: '루티가 변경', tone: 'neutral' } : undefined,
-        action: canDelete && (
-          <button type="button" aria-label={`${i.name} 지우기`} onClick={() => setAsking(i.id)}
-            className="-mr-2.5 grid size-11 flex-none place-items-center rounded-full text-mute"><Trash2 size={18} aria-hidden /></button>
-        ) })
+        action: deleteAction })
     } else if (i.type === 'hotel' && i.checkin_until) {
       const late = offer && v.impact?.at_risk.includes(i.id)
       if (appliedFlight && c.kept?.some((id) => v.items.find((item) => item.id === id)?.type === 'rental')) {
@@ -157,7 +170,7 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
           badge: { text: `${minutesBetween(c.arrive, i.checkin_until)}분 여유`, tone: 'ok' } })
       } else {
         rows.push({ key: i.id, at: i.checkin_until, icon, time: hhmm(i.checkin_until, tz), title: `${i.name} 체크인 마감`,
-          detail: late ? '마감 전에 도착할 이동 방법이 없어요' : '체크인 가능',
+          detail: missedCheckin ? '마감 전에 도착할 이동 방법이 없어요' : late ? '체크인 시간을 확인해 주세요' : '체크인 가능',
           badge: late ? { text: '마감 초과 위험', tone: 'warn' } : undefined })
       }
     } else if (i.at) {
@@ -173,20 +186,26 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
   rows.sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
   const typeOf = (key: string) => v.items.find((i) => key === i.id || key.startsWith(i.id + '-'))?.type
   const timeline: TimelineRow[] = rows.map((x) => ({ ...x, category: x.key === 'move' ? '이동' : CATEGORY[typeOf(x.key) ?? ''] ?? '일정' }))
-  const days: TimelineDay[] = [...new Set(rows.map((x) => dayKey(x.at, tz)))].map((d, n) => {
+  const reference = (demo ? r.run?.record.steps[Math.max(0, r.pos - 1)]?.event.occurred_at : undefined)
+    ?? (r.weather?.linked ? r.weather.data?.now : undefined) ?? new Date().toISOString()
+  const today = dayKey(reference, tz)
+  const tomorrow = new Date(Date.parse(today) + 86_400_000).toISOString().slice(0, 10)
+  const days: TimelineDay[] = [...new Set(rows.map((x) => dayKey(x.at, tz)))].map((d) => {
     const dayRows = timeline.filter((x) => dayKey(x.at, tz) === d)
     const [md, weekday] = dayLabel(dayRows[0].at, tz).split(' · ')
     const [month, day] = md.match(/\d+/g) ?? []
     return { key: d, date: `${month}.${day}/${weekday?.[0] ?? ''}`, // 5.24/월
-      label: n === 0 ? '오늘' : n === 1 ? '내일' : '', rows: dayRows }
+      label: d === today ? '오늘' : d === tomorrow ? '내일' : '', rows: dayRows }
   })
-  const day = days[Math.min(dayIdx, days.length - 1)]
+  const day = selectDay(days, selectedKey)
+  if (selectedKey !== (day?.key ?? null)) setSelectedKey(day?.key ?? null)
+  const dayNumber = day ? days.indexOf(day) + 1 : 0
   const pins: Pin[] = (day?.rows ?? []).flatMap((x, k) => {
     if (x.muted || x.key === 'move') return []
     const item = v.items.find((i) => x.key === i.id || x.key.startsWith(i.id + '-'))
-    const ll = item?.type === 'flight' ? AIRPORTS[item.location ?? ''] : PLACES[item?.name ?? '']
+    const ll = item?.type === 'flight' ? AIRPORTS[(x.key === item.id + '-depart' ? c?.booking_card?.origin : item.location) ?? ''] : PLACES[item?.name ?? '']
     if (!ll) return []
-    return [{ n: k + 1, key: x.key, label: typeof x.title === 'string' ? x.title : '', lat: ll[0], lng: ll[1], tone: x.shownAt || x.badge?.tone === 'warn' ? 'warn' as const : undefined }]
+    return [{ n: k + 1, key: x.key, label: typeof x.title === 'string' ? x.title : '', lat: ll[0], lng: ll[1], tone: x.delayed || x.badge?.tone === 'warn' ? 'warn' as const : undefined }]
   })
   const plan = status === 'approved' ? '변경한 이동 계획' : status === 'rejected' ? '직접 고른 이동 계획'
     : status === 'pending_approval' ? '추천 일정 미리보기' : '예약한 일정'
@@ -194,8 +213,10 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
   return (
     <>
       <div className="fade-in">
-        <h1>{airport(v.flight?.location)} 여행 일정</h1>
-        <p className="sub">{base && dayLabel(base, tz)} · {plan}</p>
+        <h1>{r.personalTrip?.scenario_id === 'custom' && r.personalTrip.label
+          ? r.personalTrip.label : airport(v.flight?.location) + ' 여행 일정'}</h1>
+        <p className="sub">{base && dayLabel(base, tz) + ' · '}{plan}</p>
+        {!days.length && <p className="box">아직 일정이 없어요. 루티에게 “내일 오후 3시 카페 약속 추가해 줘”처럼 말해 보세요.</p>}
 
         {offer && hotel && (
           <div className="box">
@@ -211,8 +232,8 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
               </>
             ) : (
               <>
-                <h2 className="mt-1.5 mb-1.5">체크인 전에 도착할 방법이 없어요</h2>
-                <p className="sub">숙소에 늦은 체크인을 문의해 주세요.</p>
+                <h2 className="mt-1.5 mb-1.5">조건에 맞는 이동 방법이 없어요</h2>
+                <p className="sub">{missedCheckin ? '숙소에 늦은 체크인을 문의해 주세요.' : '이동 방법 비교에서 제외 이유를 확인해 주세요.'}</p>
               </>
             )}
             {c?.kind === 'flight' && !!c.unconfirmed?.length && (
@@ -228,9 +249,8 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
           <FlightBooking card={c.booking_card} tz={tz} />
         )}
 
-        <DayMap onPin={(p) => { const wait = lift < 0 || grid; setGrid(false); if (lift < 0) setLift(0); goRow(p.key, wait ? 340 : 0) }} still={dragging} height={260 + Math.max(0, -lift)} pins={pins} title={`${day ? `day ${dayIdx + 1}` : ''} 일정 지도`} />
-        <div ref={sheet} className={`relative z-[1] -mx-[21px] rounded-t-3xl bg-white px-[21px] pb-2 shadow-[0_-6px_14px_rgb(21_44_54/0.07)] ${dragging ? 'select-none' : 'transition-[margin] duration-300 ease-out'}`}
-          style={{ marginTop: -20 - Math.max(0, lift) }}>
+        <DayMap onPin={(p) => { const wait = lift < 0 || grid; setGrid(false); if (lift < 0) setLift(0); goRow(p.key, wait ? 340 : 0) }} still={dragging} height={260 - lift} center={AIRPORTS[v.flight?.location ?? '']} pins={pins} title={`${day ? `day ${dayNumber}` : ''} 일정 지도`} />
+        <div ref={sheet} className={`relative -mx-[21px] rounded-t-3xl bg-white px-[21px] pb-2 ${dragging ? 'select-none' : ''}`}>
           <button type="button" aria-label={lift > 0 ? '지도 펼치기' : '목록 올리기'} aria-expanded={lift <= 0}
             onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
             onClick={(e) => { if (e.detail === 0) setLift((l) => (l !== 0 ? 0 : measure().up)) }}
@@ -238,12 +258,12 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
             <span className="block h-1 w-10 rounded-full bg-field" aria-hidden />
           </button>
           <div className="mt-2 flex min-h-11 items-center justify-between">
-            {grid ? <b className="text-[17px]">전체 시간표</b> : <label className="relative flex items-center gap-1 text-[17px] font-bold">
-                day {dayIdx + 1} <span className="font-normal text-sub">{day?.date}</span>
+            {grid ? <b className="text-[17px]">전체 시간표</b> : day && <label className="relative flex items-center gap-1 text-[17px] font-bold">
+                day {dayNumber} <span className="font-normal text-sub">{day?.date}</span>
                 <ChevronDown size={18} aria-hidden />
-                <select aria-label="날짜 고르기" value={dayIdx} onChange={(e) => setDayIdx(Number(e.target.value))}
+                <select aria-label="날짜 고르기" value={day?.key ?? ''} onChange={(e) => setSelectedKey(e.target.value)}
                   className="absolute inset-0 cursor-pointer opacity-0">
-                  {days.map((d, k) => <option key={d.key} value={k}>day {k + 1} {d.date}{d.label && ` · ${d.label}`}</option>)}
+                  {days.map((d, k) => <option key={d.key} value={d.key}>day {k + 1} {d.date}{d.label && ` · ${d.label}`}</option>)}
                 </select>
               </label>}
             <button type="button" className="min-h-11 text-[14px] text-sub" onClick={() => setGrid(!grid)}>{grid ? '하루씩 보기' : '전체 시간표'}</button>
