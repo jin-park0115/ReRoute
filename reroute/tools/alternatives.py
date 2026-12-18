@@ -46,7 +46,7 @@ def _flight_candidates(state: TripState, event: Event, rules: dict[str, Any]) ->
     passengers = booking_conditions(original, state.trip_id, rules)["passengers"]
     budget = rules.get("max_extra_cost")
     required = set(rules.get("must_keep", []))
-    names = {i.id: getattr(i, "name", i.id) for i in state.items}
+    names = {i.id: i.display_name for i in state.items}
     earliest = as_utc(add_minutes(event.occurred_at, MIN_FLIGHT_PREP_MIN))
     results = []
     for row in flights:

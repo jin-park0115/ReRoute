@@ -23,7 +23,7 @@ export interface HomeAlert {
 }
 
 const names = (items: Item[], ids: string[]) =>
-  items.filter((i) => ids.includes(i.id)).map((i) => i.name ?? i.id).join(', ')
+  items.filter((i) => ids.includes(i.id)).map((i) => (i.type === 'flight' && i.flight) || i.name || i.id).join(', ')
 
 function flightDetail(step: Step, tz: string) {
   const e = step.event

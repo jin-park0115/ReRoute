@@ -527,7 +527,7 @@ def status_text(state: TripState, item_id: str | None) -> str:
     item = next((i for i in state.items if i.id == item_id), None) or next((i for i in state.items if i.type == "rental"), None)
     if item is None:
         return "어떤 일정을 물어보신 건지 모르겠어요. 일정 이름으로 다시 말씀해 주세요."
-    name = getattr(item, "name", item.id)
+    name = item.display_name
     if item.type != "rental":
         return f"{name}: {STATUS_KO.get(item.status, item.status)}" + (f" ({item.home_card})" if getattr(item, "home_card", None) else "")
     if getattr(item, "demo_request_id", None):
@@ -678,7 +678,7 @@ def pick_option(text: str, options: list[dict]) -> dict[str, Any] | None:
 def _vendor_card(state: TripState, intent: Intent, now: datetime | None) -> dict[str, Any] | str:
     """업체 예약 변경 → 업체에 보낼 문자 초안 카드. 실제 발송은 없다(시연용 모의 발송)."""
     item = next(i for i in state.items if i.id == intent.item_id)
-    name = getattr(item, "name", item.id)
+    name = item.display_name
     old_at = getattr(item, "pickup_at", None) or getattr(item, "at", None)
     if old_at and intent.minutes:
         new = add_minutes(parse_aware(old_at), intent.minutes)
@@ -722,7 +722,7 @@ def delay_followup(state: TripState, reported_at: datetime, minutes: int, out: d
     steps = "\n".join(f"• {s}" for s in impact.calc_steps)
     delay_impact = {"at_risk": impact.at_risk, "unconfirmed": impact.unconfirmed}
     out["_delay_impact"] = delay_impact
-    unsure = [getattr(i, "name", None) or i.id for i in state.items if i.id in impact.unconfirmed]
+    unsure = [i.display_name for i in state.items if i.id in impact.unconfirmed]
     if calc.FLIGHT_NEXT in impact.calc_steps[:1] or not impact.at_risk:
         if calc.FLIGHT_NEXT in impact.calc_steps[:1]:
             out["reply"] = steps
@@ -732,10 +732,10 @@ def delay_followup(state: TripState, reported_at: datetime, minutes: int, out: d
             out["reply"] = f"{minutes}분 늦어도 다음 일정은 괜찮아요.\n{steps}"
         return out
     first = impact.at_risk[0]
-    names = ", ".join(getattr(i, "name", i.id) for i in state.items if i.id in impact.at_risk)
+    names = ", ".join(i.display_name for i in state.items if i.id in impact.at_risk)
     head = f"{minutes}분 늦으면 {names}에 문제가 생겨요.\n{steps}\n"
     if first in impact.unconfirmed:
-        first_name = next(getattr(i, "name", None) or i.id for i in state.items if i.id == first)
+        first_name = next(i.display_name for i in state.items if i.id == first)
         out["reply"] = head + f"{first_name}까지 이동 시간이나 도착 예정 시각을 확인해 주세요."
         return out
     target = impact.new_times.get(f"arrival.{first}")
