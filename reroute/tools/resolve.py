@@ -60,7 +60,9 @@ def _edit_option(oid: str, orig: TripState, item_id: str, new_at: datetime, want
     if any(c.kind == kind for c in r.conflicts):
         return Option(oid, label, False, "옮겨도 충돌이 남아요.", shift)
     item = _item(orig, item_id)
-    note = weather.option_note(orig, item, new_at, now)
+    note, blocked = weather.option_check(orig, item, new_at, now)
+    if blocked:
+        return Option(oid, label, False, note, shift)
     message = r.message
     if note:
         label += f" · {note}"

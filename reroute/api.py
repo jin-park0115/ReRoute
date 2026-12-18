@@ -59,11 +59,11 @@ from reroute.pipeline.gmail_flow import agent_lock as _LOCK
 from reroute.pipeline.runner import snapshot
 from reroute.pipeline.state import withdraw
 from reroute.tools import calc, followup, policy, schedule, weather
-from reroute.tools.alternatives import find_alternatives
+from reroute.tools.alternatives import find_alternatives, no_meeting_route
 from reroute.tools.booking_trip import build_trip
 from reroute.tools.loader import ROOT, load_scenario_inputs, load_trip_state
 from reroute.tools.policy import Reason
-from reroute.tools.presentation import active_booking_cards, shown, travel_details
+from reroute.tools.presentation import active_booking_cards, shown
 from reroute.tools.timeutil import parse_aware
 from reroute.types import Decision, Event
 
@@ -166,6 +166,9 @@ def _process(s: dict, event: Event) -> Decision:
         d = weather.handle(event, state)
         if getattr(event, "weather_item", None):
             # 실시간 예보는 시연 녹화의 단계 번호와 승인 순서를 바꾸지 않는다.
+            if d.decision == "silent_duplicate":
+                # 감시 카드는 최신 수치로 갱신하되 같은 알림을 다시 쌓지 않는다.
+                return d
             history = s.setdefault("weather_log", [])
             last = next((row for row in reversed(history) if row["item_id"] == event.weather_item), None)
             if (last and last["source_record_id"] == event.source_record_id
@@ -207,6 +210,9 @@ def _process(s: dict, event: Event) -> Decision:
                 s.setdefault("unavailable", set()).add(event.event_id)
         else:
             d = agent.run(event, state, s["mode"])
+    if d.decision == "intervene" and not d.proposal and no_meeting_route(d.alternatives):
+        s.setdefault("unavailable", set()).add(event.event_id)
+        s.setdefault("events", {})[event.event_id] = event
     if paid:  # shortcut: 실패한 이벤트 도중의 호출은 못 셈(이벤트당 상한 12회가 막음)
         _USED["calls"] += d.llm_calls
     if d.proposal:
@@ -754,7 +760,7 @@ def _say(s: dict, role: str, text: str, **extra) -> None:
 def _save_chat_card(s: dict, card: dict | None, delay: dict | None) -> None:
     if card is not None:
         # reset 뒤에도 겹치지 않게 한다. 지각 재계산용 기준 시각은 서버에만 둔다.
-        if details := travel_details(s["state"], s["steps"], card["action"]):
+        if details := travel_choices.card_details(s, card["action"]):
             card["travel"] = details
         card["card_id"] = f"CARD-{uuid.uuid4().hex[:12]}"
         s["cards"][card["card_id"]] = {**card, "_delay": delay}
@@ -957,14 +963,28 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
         if (watch.signal if watch else "slack_replay" in s) and slack_evidence.question(body.text, implicit=True):
             return _slack(request, s, "ask", body.text, request_id=request_id)
         s["mode"] = _mode(demo_key)
-        paid = s["mode"] != "cached"
-        # 하루 상한에 닿았으면 AI 대신 규칙으로 해석: 대화는 계속, 유료 호출 0회
         out = travel_choices.reply(s, body.text) or _schedule_request(body.text, s["state"], _now(s))
         if out is None:
-            out = chat.reply(body.text, s["state"], None if paid and _used_today() >= DAILY_LLM_CALLS else s["mode"], _now(s),
-                             active_booking_cards(s["state"], s["steps"]), s.get("bookings"), s.get("chat_options"))
-        if paid:
-            _USED["calls"] += out["llm_calls"]
+            # 소유권을 확인한 여행의 의도 해석만 허용한다. 후속 이벤트 모드는 유지한다.
+            mode, store = s["mode"], None
+            if (mode == "cached" and s.get("instance_id") and os.getenv("REROUTE_CHAT_LIVE") == "1"
+                    and agent.config.MODEL_SMALL and agent.config.MODEL_LARGE):
+                mode, store = resolve_mode().mode, trip_memory.connect(request)
+
+            def reserve() -> bool:
+                # 모델을 부르기 직전에 1회를 잡는다(_session 잠금 안). 실패한 외부 요청도 한도에 포함한다.
+                # 채팅 예외는 재시작에도 유지되는 Supabase 카운터까지 통과해야 한다.
+                if _used_today() >= DAILY_LLM_CALLS or (store and not store.reserve_chat_call()):
+                    return False
+                _USED["calls"] += 1
+                return True
+
+            previous = s.get("preview_context")
+            last_id = s["chat"][-1]["id"] if s["chat"] else None
+            context = previous[1] if previous and previous[0] == last_id else None
+            query = chat.preview_followup(body.text, context, s["state"])
+            out = chat.reply(query, s["state"], mode, _now(s), active_booking_cards(s["state"], s["steps"]),
+                             s.get("bookings"), s.get("chat_options"), reserve)
         _say(s, "user", body.text, request_id=request_id)
         if not out.pop("_retry_schedule", False):
             s["chat_options"] = out.get("options", [])
@@ -986,6 +1006,10 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
             out["reply"] += f" ({d.reason})"
             status = 409 if d.decision == "hold" else 200
         _say(s, "assistant", out["reply"], card=out["card"], citations=out.get("citations"), booking_card=out.get("booking_card"))
+        if preview_context := out.pop("_preview", None):
+            s["preview_context"] = (s["chat"][-1]["id"], preview_context)
+        if ref := out.pop("_travel_info", None):
+            s["travel_info"] = (s["chat"][-1]["id"], *ref)
         if retry := out.pop("_retry_card", None):
             s["travel_retry"] = (len(s["chat"]), retry)
         return JSONResponse({**out, "trip": _trip(s)}, status_code=status)
@@ -1041,6 +1065,11 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
                 r = chat_undo.confirm(before, card["action"], now)
             elif card["action"]["type"] == "edit_item":
                 r = schedule.edit_item(before, action["item_id"], action["changes"], now, action.get("revision"))
+                if r.ok:
+                    item = next(i for i in r.state.items if i.id == action["item_id"])
+                    reason, blocked = weather.option_check(before, item, parse_aware(item.at), now)
+                    if blocked:
+                        r = schedule.Result(False, f"{reason}. 이전 카드는 적용하지 않았어요.")
             else:
                 r = schedule.add_item(before, action["item"], now)
             text, status = (f"바꿨어요. {r.message}" if r.ok else r.message), 200 if r.ok else 409
@@ -1143,7 +1172,8 @@ def _recalculate_after_chat_edit(s: dict, before) -> list[str]:
     def candidate_terms(state, impact, event):
         options = find_alternatives(state, impact, state.traveler, event=event)
         return [(a.id, a.passed, a.arrive, a.depart, a.airport_arrive, a.cost, a.transfers,
-                 a.at_risk, required.intersection(a.unconfirmed or [])) for a in options]
+                 a.at_risk, required.intersection(a.unconfirmed or []),
+                 a.reason if a.kind == "ground" and a.kept is not None else None) for a in options]
 
     for source in candidates:
         if not (event := s["events"].get(source)):
@@ -1200,11 +1230,14 @@ def _recalculate(s: dict, affected: set[str] | None = None) -> None:
             if d is None:
                 d = _unrecorded(event, state)
                 choice = next((a for a in d.alternatives if d.proposal and a.id == d.proposal.alternative_id), None)
-                if choice is None or (choice.kind == "flight" and not user_events.remember_flight(state, event, choice)):
+                # 이동편이 없어도 검증된 업체 문의는 남긴다.
+                if (choice is None and not d.drafts) or (
+                    choice and choice.kind == "flight" and not user_events.remember_flight(state, event, choice)
+                ):
                     impact = impact or calc.propagate_delay(state, event)
                     d = Decision(decision="intervene", reason="고른 취향에 맞는 이동 방법 없음", impact=impact,
                                  alternatives=find_alternatives(state, impact, state.traveler, event=event))
-                else:
+                elif choice:
                     d.reason += f" · {choice.reason}"
                     d.proposal.source_event_id = source
                     d.proposal.rental_item_ids = [x.item_id for x in d.drafts if x.kind == "vendor_request"]

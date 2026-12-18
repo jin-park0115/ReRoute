@@ -32,9 +32,9 @@ export function WeatherPanel({ data, items, tz, busy, error, onChange }: {
     <section className="box" aria-label="야외 일정 자동 감지">
       <div className="flex items-center gap-2">
         <CloudRain size={18} className="text-primary" aria-hidden />
-        <b>야외 일정 비 예보</b>
+        <b>야외 일정 기상 예보</b>
       </div>
-      <p className="sub">7일 이내 일정은 30분마다 확인하고 강수 확률이 60% 이상이면 알려 드려요.</p>
+      <p className="sub">7일 이내 야외 일정을 30분마다 확인해요. 강수 확률 60% 이상이거나 강수량·풍속·돌풍이 기준을 넘으면 알려 드려요.</p>
       <div aria-live="polite">
         {data.watches.map((w) => {
           const item = items.find((i) => i.id === w.item_id)

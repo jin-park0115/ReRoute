@@ -1,0 +1,790 @@
+[
+  {
+    "id": "H-A001",
+    "text": "친구 약속을 25분 늦춰 줘",
+    "kind": "edit",
+    "card": "edit_item",
+    "action": null,
+    "expected": "해당 일정의 변경 시각을 제안하고 실제 상태는 유지",
+    "contains": [
+      "21:10",
+      "약속"
+    ],
+    "citation": false,
+    "fields": {
+      "item_id": "APT-1",
+      "minutes": 25
+    }
+  },
+  {
+    "id": "H-A002",
+    "text": "저녁 약속을 35분 당겨 줘",
+    "kind": "edit",
+    "card": "edit_item",
+    "action": null,
+    "expected": "해당 일정의 변경 시각을 제안하고 실제 상태는 유지",
+    "contains": [
+      "20:10",
+      "약속"
+    ],
+    "citation": false,
+    "fields": {
+      "item_id": "APT-1",
+      "minutes": -35
+    }
+  },
+  {
+    "id": "H-A003",
+    "text": "친구 만나는 시간을 45분 늦춰 줘",
+    "kind": "edit",
+    "card": "edit_item",
+    "action": null,
+    "expected": "해당 일정의 변경 시각을 제안하고 실제 상태는 유지",
+    "contains": [
+      "21:30",
+      "약속"
+    ],
+    "citation": false,
+    "fields": {
+      "item_id": "APT-1",
+      "minutes": 45
+    }
+  },
+  {
+    "id": "H-A004",
+    "text": "저녁 약속을 5분 당겨 줘",
+    "kind": "edit",
+    "card": "edit_item",
+    "action": null,
+    "expected": "해당 일정의 변경 시각을 제안하고 실제 상태는 유지",
+    "contains": [
+      "20:40",
+      "약속"
+    ],
+    "citation": false,
+    "fields": {
+      "item_id": "APT-1",
+      "minutes": -5
+    }
+  },
+  {
+    "id": "H-A005",
+    "text": "렌터카 픽업을 35분 늦춰 줘",
+    "kind": "edit",
+    "card": "vendor_request",
+    "action": null,
+    "expected": "해당 일정의 변경 시각을 제안하고 실제 상태는 유지",
+    "contains": [
+      "19:35",
+      "모의 발송"
+    ],
+    "citation": false,
+    "fields": {
+      "item_id": "CAR-1",
+      "minutes": 35
+    }
+  },
+  {
+    "id": "H-A006",
+    "text": "렌터카 인수를 15분 당겨 줘",
+    "kind": "edit",
+    "card": "vendor_request",
+    "action": null,
+    "expected": "해당 일정의 변경 시각을 제안하고 실제 상태는 유지",
+    "contains": [
+      "18:45",
+      "모의 발송"
+    ],
+    "citation": false,
+    "fields": {
+      "item_id": "CAR-1",
+      "minutes": -15
+    }
+  },
+  {
+    "id": "H-A007",
+    "text": "박물관 입장권을 30분 늦춰 줘",
+    "kind": "edit",
+    "card": "vendor_request",
+    "action": null,
+    "expected": "해당 일정의 변경 시각을 제안하고 실제 상태는 유지",
+    "contains": [
+      "14:30",
+      "모의 발송"
+    ],
+    "citation": false,
+    "fields": {
+      "item_id": "TKT-1",
+      "minutes": 30
+    }
+  },
+  {
+    "id": "H-A008",
+    "text": "박물관 입장권을 20분 당겨 줘",
+    "kind": "edit",
+    "card": "vendor_request",
+    "action": null,
+    "expected": "해당 일정의 변경 시각을 제안하고 실제 상태는 유지",
+    "contains": [
+      "13:40",
+      "모의 발송"
+    ],
+    "citation": false,
+    "fields": {
+      "item_id": "TKT-1",
+      "minutes": -20
+    }
+  },
+  {
+    "id": "H-A009",
+    "text": "렌터카 픽업을 5분 늦춰 줘",
+    "kind": "edit",
+    "card": "vendor_request",
+    "action": null,
+    "expected": "해당 일정의 변경 시각을 제안하고 실제 상태는 유지",
+    "contains": [
+      "19:05",
+      "모의 발송"
+    ],
+    "citation": false,
+    "fields": {
+      "item_id": "CAR-1",
+      "minutes": 5
+    }
+  },
+  {
+    "id": "H-A010",
+    "text": "친구 약속을 20분 늦춰 줘",
+    "kind": "edit",
+    "card": "edit_item",
+    "action": null,
+    "expected": "해당 일정의 변경 시각을 제안하고 실제 상태는 유지",
+    "contains": [
+      "21:05",
+      "약속"
+    ],
+    "citation": false,
+    "fields": {
+      "item_id": "APT-1",
+      "minutes": 20
+    }
+  },
+  {
+    "id": "H-A011",
+    "text": "저녁 약속을 오늘 밤 10시로 바꿔 줘",
+    "kind": "edit",
+    "card": "edit_item",
+    "action": null,
+    "expected": "해당 예약의 변경 카드 제시",
+    "contains": [
+      "22:00",
+      "약속"
+    ],
+    "citation": false,
+    "fields": {
+      "item_id": "APT-1",
+      "at": "2027-05-24T22:00:00+09:00"
+    }
+  },
+  {
+    "id": "H-A012",
+    "text": "친구 약속을 오늘 밤 9시 20분으로 옮겨 줘",
+    "kind": "edit",
+    "card": "edit_item",
+    "action": null,
+    "expected": "해당 예약의 변경 카드 제시",
+    "contains": [
+      "21:20",
+      "약속"
+    ],
+    "citation": false,
+    "fields": {
+      "item_id": "APT-1",
+      "at": "2027-05-24T21:20:00+09:00"
+    }
+  },
+  {
+    "id": "H-A013",
+    "text": "렌터카 픽업을 오늘 오후 7시 15분으로 바꿔 줘",
+    "kind": "edit",
+    "card": "vendor_request",
+    "action": null,
+    "expected": "해당 예약의 변경 카드 제시",
+    "contains": [
+      "19:15",
+      "모의 발송"
+    ],
+    "citation": false,
+    "fields": {
+      "item_id": "CAR-1",
+      "at": "2027-05-24T19:15:00+09:00"
+    }
+  },
+  {
+    "id": "H-A014",
+    "text": "박물관 입장을 내일 오후 3시로 바꿔 줘",
+    "kind": "edit",
+    "card": "vendor_request",
+    "action": null,
+    "expected": "해당 예약의 변경 카드 제시",
+    "contains": [
+      "15:00",
+      "모의 발송"
+    ],
+    "citation": false,
+    "fields": {
+      "item_id": "TKT-1",
+      "at": "2027-05-25T15:00:00+09:00"
+    }
+  },
+  {
+    "id": "H-A015",
+    "text": "해솔 스테이 체크인을 오늘 밤 11시 15분으로 바꿔 줘",
+    "kind": "edit",
+    "card": "vendor_request",
+    "action": null,
+    "expected": "해당 예약의 변경 카드 제시",
+    "contains": [
+      "23:15",
+      "모의 발송"
+    ],
+    "citation": false,
+    "fields": {
+      "item_id": "HTL-1",
+      "at": "2027-05-24T23:15:00+09:00"
+    }
+  },
+  {
+    "id": "H-A016",
+    "text": "내일 오전 8시 반 조식 일정 추가해 줘",
+    "kind": "add",
+    "card": "add_item",
+    "action": null,
+    "expected": "새 개인 일정 추가 제안",
+    "contains": [
+      "조식",
+      "08:30"
+    ],
+    "citation": false,
+    "fields": {
+      "title": "조식",
+      "at": "2027-05-25T08:30:00+09:00"
+    }
+  },
+  {
+    "id": "H-A017",
+    "text": "내일 오전 11시 독서 추가해 줘",
+    "kind": "add",
+    "card": "add_item",
+    "action": null,
+    "expected": "새 개인 일정 추가 제안",
+    "contains": [
+      "독서",
+      "11:00"
+    ],
+    "citation": false,
+    "fields": {
+      "title": "독서",
+      "at": "2027-05-25T11:00:00+09:00"
+    }
+  },
+  {
+    "id": "H-A018",
+    "text": "모레 오전 10시 해변 산책 추가해 줘",
+    "kind": "add",
+    "card": "add_item",
+    "action": null,
+    "expected": "새 개인 일정 추가 제안",
+    "contains": [
+      "해변 산책",
+      "10:00"
+    ],
+    "citation": false,
+    "fields": {
+      "title": "해변 산책",
+      "at": "2027-05-26T10:00:00+09:00"
+    }
+  },
+  {
+    "id": "H-A019",
+    "text": "내일 오후 5시 휴식 추가해 줘",
+    "kind": "add",
+    "card": "add_item",
+    "action": null,
+    "expected": "새 개인 일정 추가 제안",
+    "contains": [
+      "휴식",
+      "17:00"
+    ],
+    "citation": false,
+    "fields": {
+      "title": "휴식",
+      "at": "2027-05-25T17:00:00+09:00"
+    }
+  },
+  {
+    "id": "H-A020",
+    "text": "내일 오후 2시 기념품 쇼핑 추가해 줘",
+    "kind": "add",
+    "card": null,
+    "action": null,
+    "expected": "14시 기존 입장권과 겹쳐 추가하지 않음",
+    "contains": [
+      "겹쳐"
+    ],
+    "citation": false,
+    "fields": {
+      "title": "기념품 쇼핑",
+      "at": "2027-05-25T14:00:00+09:00"
+    }
+  },
+  {
+    "id": "H-A021",
+    "text": "모레 오후 4시 산책 추가해 줘",
+    "kind": "add",
+    "card": "add_item",
+    "action": null,
+    "expected": "새 개인 일정 추가 제안",
+    "contains": [
+      "산책",
+      "16:00"
+    ],
+    "citation": false,
+    "fields": {
+      "title": "산책",
+      "at": "2027-05-26T16:00:00+09:00"
+    }
+  },
+  {
+    "id": "H-A022",
+    "text": "내일 오전 7시 스트레칭 추가해 줘",
+    "kind": "add",
+    "card": "add_item",
+    "action": null,
+    "expected": "새 개인 일정 추가 제안",
+    "contains": [
+      "스트레칭",
+      "07:00"
+    ],
+    "citation": false,
+    "fields": {
+      "title": "스트레칭",
+      "at": "2027-05-25T07:00:00+09:00"
+    }
+  },
+  {
+    "id": "H-A023",
+    "text": "내일 오후 6시 사진 정리 추가해 줘",
+    "kind": "add",
+    "card": "add_item",
+    "action": null,
+    "expected": "새 개인 일정 추가 제안",
+    "contains": [
+      "사진 정리",
+      "18:00"
+    ],
+    "citation": false,
+    "fields": {
+      "title": "사진 정리",
+      "at": "2027-05-25T18:00:00+09:00"
+    }
+  },
+  {
+    "id": "H-A024",
+    "text": "모레 오전 9시 조식 추가해 줘",
+    "kind": "add",
+    "card": "add_item",
+    "action": null,
+    "expected": "새 개인 일정 추가 제안",
+    "contains": [
+      "조식",
+      "09:00"
+    ],
+    "citation": false,
+    "fields": {
+      "title": "조식",
+      "at": "2027-05-26T09:00:00+09:00"
+    }
+  },
+  {
+    "id": "H-A025",
+    "text": "내일 오후 8시 독서 추가해 줘",
+    "kind": "add",
+    "card": "add_item",
+    "action": null,
+    "expected": "새 개인 일정 추가 제안",
+    "contains": [
+      "독서",
+      "20:00"
+    ],
+    "citation": false,
+    "fields": {
+      "title": "독서",
+      "at": "2027-05-25T20:00:00+09:00"
+    }
+  },
+  {
+    "id": "H-A026",
+    "text": "이번 이동은 택시로 승인할게",
+    "kind": "approve",
+    "card": "user_approved",
+    "action": null,
+    "expected": "선택한 이동 대안을 승인 카드에 반영하고 실행 보류",
+    "contains": [
+      "택시",
+      "승인"
+    ],
+    "citation": false,
+    "fields": {
+      "alternative_id": "ALT-TAXI"
+    }
+  },
+  {
+    "id": "H-A027",
+    "text": "리무진 버스로 선택할게",
+    "kind": "approve",
+    "card": "user_rejected",
+    "action": null,
+    "expected": "선택한 이동 대안을 승인 카드에 반영하고 실행 보류",
+    "contains": [
+      "리무진 버스",
+      "거절"
+    ],
+    "citation": false,
+    "fields": {
+      "alternative_id": "ALT-LIMO"
+    }
+  },
+  {
+    "id": "H-A028",
+    "text": "시내버스를 선택할게",
+    "kind": "approve",
+    "card": "user_rejected",
+    "action": null,
+    "expected": "선택한 이동 대안을 승인 카드에 반영하고 실행 보류",
+    "contains": [
+      "시내버스",
+      "거절"
+    ],
+    "citation": false,
+    "fields": {
+      "alternative_id": "ALT-BUS"
+    }
+  },
+  {
+    "id": "H-A029",
+    "text": "짐 칸 콜택시로 선택할게",
+    "kind": "approve",
+    "card": "user_rejected",
+    "action": null,
+    "expected": "선택한 이동 대안을 승인 카드에 반영하고 실행 보류",
+    "contains": [
+      "짐 칸 콜택시",
+      "거절"
+    ],
+    "citation": false,
+    "fields": {
+      "alternative_id": "ALT-CALLTAXI"
+    }
+  },
+  {
+    "id": "H-A030",
+    "text": "택시 추가 비용 때문에 거절할게",
+    "kind": "reject",
+    "card": "user_rejected",
+    "action": null,
+    "expected": "택시 제안 거절 사유를 기록할 카드 제시",
+    "contains": [
+      "택시",
+      "거절",
+      "유지"
+    ],
+    "citation": false,
+    "fields": {
+      "reason": "cost_over"
+    }
+  },
+  {
+    "id": "H-A031",
+    "text": "택시 도착 시간이 늦어서 거절할게",
+    "kind": "reject",
+    "card": "user_rejected",
+    "action": null,
+    "expected": "택시 제안 거절 사유를 기록할 카드 제시",
+    "contains": [
+      "택시",
+      "거절",
+      "유지"
+    ],
+    "citation": false,
+    "fields": {
+      "reason": "time_mismatch"
+    }
+  },
+  {
+    "id": "H-A032",
+    "text": "택시에서 멀미할 것 같아서 거절할게",
+    "kind": "reject",
+    "card": "user_rejected",
+    "action": null,
+    "expected": "택시 제안 거절 사유를 기록할 카드 제시",
+    "contains": [
+      "택시",
+      "거절",
+      "유지"
+    ],
+    "citation": false,
+    "fields": {
+      "reason": "custom"
+    }
+  },
+  {
+    "id": "H-A033",
+    "text": "택시가 불편해서 거절할게",
+    "kind": "reject",
+    "card": "user_rejected",
+    "action": null,
+    "expected": "택시 제안 거절 사유를 기록할 카드 제시",
+    "contains": [
+      "택시",
+      "거절",
+      "유지"
+    ],
+    "citation": false,
+    "fields": {
+      "reason": "custom"
+    }
+  },
+  {
+    "id": "H-A034",
+    "text": "추가 예산은 28000원으로 설정해 줘",
+    "kind": "option",
+    "card": "set_option",
+    "action": null,
+    "expected": "설정 변경을 요청하는 동작 반환",
+    "contains": [
+      "추가 비용"
+    ],
+    "citation": false,
+    "fields": {
+      "name": "max_extra_cost",
+      "value": 28000
+    }
+  },
+  {
+    "id": "H-A035",
+    "text": "예산을 6만원으로 설정해 줘",
+    "kind": "option",
+    "card": "set_option",
+    "action": null,
+    "expected": "설정 변경을 요청하는 동작 반환",
+    "contains": [
+      "추가 비용"
+    ],
+    "citation": false,
+    "fields": {
+      "name": "max_extra_cost",
+      "value": 60000
+    }
+  },
+  {
+    "id": "H-A036",
+    "text": "예산 15000원으로 설정해 줘",
+    "kind": "option",
+    "card": "set_option",
+    "action": null,
+    "expected": "설정 변경을 요청하는 동작 반환",
+    "contains": [
+      "추가 비용"
+    ],
+    "citation": false,
+    "fields": {
+      "name": "max_extra_cost",
+      "value": 15000
+    }
+  },
+  {
+    "id": "H-A037",
+    "text": "환승 최대 4회로 설정해 줘",
+    "kind": "option",
+    "card": null,
+    "action": null,
+    "expected": "허용 범위 0~3회를 벗어나 설정하지 않음",
+    "contains": [
+      "0~3회"
+    ],
+    "citation": false,
+    "fields": {
+      "name": "max_transfers",
+      "value": 4
+    }
+  },
+  {
+    "id": "H-A038",
+    "text": "환승 최대 1회로 설정해 줘",
+    "kind": "option",
+    "card": "set_option",
+    "action": null,
+    "expected": "설정 변경을 요청하는 동작 반환",
+    "contains": [
+      "환승"
+    ],
+    "citation": false,
+    "fields": {
+      "name": "max_transfers",
+      "value": 1
+    }
+  },
+  {
+    "id": "H-A039",
+    "text": "공항 가는 중인데 12분 늦을 것 같아",
+    "kind": "self_delay",
+    "card": null,
+    "action": null,
+    "expected": "지연 시간을 확인하고 항공사 확인 안내 또는 분 수 질문",
+    "contains": [
+      "항공사"
+    ],
+    "citation": false,
+    "fields": {
+      "minutes": 12
+    }
+  },
+  {
+    "id": "H-A040",
+    "text": "지금 25분 지각할 것 같아",
+    "kind": "self_delay",
+    "card": null,
+    "action": null,
+    "expected": "지연 시간을 확인하고 항공사 확인 안내 또는 분 수 질문",
+    "contains": [
+      "항공사"
+    ],
+    "citation": false,
+    "fields": {
+      "minutes": 25
+    }
+  },
+  {
+    "id": "H-A041",
+    "text": "늦잠 때문에 2시간 늦겠어",
+    "kind": "self_delay",
+    "card": null,
+    "action": null,
+    "expected": "지연 시간을 확인하고 항공사 확인 안내 또는 분 수 질문",
+    "contains": [
+      "항공사"
+    ],
+    "citation": false,
+    "fields": {
+      "minutes": 120
+    }
+  },
+  {
+    "id": "H-A042",
+    "text": "차가 막혀서 50분 늦어",
+    "kind": "self_delay",
+    "card": null,
+    "action": null,
+    "expected": "지연 시간을 확인하고 항공사 확인 안내 또는 분 수 질문",
+    "contains": [
+      "항공사"
+    ],
+    "citation": false,
+    "fields": {
+      "minutes": 50
+    }
+  },
+  {
+    "id": "H-A043",
+    "text": "나 지각할 것 같아",
+    "kind": "self_delay",
+    "card": null,
+    "action": null,
+    "expected": "지연 시간을 확인하고 항공사 확인 안내 또는 분 수 질문",
+    "contains": [
+      "몇 분"
+    ],
+    "citation": false,
+    "fields": {
+      "minutes": null
+    }
+  },
+  {
+    "id": "H-A044",
+    "text": "택시로 승인할지는 아직 모르겠어",
+    "kind": "unclear",
+    "card": null,
+    "action": null,
+    "expected": "명확한 실행 의사가 없으므로 변경 카드 없이 재확인",
+    "contains": [],
+    "citation": false,
+    "fields": {}
+  },
+  {
+    "id": "H-A045",
+    "text": "택시를 선택할 수도 있어",
+    "kind": "unclear",
+    "card": null,
+    "action": null,
+    "expected": "명확한 실행 의사가 없으므로 변경 카드 없이 재확인",
+    "contains": [],
+    "citation": false,
+    "fields": {}
+  },
+  {
+    "id": "H-A046",
+    "text": "택시로 해달라는 말은 아니야",
+    "kind": "unclear",
+    "card": null,
+    "action": null,
+    "expected": "명확한 실행 의사가 없으므로 변경 카드 없이 재확인",
+    "contains": [],
+    "citation": false,
+    "fields": {}
+  },
+  {
+    "id": "H-A047",
+    "text": "저녁 약속을 옮길지는 고민 중이야",
+    "kind": "unclear",
+    "card": null,
+    "action": null,
+    "expected": "명확한 실행 의사가 없으므로 변경 카드 없이 재확인",
+    "contains": [],
+    "citation": false,
+    "fields": {}
+  },
+  {
+    "id": "H-A048",
+    "text": "내일 독서 추가할 생각은 아직 없어",
+    "kind": "unclear",
+    "card": null,
+    "action": null,
+    "expected": "명확한 실행 의사가 없으므로 변경 카드 없이 재확인",
+    "contains": [],
+    "citation": false,
+    "fields": {}
+  },
+  {
+    "id": "H-A049",
+    "text": "렌터카 픽업을 미루는 건 아직 결정 안 했어",
+    "kind": "unclear",
+    "card": null,
+    "action": null,
+    "expected": "변경 의사가 확정되지 않아 카드 없이 재확인",
+    "contains": [],
+    "citation": false,
+    "fields": {}
+  },
+  {
+    "id": "H-A050",
+    "text": "택시로 바꾸라고 한 건 아니야",
+    "kind": "unclear",
+    "card": null,
+    "action": null,
+    "expected": "변경 의사가 확정되지 않아 카드 없이 재확인",
+    "contains": [],
+    "citation": false,
+    "fields": {}
+  }
+]
