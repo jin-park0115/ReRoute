@@ -1,7 +1,7 @@
 """실행 기록과 API가 함께 사용하는 화면 표시용 데이터."""
 
 from reroute.tools.flight_booking import booking_card
-from reroute.types import Decision, Event, TripState
+from reroute.types import Decision, Event, Proposal, TripState
 
 
 def shown(state: TripState, event: Event, d: Decision) -> dict:
@@ -9,11 +9,22 @@ def shown(state: TripState, event: Event, d: Decision) -> dict:
     result = d.model_dump(mode="json", by_alias=True, include={"impact", "alternatives", "drafts", "weather"})
     if event.source == "weather" and d.decision in ("intervene", "silent_no_impact"):
         result["weather_area"] = event.forecast["area"]
+    if d.proposal:
+        result["proposal_id"] = d.proposal.proposal_id
     if d.decision == "intervene" and d.proposal:
         for option, data in zip(d.alternatives, result["alternatives"], strict=True):
             if card := booking_card(state, event, option):
                 data["booking_card"] = card
     return result
+
+
+def proposal_options(steps: list[dict], proposal: Proposal) -> list[dict]:
+    """질문 뒤에는 답변 단계에, 재계산 뒤에는 원래 단계에 제안이 기록된다."""
+    for step in steps:
+        data = step["shown"]
+        if data.get("proposal_id") == proposal.proposal_id:
+            return data["alternatives"]
+    return []
 
 
 def travel_details(state: TripState, steps: list[dict], action: dict) -> dict | None:
@@ -25,7 +36,7 @@ def travel_details(state: TripState, steps: list[dict], action: dict) -> dict | 
     if not proposal or not proposal.source_event_id:
         return None
     selected = action.get("chosen_instead", proposal.alternative_id)
-    options = next((s["shown"]["alternatives"] for s in steps if s["after_event"] == proposal.source_event_id), [])
+    options = proposal_options(steps, proposal)
     option = next((a for a in options if a["id"] == selected), None)
     if not option or option.get("kind") == "flight":
         return None

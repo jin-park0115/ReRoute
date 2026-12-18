@@ -17,7 +17,9 @@ interface Props {
 export function ChatLog({ chat, tz, heldAt, busy, onConfirm, onChoose }: Props) {
   return chat.map((m, i) => {
     if (m.role === 'user') return <UserBubble key={i} text={m.text} />
-    const open = !!m.card && i === chat.length - 1
+    const card = m.card
+    const open = !!card && i === chat.length - 1
+    const rejectId = card?.action.type === 'user_approved' && card.reject_card_id
     return (
       <div key={i} className="box mr-8 rounded-tl-md">
         {m.historical_card && <Badge tone="neutral">지난 카드 · 다시 실행할 수 없어요</Badge>}
@@ -40,19 +42,35 @@ export function ChatLog({ chat, tz, heldAt, busy, onConfirm, onChoose }: Props) 
             ))}
           </div>
         )}
+        {!!m.card?.travel_options?.length && (
+          <ol aria-label="이동 대안" className="mt-3 space-y-2 text-sm">
+            {m.card.travel_options.map((option, index) => (
+              <li key={index} className="rounded-xl border border-field bg-white p-3">
+                <b>{index + 1}번 {option.name}</b> {option.recommended && <Badge>추천</Badge>}
+                <p>추가 비용 {option.cost.toLocaleString('ko-KR')}원 · {localTime(option.arrive, tz)} 도착 예상</p>
+                <p className="sub">{option.reason}</p>
+              </li>
+            ))}
+          </ol>
+        )}
         {m.card?.travel && <TravelDetails details={m.card.travel} tz={tz} open={open} />}
         {m.card?.hotel_checkin && (
           <HotelCheckinDetails key={m.card.card_id} details={m.card.hotel_checkin} tz={tz} open={open} busy={busy} />
         )}
         {open && (
-          <div className="mt-3 flex gap-2">
-            {m.card!.buttons.map((label, k) => (
-              <button key={label} type="button" disabled={busy} onClick={() => onConfirm(m.card!.card_id, k === 0)}
+          <div className={rejectId ? 'mt-3 grid gap-2' : 'mt-3 flex gap-2'}>
+            {card.buttons.map((label, k) => (
+              <button key={label} type="button" disabled={busy} onClick={() => onConfirm(card.card_id, k === 0)}
                 className={`min-h-11 flex-1 rounded-xl px-3 disabled:opacity-45 ${k === 0 ? 'bg-primary text-white' : 'border border-field bg-white'}`}>
-                {k === 0 && (m.card!.travel || ['edit_item', 'add_item'].includes(m.card!.action.type))
-                  ? '앱 일정에 반영' : label}
+                {k === 0 ? confirmLabel(card, label) : label}
               </button>
             ))}
+            {rejectId && (
+              <button type="button" disabled={busy} onClick={() => onConfirm(rejectId, true)}
+                className="row-start-2 min-h-11 rounded-xl border border-field bg-white px-3 disabled:opacity-45">
+                추천 거절하기
+              </button>
+            )}
           </div>
         )}
         {!!m.citations?.length && (
@@ -63,6 +81,11 @@ export function ChatLog({ chat, tz, heldAt, busy, onConfirm, onChoose }: Props) 
       </div>
     )
   })
+}
+
+function confirmLabel(card: NonNullable<ChatMessage['card']>, label: string) {
+  if (card.action.type === 'user_rejected') return card.travel ? '추천 거절하고 선호 대안 저장' : '거절하기'
+  return card.travel || ['edit_item', 'add_item'].includes(card.action.type) ? '앱 일정에 반영' : label
 }
 
 const localTime = (at: string | null, tz: string) => at
