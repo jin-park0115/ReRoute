@@ -177,7 +177,9 @@
       "evidence": [
        "시연용 모의 태풍 특보 · 실제 발령 아님"
       ],
-      "provider": "예제"
+      "provider": "예제",
+      "suggested_wind_ms": null,
+      "suggested_gust_ms": null
      }
     ],
     "weather_area": "제주 애월"

@@ -1,6 +1,7 @@
 """실행 기록과 API가 함께 사용하는 화면 표시용 데이터."""
 
 from reroute.tools.flight_booking import booking_card
+from reroute.tools.weather_risk import WeatherDecision
 from reroute.types import Decision, Event, Proposal, TripState
 
 
@@ -10,8 +11,10 @@ def shown(state: TripState, event: Event, d: Decision) -> dict:
     if d.weather:
         # 공통 Decision의 기본형에서 잘리는 기상별 판정 근거도 기록한다.
         result["weather"] = [report.model_dump(mode="json") for report in d.weather]
-    if event.source == "weather" and d.decision in ("intervene", "silent_no_impact"):
-        result["weather_area"] = event.forecast["area"]
+    if isinstance(d, WeatherDecision):
+        result["weather_area"] = d.weather_area
+        if d.weather_missing:
+            result["weather_missing"] = d.weather_missing
     if d.proposal:
         result["proposal_id"] = d.proposal.proposal_id
     if d.decision == "intervene" and d.proposal:

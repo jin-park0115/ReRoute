@@ -135,3 +135,91 @@ def test_severe_correction_blocks_an_open_card(monkeypatch):
     res = client.post("/chat/confirm", json={"card_id": card["card_id"], "ok": True})
     assert res.status_code == 409 and "이전 카드" in res.json()["reply"]
     assert res.json()["trip"]["items"] == trip["items"]
+
+
+@pytest.mark.parametrize("sid", [f"S{n}" for n in range(25, 34)])
+def test_weather_replay_matches_card_and_decision(sid, tmp_path):
+    case = next(s for s in load_all_scenarios("dev") if s["scenario_id"] == sid)
+    run = replay(sid, "cached", tmp_path)
+    assert grade(case, run["log"])["correct"]
+    assert all(row["llm_calls"] == 0 for row in run["log"])
+    steps = json.loads(run["path"].with_suffix(".state.json").read_text(encoding="utf8"))["steps"]
+    assert all("expected" not in step["event"] for step in steps)
+    target = case["expected"]["weather"]
+    cards = steps[-1]["shown"].get("weather", [])
+    if target is None:
+        assert not cards
+    else:
+        card, = cards
+        assert {key: card[key] for key in target} == target
+    if sid == "S31":
+        assert steps[-1]["shown"]["weather_missing"] == ["APT-1"]
+    if sid == "S32":
+        assert steps[-1]["shown"]["weather_missing"] == ["TKT-1"]
+    if sid == "S27":
+        assert card["suggested_wind_ms"] == 3 and card["suggested_gust_ms"] == 6
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_missing_day_never_releases_typhoon_block(reverse):
+    state, (event,) = load_scenario_inputs("S32")
+    if reverse:
+        state.items.reverse()
+    result = weather.handle(event, state)
+    assert result.decision == "intervene" and result.at_risk == ["APT-1"]
+    assert state.notified[-1]["restricted_items"] == ["APT-1"]
+    assert state.weather_pending["제주 애월"]["items"] == ["TKT-1"]
+    answer = api.chat.reply("애월 해안 산책 12시로 바꿔줘", state, None, event.occurred_at)
+    assert not answer["card"] and "보류" in answer["reply"]
+    ticket = next(i for i in state.items if i.id == "TKT-1")
+    assert weather.option_check(state, ticket, weather.parse_aware(ticket.at), event.occurred_at)[1]
+    assert weather.handle(event, state).decision == "silent_duplicate"
+
+
+def test_partial_metric_gap_and_recovery_are_local_to_item():
+    state, (event,) = load_scenario_inputs("S28")
+    item = next(i for i in state.items if i.id == "APT-1")
+    afternoon = item.model_copy(update={"id": "APT-2", "at": "2027-05-25T13:00:00+09:00"})
+    state.items.append(afternoon)
+    event.forecast["hourly"]["metrics"][4]["gust_ms"] = None
+    event.body = weather.Forecast.parse(event.forecast).text(event.tz)
+    assert weather.handle(event, state).at_risk == ["APT-1"]
+    assert weather.option_check(state, afternoon, weather.parse_aware(afternoon.at), event.occurred_at)[1]
+    event.forecast["issued_at"] = "2027-05-25T09:03:00+09:00"
+    event.forecast["hourly"]["metrics"][4] = sample()
+    event.body = weather.Forecast.parse(event.forecast).text(event.tz)
+    assert weather.handle(event, state).decision == "silent_duplicate"
+    assert not weather.option_check(state, afternoon, weather.parse_aware(afternoon.at), event.occurred_at)[1]
+    assert weather.option_check(state, item, weather.parse_aware(item.at), event.occurred_at)[1]
+
+
+def test_update_only_evidence_until_alert_or_suggestion_changes():
+    state, (event,) = load_scenario_inputs("S27")
+    for minute, (gust, expected) in enumerate([(17, "intervene"), (18, "silent_duplicate"),
+                                             (19, "silent_duplicate"), (20, "intervene"),
+                                             (19, "intervene")]):
+        event.forecast["issued_at"] = f"2027-05-25T09:0{minute}:00+09:00"
+        event.source_record_id = f"WX-{minute}"
+        set_metrics(event, sample(gust_ms=gust))
+        result = weather.handle(event, state)
+        assert result.decision == expected
+        assert f"{gust}m/s" in result.weather[0].evidence[0]
+        assert result.weather[0].source_record_id == event.source_record_id
+        assert state.notified[-1]["source_record_id"] == event.source_record_id
+        if minute == 1:
+            state = type(state).model_validate_json(state.model_dump_json())
+
+
+def test_rain_refresh_and_new_suggested_time():
+    state, (event,) = load_scenario_inputs("S25")
+    assert weather.handle(event, state).weather[0].suggested_start.hour == 12
+    for minute, pct, decision in [(1, 71, "silent_duplicate"), (2, 72, "intervene")]:
+        event.forecast["issued_at"] = f"2027-05-25T09:0{minute}:00+09:00"
+        hourly = event.forecast["hourly"]
+        hourly["precipitation_probability"][0] = pct
+        if minute == 2:
+            hourly["precipitation_probability"][2] = 65
+        event.body = weather.Forecast.parse(event.forecast).text(event.tz)
+        result = weather.handle(event, state)
+        assert result.decision == decision and result.weather[0].peak_pct == pct
+        assert result.weather[0].suggested_start.hour == (12 if minute == 1 else 13)

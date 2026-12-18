@@ -96,6 +96,8 @@ export interface Proposal { source_event_id?: string; proposal_id: string; alter
 export interface Impact { at_risk: string[]; calc_steps: string[]; new_times: Record<string, IsoTime> }
 export interface WeatherAdvice {
   // S25 등 기존 녹화에는 기상별 판정 필드가 없다.
+  suggested_wind_ms?: number | null
+  suggested_gust_ms?: number | null
   hazards?: string[]
   severity?: 'high' | 'caution'
   restrict_travel?: boolean
@@ -234,7 +236,7 @@ export interface Step extends Snapshot {
   personalized?: { budget: number | null; decide_style: 'pick' | 'compare' } // 고른 취향으로 다시 계산함(#167)
   after_event: string
   event: TripEvent
-  shown: { impact: Impact | null; alternatives: Alternative[]; drafts: Draft[]; weather_area?: string; weather?: WeatherAdvice[] }
+  shown: { impact: Impact | null; alternatives: Alternative[]; drafts: Draft[]; weather_area?: string; weather_missing?: string[]; weather?: WeatherAdvice[] }
 }
 
 export interface StateRecord { scenario_id: string; budget: number | null; initial: Snapshot; steps: Step[] }

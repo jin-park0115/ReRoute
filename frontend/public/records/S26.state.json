@@ -181,7 +181,9 @@
        "폭우 18mm/시간 ≥ 내부 기준 10mm/시간",
        "강수 확률 95% ≥ 기준 60%"
       ],
-      "provider": "예제"
+      "provider": "예제",
+      "suggested_wind_ms": null,
+      "suggested_gust_ms": null
      }
     ],
     "weather_area": "제주 애월"

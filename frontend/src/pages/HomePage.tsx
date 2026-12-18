@@ -65,7 +65,8 @@ export function HomePage({ r, trip, go }: PageProps) {
   const base = v.flight?.arrive ?? ''
   const live = r.weather.linked ? r.weather.data : undefined
   const weather = activeWeather(v.items, live, v.weather)
-  const weatherOnly = v.stage === 'normal' && weather.length > 0
+  const missing = live?.watches.length ? [] : v.weatherMissing ?? []
+  const weatherOnly = v.stage === 'normal' && (weather.length > 0 || missing.length > 0)
   const needsDelayFollowup = !!(v.delayImpact?.at_risk.length || v.delayImpact?.unconfirmed.length)
   const [title, sub] = needsDelayFollowup
     ? ['지각 영향으로\n확인할 일정이 있어요', '루티에서 남은 일정과 다음 조치를 확인해 주세요.']
@@ -95,6 +96,7 @@ export function HomePage({ r, trip, go }: PageProps) {
         <h1 className="whitespace-pre-line">{title}</h1>
         <p className="sub">{sub}</p>
         {weather.map((w) => <WeatherNotice key={w.item_id} advice={w} tz={v.tz} />)}
+        {missing.length > 0 && <p className="box">{missing.join(', ')} 일정은 예보가 부족해 이동 추천을 보류해요.</p>}
         <HeroCarousel alerts={alerts} next={nextItem(v.items, now, v.arrival, v.impact?.at_risk)} v={v} base={now} go={go} />
 
         {q && (

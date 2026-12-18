@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import Literal
 
-from reroute.types import WeatherAdvice
+from reroute.types import Decision, WeatherAdvice
 
 RAIN_PCT = 60
 # 지표, 이름, 단위, 주의 기준, 외부 이동 추천 보류 기준 (모두 이상)
@@ -25,6 +25,13 @@ class Risk:
         return "high" if self.restrict_travel else "caution" if self.hazards else "none"
 
 
+class WeatherDecision(Decision):
+    """지역별 최신 카드 전체와 예보가 비어 있는 일정. 알릴 대상은 at_risk에만 둔다."""
+
+    weather_area: str
+    weather_missing: list[str]
+
+
 class WeatherReport(WeatherAdvice):
     """#221·#222가 읽는 기존 날씨 카드의 확장 정보."""
 
@@ -33,6 +40,8 @@ class WeatherReport(WeatherAdvice):
     restrict_travel: bool
     evidence: list[str]
     provider: str
+    suggested_wind_ms: float | None = None
+    suggested_gust_ms: float | None = None
 
 
 def classify(pct: int, samples: list[dict]) -> Risk:

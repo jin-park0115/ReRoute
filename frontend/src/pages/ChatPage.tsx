@@ -12,7 +12,7 @@ import { chooseTrip, type TripSummary } from '../services/api'
 import { otherTopic } from '../services/tripTopic'
 import { WeatherPanel } from '../components/chat/WeatherPanel'
 import { WeatherNotice } from '../components/common/WeatherNotice'
-import { activeWeather, weatherNotices } from '../services/tripView'
+import { activeWeather, missingWeather, weatherNotices } from '../services/tripView'
 
 const QUICK = ['오늘 일정에 변동 있어?', '호텔 체크인 괜찮아?', '렌터카는 어떻게 됐어?', '이동 대안 보여줘']
 
@@ -133,6 +133,7 @@ export function ChatPage({ r, go, askBooking, onReselect, onConnect, onAdd, onRe
 
   const lastChange = trip?.schedule_log.at(-1)
   const live = trip && r.weather.data?.trip_key === (trip.instance_id ?? trip.trip_id) ? r.weather.data : undefined
+  const missing = trip && !trip.schedule_log.length && !live?.watches.length ? missingWeather(trip.steps, trip.items) : []
   const notices = trip ? activeWeather(trip.items, live, trip.schedule_log.length ? [] : weatherNotices(trip.steps, trip.items)) : []
   const asking = askBooking && !trip?.chat.length // 답 대신 말을 걸면 버튼은 접는다
   const place = airport(r.view?.flight?.location) || '내'
@@ -180,6 +181,7 @@ export function ChatPage({ r, go, askBooking, onReselect, onConnect, onAdd, onRe
               {w.name} · {w.hazards?.join(' · ') ?? '비'} · {w.restrict_travel ? '이동 추천 보류' : '예보 보기 ↓'}
             </a>
             : <WeatherNotice key={w.item_id} advice={w} tz={trip.tz} />)}
+          {missing.length > 0 && <p className="box">{missing.join(', ')} 일정은 예보가 부족해 이동 추천을 보류해요.</p>}
           {trip && <ChatLog chat={trip.chat} tz={trip.tz} heldAt={heldAt} busy={busy} onConfirm={confirm} />}
           {sending && <UserBubble text={sending} />}
           {(busy || (API_URL && !trip && !error)) && (

@@ -311,3 +311,18 @@ def test_earlier_time_expires_even_with_cached_forecast(monkeypatch, live):
     assert wm.panel(s)["watches"][0]["status"] == "checking"
     monitor.tick()
     assert "T10:00" in wm.panel(s)["watches"][0]["advice"]["suggested_start"]
+
+
+def test_live_small_changes_refresh_card_without_another_notification(monkeypatch, live):
+    session = example()
+    monitor = wm.Monitor(Lock(), lambda: [session], api._process)
+    wm.start(session, "APT-1", JEJU, NOW)
+    monkeypatch.setattr(meteo, "fetch", lambda area: forecast(area, live[0], pct))
+    for pct in (70, 71, 72):
+        monitor.tick()
+        panel = wm.panel(session)
+        assert len(panel["history"]) == 1
+        advice = panel["watches"][0]["advice"]
+        assert advice["peak_pct"] == pct and "T12:00" in advice["suggested_start"]
+        assert datetime.fromisoformat(advice["issued_at"]) == live[0]
+        live[0] += meteo.INTERVAL

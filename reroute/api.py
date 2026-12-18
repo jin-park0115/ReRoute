@@ -166,6 +166,9 @@ def _process(s: dict, event: Event) -> Decision:
         d = weather.handle(event, state)
         if getattr(event, "weather_item", None):
             # 실시간 예보는 시연 녹화의 단계 번호와 승인 순서를 바꾸지 않는다.
+            if d.decision == "silent_duplicate":
+                # 감시 카드는 최신 수치로 갱신하되 같은 알림을 다시 쌓지 않는다.
+                return d
             history = s.setdefault("weather_log", [])
             last = next((row for row in reversed(history) if row["item_id"] == event.weather_item), None)
             if (last and last["source_record_id"] == event.source_record_id

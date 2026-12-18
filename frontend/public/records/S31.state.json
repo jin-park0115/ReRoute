@@ -1,0 +1,170 @@
+{
+ "scenario_id": "S31",
+ "budget": 50000,
+ "initial": {
+  "preferences_log": [],
+  "proposals": [],
+  "items": [
+   {
+    "id": "FLT-1",
+    "type": "flight",
+    "status": "booked",
+    "revision": 1,
+    "flight": "KE1207",
+    "arrive": "2027-05-24T18:00:00+09:00",
+    "location": "CJU",
+    "baggage_min_checked": 20,
+    "baggage_min_none": 10
+   },
+   {
+    "id": "CAR-1",
+    "type": "rental",
+    "status": "booked",
+    "revision": 1,
+    "name": "바른렌터카 제주공항점",
+    "pickup_at": "2027-05-24T19:00:00+09:00",
+    "opens": "08:00",
+    "closes": "20:00",
+    "duration_min": 20
+   },
+   {
+    "id": "APT-1",
+    "type": "appointment",
+    "status": "booked",
+    "revision": 1,
+    "name": "애월 해안 산책",
+    "at": "2027-05-26T10:30:00+09:00",
+    "duration_min": 60,
+    "location": "제주 애월",
+    "outdoor": true
+   },
+   {
+    "id": "HTL-1",
+    "type": "hotel",
+    "status": "booked",
+    "revision": 1,
+    "name": "해솔 스테이",
+    "checkin_until": "2027-05-24T23:00:00+09:00"
+   },
+   {
+    "id": "TKT-1",
+    "type": "ticket",
+    "status": "booked",
+    "revision": 1,
+    "name": "제주 박물관 입장권",
+    "at": "2027-05-25T14:00:00+09:00"
+   }
+  ],
+  "notified": []
+ },
+ "steps": [
+  {
+   "after_event": "EVT-S31-1",
+   "event": {
+    "event_id": "EVT-S31-1",
+    "source": "weather",
+    "source_record_id": "WX-BELOW",
+    "sender_verified": true,
+    "trip_id": "TRIP-JEJU-01",
+    "type": "weather_forecast",
+    "flight": null,
+    "before": null,
+    "after": null,
+    "tz": "Asia/Seoul",
+    "occurred_at": "2027-05-25T09:05:00+09:00",
+    "forecast_id": "below",
+    "forecast": {
+     "area": "제주 애월",
+     "timezone": "Asia/Seoul",
+     "issued_at": "2027-05-25T09:00:00+09:00",
+     "hourly": {
+      "time": [
+       "2027-05-25T11:00",
+       "2027-05-25T12:00"
+      ],
+      "precipitation_probability": [
+       59,
+       59
+      ],
+      "metrics": [
+       {
+        "precipitation_mm": 9.9,
+        "wind_ms": 9.9,
+        "gust_ms": 14.9
+       },
+       {
+        "precipitation_mm": 9.9,
+        "wind_ms": 9.9,
+        "gust_ms": 14.9
+       }
+      ]
+     }
+    },
+    "body": "제주 애월 시간별 강수·바람 예보\n05/25 10:00~11:00 59% · 강수량 9.9mm · 시작 풍속 9.9m/s · 최대 돌풍 14.9m/s\n05/25 11:00~12:00 59% · 강수량 9.9mm · 시작 풍속 9.9m/s · 최대 돌풍 14.9m/s"
+   },
+   "shown": {
+    "drafts": [],
+    "impact": null,
+    "alternatives": [],
+    "weather_area": "제주 애월",
+    "weather_missing": [
+     "APT-1"
+    ]
+   },
+   "preferences_log": [],
+   "proposals": [],
+   "items": [
+    {
+     "id": "FLT-1",
+     "type": "flight",
+     "status": "booked",
+     "revision": 1,
+     "flight": "KE1207",
+     "arrive": "2027-05-24T18:00:00+09:00",
+     "location": "CJU",
+     "baggage_min_checked": 20,
+     "baggage_min_none": 10
+    },
+    {
+     "id": "CAR-1",
+     "type": "rental",
+     "status": "booked",
+     "revision": 1,
+     "name": "바른렌터카 제주공항점",
+     "pickup_at": "2027-05-24T19:00:00+09:00",
+     "opens": "08:00",
+     "closes": "20:00",
+     "duration_min": 20
+    },
+    {
+     "id": "APT-1",
+     "type": "appointment",
+     "status": "booked",
+     "revision": 1,
+     "name": "애월 해안 산책",
+     "at": "2027-05-26T10:30:00+09:00",
+     "duration_min": 60,
+     "location": "제주 애월",
+     "outdoor": true
+    },
+    {
+     "id": "HTL-1",
+     "type": "hotel",
+     "status": "booked",
+     "revision": 1,
+     "name": "해솔 스테이",
+     "checkin_until": "2027-05-24T23:00:00+09:00"
+    },
+    {
+     "id": "TKT-1",
+     "type": "ticket",
+     "status": "booked",
+     "revision": 1,
+     "name": "제주 박물관 입장권",
+     "at": "2027-05-25T14:00:00+09:00"
+    }
+   ],
+   "notified": []
+  }
+ ]
+}

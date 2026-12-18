@@ -7,7 +7,14 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from reroute.tools import schedule
 from reroute.tools.timeutil import add_minutes, as_utc, local_time, parse_aware
-from reroute.tools.weather_risk import LIMITS, RAIN_PCT, Risk, WeatherReport, classify
+from reroute.tools.weather_risk import (
+    LIMITS,
+    RAIN_PCT,
+    Risk,
+    WeatherDecision,
+    WeatherReport,
+    classify,
+)
 from reroute.types import (
     Citation,
     Decision,
@@ -15,7 +22,6 @@ from reroute.types import (
     Impact,
     Item,
     TripState,
-    WeatherAdvice,
 )
 
 HOUR = timedelta(hours=1)
@@ -55,9 +61,10 @@ class Forecast:
                     raise ValueError("잘못된 기상 지표")
                 for key, *_ in LIMITS:
                     n = sample.get(key)
-                    if type(n) not in (int, float) or not isfinite(n) or n < 0:
-                        raise ValueError("기상 지표 누락 또는 범위 오류")
-                metrics[end] = sample
+                    if n is not None and (type(n) not in (int, float) or not isfinite(n) or n < 0):
+                        raise ValueError("기상 지표 범위 오류")
+                if all(sample.get(key) is not None for key, *_ in LIMITS):
+                    metrics[end] = sample
             hours[end] = pct
         valid = {t: p for t, p in hours.items() if p is not None}
         if not valid:
@@ -119,7 +126,15 @@ def rain_risk(state: TripState, forecast: dict | Forecast, *, watch_item: str | 
     """명시적으로 야외인 일정에서 한 구간이라도 기준을 넘으면 알린다."""
     if isinstance(forecast, dict):
         forecast = Forecast.parse(forecast)
-    risks = []
+    risks, missing, covered = _assess(state, forecast, watch_item, now)
+    if missing and not covered:
+        raise ValueError("일정 시간대의 예보가 누락됐어요.")
+    return risks
+
+
+def _assess(state: TripState, forecast: Forecast, watch_item: str | None, now: datetime | None):
+    """다른 시간대의 예보 공백이 확인된 위험을 지우지 않도록 일정별로 분리한다."""
+    risks, missing, covered = [], [], False
     for item in state.items:
         if item.status == "cancelled" or not getattr(item, "at", None):
             continue
@@ -134,13 +149,15 @@ def rain_risk(state: TripState, forecast: dict | Forecast, *, watch_item: str | 
             continue
         window = forecast.window(start, end)
         if not window:
-            raise ValueError("일정 시간대의 예보가 누락됐어요.")
+            missing.append(item.id)
+            continue
+        covered = True
         peak, risk = window
         if risk.hazards:
             risks.append({"item_id": item.id, "name": getattr(item, "name", None) or item.id, "area": forecast.area,
                           "start": start, "end": end, "peak_pct": peak, "hazards": risk.hazards,
                           "severity": risk.severity, "evidence": risk.evidence, "restrict_travel": risk.restrict_travel})
-    return risks
+    return risks, missing, covered
 
 
 def _latest(state: TripState, area: str, watch_item: str | None = None) -> dict | None:
@@ -154,6 +171,8 @@ def option_check(state: TripState, item: Item, start: datetime, now: datetime) -
     area = live or getattr(item, "location", None)
     if not area or (not live and getattr(item, "outdoor", False) is not True):
         return "", False
+    if not live and item.id in getattr(state, "weather_pending", {}).get(area, {}).get("items", []):
+        return "이 일정의 시간대 예보가 부족해 이동 추천을 보류해요", True
     latest = _latest(state, area, item.id if live else None)
     missing = ("예보를 다시 확인할 때까지 야외 이동 추천을 보류해요", True) if live else ("", False)
     if not latest or not latest.get("weather_hours") or as_utc(latest["issued_at"]) > as_utc(now):
@@ -185,7 +204,7 @@ def option_note(state: TripState, item: Item, start: datetime, now: datetime) ->
     return "" if blocked else note
 
 
-def _compare(state: TripState, forecast: Forecast, now: datetime, advice: WeatherAdvice) -> None:
+def _compare(state: TripState, forecast: Forecast, now: datetime, advice: WeatherReport) -> None:
     """같은 날 세 시간 이내에서 비 가능성이 가장 낮고, 동률이면 가장 이른 시간을 고른다."""
     for minutes in range(-180, 181, 30):
         if minutes == 0:
@@ -215,6 +234,10 @@ def _compare(state: TripState, forecast: Forecast, now: datetime, advice: Weathe
             advice.comparisons.append(f"{label} 가능")
             if advice.suggested_pct is None or pct < advice.suggested_pct:
                 advice.suggested_start, advice.suggested_pct = start, pct
+                if forecast.metrics is not None:
+                    rows = [row for t, row in forecast.metrics.items() if as_utc(start) < t and t - HOUR < as_utc(end)]
+                    advice.suggested_wind_ms = max(row["wind_ms"] for row in rows)
+                    advice.suggested_gust_ms = max(row["gust_ms"] for row in rows)
             continue
         advice.comparisons.append(f"{label} 제외 · {reason}")
 
@@ -224,7 +247,10 @@ def _summary(a: WeatherReport) -> str:
     if a.restrict_travel:
         return current + " 외부 이동 추천을 보류해요. 공식 기상 정보를 확인해 주세요."
     if a.suggested_start:
-        return f"{current} {a.suggested_start:%H:%M}에 시작하면 강수 확률은 최대 {a.suggested_pct}%이고 감지 기준 미만이에요."
+        if a.suggested_wind_ms is None or a.suggested_gust_ms is None:
+            return f"{current} {a.suggested_start:%H:%M}에 시작하면 강수 확률은 최대 {a.suggested_pct}%이고 감지 기준 미만이에요."
+        return (f"{current} {a.suggested_start:%H:%M} 시작 시 강수 확률 최대 {a.suggested_pct}%, "
+                f"풍속 최대 {a.suggested_wind_ms:g}m/s, 돌풍 최대 {a.suggested_gust_ms:g}m/s로 감지 기준 미만이에요.")
     return f"{current} 조건에 맞는 다른 시간을 찾지 못했어요."
 
 
@@ -245,54 +271,78 @@ def handle(event: Event, state: TripState) -> Decision:
         if as_utc(forecast.issued_at) > now:
             raise ValueError("아직 발표되지 않은 예보")
         watch_item = getattr(event, "weather_item", None)
-        risks = rain_risk(state, forecast, watch_item=watch_item, now=now)
+        risks, missing, covered = _assess(state, forecast, watch_item, now)
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError, ZoneInfoNotFoundError):
         return Decision(decision="hold", reason="시간대별 예보가 누락되거나 일치하지 않아 판단을 보류해요.")
     calls = ["rain_risk"]
     latest = _latest(state, forecast.area, watch_item)
-    if latest and as_utc(latest["issued_at"]) > as_utc(forecast.issued_at):
+    pending = getattr(state, "weather_pending", {})
+    prior_gap = pending.get(forecast.area) if not watch_item else None
+    if any(r and as_utc(r["issued_at"]) > as_utc(forecast.issued_at) for r in (latest, prior_gap)):
         return Decision(decision="silent_duplicate", reason="더 최근의 예보가 있어요.", tool_calls=calls)
     same = not watch_item and latest is not None and as_utc(latest["issued_at"]) == as_utc(forecast.issued_at)
     hours = {t.isoformat(): p for t, p in forecast.hours.items()}
     metrics = None if forecast.metrics is None else {t.isoformat(): row for t, row in forecast.metrics.items()}
     if same and (latest.get("weather_hours") != hours or latest.get("weather_metrics") != metrics):
         return Decision(decision="hold", reason="같은 발표 시각의 예보가 서로 달라요.", tool_calls=calls)
-    unchanged = (not watch_item and latest is not None and latest["weather_hours"] == hours
-                 and latest.get("weather_metrics") == metrics)
-    previous = set(latest["weather_items"]) if unchanged else set()
-    reports = []
+    # 예보가 빈 일정은 경고를 발송한 이력과 분리한다. 지난 예보로 보류를 해제할 수 없다.
+    snapshot = {"weather_area": forecast.area, "weather_missing": missing, "tool_calls": calls}
+    gap = ""
+    if missing:
+        names = [getattr(item, "name", item.id) or item.id for item in state.items if item.id in missing]
+        gap = f" {', '.join(names)} 일정은 시간대별 예보가 부족해 판단을 보류해요."
+        if not watch_item:
+            pending[forecast.area] = {"items": missing, "issued_at": forecast.issued_at.isoformat()}
+            state.weather_pending = pending
+        if not covered:
+            return WeatherDecision(decision="hold", reason=gap.strip(), **snapshot)
+    elif prior_gap:
+        pending.pop(forecast.area)
+        if not pending:
+            del state.weather_pending
+    # 알림과 현재 카드의 수명은 다르다. 바뀐 일정만 알리고 근거는 모두 최신으로 유지한다.
+    previous = (latest or {}).get("weather_signatures", {})
+    signatures, reports, alerts = {}, [], []
     for risk in risks:
-        if risk["item_id"] in previous:
-            continue
         advice = WeatherReport(**risk, issued_at=forecast.issued_at, source_record_id=event.source_record_id,
                                provider="Open-Meteo" if watch_item else "예제", comparisons=[])
         if not advice.restrict_travel:
             _compare(state, forecast, now, advice)
         reports.append(advice)
-    if unchanged and not reports and (risks or not previous):
-        latest["issued_at"] = forecast.issued_at.isoformat()
-        return Decision(decision="silent_duplicate", reason="이 일정에 같은 예보를 이미 알렸어요.", tool_calls=calls)
-    if reports or not same:
-        if watch_item and latest:
-            state.notified.remove(latest)
-        state.notified.append({
-            "event_id": event.event_id, "source": event.source, "source_record_id": event.source_record_id,
-            "occurred_at": event.occurred_at.isoformat(), "revision": None, "key": None,
-            "weather_area": forecast.area, "issued_at": forecast.issued_at.isoformat(),
-            **({"weather_item": watch_item} if watch_item else {}),
-            "weather_hours": hours,
-            "weather_metrics": metrics,
-            "restricted_items": [r["item_id"] for r in risks if r["restrict_travel"]],
-            "weather_items": sorted(previous | {a.item_id for a in reports}),
-        })
-    if not reports:
-        return Decision(decision="silent_no_impact", reason="기상 위험 기준에 해당하는 예정된 야외 일정이 없어요.",
-                        tool_calls=calls)
-    ids = [a.item_id for a in reports]
-    steps = [f"{a.name} {a.start:%H:%M}~{a.end:%H:%M} · {', '.join(a.evidence)}" for a in reports]
+        signature = [advice.hazards, advice.severity, advice.restrict_travel,
+                     advice.suggested_start.isoformat() if advice.suggested_start else None]
+        signatures[advice.item_id] = signature
+        if previous.get(advice.item_id) != signature:
+            alerts.append(advice)
+
+    # 누락은 해제가 아니다. 해당 일정은 추천을 막고, 재조회 때 직전 경고와 비교한다.
+    for item_id in missing:
+        if item_id in previous:
+            signatures[item_id] = previous[item_id]
+    record = {
+        "event_id": event.event_id, "source": event.source, "source_record_id": event.source_record_id,
+        "occurred_at": event.occurred_at.isoformat(), "revision": None, "key": None,
+        "weather_area": forecast.area, "issued_at": forecast.issued_at.isoformat(),
+        **({"weather_item": watch_item} if watch_item else {}),
+        "weather_hours": hours, "weather_metrics": metrics, "weather_signatures": signatures,
+        "restricted_items": [r.item_id for r in reports if r.restrict_travel],
+        "weather_items": [r.item_id for r in reports], "missing_items": missing,
+    }
+    if latest and (watch_item or same or (not alerts and signatures == previous)):
+        state.notified.remove(latest)
+    state.notified.append(record)
     if any(not a.restrict_travel for a in reports):
         calls.append("compare_weather_times")
-    return Decision(decision="intervene", at_risk=ids, reason=" ".join(map(_summary, reports)),
-                    impact=Impact(at_risk=ids, calc_steps=steps), weather=reports,
-                    citations=[Citation(source_record_id=event.source_record_id, quote=quote)],
-                    tool_calls=calls)
+    if not alerts:
+        if not reports and missing:
+            return WeatherDecision(decision="hold", reason=gap.strip(), **snapshot)
+        if reports or (latest and not latest["weather_items"] and not latest.get("missing_items")):
+            return WeatherDecision(decision="silent_duplicate", weather=reports, **snapshot,
+                                   reason="위험과 추천이 같아 근거만 갱신했어요." + gap)
+        return WeatherDecision(decision="silent_no_impact", **snapshot,
+                               reason="기상 위험 기준에 해당하는 예정된 야외 일정이 없어요.")
+    ids = [a.item_id for a in alerts]
+    steps = [f"{a.name} {a.start:%H:%M}~{a.end:%H:%M} · {', '.join(a.evidence)}" for a in alerts]
+    return WeatherDecision(decision="intervene", at_risk=ids, reason=" ".join(map(_summary, alerts)) + gap,
+                           impact=Impact(at_risk=ids, calc_steps=steps), weather=reports, **snapshot,
+                           citations=[Citation(source_record_id=event.source_record_id, quote=quote)])

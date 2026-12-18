@@ -184,7 +184,9 @@
        "강풍 11m/s ≥ 내부 기준 10m/s",
        "돌풍 17m/s ≥ 내부 기준 15m/s"
       ],
-      "provider": "예제"
+      "provider": "예제",
+      "suggested_wind_ms": 3.0,
+      "suggested_gust_ms": 6.0
      }
     ],
     "weather_area": "제주 애월"

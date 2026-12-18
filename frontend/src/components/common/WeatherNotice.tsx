@@ -23,7 +23,11 @@ export function WeatherNotice({ advice: w, tz }: { advice: WeatherAdvice; tz: st
         : w.suggested_start && w.suggested_pct !== null ? (
         <div className="my-3 rounded-xl bg-sky-50 p-3">
           <b>{hhmm(w.suggested_start, tz)}에 시작해 보는 건 어때요?</b>
-          <p className="mt-1 text-sm">이 시간은 강수 확률 최대 {w.suggested_pct}%로 감지 기준 미만이고 다른 일정과 겹치지 않아요.</p>
+          <p className="mt-1 text-sm">강수 확률 최대 {w.suggested_pct}%
+            {w.suggested_wind_ms != null && w.suggested_gust_ms != null &&
+              <> · 풍속 최대 {w.suggested_wind_ms}m/s · 돌풍 최대 {w.suggested_gust_ms}m/s</>}
+          </p>
+          <p className="mt-1 text-sm">기상 지표가 감지 기준 미만이고 다른 일정과 겹치지 않아요.</p>
         </div>
       ) : <p className="my-3">조건에 맞는 다른 시간을 찾지 못했어요.</p>}
       <p className="sub">기존 일정은 그대로예요. 이동 시간은 따로 확인해 주세요.</p>
