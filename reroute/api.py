@@ -63,7 +63,7 @@ from reroute.tools.alternatives import find_alternatives
 from reroute.tools.booking_trip import build_trip
 from reroute.tools.loader import ROOT, load_scenario_inputs, load_trip_state
 from reroute.tools.policy import Reason
-from reroute.tools.presentation import active_booking_cards, shown, travel_details
+from reroute.tools.presentation import active_booking_cards, shown
 from reroute.tools.timeutil import parse_aware
 from reroute.types import Decision, Event
 
@@ -754,7 +754,7 @@ def _say(s: dict, role: str, text: str, **extra) -> None:
 def _save_chat_card(s: dict, card: dict | None, delay: dict | None) -> None:
     if card is not None:
         # reset 뒤에도 겹치지 않게 한다. 지각 재계산용 기준 시각은 서버에만 둔다.
-        if details := travel_details(s["state"], s["steps"], card["action"]):
+        if details := travel_choices.card_details(s, card["action"]):
             card["travel"] = details
         card["card_id"] = f"CARD-{uuid.uuid4().hex[:12]}"
         s["cards"][card["card_id"]] = {**card, "_delay": delay}
@@ -961,7 +961,11 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
         # 하루 상한에 닿았으면 AI 대신 규칙으로 해석: 대화는 계속, 유료 호출 0회
         out = travel_choices.reply(s, body.text) or _schedule_request(body.text, s["state"], _now(s))
         if out is None:
-            out = chat.reply(body.text, s["state"], None if paid and _used_today() >= DAILY_LLM_CALLS else s["mode"], _now(s),
+            previous = s.get("preview_context")
+            last_id = s["chat"][-1]["id"] if s["chat"] else None
+            context = previous[1] if previous and previous[0] == last_id else None
+            query = chat.preview_followup(body.text, context, s["state"])
+            out = chat.reply(query, s["state"], None if paid and _used_today() >= DAILY_LLM_CALLS else s["mode"], _now(s),
                              active_booking_cards(s["state"], s["steps"]), s.get("bookings"), s.get("chat_options"))
         if paid:
             _USED["calls"] += out["llm_calls"]
@@ -986,6 +990,10 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
             out["reply"] += f" ({d.reason})"
             status = 409 if d.decision == "hold" else 200
         _say(s, "assistant", out["reply"], card=out["card"], citations=out.get("citations"), booking_card=out.get("booking_card"))
+        if preview_context := out.pop("_preview", None):
+            s["preview_context"] = (s["chat"][-1]["id"], preview_context)
+        if ref := out.pop("_travel_info", None):
+            s["travel_info"] = (s["chat"][-1]["id"], *ref)
         if retry := out.pop("_retry_card", None):
             s["travel_retry"] = (len(s["chat"]), retry)
         return JSONResponse({**out, "trip": _trip(s)}, status_code=status)

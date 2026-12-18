@@ -64,3 +64,14 @@ def test_model_cannot_turn_a_condition_or_setting_into_approval(text):
     state = quality._states()["taxi"]
     intent = chat._guard(chat.Intent(kind="approve"), text, state, quality.NOW)
     assert intent.kind == "unclear"
+
+
+def test_holdout_is_distinct_and_valid():
+    original = quality.load_cases()
+    holdout = quality.load_cases(holdout=True)
+    assert not {c["text"].strip() for c in original} & {c["text"].strip() for c in holdout}
+    assert not {c["id"] for c in original} & {c["id"] for c in holdout}
+
+def test_holdout_rules_regression():
+    report = quality.evaluate(quality.load_cases(holdout=True))
+    assert not report["errors"]

@@ -16,10 +16,12 @@ from eval.chat_score import score
 from reroute.agent.chat import Kind
 
 DATA = Path(__file__).with_name("chat_quality_cases.json")
+HOLDOUT = tuple(Path(__file__).with_name(name) for name in ("chat_holdout_read.json", "chat_holdout_action.json"))
 
 
-def load_cases():
-    cases = json.loads(DATA.read_text(encoding="utf-8"))
+def load_cases(holdout=False):
+    paths = HOLDOUT if holdout else (DATA,)
+    cases = [case for path in paths for case in json.loads(path.read_text(encoding="utf-8"))]
     if len(cases) != 100 or any(len({c[k].strip() for c in cases}) != 100 for k in ("id", "text")):
         raise ValueError("서로 다른 문장과 ID 100개가 필요합니다")
     for case in cases:
@@ -112,6 +114,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=["rules", "local", "upper", "auto"], default="rules")
     parser.add_argument("--allow-paid", action="store_true")
+    parser.add_argument("--holdout", action="store_true", help="별도 한국어 검증 질문 100개 사용")
     parser.add_argument("--limit", type=int, choices=range(1, 101), default=100, metavar="1..100")
     parser.add_argument("--prices", type=float, nargs=2, metavar=("INPUT_USD", "OUTPUT_USD"))
     parser.add_argument("--out", type=Path)
@@ -125,7 +128,7 @@ def main():
         from dotenv import load_dotenv
         load_dotenv()
     old = json.loads(args.baseline.read_text(encoding="utf-8")) if args.baseline else None
-    cases = load_cases()[:args.limit]
+    cases = load_cases(holdout=args.holdout)[:args.limit]
     if old and (old["mode"] != args.mode or old["dataset"] != _digest(cases)):
         parser.error("비교할 결과와 실행 모드 및 문장이 다릅니다")
     report = evaluate(cases, args.mode, args.prices)
