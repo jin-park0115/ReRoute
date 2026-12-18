@@ -290,14 +290,19 @@ def reply(s, text, now):
                 )
                 if idx >= len(choices) and kind == "time":
                     earlier = [o for o in choices if o["kind"] == "time"]
-                    return _answer(
+                    # 카드 없이 답하면 기존 카드가 정리되므로 같은 카드를 안내와 함께 다시 보여 준다.
+                    out = _card(ctx, saved["action"]["index"])
+                    out["reply"] = out["card"]["text"] = (
                         "더 늦은 시간 대안이 없어요. 기존 일정은 유지했어요."
                         + (
                             f" 앞당기려면 카드에서 ‘{earlier[0]['label']}’ 항목을 직접 선택해 주세요."
                             if earlier
                             else ""
                         )
+                        + "\n\n"
+                        + out["reply"]
                     )
+                    return out
             else:
                 alternatives = [
                     n for n, o in enumerate(choices) if o["kind"] == "place"

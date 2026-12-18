@@ -188,7 +188,15 @@ def _process(s: dict, event: Event) -> Decision:
             del history[:-24]
         if (d.decision == "intervene" and d.weather and "chat" in s and not s.get("restoring")
                 and not (s["chat"] and s["chat"][-1].get("card"))):
-            _say(s, "assistant", d.reason + "\n‘실내 대안 보여줘’라고 요청하면 대안을 확인할 수 있어요.")
+            items = {i.id: i for i in state.items}
+            open_names = [a.name for a in d.weather if a.item_id in items
+                          and not indoor_chat._restricted(state, items[a.item_id], a.start, event.occurred_at)]
+            hint = ""
+            if open_names:
+                # 이동이 보류된 일정에는 실내 장소를 권하지 않는다. 일부만 가능하면 그 일정을 짚는다.
+                who = "" if len(open_names) == len(d.weather) else f"{', '.join(open_names)} 일정은 "
+                hint = f"\n{who}‘실내 대안 보여줘’라고 요청하면 대안을 확인할 수 있어요."
+            _say(s, "assistant", d.reason + hint)
         if getattr(event, "weather_item", None):
             return d
     elif event.source == "slack":

@@ -345,9 +345,25 @@ def test_review_later_only_and_wind_basis():
     card = ask(c, "애월 해안 산책 실내 대안 보여줘")
     assert "앞당기기" in card["text"] and "돌풍" in card["text"]
     out = c.post("/chat", json={"text": "시간만 늦춰줘"}).json()
-    assert out["card"] is None and "더 늦은 시간 대안이 없어요" in out["reply"]
+    assert "더 늦은 시간 대안이 없어요" in out["reply"]
     walk = next(i for i in api._S["state"].items if i.id == "APT-1")
     assert walk.at.startswith("2027-05-25T12:00")
+    # 안내한 카드가 다시 보여야 앞당기기를 직접 고를 수 있다(P2).
+    again = out["card"]
+    assert again and again["choices"] == card["choices"]
+    n = next(k for k, label in enumerate(again["choices"]) if "앞당기기" in label) + 1
+    earlier = ask(c, f"{n}번")
+    assert earlier and confirm(c, earlier, ok=True).is_success
+    walk = next(i for i in api._S["state"].items if i.id == "APT-1")
+    assert walk.at.startswith("2027-05-25T09:30")
+
+
+@pytest.mark.parametrize("scenario, hint", [("S25", True), ("S28", False), ("S32", False)])
+def test_review_indoor_hint_only_when_movable(scenario, hint):
+    c = TestClient(api.app)
+    assert c.post("/reset", json={"scenario_id": scenario}).is_success
+    said = [m["text"] for m in api._S["chat"] if m["role"] == "assistant"]
+    assert any("‘실내 대안 보여줘’" in t for t in said) is hint
 
 
 def test_review_refreshed_numbers_keep_time_option(client):
