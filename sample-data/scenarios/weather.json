@@ -29,7 +29,14 @@
         "decision_per_event": {"EVT-S25-1": "intervene"},
         "at_risk": ["APT-1"],
         "proposal_status_final": null,
-        "citations_required": ["WX-JEJU-0525-09"]
+        "citations_required": ["WX-JEJU-0525-09"],
+        "weather": {
+          "item_id": "APT-1",
+          "hazards": ["비"],
+          "severity": "caution",
+          "restrict_travel": false,
+          "suggested_start": "2027-05-25T12:00:00+09:00"
+        }
       }
     }
   ]

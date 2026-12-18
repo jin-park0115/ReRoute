@@ -166,6 +166,9 @@ def _process(s: dict, event: Event) -> Decision:
         d = weather.handle(event, state)
         if getattr(event, "weather_item", None):
             # 실시간 예보는 시연 녹화의 단계 번호와 승인 순서를 바꾸지 않는다.
+            if d.decision == "silent_duplicate":
+                # 감시 카드는 최신 수치로 갱신하되 같은 알림을 다시 쌓지 않는다.
+                return d
             history = s.setdefault("weather_log", [])
             last = next((row for row in reversed(history) if row["item_id"] == event.weather_item), None)
             if (last and last["source_record_id"] == event.source_record_id
@@ -1041,6 +1044,11 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
                 r = chat_undo.confirm(before, card["action"], now)
             elif card["action"]["type"] == "edit_item":
                 r = schedule.edit_item(before, action["item_id"], action["changes"], now, action.get("revision"))
+                if r.ok:
+                    item = next(i for i in r.state.items if i.id == action["item_id"])
+                    reason, blocked = weather.option_check(before, item, parse_aware(item.at), now)
+                    if blocked:
+                        r = schedule.Result(False, f"{reason}. 이전 카드는 적용하지 않았어요.")
             else:
                 r = schedule.add_item(before, action["item"], now)
             text, status = (f"바꿨어요. {r.message}" if r.ok else r.message), 200 if r.ok else 409
