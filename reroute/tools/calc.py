@@ -161,7 +161,7 @@ def _calculate(state: TripState, flight: Item, arrival: datetime, bag: bool) -> 
             if as_utc(depart) > as_utc(at) and item.id not in result.at_risk:
                 result.at_risk.append(item.id)
                 result.calc_steps.append(f"{depart:%H:%M} 공항 출발 > {at:%H:%M} 약속 → 지각 확정")
-            elif not item.location:
+            elif not getattr(item, "location", None):
                 result.calc_steps.append(f"{at:%H:%M} 약속 장소 미정 → 이동 시간 확인 필요")
         elif item.type == "hotel" and taxi:
             hotel = add_minutes(depart, taxi["travel_min"])

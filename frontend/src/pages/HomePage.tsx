@@ -2,7 +2,7 @@ import { iconFor, VENDOR } from '../components/common/labels'
 import { BottomBar, Evidence, Line, type LineProps, type PageProps } from '../components/common/ui'
 import { HeroCarousel } from '../components/home/HeroCarousel'
 import { deriveAlerts, nextItem, openAlerts } from '../services/alerts'
-import { activeWeather, altName, dayLabel, delayWarning, hhmm, minutesBetween, ro, when, type Trip, type TripView } from '../services/tripView'
+import { activeWeather, allMissCheckin, altName, dayLabel, delayWarning, hhmm, minutesBetween, ro, when, type Trip, type TripView } from '../services/tripView'
 import type { Item } from '../types/records'
 import { WeatherNotice } from '../components/common/WeatherNotice'
 
@@ -53,7 +53,8 @@ function itemLine(i: Item, v: TripView, trip: Trip, base: string): LineProps | n
     const c = v.chosen
     return {
       icon, time: hhmm(i.checkin_until, v.tz), title: '체크인 마감',
-      detail: c ? `${altName(trip, c)}${c.kind === 'flight' ? ' + 택시 직행' : ''} 이용 시 ${hhmm(c.arrive, v.tz)} 도착` : late ? '마감 전에 도착할 이동 방법이 없어요' : i.name,
+      detail: c ? `${altName(trip, c)}${c.kind === 'flight' ? ' + 택시 직행' : ''} 이용 시 ${hhmm(c.arrive, v.tz)} 도착`
+        : allMissCheckin(v.offer) ? '숙소에 늦은 체크인을 문의해 주세요.' : late ? '체크인 시간을 확인해 주세요' : i.name,
       badge: late ? { text: '마감 초과 위험', tone: 'warn' } : c ? { text: `${minutesBetween(c.arrive, i.checkin_until)}분 여유`, tone: 'ok' } : undefined,
     }
   }
@@ -67,9 +68,13 @@ export function HomePage({ r, trip, go }: PageProps) {
   const weather = activeWeather(v.items, live, v.weather)
   const missing = live?.watches.length ? [] : v.weatherMissing ?? []
   const weatherOnly = v.stage === 'normal' && (weather.length > 0 || missing.length > 0)
+  const noMeetingRoute = v.stage === 'intervene' && v.offer?.alternatives.some((a) => a.kind !== 'flight' && a.kept != null)
+    && !v.offer.alternatives.some((a) => a.pass)
   const needsDelayFollowup = !!(v.delayImpact?.at_risk.length || v.delayImpact?.unconfirmed.length)
   const [title, sub] = needsDelayFollowup
     ? ['지각 영향으로\n확인할 일정이 있어요', '루티에서 남은 일정과 다음 조치를 확인해 주세요.']
+    : noMeetingRoute
+      ? ['약속에 맞는 이동편을\n찾지 못했어요', '이동 방법별 도착 시각과 제외 이유를 확인해 주세요.']
     : weatherOnly
       ? ['야외 일정에\n기상 변수가 있어요', '일정별 예보와 이동 시 주의할 점을 확인해 주세요.']
     : HEAD[v.stage](v, trip)
@@ -86,6 +91,7 @@ export function HomePage({ r, trip, go }: PageProps) {
   const canCompare = offer?.proposal?.status === 'pending_approval' && offer.alternatives.some((a) => a.pass)
   const cta = needsDelayFollowup ? { label: '루티에서 확인하기', to: 'chat' as const }
     : v.stage === 'question' ? null
+    : noMeetingRoute ? { label: '이동 방법별 제외 이유 보기', to: 'alternatives' as const }
     : canCompare ? { label: offer.alternatives.some((a) => a.kind === 'flight') ? '항공편과 이동 방법 비교하기' : '숙소까지 이동 방법 비교하기', to: 'alternatives' as const }
       : v.stage === 'intervene' && offer?.drafts.length ? { label: '연락 초안 확인하기', to: 'messages' as const }
         : { label: v.stage === 'approved' || v.stage === 'rejected' ? '변경한 일정 보기' : '내 일정 보기', to: 'itinerary' as const }
