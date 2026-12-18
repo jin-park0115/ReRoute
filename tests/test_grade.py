@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from eval.grade import FAILURES, ROOT, load_results, markdown, summarize
+from eval.grade import FAILURES, ROOT, grade, load_results, markdown, summarize
 from reroute.tools.loader import load_all_scenarios
 
 
@@ -184,3 +184,101 @@ def test_cli(tmp_path, write_run):
     for _ in range(2):
         assert "기록 없음" in subprocess.run([*cmd, str(empty)], check=True, **options).stdout
         empty.mkdir(exist_ok=True)
+
+
+@pytest.fixture
+def weather_run():
+    scenario = {
+        "scenario_id": "W1",
+        "events": [{"event_id": "e1", "source_record_id": "forecast"}],
+        "expected": {
+            "decision_per_event": {"e1": "intervene"}, "alert_expected": True,
+            "at_risk": [], "citations_required": [],
+            "weather": {
+                "item_id": "APT-1", "hazards": ["폭우", "비"], "severity": "caution",
+                "restrict_travel": False, "suggested_start": "2027-05-25T12:00:00+09:00",
+            },
+        },
+    }
+    log = [{"scenario_id": "W1", "event_id": "e1", "mode": "replay", "decision": "intervene"}]
+    return scenario, log
+
+
+def test_weather_unspecified(weather_run):
+    scenario, log = weather_run
+    card = scenario["expected"].pop("weather")
+    row = grade(scenario, log, [{"shown": {"weather": [card]}}])
+    assert row == grade(scenario, log)
+    assert row["weather_match"] is None and row["weather_mismatches"] == []
+    assert row["correct"] is True and row["actual_decisions"] == ["intervene"]
+
+
+@pytest.mark.parametrize("utc", ["2027-05-25T03:00:00Z", "2027-05-25T03:00:00+00:00", None])
+def test_weather_card_match(weather_run, utc):
+    scenario, log = weather_run
+    expected = scenario["expected"]["weather"]
+    if utc is None:
+        expected["suggested_start"] = None
+    card = dict(expected, hazards=["비", "폭우"], suggested_start=utc)
+    steps = [{"shown": {}}, {"shown": {"weather": [dict(card, item_id="CAR-1"), card]}}]
+    row = grade(scenario, log, steps)
+    assert row["weather_match"] is True and row["weather_mismatches"] == []
+
+
+@pytest.mark.parametrize(("field", "value", "reason"), [
+    ("suggested_start", "2027-05-25T12:00:00Z", "suggested_start"),
+    ("suggested_start", None, "suggested_start"),
+    ("restrict_travel", True, "restrict_travel"),
+    ("severity", "high", "severity"),
+    ("hazards", ["비"], "hazards"),
+    ("item_id", "CAR-1", "날씨 카드 없음"),
+])
+def test_weather_card_mismatch(weather_run, field, value, reason):
+    scenario, log = weather_run
+    expected = scenario["expected"]["weather"]
+    card = {**expected, field: value}
+    row = grade(scenario, log, [{"shown": {"weather": [expected]}}, {"shown": {"weather": [card]}}])
+    assert row["weather_match"] is False and row["correct"] is True
+    assert any(reason in message for message in row["weather_mismatches"])
+
+
+@pytest.mark.parametrize("shown", [{}, {"weather": []}, {"weather": None}])
+def test_weather_null(weather_run, shown):
+    scenario, log = weather_run
+    card = scenario["expected"]["weather"]
+    scenario["expected"]["weather"] = None
+    steps = [{"shown": {"weather": [card]}}]
+    row = grade(scenario, log, steps)
+    assert row["weather_match"] is False and "카드가 없어야 함" in row["weather_mismatches"]
+    assert grade(scenario, log, [*steps, {"shown": shown}])["weather_match"] is True
+
+
+def test_weather_unmeasured(weather_run):
+    scenario, log = weather_run
+    for steps in (None, []):
+        assert grade(scenario, log, steps)["weather_match"] is None
+    assert grade(scenario, [], [{"shown": {}}])["weather_match"] is None
+
+
+def test_weather_report(weather_run, tmp_path, monkeypatch):
+    scenario, log = weather_run
+    scenarios = [dict(scenario, scenario_id=sid) for sid in ("W1", "W2", "W3", "W4")]
+    monkeypatch.setattr("eval.grade.load_all_scenarios", lambda kind: scenarios if kind == "dev" else [])
+    for sid in ("W1", "W2", "W3"):
+        path = tmp_path / f"{sid}-run.jsonl"
+        path.write_text(json.dumps(dict(log[0], scenario_id=sid)), encoding="utf-8")
+        if sid != "W3":
+            cards = [scenario["expected"]["weather"]] if sid == "W1" else []
+            state = {"steps": [{"shown": {"weather": cards}}]}
+            path.with_suffix(".state.json").write_text(json.dumps(state), encoding="utf-8")
+
+    report = summarize(load_results(tmp_path))
+    group = report["sets"]["dev"]
+    assert group["metrics"]["weather"] == {"numerator": 1, "denominator": 2}
+    assert group["metrics"]["accuracy"] == {"numerator": 3, "denominator": 3}
+    rows = {row["scenario_id"]: row for row in group["rows"]}
+    assert rows["W3"]["weather_match"] is None and "화면 기록 없음" in rows["W3"]["weather_mismatches"]
+    assert rows["W4"]["weather_match"] is None
+    output = markdown(report)
+    assert "- 날씨 결과 일치 1/2" in output and "- 날씨 결과 일치 0/0 (미측정)" in output
+    assert "날씨 카드 없음" in output and "화면 기록 없음" in output
