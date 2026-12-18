@@ -1,0 +1,166 @@
+"""날씨와 무관한 빈 시간 근처 장소 추천. 카드는 기존 add_item 승인 경로를 쓰고 승인 직전 다시 조회한다."""
+
+import re
+from datetime import timedelta
+from zoneinfo import ZoneInfo
+
+from reroute.agent import indoor_chat
+from reroute.pipeline import indoor_routes, indoor_search, routes
+from reroute.tools import indoor, schedule
+from reroute.tools.timeutil import as_utc, parse_aware
+from reroute.types import Item
+
+ASK = re.compile(r"(근처|주변).*(어디|갈|추천|가볼|뭐하)")
+PICK = re.compile(r"(?:장소)?([1-3])번(?:으로|걸로|추가)?(?:해줘|할게)?")
+GAP = "NEARBY-GAP"
+AIRPORT_ASK = re.compile(r"공항.*(?:버스|대중교통).*택시|공항.*택시.*(?:버스|대중교통)|(?:버스|대중교통).*택시.*공항|택시.*(?:버스|대중교통).*공항")
+# shortcut: 국내 공항 4곳만 둔다, 다른 공항 여행이 생기면 표에 추가한다
+AIRPORTS = {
+    "CJU": ("제주공항", {"latitude": 33.5113, "longitude": 126.4930}),
+    "GMP": ("김포공항", {"latitude": 37.5583, "longitude": 126.7906}),
+    "ICN": ("인천공항", {"latitude": 37.4602, "longitude": 126.4407}),
+    "PUS": ("김해공항", {"latitude": 35.1795, "longitude": 128.9382}),
+}
+
+
+def _timed(state):
+    return sorted(
+        (i for i in state.items if i.status != "cancelled" and getattr(i, "at", None)),
+        key=lambda i: as_utc(i.at),
+    )
+
+
+def _find(s, now):
+    """(카드 목록, 안내문). 조회 실패나 검증 실패면 카드 없이 사유만 돌려준다. 값을 만들지 않는다."""
+    state = s["state"]
+    tz = ZoneInfo(state.tz)
+    items = _timed(state)
+    before = next((i for i in reversed(items) if as_utc(i.at) <= as_utc(now)), None)
+    start = now
+    if before:  # 진행 중인 일정이 끝난 뒤에 출발한다
+        start = max(now, parse_aware(before.at) + timedelta(minutes=getattr(before, "duration_min", None) or schedule.DEFAULT_MIN))
+    floor = start.replace(second=0, microsecond=0)
+    start = floor if floor == start else floor + timedelta(minutes=1)  # 분 단위로 올림
+    after = next((i for i in items if as_utc(i.at) > as_utc(start)), None)
+    if not after:
+        return [], "다음 일정이 없어 빈 시간을 계산할 수 없어요."
+    if parse_aware(after.at).astimezone(tz).date() != start.astimezone(tz).date():
+        return [], "오늘 남은 일정이 없어요. 다음 일정 날짜에 다시 물어봐 주세요."
+    area = getattr(after, "weather_area", None) or getattr(after, "location", None)
+    if area not in indoor_search.AREAS:
+        return [], f"다음 일정 지역({area or '미확인'})은 장소 검색을 지원하지 않아요."
+    origin = routes.point(before) if before else None
+    lat, lon = indoor_search.AREAS[area]
+    start_point = origin or {"latitude": lat, "longitude": lon}
+    destination = routes.point(after)
+    day = parse_aware(after.at).astimezone(tz).date()
+    records = indoor_search.search(area, day, start_point)
+    if records is None:
+        return [], "실제 장소를 조회하지 못했어요. 추천 없이 기존 일정을 유지할게요."
+    for row in records:
+        row["one_way_min"] = None  # 지역 중심 기준 차량 시간이 아니라 실제 두 구간 조회값만 쓴다
+    indoor_routes.enrich(records, start_point, start, now, destination or start_point)
+    minutes = int((as_utc(after.at) - as_utc(start)).total_seconds() // 60)
+    copy = state.model_copy(deep=True)
+    copy.items.append(Item(id=GAP, type="appointment", at=start.isoformat(), duration_min=minutes, location=area))
+    found = indoor.recommend_indoor(
+        copy, GAP, now, [r for r in records if r["one_way_min"]], travel_allowed=True,
+        budget_krw=state.traveler.get("max_extra_cost"), interests=state.traveler.get("interests") or (),
+        deadline=parse_aware(after.at),
+    )
+    if not found["options"]:
+        return [], f"{getattr(after, 'name', after.id)} 전까지 다녀올 수 있는 곳을 찾지 못했어요. " + found["message"]
+    start_label = "직전 일정 위치" if origin else "지역 중심(추정)"
+    end_label = f"{getattr(after, 'name', after.id)}" if destination else start_label
+    rows = {r["id"]: r for r in records}
+    cards = []
+    for p in found["options"]:
+        row = rows[p["id"]]
+        cost = "가격 미확인" if p["price_krw"] is None else f"{p['price_krw']:,}원"
+        fare = "미확인" if row["fare"] is None else f"{row['fare']:,}원"
+        opens, closes = row["hours"][day.isoformat()]
+        cards.append({
+            "text": (
+                f"{p['name']} {p['arrival'][11:16]}~{p['leave'][11:16]} 일정을 추가할까요? 총 {cost}\n"
+                f"{start_label} → {row['mode']} {row['one_way_min']}분 → {p['name']} → {row['return_min']}분 → {end_label}"
+                f" · 운임 {fare}({row['basis']}) · {p['reason']}\n출처 {p['source']} · 외부 예약은 하지 않아요."
+            ),
+            "action": {"type": "add_item", "item": {
+                "name": p["name"], "at": p["arrival"], "location": area,
+                "duration_min": row["visit_min"], "opens": opens, "closes": closes,
+            }},
+            "_context": {"nearby": True, "place": p,
+                         "schedule": indoor_chat._schedule_snapshot(state),
+                         "expires": (now + timedelta(minutes=10)).isoformat()},
+        })
+    return cards, ""
+
+
+def airport(s, now):
+    """버스(대중교통)와 택시를 각각 조회한다. 한쪽이 실패해도 다른 쪽은 보여 주고 일정은 바꾸지 않는다."""
+    state = s["state"]
+    codes = {getattr(i, "location", None) for i in state.items if i.type == "flight" and i.status != "cancelled"}
+    codes &= AIRPORTS.keys()
+    if len(codes) != 1:
+        return "어느 공항인지 일정에서 확인할 수 없어요. 공항 이름과 함께 다시 물어봐 주세요."
+    name, target = AIRPORTS[codes.pop()]
+    before = next((i for i in reversed(_timed(state)) if as_utc(i.at) <= as_utc(now)), None)
+    origin, label = (routes.point(before), "직전 일정 위치") if before else (None, "")
+    area = getattr(before, "location", None) if before else None
+    if not origin and area in indoor_search.AREAS:
+        lat, lon = indoor_search.AREAS[area]
+        origin, label = {"latitude": lat, "longitude": lon}, f"{area} 중심(추정)"
+    if not origin:
+        return "출발 위치 좌표가 없어 공항 이동을 비교할 수 없어요. 일정의 장소를 먼저 확인해 주세요."
+    found = (("대중교통", routes.transit(origin, target, now)), ("택시", routes.taxi(origin, target, now, now)))
+    lines = [f"{label} → {name} ({now.astimezone(ZoneInfo(state.tz)):%H:%M} 출발 기준)"]
+    for mode, r in found:
+        if r is None:
+            lines.append(f"{mode}: 조회 실패")
+        else:
+            fare = "미확인" if r["fare"] is None else f"{r['fare']:,}원"
+            lines.append(f"{mode}: {r['minutes']}분 · 운임 {fare} ({r['provider']}, {r['basis']})")
+    if all(r is None for _, r in found):
+        lines.append("두 경로 모두 조회하지 못해 비교를 보류해요.")
+    lines.append("대중교통 운임은 1인 기준, 택시비는 통행료 포함 예상치예요. 일정은 바꾸지 않았어요.")
+    return "\n".join(lines)
+
+
+def reply(s, text, now):
+    compact = re.sub(r"\s+", "", text).rstrip(".?!")
+    if AIRPORT_ASK.search(compact):
+        s.pop("nearby_pending", None)
+        return indoor_chat._answer(airport(s, now))
+    pending = s.pop("nearby_pending", None)
+    if pending and (m := PICK.fullmatch(compact)):
+        n = int(m.group(1))
+        if len(s["chat"]) != pending["length"] or as_utc(now) > as_utc(pending["cards"][0]["_context"]["expires"]):
+            return indoor_chat._answer("이전 추천이 만료됐어요. 근처 장소를 다시 물어봐 주세요.")
+        if n > len(pending["cards"]):
+            return indoor_chat._answer("해당 번호의 후보가 없어요. 기존 일정은 그대로예요.")
+        return indoor_chat._answer(pending["cards"][n - 1]["text"], dict(pending["cards"][n - 1]))
+    if not ASK.search(compact) or re.search("실내|비와|비오|비가|비내|날씨|공항", compact):
+        return None
+    cards, message = _find(s, now)
+    if not cards:
+        return indoor_chat._answer(message)
+    first = dict(cards[0])
+    if len(cards) > 1:
+        s["nearby_pending"] = {"cards": cards, "length": len(s["chat"]) + 2}
+        others = ", ".join(f"{n}. {c['_context']['place']['name']}" for n, c in enumerate(cards, 1))
+        first["text"] += f"\n다른 후보: {others} ('2번'처럼 말하면 바꿔요)"
+    return indoor_chat._answer(first["text"], first)
+
+
+def recheck(s, card, now):
+    """승인 직전: 일정이 그대로이고 같은 장소의 시간·가격이 그대로일 때만 None. 아니면 사유."""
+    ctx = card["_context"]
+    stale = "일정이나 장소 경로·가격이 달라졌어요. 근처 장소를 다시 물어봐 주세요."
+    if as_utc(now) > as_utc(ctx["expires"]) or ctx["schedule"] != indoor_chat._schedule_snapshot(s["state"]):
+        return stale
+    cards, _ = _find(s, now)  # 지금 시각으로 다시 조회한다. 같은 장소의 총비용이 그대로여야 한다
+    seen = ctx["place"]
+    if not any(c["_context"]["place"]["id"] == seen["id"] and c["_context"]["place"]["price_krw"] == seen["price_krw"]
+               for c in cards):
+        return stale
+    return None

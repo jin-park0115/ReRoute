@@ -41,11 +41,12 @@ def _point(value):
     return day, f"{value.get('hour', 0):02d}:{value.get('minute', 0):02d}"
 
 
-def search(area: str, day: date) -> list[dict] | None:
+def search(area: str, day: date, center: dict | None = None) -> list[dict] | None:
+    """center가 없으면 지역 대표 좌표 반경 3km. 있으면 그 좌표(직전 일정 위치)에서 찾는다."""
     if area not in AREAS or not enabled():
         return None
     lat, lon = AREAS[area]
-    center = {"latitude": lat, "longitude": lon}
+    center = center or {"latitude": lat, "longitude": lon}
     payload = {
         "includedPrimaryTypes": list(TYPES),
         "languageCode": "ko",

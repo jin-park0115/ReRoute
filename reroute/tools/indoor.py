@@ -37,8 +37,12 @@ def recommend_indoor(
     travel_allowed: bool,
     budget_krw: int | None = None,
     interests: tuple[str, ...] = (),
+    deadline: datetime | None = None,
 ) -> dict:
-    """호출자가 확인한 자료만 주입한다. None은 조회 실패, 빈 목록은 검색 결과 없음."""
+    """호출자가 확인한 자료만 주입한다. None은 조회 실패, 빈 목록은 검색 결과 없음.
+
+    deadline은 다음 일정 시작 시각이다. 없으면 이 일정이 끝날 때까지 출발지로 돌아와야 한다.
+    """
 
     def unavailable(message: str) -> dict:
         return {"item_id": item_id, "options": [], "message": message}
@@ -89,11 +93,15 @@ def recommend_indoor(
         if (
             as_utc(arrival) < as_utc(opens)
             or as_utc(leave) > as_utc(closes)
-            or as_utc(back) > as_utc(end)
+            or as_utc(back) > as_utc(deadline or end)
         ):
             continue
         matched = sorted(set(interests).intersection(place.tags))
-        reason = f"왕복 {inbound + place.one_way_min}분과 관람 {place.visit_min}분이 기존 일정 안에 들어가요."
+        limit = deadline or end
+        reason = (
+            f"이동 {place.one_way_min}+{inbound}분과 관람 {place.visit_min}분 뒤 "
+            f"{'다음 일정' if deadline else '일정 종료'}까지 {int((as_utc(limit) - as_utc(back)).total_seconds() // 60)}분 여유예요."
+        )
         if row.get("route_text"):
             reason += " " + row["route_text"]
         if matched:
@@ -110,6 +118,7 @@ def recommend_indoor(
             "return_at": back.isoformat(),
             "matched": matched,
             "one_way_min": place.one_way_min,
+            **({"coords": row["coords"]} if row.get("coords") else {}),
         }
     if not options:
         return unavailable(

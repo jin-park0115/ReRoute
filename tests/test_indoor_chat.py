@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from reroute import api
-from reroute.pipeline import indoor_search
+from reroute.pipeline import indoor_search, routes
 from reroute.tools.timeutil import parse_aware
 
 
@@ -58,6 +58,7 @@ def test_search_again(client, monkeypatch, missing):
     monkeypatch.setitem(api._S, "scenario_id", "custom")
     monkeypatch.setenv("REROUTE_GOOGLE_PLACES_KEY", "fake")
     monkeypatch.setattr(indoor_search, "enabled", lambda: True)
+    monkeypatch.setattr(routes, "allowed", lambda: True)
     day = {"year": 2027, "month": 5, "day": 25}
     place = {
         "id": "g1",
@@ -161,7 +162,7 @@ def test_search_again(client, monkeypatch, missing):
                 "choices"
             ][0]
             if missing == "transit":
-                assert "올 때 7분" in card["text"]
+                assert "후보 → 지역 중심(추정) 7분" in card["text"]
         else:
             card = ask(client, "장소 1 편도 5분 비용 1000원")
     assert "도서관" in card["choices"][0]

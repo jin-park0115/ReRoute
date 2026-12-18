@@ -1,0 +1,132 @@
+import pytest
+from fastapi.testclient import TestClient
+
+from reroute import api
+from reroute.pipeline import indoor_search, routes
+
+Q = "다음 일정까지 2시간 남는데 근처 어디 갈까?"
+NEXT = {"latitude": 33.46, "longitude": 126.33}
+
+
+def place(i, name):
+    return {"id": f"g{i}", "coords": {"latitude": 33.4 + i / 100, "longitude": 126.3}, "kind": "museum",
+            "name": name, "area": "제주 애월", "indoor": True, "hours": {"2027-05-25": ["09:00", "18:00"]},
+            "one_way_min": 3, "visit_min": 40, "price_krw": 0, "tags": ["박물관"],
+            "source": f"https://maps.google.com/?cid={i}", "example": False}
+
+
+@pytest.fixture
+def setup(monkeypatch):
+    c = TestClient(api.app)
+    assert c.post("/reset", json={"scenario_id": "S25"}).is_success
+    next(i for i in api._S["state"].items if i.id == "APT-1").coords = NEXT
+    found = {"rows": [place(1, "해안 박물관"), place(2, "작은 미술관")], "legs": [], "fare": 3000}
+    monkeypatch.setattr(indoor_search, "search", lambda area, day, center=None: [dict(r) for r in found["rows"]])
+
+    def leg(origin, destination, departure, now):
+        found["legs"].append((origin, destination))
+        if found["fare"] == "fail":
+            return None
+        return {"mode": "택시", "minutes": 10, "fare": found["fare"], "basis": "현재 교통", "provider": "카카오내비"}
+
+    monkeypatch.setattr(routes, "leg", leg)
+    return c, found
+
+
+def ask(c, text=Q):
+    return c.post("/chat", json={"text": text}).json()
+
+
+def confirm(c, card):
+    return c.post("/chat/confirm", json={"card_id": card["card_id"], "ok": True})
+
+
+def test_recommend_then_add_only_after_approval(setup):
+    c, found = setup
+    before = len(api._S["state"].items)
+    card = ask(c)["card"]
+    assert card["action"]["type"] == "add_item" and "_context" not in card
+    assert "해안 박물관" in card["text"] and "6,000원" in card["text"] and "지역 중심(추정)" in card["text"]
+    assert found["legs"][1][1] == NEXT  # 후보 → 다음 일정 좌표
+    assert len(api._S["state"].items) == before
+    assert confirm(c, card).is_success
+    added = api._S["state"].items[-1]
+    assert added.name == "해안 박물관" and added.opens == "09:00"
+    assert confirm(c, card).status_code == 404  # 중복 승인
+
+
+def test_pick_second(setup):
+    c, _ = setup
+    ask(c)
+    card = ask(c, "2번")["card"]
+    assert card["action"]["item"]["name"] == "작은 미술관"
+
+
+def test_route_failure_and_missing_fare(setup):
+    c, found = setup
+    found["fare"] = "fail"
+    out = ask(c)
+    assert out["card"] is None and "찾지 못했어요" in out["reply"]
+    found["fare"] = None
+    api._S["state"].traveler.pop("max_extra_cost", None)
+    card = ask(c)["card"]
+    assert "운임 미확인" in card["text"] and "가격 미확인" in card["text"]
+    api._S["state"].traveler["max_extra_cost"] = 10000
+    assert ask(c)["card"] is None  # 운임을 모르면 예산 안이라고 단정하지 않는다
+
+
+def test_changed_schedule_or_price_blocks_approval(setup):
+    c, found = setup
+    card = ask(c)["card"]
+    found["fare"] = 5000
+    assert confirm(c, card).status_code == 409
+    card = ask(c)["card"]
+    next(i for i in api._S["state"].items if i.id == "APT-1").at = "2027-05-25T10:00:00+09:00"
+    count = len(api._S["state"].items)
+    assert confirm(c, card).status_code == 409 and len(api._S["state"].items) == count
+
+
+def test_no_search_no_fake_places(setup, monkeypatch):
+    c, _ = setup
+    monkeypatch.setattr(indoor_search, "search", lambda *a, **kw: None)
+    out = ask(c)
+    assert out["card"] is None and "조회하지 못했어요" in out["reply"]
+    assert ask(c, "실내 대안 보여줘")["card"]  # 날씨 흐름은 그대로
+
+
+@pytest.mark.parametrize("bus, taxi", [("ok", "ok"), ("fail", "ok"), ("ok", "nofare"), ("fail", "fail")])
+def test_airport_bus_vs_taxi(monkeypatch, bus, taxi):
+    c = TestClient(api.app)
+    assert c.post("/reset", json={"scenario_id": "S25"}).is_success
+    state = api._S["state"]
+    next(i for i in state.items if i.id == "APT-1").at = "2027-05-25T08:00:00+09:00"
+    next(i for i in state.items if i.id == "APT-1").coords = NEXT
+    seen = []
+
+    def result(kind, mode, fare):
+        seen.append(kind)
+        if kind == "fail":
+            return None
+        return {"mode": mode, "minutes": 30, "fare": None if kind == "nofare" else fare,
+                "basis": "현재 교통", "provider": "p"}
+
+    monkeypatch.setattr(routes, "transit", lambda o, d, t: result(bus, "대중교통", 1500) if d != NEXT else None)
+    monkeypatch.setattr(routes, "taxi", lambda o, d, t, n: result(taxi, "택시", 20000) if o == NEXT else None)
+    before = state.model_dump()
+    out = ask(c, "공항까지 버스랑 택시 비교해줘")
+    text = out["reply"]
+    assert out["card"] is None and len(seen) == 2 and "제주공항" in text and "직전 일정 위치" in text
+    assert ("1,500원" in text) == (bus == "ok") and ("대중교통: 조회 실패" in text) == (bus == "fail")
+    assert ("운임 미확인" in text) == (taxi == "nofare") and "운임 0원" not in text
+    assert ("보류" in text) == (bus == taxi == "fail")
+    assert api._S["state"].model_dump() == before
+
+
+def test_free_phrase_and_start_after_ongoing(setup):
+    c, found = setup
+    state = api._S["state"]
+    hotel = next(i for i in state.items if i.id == "HTL-1")
+    hotel.at, hotel.duration_min, hotel.coords = "2027-05-25T08:30:00+09:00", 50, {"latitude": 33.45, "longitude": 126.31}
+    card = ask(c, "다음 일정까지 시간 비는데 근처 어디 갈까")["card"]
+    assert card["action"]["item"]["at"] == "2027-05-25T09:30:00+09:00"  # 09:20 종료 + 이동 10분, 분 단위
+    assert found["legs"][0][0] == hotel.coords and "직전 일정 위치" in card["text"]
