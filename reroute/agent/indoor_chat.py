@@ -46,11 +46,13 @@ def _places(s, item, now, details=None):
     day = parse_aware(item.at).astimezone(ZoneInfo(state.tz)).date()
     records = _records(s, area, day)
     if records and s["scenario_id"] != "S25" and area in indoor_search.AREAS:
-        from reroute.pipeline import indoor_routes
+        from reroute.pipeline import indoor_fees, indoor_routes
 
         lat, lon = indoor_search.AREAS[area]
         if details:
             records = [r for r in records if r["id"] == details["id"]]
+        indoor_fees.enrich(records, day)
+        records.sort(key=lambda row: not row.get("fee_date"))
         indoor_routes.enrich(
             records, {"latitude": lat, "longitude": lon}, parse_aware(item.at)
         )
@@ -65,6 +67,11 @@ def _places(s, item, now, details=None):
                 )
                 if row["mode"] == "택시":
                     row["route_text"] += " (카카오 현재 교통 기준)"
+            if row.get("fee_date"):
+                row["route_text"] = (
+                    row.get("route_text", f"입장료 {row['admission']:,}원")
+                    + f" · 공공데이터포털 성인 1인 기본요금 ({row['fee_date']} 기준, 특별전 별도 가능)"
+                )
     if details and records:
         records = [
             {
@@ -72,7 +79,7 @@ def _places(s, item, now, details=None):
                 "one_way_min": max(row["one_way_min"] or 0, details["minutes"]),
                 "return_min": max(row.get("return_min", 0), details["minutes"]),
                 "price_krw": max(
-                    row["price_krw"] or row.get("fare") or 0,
+                    row["price_krw"] or row.get("fare") or row.get("admission") or 0,
                     details["cost"]
                     + ((row.get("fare") or 0) if details.get("admission_only") else 0),
                 ),

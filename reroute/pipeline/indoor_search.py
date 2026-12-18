@@ -10,6 +10,8 @@ from reroute.pipeline.open_meteo import AREAS
 
 URL = "https://places.googleapis.com/v1/places:searchNearby"
 TYPES = {
+    "museum": "박물관",
+    "art_museum": "미술",
     "art_gallery": "미술",
     "aquarium": "수족관",
     "movie_theater": "영화",
@@ -19,7 +21,14 @@ FIELDS = (
     "places.location,places.id,places.displayName,places.primaryType,places.googleMapsUri,"
     "places.businessStatus,places.currentOpeningHours,places.priceLevel,routingSummaries.legs.duration"
 )
-VISIT_MIN = {"art_gallery": 40, "aquarium": 90, "movie_theater": 150, "library": 40}
+VISIT_MIN = {
+    "museum": 60,
+    "art_museum": 60,
+    "art_gallery": 40,
+    "aquarium": 90,
+    "movie_theater": 150,
+    "library": 40,
+}
 
 
 def enabled():
@@ -92,6 +101,7 @@ def search(area: str, day: date) -> list[dict] | None:
                         {
                             "id": place["id"],
                             "coords": place.get("location"),
+                            "kind": kind,
                             "name": place["displayName"]["text"],
                             "area": area,
                             "indoor": True,

@@ -86,7 +86,7 @@ def enrich(rows, center, start):
             if not (0 < outbound <= 1440 and 0 < back <= 1440):
                 return
             fare = a + b if all(type(x) is int and x >= 0 for x in (a, b)) else None
-            admission = row["price_krw"]
+            admission = row.get("admission", row["price_krw"])
             row.update(
                 one_way_min=outbound,
                 return_min=back,
@@ -108,7 +108,11 @@ def enrich(rows, center, start):
         ):
             return
 
-    candidates = [r for r in rows if r.get("coords") and r["one_way_min"] is None][:3]
+    candidates = [
+        r
+        for r in rows
+        if r.get("coords") and (r["one_way_min"] is None or r.get("fee_date"))
+    ][:3]
     if candidates:
         with ThreadPoolExecutor(max_workers=3) as pool:
             list(pool.map(lookup, candidates))

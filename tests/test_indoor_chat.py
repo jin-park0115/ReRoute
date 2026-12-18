@@ -50,7 +50,7 @@ def test_decline(client):
     assert confirm(client, ask(client), ok=False).is_success
 
 
-@pytest.mark.parametrize("missing", [False, True, "transit", "taxi"])
+@pytest.mark.parametrize("missing", [False, True, "transit", "taxi", "museum"])
 def test_search_again(client, monkeypatch, missing):
     monkeypatch.setitem(api._S, "scenario_id", "custom")
     monkeypatch.setenv("REROUTE_GOOGLE_PLACES_KEY", "fake")
@@ -72,11 +72,25 @@ def test_search_again(client, monkeypatch, missing):
     if missing:
         place.pop("priceLevel")
         mock_hazard("heavy_rain", True)
-    routed = missing in ("transit", "taxi")
+    routed = missing in ("transit", "taxi", "museum")
+    if missing == "museum":
+        from reroute.pipeline import indoor_fees
+
+        monkeypatch.setitem(indoor_search.VISIT_MIN, "museum", 40)
+        place.update(primaryType="museum", displayName={"text": "시립 박물관"})
+        record = {
+            "LATITUDE": "33.4",
+            "LONGITUDE": "126.4",
+            "REFERENCE_DATE": "2027-05-01",
+            "ADULT_CHRGE": "1000",
+        }
+        monkeypatch.setattr(
+            indoor_fees, "_catalog", lambda day: {"시립박물관": [record]}
+        )
     monkeypatch.delenv("REROUTE_KAKAO_REST_KEY", raising=False)
     if routed:
         place["location"] = {"latitude": 33.4, "longitude": 126.4}
-    if missing == "taxi":
+    if missing in ("taxi", "museum"):
         monkeypatch.setenv("REROUTE_KAKAO_REST_KEY", "fake")
     calls = []
     legs = []
@@ -128,6 +142,12 @@ def test_search_again(client, monkeypatch, missing):
 
     monkeypatch.setattr(httpx, "post", post)
     card = ask(client)
+    if missing == "museum":
+        assert "3,600원" in card["choices"][0]
+        assert "2027-05-01" in card["text"]
+        record["ADULT_CHRGE"] = "2000"
+        assert confirm(client, card, ok=True).status_code == 409
+        return
     if missing:
         assert card is None
         assert "도서관" in api._S["chat"][-1]["text"]
