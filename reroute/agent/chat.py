@@ -126,9 +126,50 @@ def _read_intent(t: str, state: TripState) -> Intent | None:
     return None
 
 
+_ITEM_WORDS = {"rental": r"렌터카|차", "appointment": r"약속|친구\s*만나", "hotel": r"숙소|호텔", "flight": r"항공|비행", "ticket": r"입장권|박물관"}
+
+
+def _single_edit_target(text: str, state: TripState) -> str | None:
+    matches = {item.id for item in state.items if item.status != "cancelled" and (
+        (getattr(item, "name", None) and item.name in text)
+        or (getattr(item, "flight", None) and item.flight in text)
+        or (item.type in _ITEM_WORDS and re.search(_ITEM_WORDS[item.type], text)))}
+    return next(iter(matches)) if len(matches) == 1 else None
+
+
+def _edit_revision(text: str, state: TripState) -> tuple[Intent, str] | None:
+    """같은 발화에서 앞선 시간 변경을 철회하거나 정정한 경우만 처리한다."""
+    marker = re.search(r"(?<!\w)(?:아니(?:요)?(?![가-힣])|정정할게|잠깐|(?=그냥\s*그대로|취소할게))", text)
+    if not marker:
+        return None
+    first, tail = text[:marker.start()], text[marker.end():]
+    if not re.search(r"미뤄|늦춰|당겨|옮겨|바꿔", first) or not re.search(r"분|시간|\d+\s*시", first):
+        return None
+    tail = tail.strip(" ,，.!~")
+    unclear = Intent(kind="unclear")
+    if re.fullmatch(r"(?:그냥\s*)?(?:그대로\s*(?:둘게|둬|두자)|변경하지\s*마|됐어|하지\s*마)요?", tail):
+        return unclear, "시간 변경 요청을 철회했어요. 일정은 변경하지 않았어요."
+    if "취소" in tail:
+        return unclear, "시간 변경 요청을 철회할까요, 약속 자체를 취소하려는 건가요? 일정은 변경하지 않았어요."
+    ask = "어떤 일정을 얼마나 옮길지 다시 알려 주세요. 일정은 변경하지 않았어요."
+    target = _single_edit_target(first, state)
+    if not target or re.search(r"그리고|또는|아니면|말고|지\s*마|[?？]", first):
+        return unclear, ask
+    change = re.fullmatch(r"(?:(.+?)\s+)?(\d{1,4})\s*분(?:만)?\s*(미뤄|늦춰|당겨)\s*(?:줘|주세요)?", tail)
+    if not change or (change[1] and (_single_edit_target(change[1], state) != target
+                                    or re.search(r"\d|아니|또는|그리고", change[1]))):
+        return unclear, ask
+    minutes = int(change[2])
+    if not 1 <= minutes <= 1440:
+        return unclear, ask
+    return Intent(kind="edit", item_id=target, minutes=-minutes if change[3] == "당겨" else minutes), ""
+
+
 def by_rules(text: str, state: TripState, now: datetime | None = None) -> Intent:
     """명시적 단일 명령과 녹화 없는 문장을 정해진 표현으로 해석한다."""
     t = text.strip()
+    if revision := _edit_revision(text, state):
+        return revision[0]
     if read := _read_intent(t, state):
         return read
     if _unconfirmed_add(t):
@@ -202,8 +243,7 @@ def _item_by_words(text: str, state: TripState) -> str | None:
              or getattr(i, "flight", None) and i.flight in text]
     if len(named) == 1:
         return named[0].id
-    words = {"rental": r"렌터카|차", "appointment": r"약속|친구\s*만나", "hotel": r"숙소|호텔", "flight": r"항공|비행", "ticket": r"입장권|박물관"}
-    for kind, pattern in words.items():
+    for kind, pattern in _ITEM_WORDS.items():
         if re.search(pattern, text):
             matches = [i.id for i in state.items if i.type == kind and i.status != "cancelled"]
             return matches[0] if len(matches) == 1 else None
@@ -358,6 +398,8 @@ def _setting_request(text: str) -> Intent | None:
 
 def _guard(intent: Intent, text: str, state: TripState, now: datetime | None = None) -> Intent:
     """모델 답을 코드가 한 번 더 본다: 틀려도 실행 쪽으로 틀리지 않게, 숫자는 코드가 읽은 값으로(12/16 실측 오류들)."""
+    if revision := _edit_revision(text, state):
+        return revision[0]
     if intent.kind == "answer" and re.search(r"얼마나|몇 분|걸려|걸리", text):
         return by_rules(text, state, now)
     if intent.kind in ("edit", "unclear") and (ruled := by_rules(text, state, now)).kind == "self_delay":
@@ -391,6 +433,8 @@ def _guard(intent: Intent, text: str, state: TripState, now: datetime | None = N
 
 def _direct_intent(text: str, state: TripState, now: datetime | None) -> Intent | None:
     """전체 문장이 명확한 단일 요청일 때만 모델 해석을 생략한다."""
+    if revision := _edit_revision(text, state):
+        return revision[0]
     if setting := _setting_request(text.strip()):
         return setting
     t = text.strip().rstrip(".!")
@@ -868,6 +912,9 @@ def reply(text: str, state: TripState, mode: str | None, now: datetime | None = 
           options: list[dict] | None = None) -> dict[str, Any]:
     """now: 여행 시나리오의 지금(지난 시각 검사·'내일' 계산). 없으면 실제 현재 시각.
     options: 직전에 보여 준 충돌 해결 후보(#170). '첫 번째 걸로'면 AI 없이 그 카드를 띄운다."""
+    if (revision := _edit_revision(text, state)) and revision[1]:
+        return {"reply": revision[1], "intent": {"kind": "unclear"}, "card": None, "action": None,
+                "by": "rules", "llm_calls": 0}
     estimate = baggage_pickup(text, state, now)
     if isinstance(estimate, int):
         return {"reply": f"{estimate}분은 짐을 찾는 데 걸리는 전체 시간인가요, 기존 예상보다 더 기다리는 시간인가요?",

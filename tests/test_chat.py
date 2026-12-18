@@ -969,3 +969,39 @@ def test_travel_what_if_is_read_only(s1, text, expected):
     assert expected in out["reply"]
     assert not out["card"] and not out["action"] and not out["llm_calls"]
     assert state.model_dump() == before
+
+
+
+@pytest.mark.parametrize("tail, hint", [
+    ("아니, 그냥 그대로 둘게", "변경하지 않았어요"),
+    ("아니, 취소할게", "약속 자체"),
+    ("아니 10분 아니면 20분 미뤄줘", "다시"),
+    ("아니 렌터카를 10분만 미뤄줘", "다시"),
+])
+def test_same_message_withdraw_or_clarify(client, tail, hint):
+    before = client.post("/reset", json={"scenario_id": "S1"}).json()
+    out = client.post("/chat", json={"text": "약속 30분 미뤄줘. " + tail}).json()
+    assert out["card"] is out["action"] is None
+    assert hint in out["reply"]
+    for key in ("items", "schedule_log", "vendor_requests"):
+        assert out["trip"][key] == before[key]
+
+
+def test_same_message_correct_shift(client):
+    text = "약속 30분 미뤄줘 아니 10분만 미뤄줘"
+    state = api._S["state"]
+    for minutes in (10, 30):
+        model = chat.Intent(kind="edit", item_id="APT-1", minutes=minutes)
+        assert chat._guard(model, text, state, NOW).minutes == 10
+    assert chat.by_rules(text, state, NOW).minutes == 10
+    out = client.post("/chat", json={"text": text}).json()
+    card = out["card"]
+    expected = "2027-05-24T20:55:00+09:00"
+    assert card["action"]["changes"]["at"] == expected
+    assert "20:45 → 20:55" in card["text"]
+    assert not out["trip"]["schedule_log"]
+    result = client.post("/chat/confirm", json={"card_id": card["card_id"]})
+    assert result.status_code == 200
+    trip = result.json()["trip"]
+    assert next(i for i in trip["items"] if i["id"] == "APT-1")["at"] == expected
+    assert len(trip["schedule_log"]) == 1
