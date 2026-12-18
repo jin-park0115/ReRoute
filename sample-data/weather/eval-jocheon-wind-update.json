@@ -1,0 +1,20 @@
+{
+  "area": "제주 조천",
+  "timezone": "Asia/Seoul",
+  "issued_at": "2027-05-28T15:05:00+09:00",
+  "hourly": {
+    "time": [
+      "2027-05-28T18:00"
+    ],
+    "precipitation_probability": [
+      31
+    ],
+    "metrics": [
+      {
+        "precipitation_mm": 0.6,
+        "wind_ms": 14.6,
+        "gust_ms": 18.5
+      }
+    ]
+  }
+}
