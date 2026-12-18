@@ -132,12 +132,12 @@ def _places(s, item, now, details=None):
 
 def _card(context, index):
     options = context["options"]
-    selected = options[index]
+    # index None: 후보만 보여 주고 다시 고르기 전에는 승인할 수 없는 카드
     lines = [context["title"]]
     for n, opt in enumerate(options):
         lines.append(f"{n + 1}. {opt['label']} · {'선택' if n == index else '보류'}")
     lines += [
-        selected["reason"],
+        options[index]["reason"] if index is not None else "반영할 대안을 번호로 다시 골라 주세요.",
         "번호로 다른 대안을 고르거나 보류할 수 있어요. 외부 예약은 변경되지 않아요.",
     ]
     text = "\n".join(lines)
@@ -291,7 +291,7 @@ def reply(s, text, now):
                 if idx >= len(choices) and kind == "time":
                     earlier = [o for o in choices if o["kind"] == "time"]
                     # 카드 없이 답하면 기존 카드가 정리되므로 같은 카드를 안내와 함께 다시 보여 준다.
-                    out = _card(ctx, saved["action"]["index"])
+                    out = _card(ctx, None)
                     out["reply"] = out["card"]["text"] = (
                         "더 늦은 시간 대안이 없어요. 기존 일정은 유지했어요."
                         + (
@@ -308,6 +308,7 @@ def reply(s, text, now):
                     n for n, o in enumerate(choices) if o["kind"] == "place"
                 ]
                 current = saved["action"]["index"]
+                current = -1 if current is None else current
                 idx = next(
                     (n for n in alternatives if n > current),
                     next((n for n in alternatives if n != current), len(choices)),
@@ -497,7 +498,7 @@ def apply(s, card, now):
     stale = schedule.Result(
         False, "예보나 일정, 장소 조건이 달라졌어요. 다시 조회해 주세요."
     )
-    if not item:
+    if not item or card["action"]["index"] is None:
         return stale
     selected = ctx["options"][card["action"]["index"]]
     state = s["state"]

@@ -194,8 +194,7 @@ def _process(s: dict, event: Event) -> Decision:
             hint = ""
             if open_names:
                 # 이동이 보류된 일정에는 실내 장소를 권하지 않는다. 일부만 가능하면 그 일정을 짚는다.
-                who = "" if len(open_names) == len(d.weather) else f"{', '.join(open_names)} 일정은 "
-                hint = f"\n{who}‘실내 대안 보여줘’라고 요청하면 대안을 확인할 수 있어요."
+                hint = "".join(f"\n‘{name} 실내 대안 보여줘’라고 요청하면 대안을 확인할 수 있어요." for name in open_names)
             _say(s, "assistant", d.reason + hint)
         if getattr(event, "weather_item", None):
             return d
@@ -1060,6 +1059,8 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
                 raise HTTPException(422, "명시적으로 승인해 주세요.")
             if not s["chat"] or (s["chat"][-1].get("card") or {}).get("card_id") != body.card_id:
                 raise HTTPException(409, "최신 카드에서 다시 선택해 주세요.")
+            if card["action"].get("index") is None:
+                raise HTTPException(409, "반영할 대안을 먼저 골라 주세요.")
         if body.ok and not travel_choices.is_current(s, card):
             raise HTTPException(404, "이동 제안이 바뀌었어요. 최신 대안을 다시 확인해 주세요.")
         status, next_card, next_options = 200, None, []

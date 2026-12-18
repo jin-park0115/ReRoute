@@ -358,3 +358,13 @@ describe('사용자 여행 기록', () => {
     expect(first.proposals[0].alternative_id).toBe('ALT-TAXI')
   })
 })
+
+it('선택이 비어 있는 날씨 대안 카드는 승인 버튼을 막고 보류는 둔다', () => {
+  const card = { card_id: 'c1', text: '', buttons: ['앱 일정에 반영', '보류'],
+    action: { type: 'weather_choice', index: null }, choices: ['09:30 앞당기기'] }
+  const html = renderToStaticMarkup(
+    <ChatLog chat={[{ role: 'assistant', text: '안내', card } as unknown as ChatMessage]} tz="Asia/Seoul"
+      heldAt={null} busy={false} onChoose={() => {}} onConfirm={() => {}} />)
+  expect(html).toMatch(/<button[^>]*disabled=""[^>]*>앱 일정에 반영/)
+  expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*>보류/)
+})

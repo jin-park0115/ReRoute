@@ -60,7 +60,7 @@ export function ChatLog({ chat, tz, heldAt, busy, onConfirm, onChoose }: Props) 
         {open && (
           <div className={rejectId ? 'mt-3 grid gap-2' : 'mt-3 flex gap-2'}>
             {card.buttons.map((label, k) => (
-              <button key={label} type="button" disabled={busy} onClick={() => onConfirm(card.card_id, k === 0)}
+              <button key={label} type="button" disabled={busy || (k === 0 && card.action.type === 'weather_choice' && card.action.index == null)} onClick={() => onConfirm(card.card_id, k === 0)}
                 className={`min-h-11 flex-1 rounded-xl px-3 disabled:opacity-45 ${k === 0 ? 'bg-primary text-white' : 'border border-field bg-white'}`}>
                 {k === 0 ? confirmLabel(card, label) : label}
               </button>
