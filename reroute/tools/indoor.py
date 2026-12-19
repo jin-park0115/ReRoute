@@ -98,9 +98,12 @@ def recommend_indoor(
             continue
         matched = sorted(set(interests).intersection(place.tags))
         limit = deadline or end
+        # 다음 일정(없으면 원래 일정 끝)에 늦지 않고 문 닫기 전까지 머물 수 있는 최대 시간
+        latest = min(as_utc(add_minutes(limit, -inbound)), as_utc(closes))
+        stay = int((latest - as_utc(arrival)).total_seconds() // 60)
         reason = (
-            f"이동 {place.one_way_min}+{inbound}분과 관람 {place.visit_min}분 뒤 "
-            f"{'다음 일정' if deadline else '일정 종료'}까지 {int((as_utc(limit) - as_utc(back)).total_seconds() // 60)}분 여유예요."
+            f"갈 때 {place.one_way_min}분 · 올 때 {inbound}분 · "
+            f"{'다음 일정' if deadline else '원래 일정 끝'}에 늦지 않게 최대 {stay}분 머물 수 있어요(기본 관람 {place.visit_min}분)."
         )
         if row.get("route_text"):
             reason += " " + row["route_text"]

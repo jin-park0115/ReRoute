@@ -65,7 +65,7 @@ def _find(s, now):
     start_point = origin or center
     destination = routes.point(after)
     day = parse_aware(after.at).astimezone(tz).date()
-    records = indoor_search.search(area, day, start_point)
+    records = indoor_search.search(area, day, start_point, indoor_search.radius_for(minutes))
     if records is None:
         return [], "실제 장소를 조회하지 못했어요. 추천 없이 기존 일정을 유지할게요."
     for row in records:

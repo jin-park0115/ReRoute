@@ -83,3 +83,8 @@ def test_map_usage_reports_count(public, monkeypatch):
     body = TestClient(api.app).get("/map-usage").json()
     assert body["used"] == 1 and body["limit"] == 5 and body["remaining"] == 4 and body["enabled"]
     assert body["google_key"] is True and "fake" not in str(body)  # 키 값은 내보내지 않는다
+
+
+def test_radius_follows_free_time():
+    from reroute.pipeline.indoor_search import radius_for
+    assert radius_for(40) == 3000.0 and radius_for(60) == 5000.0 and radius_for(180) == 35000.0 and radius_for(600) == 50000.0

@@ -41,10 +41,10 @@ def _notice(state, item):
     )
 
 
-def _records(s, area, day):
+def _records(s, area, day, center=None, radius=3000.0):
     if s["scenario_id"] == "S25":
         return json.loads(SAMPLE.read_text(encoding="utf8"))
-    return indoor_search.search(area, day)
+    return indoor_search.search(area, day, center, radius)
 
 
 def _neighbors(state, item):
@@ -74,7 +74,12 @@ def _places(s, item, now, details=None):
     state = s["state"]
     area = getattr(item, "weather_area", None) or getattr(item, "location", None)
     day = parse_aware(item.at).astimezone(ZoneInfo(state.tz)).date()
-    records = _records(s, area, day)
+    before, after = _neighbors(state, item)
+    origin = routes.point(before) if before else None
+    start = parse_aware(item.at)
+    limit = parse_aware(after.at) if after else start + timedelta(minutes=getattr(item, "duration_min", None) or schedule.DEFAULT_MIN)
+    radius = indoor_search.radius_for(int((as_utc(limit) - as_utc(start)).total_seconds() // 60))
+    records = _records(s, area, day, origin, radius)
     deadline = None
     if records and s["scenario_id"] != "S25" and area in indoor_search.AREAS:
         from reroute.pipeline import indoor_fees, indoor_routes
@@ -84,8 +89,6 @@ def _places(s, item, now, details=None):
             records = [r for r in records if r["id"] == details["id"]]
         indoor_fees.enrich(records, day)
         records.sort(key=lambda row: not row.get("fee_date"))
-        before, after = _neighbors(state, item)
-        origin = routes.point(before) if before else None
         destination = routes.point(after) if after else None
         deadline = parse_aware(after.at) if destination else None
         start_label = "직전 일정 위치" if origin else "지역 중심(추정)"
