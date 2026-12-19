@@ -134,7 +134,7 @@ def airport(s, now):
     found = (  # 지도 API 하루 상한·캐시를 거친다
         ("대중교통", external.cached(("airport-transit", *origin.values(), *target.values(), minute),
                                   lambda: routes.transit(origin, target, now), spend_once=False)),
-        ("택시", external.cached(("airport-taxi", *origin.values(), *target.values(), minute),
+        ("택시", external.cached(("airport-taxi", *origin.values(), *target.values(), minute, routes.future(now)),
                                lambda: routes.taxi(origin, target, now, now), spend_once=False)),
     ) if routes.allowed() else (("대중교통", None), ("택시", None))
     lines = [f"{label} → {name} ({now.astimezone(ZoneInfo(state.tz)):%H:%M} 출발 기준)"]

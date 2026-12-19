@@ -392,14 +392,9 @@ def reset(scenario_id: str = DEFAULT_SCENARIO, demo_key: str | None = None) -> N
 @contextmanager
 def _session(request: Request, demo_key: str | None, reset_id: str | None = None, *, require_open=False,
              previous_trip_id: uuid.UUID | None = None, request_id=None, allow_finished=False):
-    # 외부 지도·날씨 API(external.allowed)는 공개 서버에서 시연 암호가 맞은 이 요청 안에서만 연다
-    token = external.DEMO.set(_key_ok(demo_key))
-    try:
-        with _session_body(request, demo_key, reset_id, require_open=require_open, previous_trip_id=previous_trip_id,
-                           request_id=request_id, allow_finished=allow_finished) as s:
-            yield s
-    finally:
-        external.DEMO.reset(token)
+    with _session_body(request, demo_key, reset_id, require_open=require_open, previous_trip_id=previous_trip_id,
+                       request_id=request_id, allow_finished=allow_finished) as s:
+        yield s
 
 
 @contextmanager

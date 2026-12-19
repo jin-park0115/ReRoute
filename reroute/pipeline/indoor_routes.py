@@ -25,7 +25,7 @@ def enrich(rows, origin, start, now, destination=None):
             one_way_min=out["minutes"],
             return_min=back["minutes"],
             mode=out["mode"],
-            basis=out["basis"],
+            basis=out["basis"] if out["basis"] == back["basis"] else f"가는 길 {out['basis']}, 오는 길 {back['basis']}",
             fare=fare,
             admission=admission,
             price_krw=admission + fare if admission is not None and fare is not None else None,

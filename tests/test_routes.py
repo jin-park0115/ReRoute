@@ -15,6 +15,7 @@ A, B, C = ({"latitude": 33.0 + i / 10, "longitude": 126.0 + i / 10} for i in ran
 @pytest.fixture
 def keys(monkeypatch):
     monkeypatch.setattr(routes, "allowed", lambda: True)
+    monkeypatch.setattr(routes, "clock", lambda: NOW)  # 실제 시각을 시연 시각에 맞춘다
     monkeypatch.setenv("REROUTE_KAKAO_REST_KEY", "fake")
     monkeypatch.setenv("REROUTE_GOOGLE_PLACES_KEY", "fake")
 
@@ -31,7 +32,7 @@ def kakao(monkeypatch, summary, seen=None):
 def test_taxi_current_and_future(keys, monkeypatch):
     seen = []
     kakao(monkeypatch, {"duration": 600, "fare": {"taxi": 9000, "toll": 500}}, seen)
-    assert routes.taxi(A, B, NOW + timedelta(minutes=5), NOW)["basis"] == "현재 교통"
+    assert routes.taxi(A, B, NOW + timedelta(minutes=5), NOW)["basis"] == "조회 시점 교통"
     assert routes.taxi(A, B, NOW + timedelta(hours=2), NOW) == {
         "mode": "택시", "minutes": 10, "fare": 9500, "basis": "출발 시각 예측", "provider": "카카오내비"}
     assert seen[0][0] == routes.KAKAO and "departure_time" not in seen[0][1]
@@ -59,6 +60,46 @@ def test_failure_and_blocked_return_none(keys, monkeypatch):
     monkeypatch.setattr(routes, "allowed", lambda: False)
     monkeypatch.setattr(httpx, "get", lambda *a, **kw: pytest.fail("network"))
     assert routes.leg(A, B, NOW, NOW) is None
+
+
+def test_demo_clock_far_departure_uses_future_and_timetable(keys, monkeypatch):
+    """시연 시계(now)가 2027이어도 실제 시각이 2026이면 택시는 미래 예측, 버스는 같은 요일·시각 시간표."""
+    real = datetime.fromisoformat("2026-12-19T15:30:00+09:00")  # 토요일
+    monkeypatch.setattr(routes, "clock", lambda: real)
+    seen, sent = [], []
+    kakao(monkeypatch, {"duration": 720, "fare": {"taxi": 15000, "toll": 0}}, seen)
+    assert routes.taxi(A, B, NOW, NOW)["basis"] == "출발 시각 예측"
+    assert seen[0] == (routes.KAKAO_FUTURE, {**seen[0][1], "departure_time": "202705250900"})
+
+    def post(url, json, **kw):
+        sent.append(json["departureTime"])
+        return httpx.Response(200, request=httpx.Request("POST", url), json={"routes": [{"duration": "1800s"}]})
+
+    monkeypatch.setattr(httpx, "post", post)
+    used = routes.external._USED["calls"]
+    assert routes.transit(A, B, NOW)["basis"] == "동일 요일·시각 시간표 기준(추정)"
+    assert sent == ["2026-12-22T09:00:00+09:00"]  # 2027-05-25는 화요일: 다음 화요일 09:00
+    assert routes.external._USED["calls"] == used + 1  # 바꾼 시각으로 한 번만 조회
+    sent.clear()
+    routes.transit(A, B, datetime.fromisoformat("2027-05-22T15:00:00+09:00"))  # 같은 토요일, 시각은 이미 지남
+    assert sent == ["2026-12-26T15:00:00+09:00"]
+    sent.clear()
+    near = real + timedelta(days=2)
+    assert routes.transit(A, B, near)["basis"] == "출발 시각 예측" and sent == [near.isoformat()]
+    monkeypatch.setattr(httpx, "post", lambda url, **kw: httpx.Response(200, request=httpx.Request("POST", url), json={}))
+    assert routes.transit(A, B, NOW) is None  # 시간표가 없으면 숫자를 만들지 않는다
+
+
+def test_leg_cache_splits_current_and_future(keys, monkeypatch):
+    calls = []
+    monkeypatch.setattr(routes, "taxi", lambda o, d, t, n: calls.append(t) or {"mode": "택시", "minutes": 5, "fare": 1, "basis": "b", "provider": "p"})
+    when = NOW + timedelta(minutes=10, seconds=30)
+    routes.leg(A, B, when, NOW)
+    routes.leg(A, B, when, NOW)
+    assert len(calls) == 1  # 같은 기준이면 캐시
+    monkeypatch.setattr(routes, "clock", lambda: NOW + timedelta(seconds=40))  # 이제 '곧 출발'
+    routes.leg(A, B, when, NOW)
+    assert len(calls) == 2
 
 
 def test_point_uses_stored_coords_only():
