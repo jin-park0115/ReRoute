@@ -107,3 +107,8 @@ def test_demo_key_reaches_route_threads(public, monkeypatch):
     finally:
         external.DEMO.reset(token)
     assert seen == [True]
+
+
+def test_radius_follows_free_time():
+    from reroute.pipeline.indoor_search import radius_for
+    assert radius_for(40) == 3000.0 and radius_for(60) == 5000.0 and radius_for(180) == 35000.0 and radius_for(600) == 50000.0
