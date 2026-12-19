@@ -1,0 +1,63 @@
+"""외부 유료·실시간 API 게이트. 공개 서버에서는 시연 암호가 맞은 요청 안에서만 연다. CI는 언제나 닫는다."""
+
+import os
+from contextvars import ContextVar
+from datetime import UTC, datetime
+from threading import Lock
+from time import monotonic
+
+# api._session이 요청마다 정한다. 백그라운드 스레드는 기본값(False)을 본다
+DEMO: ContextVar[bool] = ContextVar("reroute_external_demo", default=False)
+FRESH: ContextVar[bool] = ContextVar("reroute_external_fresh", default=False)  # 승인 재확인: 캐시를 읽지 않음
+CACHE_SEC = 600
+_LOCK = Lock()
+_USED: dict = {"day": None, "calls": 0}
+_CACHE: dict = {}  # shortcut: 프로세스 메모리, 여러 대로 늘리면 공유 저장소로
+
+
+def public() -> bool:
+    # Render는 RENDER_EXTERNAL_URL을 자동으로 넣는다: REROUTE_PUBLIC을 빠뜨려도 공개 서버로 잠근다
+    return os.getenv("REROUTE_PUBLIC") == "1" or bool(os.getenv("RENDER_EXTERNAL_URL"))
+
+
+def allowed() -> bool:
+    return not os.getenv("CI") and (not public() or DEMO.get())
+
+
+def daily_limit() -> int:
+    return int(os.getenv("REROUTE_DAILY_MAP_CALLS") or 200)
+
+
+def _today() -> int:
+    today = datetime.now(UTC).date()
+    if _USED["day"] != today:
+        _USED.update(day=today, calls=0)
+    return _USED["calls"]
+
+
+def limited() -> bool:
+    with _LOCK:
+        return _today() >= daily_limit()
+
+
+def spend() -> bool:
+    """지도 API 호출 1회를 쓴다. 오늘 상한이면 False: 호출하지 말 것."""
+    with _LOCK:
+        if _today() >= daily_limit():
+            return False
+        _USED["calls"] += 1
+        return True
+
+
+def cached(key, fetch, fresh=None):
+    """같은 조회는 CACHE_SEC 동안 재사용. 성공(None 아님)만 담고, 상한이면 부르지 않고 None.
+    fresh: 다른 스레드에서 부를 때 FRESH를 대신 넘긴다(스레드 풀은 ContextVar를 물려받지 않음)."""
+    hit = _CACHE.get(key)
+    if hit and not (FRESH.get() if fresh is None else fresh) and monotonic() - hit[0] < CACHE_SEC:
+        return hit[1]
+    if not spend():
+        return None
+    value = fetch()
+    if value is not None:
+        _CACHE[key] = (monotonic(), value)
+    return value

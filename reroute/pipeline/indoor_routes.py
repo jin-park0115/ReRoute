@@ -7,6 +7,8 @@ from datetime import timedelta
 
 import httpx
 
+from reroute import external
+
 GOOGLE = "https://routes.googleapis.com/directions/v2:computeRoutes"
 KAKAO = "https://apis-navi.kakaomobility.com/v1/directions"
 
@@ -74,14 +76,24 @@ def _taxi(origin, destination, departure):
 
 
 def enrich(rows, center, start):
+    # 후보는 indoor_search.search(external.allowed 게이트)에서만 온다: 여기서는 상한과 캐시만 본다
+    fresh = external.FRESH.get()
+
+    def leg_once(leg, origin, destination, departure):
+        key = (leg.__name__, tuple(origin.values()), tuple(destination.values()), departure.isoformat())
+        result = external.cached(key, lambda: leg(origin, destination, departure), fresh)
+        if result is None:  # 오늘 조회 한도: 값을 만들지 않고 이 후보를 건너뛴다
+            raise ValueError
+        return result
+
     def lookup(row):
         target = row["coords"]
         taxi = bool(os.getenv("REROUTE_KAKAO_REST_KEY"))
         leg = _taxi if taxi else _transit
         try:
-            outbound, a = leg(center, target, start)
-            back, b = leg(
-                target, center, start + timedelta(minutes=outbound + row["visit_min"])
+            outbound, a = leg_once(leg, center, target, start)
+            back, b = leg_once(
+                leg, target, center, start + timedelta(minutes=outbound + row["visit_min"])
             )
             if not (0 < outbound <= 1440 and 0 < back <= 1440):
                 return

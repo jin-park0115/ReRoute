@@ -8,6 +8,7 @@ from threading import Event, Thread
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+from reroute import external
 from reroute.pipeline import open_meteo
 from reroute.tools.timeutil import as_utc
 from reroute.types import Item
@@ -16,8 +17,8 @@ logger = logging.getLogger(__name__)
 
 
 def enabled() -> bool:
-    return (os.getenv("REROUTE_WEATHER_LIVE") == "1" and os.getenv("REROUTE_PUBLIC") != "1"
-            and not os.getenv("RENDER_EXTERNAL_URL") and not os.getenv("CI"))
+    # 백그라운드 스레드라 요청의 시연 암호를 볼 수 없다: 공개 서버에서는 계속 꺼 둔다
+    return os.getenv("REROUTE_WEATHER_LIVE") == "1" and external.allowed()
 
 
 def clock() -> datetime:

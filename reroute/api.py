@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from reroute import (
     alerts,
+    external,
     flight_monitor,
     gmail_api,
     gmail_push,
@@ -141,13 +142,12 @@ def _used_today() -> int:
 def _mode(demo_key: str | None) -> str:
     """이 요청이 쓸 모드. 유료(replay)는 공개 서버면 암호가 맞을 때만. 요청마다 다시 정한다."""
     mode = resolve_mode().mode
-    # Render는 RENDER_EXTERNAL_URL을 자동으로 넣는다: REROUTE_PUBLIC을 빠뜨려도 공개 서버로 잠근다
-    public = os.getenv("REROUTE_PUBLIC") == "1" or bool(os.getenv("RENDER_EXTERNAL_URL"))
-    if mode != "cached" and public:
-        secret = os.getenv("REROUTE_DEMO_KEY") or ""
-        if not (secret and demo_key and hmac.compare_digest(secret.encode(), demo_key.encode())):
-            return "cached"
-    return mode
+    return "cached" if mode != "cached" and external.public() and not _key_ok(demo_key) else mode
+
+
+def _key_ok(demo_key: str | None) -> bool:
+    secret = os.getenv("REROUTE_DEMO_KEY") or ""
+    return bool(secret and demo_key and hmac.compare_digest(secret.encode(), demo_key.encode()))
 
 
 def _gmail_mode(demo_key: str | None) -> str:
@@ -391,6 +391,19 @@ def reset(scenario_id: str = DEFAULT_SCENARIO, demo_key: str | None = None) -> N
 @contextmanager
 def _session(request: Request, demo_key: str | None, reset_id: str | None = None, *, require_open=False,
              previous_trip_id: uuid.UUID | None = None, request_id=None, allow_finished=False):
+    # 외부 지도·날씨 API(external.allowed)는 공개 서버에서 시연 암호가 맞은 이 요청 안에서만 연다
+    token = external.DEMO.set(_key_ok(demo_key))
+    try:
+        with _session_body(request, demo_key, reset_id, require_open=require_open, previous_trip_id=previous_trip_id,
+                           request_id=request_id, allow_finished=allow_finished) as s:
+            yield s
+    finally:
+        external.DEMO.reset(token)
+
+
+@contextmanager
+def _session_body(request: Request, demo_key: str | None, reset_id: str | None = None, *, require_open=False,
+                  previous_trip_id: uuid.UUID | None = None, request_id=None, allow_finished=False):
     store = trip_memory.connect(request)
     with _LOCK:
         if store is None:
