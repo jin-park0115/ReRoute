@@ -84,13 +84,19 @@ def _find(s, now, mode=None, place_id=None, depart=None):
     indoor_routes.enrich(records, start_point, start, now, destination or center, mode)
     copy = state.model_copy(deep=True)
     copy.items.append(gap)
+    budget = state.traveler.get("max_extra_cost")
+    # 가격을 모르는 곳도 '가격 미확인'으로 보여 준다(예산 안이라고 단정하지 않음). 가격이 확인돼 넘으면 뺀다
     found = indoor.recommend_indoor(
         copy, GAP, now, [r for r in records if r["one_way_min"]], travel_allowed=True,
-        budget_krw=state.traveler.get("max_extra_cost"), interests=state.traveler.get("interests") or (),
+        budget_krw=None, interests=state.traveler.get("interests") or (),
         deadline=parse_aware(after.at),
     )
+    # 합계를 몰라도 확인된 부분(운임·입장료)만으로 예산을 넘으면 뺀다
+    known = {r["id"]: r.get("known_fare", 0) + (r.get("admission") or 0) for r in records if r["one_way_min"]}
+    found["options"] = [p for p in found["options"] if budget is None or known.get(p["id"], 0) <= budget]
     if not found["options"]:
-        return [], f"{getattr(after, 'name', after.id)} 전까지 다녀올 수 있는 곳을 찾지 못했어요. " + found["message"]
+        return [], f"{getattr(after, 'name', after.id)} 전까지 다녀올 수 있는 곳을 찾지 못했어요. " + (
+            found["message"] or f"확인된 가격이 예산({budget:,}원)을 넘어요.")
     start_label = "직전 일정 위치" if origin else "지역 중심(추정)"
     end_label = f"{getattr(after, 'name', after.id)}" if destination else f"{area} 중심(추정)"
     cards = []
@@ -101,7 +107,8 @@ def _find(s, now, mode=None, place_id=None, depart=None):
                     and p["leave"][11:16] <= r["hours"][day.isoformat()][1]), None)
         if row is None:
             continue
-        cost = "가격 미확인" if p["price_krw"] is None else f"{p['price_krw']:,}원"
+        cost = f"{p['price_krw']:,}원" if p["price_krw"] is not None else (
+            f"가격 미확인(예산 {budget:,}원 안인지 확인 필요)" if budget is not None else "가격 미확인")
         fare = "미확인" if row["fare"] is None else f"{row['fare']:,}원"
         opens, closes = row["hours"][day.isoformat()]
         cards.append({
@@ -117,7 +124,9 @@ def _find(s, now, mode=None, place_id=None, depart=None):
             "buttons": ["일정에 추가", "취소"],  # 화면은 카드마다 버튼 목록이 있어야 그린다(없으면 루티 화면이 멈춤)
             "action": {"type": "add_item", "item": {
                 "name": p["name"], "at": p["arrival"], "location": area,
-                "duration_min": row["visit_min"], "opens": opens, "closes": closes,
+                "duration_min": row["visit_min"],
+                # 같은 요일로 추정한 영업시간은 확정 제약으로 저장하지 않는다
+                **({} if row.get("hours_note") else {"opens": opens, "closes": closes}),
             }},
             "_context": {"nearby": True, "place": p, "pick_mode": mode, "depart": start.isoformat(),
                          "route": {k: row.get(k) for k in ("mode", "fare", "admission", "one_way_min", "return_min", "steps")},
@@ -137,19 +146,22 @@ def airport(s, now):
     if len(codes) != 1:
         return "어느 공항인지 일정에서 확인할 수 없어요. 공항 이름과 함께 다시 물어봐 주세요."
     name, target = AIRPORTS[codes.pop()]
-    before = next((i for i in reversed(_timed(state)) if as_utc(i.at) <= as_utc(now)), None)
-    origin, label = (routes.point(before), "직전 일정 위치") if before else (None, "")
-    area = getattr(before, "location", None) if before else None
+    timed = _timed(state)
+    before = next((i for i in reversed(timed) if as_utc(i.at) <= as_utc(now)), None)
+    # 첫 일정 전이면 다음 일정 장소를 출발점으로 추정한다(현재 위치는 모른다)
+    ref = before or next((i for i in timed if as_utc(i.at) > as_utc(now)), None)
+    origin, label = (routes.point(ref), "직전 일정 위치" if before else "다음 일정 위치(추정)") if ref else (None, "")
+    area = getattr(ref, "location", None) if ref else None
     if not origin and area in indoor_search.AREAS:
         lat, lon = indoor_search.AREAS[area]
         origin, label = {"latitude": lat, "longitude": lon}, f"{area} 중심(추정)"
     if not origin:
         return "출발 위치 좌표가 없어 공항 이동을 비교할 수 없어요. 일정의 장소를 먼저 확인해 주세요."
-    minute = now.strftime("%Y%m%d%H%M")
+    slot = routes.slot(now)
     found = (  # 지도 API 하루 상한·캐시를 거친다
-        ("대중교통", external.cached(("airport-transit", *origin.values(), *target.values(), minute),
+        ("대중교통", external.cached(("airport-transit", *origin.values(), *target.values(), *slot),
                                   lambda: routes.transit(origin, target, now), spend_once=False)),
-        ("택시", external.cached(("airport-taxi", *origin.values(), *target.values(), minute),
+        ("택시", external.cached(("airport-taxi", *origin.values(), *target.values(), *slot),
                                lambda: routes.taxi(origin, target, now, now), spend_once=False)),
     ) if routes.allowed() else (("대중교통", None), ("택시", None))
     lines = [f"{label} → {name} ({now.astimezone(ZoneInfo(state.tz)):%H:%M} 출발 기준)"]

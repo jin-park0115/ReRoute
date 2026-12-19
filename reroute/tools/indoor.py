@@ -109,6 +109,8 @@ def recommend_indoor(
             reason += " 대중교통 시간표 기준 추정이에요."
         if row.get("route_text"):
             reason += " " + row["route_text"]
+        if row.get("hours_note"):
+            reason += f" {row['hours_note']}."
         if matched:
             reason += f" 관심사({', '.join(matched)})와 맞아요."
         options[place.id] = {

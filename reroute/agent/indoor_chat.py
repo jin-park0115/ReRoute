@@ -635,8 +635,9 @@ def reply(s, text, now, button=None):
                 route += f" · 총비용만 입력 가능 (장소 {n} 비용 3000원 예시)"
             else:
                 route += f" · 편도 시간과 총비용을 알려주세요 (예시 ‘장소 {n} 편도 10분 비용 3000원’)"
+            note = f" ({row['hours_note']})" if row.get("hours_note") else ""
             lines.append(
-                f"장소 {n} · {row['name']} · {'~'.join(hours)} · {route} · {row['source']}"
+                f"장소 {n} · {row['name']} · {'~'.join(hours)}{note} · {route} · {row['source']}"
             )
         lines.append(
             "지도에서 확인한 값으로 입력해 주세요. 예시 금액은 실제 요금과 다를 수 있어요."

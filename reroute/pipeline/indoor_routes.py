@@ -36,8 +36,9 @@ def enrich(rows, origin, start, now, destination=None, mode=None):
             one_way_min=out["minutes"],
             return_min=back["minutes"],
             mode=out["mode"],
-            basis=out["basis"],
+            basis=out["basis"] if out["basis"] == back["basis"] else f"가는 길 {out['basis']}, 오는 길 {back['basis']}",
             fare=fare,
+            known_fare=sum(leg["fare"] for leg in (out, back) if leg["fare"] is not None),  # 예산 하한 판단용
             admission=admission,
             price_krw=admission + fare if admission is not None and fare is not None else None,
         )
@@ -96,4 +97,5 @@ def steps_text(row, tz) -> str:
         lines.append(f"{label}: " + " → ".join(
             f"{hm(t['depart'])} {t['from'] or '정류장 미확인'}에서 {t['line'] or '노선 미확인'} 승차, {hm(t['arrive'])} {t['to'] or '정류장 미확인'} 하차"
             for t in steps))
-    return "\n".join(lines) + "\n시간표 기준이라 배차·지연은 반영하지 않았어요."
+    note = "\n먼 날짜라 같은 요일 시간표로 추정한 노선·시각이에요. 그날 시간표와 다를 수 있어요." if "추정" in (row.get("basis") or "") else ""
+    return "\n".join(lines) + "\n시간표 기준이라 배차·지연은 반영하지 않았어요." + note

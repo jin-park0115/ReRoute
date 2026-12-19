@@ -18,7 +18,8 @@ logger = logging.getLogger(__name__)
 
 def enabled() -> bool:
     # 백그라운드 스레드라 요청의 시연 암호를 볼 수 없다: 공개 서버에서는 계속 꺼 둔다
-    return os.getenv("REROUTE_WEATHER_LIVE") == "1" and external.allowed()
+    # 날씨 실시간 감시는 서버 전체 작업이라 공개 서버에서는 계속 끈다(지도 조회만 상한으로 연다)
+    return os.getenv("REROUTE_WEATHER_LIVE") == "1" and external.allowed() and not external.public()
 
 
 def clock() -> datetime:
