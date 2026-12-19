@@ -46,7 +46,10 @@ def limited() -> bool:
 def usage() -> dict:
     """오늘(UTC 날짜) 쓴 지도 호출 수와 상한. 서버를 다시 켜면 0부터 센다."""
     with _LOCK:
-        return {"used": _today(), "limit": daily_limit(), "day": str(_USED["day"]), "enabled": allowed()}
+        used, limit = _today(), daily_limit()
+        return {"used": used, "limit": limit, "remaining": max(limit - used, 0), "day": str(_USED["day"]),
+                "enabled": allowed(), "google_key": bool(os.getenv("REROUTE_GOOGLE_PLACES_KEY")),
+                "kakao_key": bool(os.getenv("REROUTE_KAKAO_REST_KEY"))}  # 키 값은 내보내지 않는다
 
 
 def spend() -> bool:

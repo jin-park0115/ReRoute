@@ -2,7 +2,8 @@
 
 import math
 import os
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -30,6 +31,10 @@ VISIT_MIN = {
     "movie_theater": 150,
     "library": 40,
 }
+
+
+def today() -> date:
+    return datetime.now(ZoneInfo("Asia/Seoul")).date()  # 서버 시간대(UTC)와 무관하게 서울 날짜
 
 
 def enabled():
@@ -79,7 +84,7 @@ def search(area: str, day: date, center: dict | None = None) -> list[dict] | Non
     ):
         return None
     # Google 영업시간은 이번 주 실제 날짜만 준다: 그보다 먼 날은 같은 요일 영업시간으로 추정하고 밝힌다
-    estimated = day > date.today() + timedelta(days=6)
+    estimated = day > today() + timedelta(days=6)
     rows = []
     for place, route in zip(places, routes, strict=True):
         try:

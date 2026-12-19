@@ -81,7 +81,9 @@ def _find(s, now):
         budget_krw=None, interests=state.traveler.get("interests") or (),
         deadline=parse_aware(after.at),
     )
-    found["options"] = [p for p in found["options"] if budget is None or p["price_krw"] is None or p["price_krw"] <= budget]
+    # 합계를 몰라도 확인된 부분(운임·입장료)만으로 예산을 넘으면 뺀다
+    known = {r["id"]: sum(x for x in (r.get("fare"), r.get("admission")) if x is not None) for r in records if r["one_way_min"]}
+    found["options"] = [p for p in found["options"] if budget is None or known.get(p["id"], 0) <= budget]
     if not found["options"]:
         return [], f"{getattr(after, 'name', after.id)} 전까지 다녀올 수 있는 곳을 찾지 못했어요. " + (
             found["message"] or f"확인된 가격이 예산({budget:,}원)을 넘어요.")
@@ -108,7 +110,9 @@ def _find(s, now):
             "buttons": ["일정에 추가", "보류"],  # 화면 카드는 버튼 목록이 있어야 그린다
             "action": {"type": "add_item", "item": {
                 "name": p["name"], "at": p["arrival"], "location": area,
-                "duration_min": row["visit_min"], "opens": opens, "closes": closes,
+                "duration_min": row["visit_min"],
+                # 같은 요일로 추정한 영업시간은 확정 제약으로 저장하지 않는다
+                **({} if row.get("hours_note") else {"opens": opens, "closes": closes}),
             }},
             "_context": {"nearby": True, "place": p,
                          "route": {k: row[k] for k in ("mode", "fare", "admission", "one_way_min", "return_min")},

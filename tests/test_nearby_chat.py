@@ -269,3 +269,19 @@ def test_airport_before_first_item_uses_next_area(monkeypatch):
     monkeypatch.setattr(routes, "taxi", lambda o, d, t, n: {**found, "mode": "택시"})
     text = ask(c, "공항까지 버스랑 택시 비교해줘")["reply"]
     assert "제주 애월 중심(추정)" in text and "조회 실패" not in text
+
+
+def test_known_fare_over_budget_and_estimated_hours(setup):
+    c, found = setup
+    for row in found["rows"]:
+        row["price_krw"] = None  # 입장료 미확인
+    found["fare"] = 6000  # 왕복 12,000원: 운임만으로 예산 초과
+    api._S["state"].traveler["max_extra_cost"] = 10000
+    out = ask(c)
+    assert out["card"] is None and "예산(10,000원)을 넘어요" in out["reply"]
+    found["fare"] = 1000
+    for row in found["rows"]:
+        row["hours_note"] = "영업시간은 같은 요일 기준(추정)"
+    card = ask(c)["card"]
+    assert "같은 요일 기준(추정)" in card["text"]
+    assert "opens" not in card["action"]["item"]  # 추정 영업시간은 확정 제약으로 저장하지 않는다

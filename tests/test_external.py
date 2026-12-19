@@ -81,4 +81,5 @@ def test_map_usage_reports_count(public, monkeypatch):
     monkeypatch.setenv("REROUTE_DAILY_MAP_CALLS", "5")
     external.spend()
     body = TestClient(api.app).get("/map-usage").json()
-    assert body["used"] == 1 and body["limit"] == 5 and body["enabled"]
+    assert body["used"] == 1 and body["limit"] == 5 and body["remaining"] == 4 and body["enabled"]
+    assert body["google_key"] is True and "fake" not in str(body)  # 키 값은 내보내지 않는다

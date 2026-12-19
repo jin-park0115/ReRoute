@@ -618,8 +618,10 @@ def test_far_date_uses_same_weekday_hours(monkeypatch):
     """Google 영업시간은 이번 주 날짜만 준다: 먼 날짜는 같은 요일 영업시간을 쓰고 추정이라 밝힌다."""
     monkeypatch.setattr(indoor_search, "enabled", lambda: True)
     monkeypatch.setenv("REROUTE_GOOGLE_PLACES_KEY", "fake")
+    now = date(2026, 12, 19)  # 기준 날짜를 고정한다
+    monkeypatch.setattr(indoor_search, "today", lambda: now)
     target = date(2027, 5, 25)  # 화요일
-    week = [date.today() + timedelta(days=n) for n in range(7)]
+    week = [now + timedelta(days=n) for n in range(7)]
     same = next(d for d in week if d.weekday() == target.weekday())
     other = next(d for d in week if d.weekday() != target.weekday())
 
