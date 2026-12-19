@@ -102,6 +102,71 @@ def test_no_route_then_slack_approval_then_separate_transport_approval(room, pri
     assert api._S["state"].model_dump(exclude={"notified"}) == approved
 
 
+@pytest.fixture
+def approved_limo(room):
+    client, card, _ = room
+    trip = confirm(client, card).json()["trip"]
+    assert confirm(client, trip["chat"][-1]["card"]["card_id"]).is_success
+    proposal, = api._S["state"].proposals
+    assert proposal.status == "approved" and proposal.alternative_id == "ALT-LIMO"
+    return room
+
+
+@pytest.mark.parametrize("channel", ["chat", "slack"])
+def test_earlier_meeting_warns_before_and_after_without_replacing_approved_ride(approved_limo, channel):
+    client, _, messages = approved_limo
+    state = api._S["state"]
+    before = state.model_dump()
+    if channel == "chat":
+        card = client.post("/chat", json={"text": "약속 30분 당겨줘"}).json()["card"]
+        preview = card["text"]
+    else:
+        messages.append(("A", "저녁 약속 22시로 확정"))
+        assert api._S["slack_watch"].refresh_before_approval(state)
+        card = client.get("/slack/watch").json()["notices"][0]["card"]
+        preview = card["impact"]
+    assert api._S["state"].model_dump() == before
+    for fact in ("리무진 버스", "22:10", "10분 지각"):
+        assert fact in preview
+    response = confirm(client, card["card_id"])
+    assert response.is_success
+    data = response.json()
+    for fact in ("22:30 → 22:00", "리무진 버스", "22:10", "10분 지각"):
+        assert fact in data["reply"]
+    assert "card" not in data["trip"]["chat"][-1]
+    current = api._S["state"]
+    assert current.model_dump()["proposals"] == before["proposals"]
+    assert data["trip"]["vendor_requests"] == before.get("vendor_requests", [])
+    assert next(i for i in current.items if i.id == "CAR-1") == next(i for i in state.items if i.id == "CAR-1")
+
+
+@pytest.mark.parametrize("minutes, expected", [(0, "정각"), (5, "5분 지각"), (None, "확인 필요")])
+def test_approved_ride_includes_hotel_to_meeting_leg(approved_limo, minutes, expected):
+    client, _, _ = approved_limo
+    state = api._S["state"]
+    next(leg for leg in state.legs if leg["from"] == "HTL-1" and leg["to"] == "APT-1")["travel_min"] = minutes
+    card = client.post("/chat", json={"text": "약속 22시 10분으로 바꿔줘"}).json()["card"]
+    assert expected in card["text"]
+    assert ("지각" in card["text"]) == (minutes == 5)
+
+
+@pytest.mark.parametrize("case", ["이전 운항 통지", "다른 여행", "다른 운항일", "다른 항공편"])
+def test_approved_ride_must_match_current_flight_notice(approved_limo, case):
+    client, _, _ = approved_limo
+    state = api._S["state"]
+    original = next(n for n in state.notified if n["event_id"] == state.proposals[0].source_event_id)
+    if case == "이전 운항 통지":
+        corrected = deepcopy(original)
+        corrected["event_id"] = "corrected"
+        corrected["key"]["after"] = "2027-05-24T20:35:00+09:00"
+        state.notified.append(corrected)
+    else:
+        original["key"].update({"다른 여행": {"trip_id": "other"}, "다른 운항일": {"flight_date": "2027-05-25"},
+                                "다른 항공편": {"flight": "KE0001"}}[case])
+    card = client.post("/chat", json={"text": "약속 30분 당겨줘"}).json()["card"]
+    assert "리무진" not in card["text"] and "확인해 주세요" in card["text"]
+
+
 @pytest.mark.parametrize("case", ["거절", "번복", "조회 실패", "일정 버전 변경"])
 def test_no_recalculation_when_not_applied(room, case, monkeypatch):
     client, card, messages = room

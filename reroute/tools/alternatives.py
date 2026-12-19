@@ -173,6 +173,23 @@ def _meeting_check(meetings: list[tuple[Item, datetime, int | None]], arrival: d
     return kept, risks, unknown, details
 
 
+def approved_meeting_note(state: TripState, item_id: str, depart: datetime, source: str) -> tuple[str, list[str]]:
+    """추천 때와 같은 구간으로 승인한 이동편의 약속 도착만 검사한다. 제안은 바꾸지 않는다."""
+    approved = {p.alternative_id for p in state.proposals
+                if p.status == "approved" and p.source_event_id == source}
+    rides = [a for a in state.alternatives if a["id"] in approved]
+    hotels = [i for i in state.items if i.type == "hotel" and i.status != "cancelled"]
+    if len(rides) != 1 or len(hotels) != 1:
+        return "", []
+    meeting = next((m for m in _meetings(state, hotels[0], depart) if m[0].id == item_id), None)
+    if not meeting:
+        return "", []
+    ride = rides[0]
+    arrival = add_minutes(depart, ride["travel_min"])
+    _, risks, _, details = _meeting_check([meeting], arrival, state.traveler.get("buffer_min") or 0)
+    return f" 승인한 {ride.get('name') or '이동편'} 기준 숙소 도착은 {arrival:%H:%M}입니다. {details[0]}.", risks
+
+
 def no_meeting_route(options: list[Alternative]) -> bool:
     """약속까지 검사한 지상 후보가 모두 탈락하면 이동편 없이 독립적인 문의만 준비한다."""
     return any(a.kept is not None for a in options) and not any(a.passed or a.kind == "flight" for a in options)
