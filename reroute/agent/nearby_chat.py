@@ -82,7 +82,7 @@ def _find(s, now):
         deadline=parse_aware(after.at),
     )
     # 합계를 몰라도 확인된 부분(운임·입장료)만으로 예산을 넘으면 뺀다
-    known = {r["id"]: sum(x for x in (r.get("fare"), r.get("admission")) if x is not None) for r in records if r["one_way_min"]}
+    known = {r["id"]: r.get("known_fare", 0) + (r.get("admission") or 0) for r in records if r["one_way_min"]}
     found["options"] = [p for p in found["options"] if budget is None or known.get(p["id"], 0) <= budget]
     if not found["options"]:
         return [], f"{getattr(after, 'name', after.id)} 전까지 다녀올 수 있는 곳을 찾지 못했어요. " + (

@@ -285,3 +285,15 @@ def test_known_fare_over_budget_and_estimated_hours(setup):
     card = ask(c)["card"]
     assert "같은 요일 기준(추정)" in card["text"]
     assert "opens" not in card["action"]["item"]  # 추정 영업시간은 확정 제약으로 저장하지 않는다
+
+
+def test_one_known_leg_fare_over_budget(setup, monkeypatch):
+    c, found = setup
+    # 가는 길만 운임 확인, 오는 길(다음 일정 좌표로) 미확인. 스레드 순서와 무관하게 목적지로 정한다
+    monkeypatch.setattr(routes, "leg", lambda o, d, t, n: {"mode": "택시", "minutes": 10, "fare": None if d == NEXT else 12000,
+                                                           "basis": "b", "provider": "p"})
+    for row in found["rows"]:
+        row["price_krw"] = None
+    api._S["state"].traveler["max_extra_cost"] = 10000
+    out = ask(c)
+    assert out["card"] is None and "예산(10,000원)을 넘어요" in out["reply"]

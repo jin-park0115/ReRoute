@@ -27,6 +27,7 @@ def enrich(rows, origin, start, now, destination=None):
             mode=out["mode"],
             basis=out["basis"] if out["basis"] == back["basis"] else f"가는 길 {out['basis']}, 오는 길 {back['basis']}",
             fare=fare,
+            known_fare=sum(leg["fare"] for leg in (out, back) if leg["fare"] is not None),  # 예산 하한 판단용
             admission=admission,
             price_krw=admission + fare if admission is not None and fare is not None else None,
         )
