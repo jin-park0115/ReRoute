@@ -1,6 +1,7 @@
 import httpx
 import pytest
 
+from reroute import external
 from reroute.pipeline import routes
 
 
@@ -9,8 +10,10 @@ def keys(monkeypatch):
     monkeypatch.setattr(routes, "allowed", lambda: True)
     monkeypatch.setenv("REROUTE_KAKAO_REST_KEY", "fake")
     routes._PLACES.clear()
+    external._CACHE.clear()
     yield
     routes._PLACES.clear()
+    external._CACHE.clear()
 
 
 def serve(monkeypatch, answers):
@@ -38,6 +41,7 @@ def test_keyword_fallback_and_ambiguity(monkeypatch):
     serve(monkeypatch, {"address.json": [], "keyword.json": ONE})
     assert routes.geocode("제주시 해안로 1")["latitude"] == 33.51
     routes._PLACES.clear()
+    external._CACHE.clear()
     serve(monkeypatch, {"address.json": [], "keyword.json": ONE * 2})
     assert routes.geocode("제주시 해안로 1") is None  # 여러 곳이면 고르지 않는다
 
@@ -50,6 +54,7 @@ def test_blocked_missing_or_failing(monkeypatch):
     assert routes.geocode(None) is None and routes.geocode("숙소") is None
     monkeypatch.setattr(routes, "allowed", lambda: False)
     routes._PLACES.clear()
+    external._CACHE.clear()
     monkeypatch.setattr(httpx, "get", lambda *a, **kw: pytest.fail("network"))
     assert routes.geocode("제주시 해안로 1") is None
 
@@ -69,6 +74,7 @@ def test_google_fallback_when_kakao_fails(monkeypatch):
     google(monkeypatch, [spot])
     assert routes.geocode("제주시 해안로 1") == {"latitude": 33.48, "longitude": 126.49}
     routes._PLACES.clear()
+    external._CACHE.clear()
     google(monkeypatch, [spot, spot])
     assert routes.geocode("제주시 해안로 1") is None  # 두 곳이면 고르지 않는다
 
@@ -77,3 +83,19 @@ def test_kakao_ambiguous_does_not_fall_back(monkeypatch):
     serve(monkeypatch, {"address.json": ONE * 2})
     monkeypatch.setattr(httpx, "post", lambda *a, **kw: pytest.fail("google"))
     assert routes.geocode("제주시 해안로 1") is None
+
+
+def test_leg_is_gated_cached_and_capped(monkeypatch):
+    from datetime import datetime
+
+    calls = []
+    monkeypatch.setattr(routes, "taxi", lambda *a: calls.append(1) or {"minutes": 15})
+    a, b, when = {"latitude": 33.4, "longitude": 126.3}, {"latitude": 33.5, "longitude": 126.5}, datetime(2027, 5, 25, 10)
+    assert routes.leg(a, b, when, when) == routes.leg(a, b, when, when) == {"minutes": 15}
+    assert len(calls) == 1  # 같은 구간·출발 시각은 캐시
+    external._USED["calls"] = external.daily_limit()
+    assert routes.leg(a, {"latitude": 33.6, "longitude": 126.6}, when, when) is None and len(calls) == 1  # 상한
+    monkeypatch.setattr(routes, "allowed", lambda: False)
+    external._CACHE.clear()
+    external._USED["calls"] = 0
+    assert routes.leg(a, b, when, when) is None and len(calls) == 1  # 게이트 닫힘

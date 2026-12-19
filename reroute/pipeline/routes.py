@@ -10,6 +10,8 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from reroute import external
+
 GOOGLE = "https://routes.googleapis.com/directions/v2:computeRoutes"
 KAKAO = "https://apis-navi.kakaomobility.com/v1/directions"
 GOOGLE_TEXT = "https://places.googleapis.com/v1/places:searchText"
@@ -20,8 +22,8 @@ SOON = timedelta(minutes=10)  # 이보다 늦은 출발은 현재 교통이 아�
 
 
 def allowed() -> bool:
-    """CI와 공개 배포에서는 유료 외부 조회를 하지 않는다."""
-    return not os.getenv("CI") and os.getenv("REROUTE_PUBLIC") != "1" and not os.getenv("RENDER_EXTERNAL_URL")
+    """CI에서는 끄고, 공개 배포에서는 시연 암호가 맞은 요청에서만 연다(external 게이트)."""
+    return external.allowed()
 
 
 def _minutes(value: float) -> int:
@@ -158,13 +160,17 @@ def _geocode(text: str) -> dict | None:
 def geocode(text) -> dict | None:
     """예약 메일의 주소를 카카오 로컬 검색으로 좌표로 바꾼다. 실패·동명 여러 곳이면 None. 주소 글자만 보낸다."""
     text = text.strip() if isinstance(text, str) else ""
-    if not 4 <= len(text) <= 200:
+    if not 4 <= len(text) <= 200 or (text not in _PLACES and not allowed()):
         return None
-    if text not in _PLACES and (found := _geocode(text)):
+    if text not in _PLACES and (found := external.cached(("geocode", text), lambda: _geocode(text))):
         _PLACES[text] = found
     return _PLACES.get(text)
 
 
 def leg(origin: dict, destination: dict, departure: datetime, now: datetime) -> dict | None:
     """택시(카카오)를 먼저, 실패하거나 키가 없으면 대중교통. 날씨 카드와 일반 챗봇이 같이 쓴다."""
-    return taxi(origin, destination, departure, now) or transit(origin, destination, departure)
+    if not allowed():
+        return None
+    key = ("leg", tuple(origin.values()), tuple(destination.values()), departure.strftime("%Y%m%d%H%M"))
+    # shortcut: 택시 실패 후 대중교통까지 불러도 상한은 1회로 센다, 정확한 과금 집계가 필요하면 호출마다 spend
+    return external.cached(key, lambda: taxi(origin, destination, departure, now) or transit(origin, destination, departure))

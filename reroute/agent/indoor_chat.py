@@ -235,6 +235,10 @@ def _valid(s, ctx, now):
 def _lodging_tip(state, item, now):
     """정보만 보여 준다: 숙소까지 평소 교통 기준 이동시간. 좌표가 없거나 조회에 실패하면 숫자를 만들지 않는다."""
     hotels = [h for h in state.items if h.type == "hotel" and h.status != "cancelled"]
+    if hotels and not routes.allowed():
+        return "이 서버에서는 숙소까지 이동시간 조회가 꺼져 있어요."
+    if hotels and external.limited():
+        return f"오늘 지도 조회 한도({external.daily_limit()}회)에 닿아 숙소까지 이동시간은 조회하지 않았어요."
     found = [(h, routes.point(h) or routes.geocode(getattr(h, "location", None))) for h in hotels]
     found = [(h, p) for h, p in found if p]
     if not found:

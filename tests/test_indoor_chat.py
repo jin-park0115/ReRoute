@@ -562,7 +562,7 @@ def test_changed_schedule_rejects_safe_card(monkeypatch):
     assert c.post("/chat/confirm", json={"card_id": out["card"]["card_id"], "ok": True}).status_code == 409
 
 
-@pytest.mark.parametrize("case", ["ok", "fail", "no_hotel_coords", "not_ongoing", "address"])
+@pytest.mark.parametrize("case", ["ok", "fail", "no_hotel_coords", "not_ongoing", "address", "blocked"])
 def test_lodging_time_is_info_only(monkeypatch, case):
     from reroute.pipeline import routes
 
@@ -579,6 +579,7 @@ def test_lodging_time_is_info_only(monkeypatch, case):
     monkeypatch.setattr(routes, "geocode", lambda text: spot if text == "제주특별자치도 제주시 탑동로 15" else None)
     if case != "not_ongoing":
         monkeypatch.setattr(api, "_now", lambda s: parse_aware(walk.at) + timedelta(minutes=20))
+    monkeypatch.setattr(routes, "allowed", lambda: case != "blocked")  # CI에서는 게이트가 닫혀 있어 직접 연다
     calls = []
 
     def leg(origin, destination, departure, now):
@@ -599,6 +600,8 @@ def test_lodging_time_is_info_only(monkeypatch, case):
         assert "이동시간을 조회하지 못했어요" in text and "분 (" not in text
     elif case == "no_hotel_coords":
         assert "위치를 찾지 못해" in text and not calls
+    elif case == "blocked":
+        assert "이동시간 조회가 꺼져 있어요" in text and "찾지 못해" not in text and not calls
     else:
         assert "숙소(" not in text and not calls
 
