@@ -84,7 +84,8 @@ def _find(s, now, mode=None, place_id=None, depart=None, allow_over=False):
         row["one_way_min"] = None  # 지역 중심 기준 차량 시간이 아니라 실제 두 구간 조회값만 쓴다
     # 다음 일정 좌표가 없으면 출발지가 아니라 다음 일정 지역 중심으로 돌아간다고 보고 '추정'이라 밝힌다
     budget = state.traveler.get("max_extra_cost")
-    indoor_routes.enrich(records, start_point, start, now, destination or center, mode, budget)
+    indoor_routes.enrich(records, start_point, start, now, destination or center, mode, budget,
+                         parse_aware(after.at))
     copy = state.model_copy(deep=True)
     copy.items.append(gap)
     # 가격을 모르는 곳도 '가격 미확인'으로 보여 준다(예산 안이라고 단정하지 않음). 가격이 확인돼 넘으면 뺀다

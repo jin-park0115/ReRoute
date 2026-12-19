@@ -71,8 +71,16 @@ def _neighbors(state, item):
     return (before[-1] if before else None), (after[0] if after else None)
 
 
-def _places(s, item, now, details=None, mode=None, place_id=None):
-    """mode='transit'이면 place_id 한 곳만 대중교통 상세로 다시 계산한다."""
+def _known_cost(row) -> int:
+    """확인된 비용 하한: 총액이 있으면 총액, 없으면 확인된 운임(한쪽만이라도)+입장료. 미확인은 0으로 더하지만 총액으로 쓰지 않는다."""
+    known = (row.get("known_fare") or row.get("fare") or 0) + (row.get("admission") or 0)
+    return max(row.get("price_krw") or 0, known)
+
+
+def _places(s, item, now, details=None, mode=None, place_id=None, allow_over=False):
+    """mode='transit'이면 place_id 한 곳만 대중교통 상세로 다시 계산한다.
+    예산 안 후보가 없으면 확인된 비용만으로 예산을 넘는 곳을 '참고'(over_budget)로 돌려준다(추가 조회 없음).
+    allow_over: 예산 초과를 알고 고른 옵션의 승인 직전 재확인."""
     state = s["state"]
     area = getattr(item, "weather_area", None) or getattr(item, "location", None)
     day = parse_aware(item.at).astimezone(ZoneInfo(state.tz)).date()
@@ -109,6 +117,7 @@ def _places(s, item, now, details=None, mode=None, place_id=None):
             destination,
             mode,
             state.traveler.get("max_extra_cost"),
+            deadline or limit,
         )
         for row in records:
             if row.get("mode"):
@@ -135,7 +144,7 @@ def _places(s, item, now, details=None, mode=None, place_id=None):
                 if row.get("return_min")
                 else details["minutes"] or None,
                 "price_krw": max(
-                    row["price_krw"] or row.get("fare") or row.get("admission") or 0,
+                    _known_cost(row),  # 확인된 운임(한쪽만이라도)보다 낮게 입력해도 하한은 지킨다
                     details["cost"]
                     + ((row.get("fare") or 0) if details.get("admission_only") else 0),
                 ),
@@ -195,7 +204,30 @@ def _places(s, item, now, details=None, mode=None, place_id=None):
                     continue
             rows.append(row)
         rows.sort(key=lambda r: not r.get("one_way_min"))
-        result["pending"] = rows[:3]
+        result["pending"] = rows  # 참고 후보를 뺀 뒤 3곳으로 자른다
+    budget = state.traveler.get("max_extra_cost")
+    if budget is not None and records and (allow_over or not result["options"]):
+        # 방문 시간을 확인한 곳 중 확인된 비용만으로도 예산을 넘는 곳. 먼저 거른 뒤 계산해야 상위 3곳에서 빠지지 않는다
+        over_rows = [r for r in records if r.get("one_way_min") is not None and _known_cost(r) > budget]
+        extra = indoor.recommend_indoor(
+            state, item.id, now, over_rows, travel_allowed=True, budget_krw=None,
+            interests=state.traveler.get("interests") or (), deadline=deadline,
+        )["options"] if over_rows else []
+        seen = {p["id"] for p in result["options"]}
+        for p in extra:
+            row = next(r for r in over_rows if r["id"] == p["id"])
+            p.update(over_budget=True, known_cost=_known_cost(row))
+            if "transit_min" in row:
+                from reroute.pipeline import indoor_routes
+                p["compare"] = indoor_routes.compare_text(row)
+        extra = [p for p in extra if p["id"] not in seen]
+        if extra:
+            result["options"] += extra
+            result["over"] = not seen
+            if result.get("pending"):  # 참고로 올린 곳은 직접 입력 목록에서 뺀다
+                result["pending"] = [r for r in result["pending"] if r["id"] not in {p["id"] for p in extra}]
+    if result.get("pending"):
+        result["pending"] = result["pending"][:3]
     if not records and s["scenario_id"] != "S25" and external.limited():
         result["message"] = f"오늘 지도 조회 한도({external.daily_limit()}회)에 닿아 실제 장소를 찾지 않았어요. 내일 다시 시도해 주세요."
     return result
@@ -220,8 +252,8 @@ def _card(context, index):
         text,
         {
             "text": text,
-            "buttons": ["앱 일정에 반영", "보류"],
-            "action": {"type": ACTION, "index": index},
+            "buttons": ["예산 넘어도 반영" if index is not None and options[index].get("over_budget") else "앱 일정에 반영", "보류"],
+            "action": {"type": ACTION, "index": index, **({"over_budget": True} if index is not None and options[index].get("over_budget") else {})},
             "choices": [o["label"] for o in options],
             "_context": context,
         },
@@ -448,6 +480,8 @@ def reply(s, text, now, button=None):
                 return _answer("예제 데이터 장소라 대중교통 시간표는 조회하지 않아요. 기존 일정은 그대로예요.")
             if ctx.get("details"):
                 return _answer("직접 입력한 이동시간·비용으로 고른 후보는 대중교통으로 다시 계산하지 않아요. 기존 일정은 그대로예요.")
+            if pending and ctx.get("place_rows"):  # 직접 입력 대기 목록은 그대로 둔다
+                s["indoor_pending"] = {**pending, "length": len(s["chat"]) + 2}
             return _by_transit(s, ctx, idx, item, now)
         match = re.fullmatch(
             # ‘네’ 같은 대답을 4번으로 읽지 않도록 서수 낱말은 번/번째가 있어야 한다.
@@ -513,8 +547,8 @@ def reply(s, text, now, button=None):
                     )
                     return out
             else:
-                alternatives = [
-                    n for n, o in enumerate(choices) if o["kind"] == "place"
+                alternatives = [  # 예산 초과 참고 장소는 번호·버튼으로 직접 골라야 한다
+                    n for n, o in enumerate(choices) if o["kind"] == "place" and not o.get("over_budget")
                 ]
                 current = saved["action"]["index"]
                 current = -1 if current is None else current
@@ -653,9 +687,20 @@ def reply(s, text, now, button=None):
             "지도에서 확인한 값으로 입력해 주세요. 예시 금액은 실제 요금과 다를 수 있어요."
         )
         result["message"] = "\n".join(lines)
+    budget = state.traveler.get("max_extra_cost")
+    if result.get("over"):
+        head = ((f"현재 비용까지 확인된 장소 중 예산({budget:,}원) 안에 드는 곳은 없어요."
+                 if result.get("pending") else f"예산({budget:,}원) 안에서 다녀올 수 있는 실내 장소는 없어요.")
+                + " ‘예산 초과’ 장소는 참고로 보여 드려요. 고르기 전에는 바꾸지 않아요.")
+        ctx["over_head"] = head
+        result["message"] = head + ("\n" + result["message"] if result.get("pending") else "")
     options = []
     for p in result["options"]:
-        cost = "가격 미확인" if p["price_krw"] is None else f"{p['price_krw']:,}원"
+        over = p.get("over_budget")
+        cost = (f"{p['price_krw']:,}원" if p["price_krw"] is not None
+                else f"총비용 미확인 · 확인된 비용만 최소 {p['known_cost']:,}원" if over else "가격 미확인")
+        if over:
+            cost += f" · 예산 초과({p['known_cost'] - budget:,}원 이상)"
         source = (
             "예제 데이터"
             if p["example"]
@@ -667,6 +712,7 @@ def reply(s, text, now, button=None):
             {
                 "kind": "place",
                 "place": p,
+                **({"over_budget": True} if over else {}),
                 "label": f"{p['name']} · {p['arrival'][11:16]}~{p['leave'][11:16]} · {cost}",
                 "reason": f"{p['reason']}\n{source} · {p['source']}",
             }
@@ -730,7 +776,7 @@ def reply(s, text, now, button=None):
             "더 늦은 시간 대안이 없어요. 기존 일정은 유지했어요.\n\n" + out["reply"]
         )
         return out
-    return _card(ctx, 0)
+    return _card(ctx, None if options[0].get("over_budget") else 0)  # 예산 초과 참고 장소는 미리 고르지 않는다
 
 
 def _by_transit(s, ctx, idx, item, now):
@@ -744,6 +790,12 @@ def _by_transit(s, ctx, idx, item, now):
     finally:
         external.FRESH.reset(token)
     options = list(ctx["options"])
+    budget = s["state"].traveler.get("max_extra_cost")
+    others = [o for n, o in enumerate(options) if n != idx and o["kind"] == "place"]
+    if found and found.get("over_budget") and any(not o.get("over_budget") for o in others):
+        # 예산 안 후보가 남아 있으면 초과 후보는 보여 주지 않는다
+        reason = f"대중교통으로 가면 확인된 비용이 예산보다 {found['known_cost'] - budget:,}원 이상 더 들어요."
+        found = None
     if not found:
         options.pop(idx)
         out = _card({**ctx, "options": options}, None)
@@ -751,15 +803,29 @@ def _by_transit(s, ctx, idx, item, now):
             f"{place['name']}: {reason or '대중교통으로는 영업시간·예산 조건을 맞추지 못했어요.'} 후보에서 뺐어요. 기존 일정은 그대로예요.\n\n"
             + out["reply"])
         return out
-    cost = "가격 미확인" if found["price_krw"] is None else f"{found['price_krw']:,}원"
+    over = found.get("over_budget")
+    budget = s["state"].traveler.get("max_extra_cost")
+    cost = (f"{found['price_krw']:,}원" if found["price_krw"] is not None
+            else f"총비용 미확인 · 확인된 비용만 최소 {found['known_cost']:,}원" if over else "가격 미확인")
+    if over:
+        cost += f" · 예산 초과({found['known_cost'] - budget:,}원 이상)"
     options[idx] = {
         "kind": "place",
         "mode": "transit",
         "place": found,
+        **({"over_budget": True} if over else {}),
         "label": f"{found['name']} · 대중교통 · {found['arrival'][11:16]}~{found['leave'][11:16]} · {cost}",
         "reason": f"{found['reason']}\nGoogle Maps · 대중교통 시간표 조회 · {found['source']}",
     }
-    return _card({**ctx, "options": options}, idx)
+    title = ctx["title"]
+    if not over and ctx.get("over_head"):
+        # 이제 예산 안 후보가 생겼으니 참고(초과) 후보와 머리말을 걷어 낸다
+        chosen = options[idx]
+        options = [o for o in options if not o.get("over_budget")]
+        idx = options.index(chosen)
+        title = title.replace("\n" + ctx.get("over_head", ""), "").replace(ctx.get("over_head", ""), "")
+    # 수단을 바꿔 달라는 말은 늘어난 비용에 대한 동의가 아니다: 예산을 넘으면 다시 고르게 한다
+    return _card({**ctx, "options": options, "title": title}, None if over else idx)
 
 
 def same_visit(old, new) -> bool:
@@ -798,15 +864,19 @@ def apply(s, card, now):
         token = external.FRESH.set(True)  # 승인 직전 재확인은 캐시 대신 새로 조회한다
         try:
             # 대중교통을 골랐으면 같은 수단으로만 다시 확인한다(택시로 대신하지 않는다)
-            current = (_places(s, item, now, mode="transit", place_id=place["id"]) if selected.get("mode")
-                       else _places(s, item, now, ctx.get("details")))["options"]
+            allow = bool(selected.get("over_budget"))  # 서버에 저장된 선택이 근거(화면 값이 아니라)
+            current = (_places(s, item, now, mode="transit", place_id=place["id"], allow_over=allow) if selected.get("mode")
+                       else _places(s, item, now, ctx.get("details"), allow_over=allow))["options"]
         finally:
             external.FRESH.reset(token)
         # 같은 장소가 새 목록에 있으면(예산·시간을 다시 통과) 새로 조회한 값으로 넣는다. 운임 몇백 원 차이로 막지 않는다
         fresh = next((p for p in current if same_visit(place, p)), None)
-        if fresh is None:
+        # 예산 안 옵션이었는데 다시 보니 예산을 넘으면 막는다(초과에 동의하지 않았다)
+        if fresh is None or (fresh.get("over_budget") and not allow):
             return stale
-        note = cost_note(place, fresh, state.traveler.get("max_extra_cost"))
+        note = cost_note(place, fresh, None if allow else state.traveler.get("max_extra_cost"))
+        if allow and not note and fresh.get("known_cost") != place.get("known_cost"):
+            note = f" · 다시 조회해 확인된 비용이 바뀌었어요: 최소 {place.get('known_cost') or 0:,}원 → {fresh.get('known_cost') or 0:,}원"
         place = fresh
     if selected["kind"] == "time" and _restricted(
         state, item, parse_aware(selected["at"]), now
