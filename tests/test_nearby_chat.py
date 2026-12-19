@@ -214,3 +214,42 @@ def test_places_cache_is_per_center(monkeypatch):
     indoor_search.search("제주 애월", day, {"latitude": 33.4, "longitude": 126.3})
     indoor_search.search("제주 애월", day, {"latitude": 33.5, "longitude": 126.4})
     assert len(centers) == 2  # 다른 위치의 결과를 재사용하지 않는다
+
+
+def test_live_forecast_checked_on_next_item(setup, monkeypatch):
+    """실시간 예보는 다음 일정 ID로 저장된다: 그 일정 ID로 빈 시간대를 검사해야 한다."""
+    from reroute.agent import nearby_chat
+    from reroute.tools import weather
+
+    c, _ = setup
+    walk = next(i for i in api._S["state"].items if i.id == "APT-1")
+    walk.weather_area = walk.location
+    seen = []
+    monkeypatch.setattr(weather, "option_check", lambda state, item, start, now: seen.append(item) or ("모의 태풍", True))
+    out = ask(c)
+    assert out["card"] is None and "근처 장소 추천은 보류해요" in out["reply"]
+    assert seen[0].id == "APT-1" and seen[0].weather_area == walk.location and seen[0].at != walk.at
+    assert walk.at == next(i for i in api._S["state"].items if i.id == "APT-1").at  # 원본은 그대로
+    assert nearby_chat.GAP not in {i.id for i in api._S["state"].items}
+
+
+@pytest.mark.parametrize("limit, calls", [(1, 1), (2, 2)])
+def test_airport_spends_per_real_request(monkeypatch, limit, calls):
+    c = TestClient(api.app)
+    assert c.post("/reset", json={"scenario_id": "S25"}).is_success
+    next(i for i in api._S["state"].items if i.id == "APT-1").coords = NEXT
+    next(i for i in api._S["state"].items if i.id == "APT-1").at = "2027-05-25T08:00:00+09:00"
+    monkeypatch.setattr(routes, "allowed", lambda: True)
+    monkeypatch.setenv("REROUTE_DAILY_MAP_CALLS", str(limit))
+    monkeypatch.setenv("REROUTE_GOOGLE_PLACES_KEY", "fake")
+    monkeypatch.setenv("REROUTE_KAKAO_REST_KEY", "fake")
+    sent = []
+
+    def fake(url, **kw):
+        sent.append(url)
+        return httpx.Response(500, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "get", fake)
+    monkeypatch.setattr(httpx, "post", fake)
+    ask(c, "공항까지 버스랑 택시 비교해줘")
+    assert len(sent) == calls  # 남은 한도만큼 실제로 요청한다(한도만 깎이고 요청은 안 하는 일 없음)

@@ -54,7 +54,9 @@ def _find(s, now):
         return [], f"다음 일정 지역({area or '미확인'})은 장소 검색을 지원하지 않아요."
     minutes = int((as_utc(after.at) - as_utc(start)).total_seconds() // 60)
     gap = Item(id=GAP, type="appointment", at=start.isoformat(), duration_min=minutes, location=area, outdoor=True)
-    note, blocked = weather.option_check(state, gap, start, now)
+    # 실시간 예보는 다음 일정 ID로 저장되므로 그 일정을 빈 시간대로 옮겨 본 사본으로 검사한다
+    probe = after.model_copy(update={"at": start.isoformat(), "duration_min": minutes, "outdoor": True})
+    note, blocked = weather.option_check(state, probe, start, now)
     if blocked:  # 태풍 등 이동 제한 중에는 외출을 권하지 않는다
         return [], f"{note or '이동 위험이 커서'}. 근처 장소 추천은 보류해요."
     origin = routes.point(before) if before else None
@@ -131,9 +133,9 @@ def airport(s, now):
     minute = now.strftime("%Y%m%d%H%M")
     found = (  # 지도 API 하루 상한·캐시를 거친다
         ("대중교통", external.cached(("airport-transit", *origin.values(), *target.values(), minute),
-                                  lambda: routes.transit(origin, target, now))),
+                                  lambda: routes.transit(origin, target, now), spend_once=False)),
         ("택시", external.cached(("airport-taxi", *origin.values(), *target.values(), minute),
-                               lambda: routes.taxi(origin, target, now, now))),
+                               lambda: routes.taxi(origin, target, now, now), spend_once=False)),
     ) if routes.allowed() else (("대중교통", None), ("택시", None))
     lines = [f"{label} → {name} ({now.astimezone(ZoneInfo(state.tz)):%H:%M} 출발 기준)"]
     for mode, r in found:
