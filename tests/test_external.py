@@ -75,3 +75,10 @@ def test_cache_prunes_and_spend_per_request(monkeypatch):
     used = external._USED["calls"]
     assert external.cached(("k", 4), lambda: external.spend() and external.spend() and 4, spend_once=False) == 4
     assert external._USED["calls"] == used + 2  # 실제 요청 수만큼 센다
+
+
+def test_map_usage_reports_count(public, monkeypatch):
+    monkeypatch.setenv("REROUTE_DAILY_MAP_CALLS", "5")
+    external.spend()
+    body = TestClient(api.app).get("/map-usage").json()
+    assert body["used"] == 1 and body["limit"] == 5 and body["enabled"]

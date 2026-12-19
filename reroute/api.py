@@ -508,6 +508,12 @@ class RejectIn(BaseModel):
 DemoKey = Header(None, alias="X-Demo-Key")
 
 
+@app.get("/map-usage")
+def get_map_usage() -> dict:
+    """시연 전 확인용: 오늘 쓴 지도 호출 수/상한. 세션·여행을 만들지 않는다."""
+    return external.usage()
+
+
 @app.get("/trip")
 def get_trip(request: Request, demo_key: str | None = DemoKey) -> dict:
     with _session(request, demo_key) as s:

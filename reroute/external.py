@@ -43,6 +43,12 @@ def limited() -> bool:
         return _today() >= daily_limit()
 
 
+def usage() -> dict:
+    """오늘(UTC 날짜) 쓴 지도 호출 수와 상한. 서버를 다시 켜면 0부터 센다."""
+    with _LOCK:
+        return {"used": _today(), "limit": daily_limit(), "day": str(_USED["day"]), "enabled": allowed()}
+
+
 def spend() -> bool:
     """지도 API 호출 1회를 쓴다. 오늘 상한이면 False: 호출하지 말 것."""
     with _LOCK:
