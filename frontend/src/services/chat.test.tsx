@@ -149,6 +149,23 @@ const viewOf = (trip: ServerTrip) => {
 }
 
 describe('mergeTrip: 챗봇이 바꾼 것을 다른 화면에', () => {
+  it('장소와 시각을 바꾼 순서에 관계없이 두 표시를 남기고 되돌린 변경만 뺀다', () => {
+    const item = first.items.find(i => i.id === late.item_id)!
+    const place = { ...late, after: late.before, before_name: item.name!, after_name: '실내 전시관' }
+    const later = { ...place, before: late.after, after: late.after }
+    const undoTime = { ...late, before: late.after, after: late.before, undo: true }
+    const undoPlace = { ...later, before_name: later.after_name, after_name: later.before_name, undo: true }
+    const show = (schedule_log: ServerTrip['schedule_log'], at = late.after, name = place.after_name) => {
+      const t = server({ schedule_log, items: [{ ...item, at, name }], scenario_id: 'custom', steps: [], proposals: [] })
+      return viewOf(t).items[0]
+    }
+    expect(show([place, late]).schedule_change).toBe('장소·시간 변경')
+    expect(show([late, later]).schedule_change).toBe('장소·시간 변경')
+    expect(show([place, late, undoTime], late.before).schedule_change).toBe('장소 변경')
+    expect(show([late, later, undoPlace], late.after, item.name).schedule_change).toBe('시간 변경')
+    expect(show([place, undoPlace], late.before, item.name).chat_edited).toBeFalsy()
+  })
+
   it('예약으로 새 여행을 만들면 예제의 제안이나 다음 소식을 이어 쓰지 않는다', () => {
     const items = first.items.filter((i) => i.id === 'HTL-1')
     const trip = server({ instance_id: 'new', scenario_id: 'custom', items, proposals: [], notified: [], steps: [] })

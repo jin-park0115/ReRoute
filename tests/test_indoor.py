@@ -115,3 +115,12 @@ def test_weather_s25_preserves_ticket():
     result = recommend_indoor(trip, walk.id, NOW, ROWS, travel_allowed=True)
     assert len(result["options"]) == 3, result["message"]
     assert trip.model_dump() == before
+
+
+def test_reason_shows_both_legs_and_max_stay(trip):
+    """갈 때·올 때 시간과, 다음 일정(여기선 원래 일정 끝)에 늦지 않게 머물 수 있는 최대 시간을 같이 보여 준다."""
+    for o in choices(trip):
+        assert "갈 때" in o["reason"] and "올 때" in o["reason"] and "최대" in o["reason"]
+        stay = int(o["reason"].split("최대 ")[1].split("분")[0])
+        visit = int(o["reason"].split("기본 관람 ")[1].split("분")[0])
+        assert stay >= visit  # 통과한 후보는 기본 관람 시간 이상 머물 수 있다

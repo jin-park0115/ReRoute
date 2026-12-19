@@ -164,12 +164,22 @@ const USER_TYPE: Partial<Record<ServerStep['decision'], string>> = { apply_appro
 /** 챗봇이 바꾼 서버 상태를 다른 화면도 보게 기록에 합친다(#111). run은 원래 기록.
  *  서버가 다른 여행이거나 화면(pos)보다 뒤처져 있으면 null: 그때는 다른 화면에 반영하지 않는다. */
 export function mergeTrip(run: Run, pos: number, trip: ServerTrip, serverSchedule = false): { run: Run; pos: number } | null {
-  const edited = new Map(trip.schedule_log.map((l) => [l.item_id, l]))
+  // 되돌린 작업은 짝으로 지우고, 항목별로 남은 장소와 시각 변경을 각각 비교한다.
+  const edited = new Map<string, ServerTrip['schedule_log']>()
+  for (const entry of trip.schedule_log) {
+    const entries = edited.get(entry.item_id) ?? []
+    if (entry.undo) entries.pop()
+    else entries.push(entry)
+    edited.set(entry.item_id, entries)
+  }
   const now: ServerTrip = { ...trip, items: trip.items.map((i) => {
-    const edit = edited.get(i.id)
-    if (!edit) return i
-    const schedule_change = edit.after_name && edit.after_name === i.name && edit.before_name !== edit.after_name
-      ? '장소 변경' : edit.before && edit.after && Date.parse(edit.before) !== Date.parse(edit.after) ? '시간 변경' : undefined
+    const edits = edited.get(i.id)
+    if (!edits?.length) return i
+    const places = edits.filter(e => e.before_name && e.after_name)
+    const moved = places.length > 0 && places.at(-1)?.after_name === i.name && places[0].before_name !== i.name
+    const first = edits.find(e => e.before && e.after)
+    const shifted = first?.before && i.at && Date.parse(first.before) !== Date.parse(i.at)
+    const schedule_change = moved && shifted ? '장소·시간 변경' : moved ? '장소 변경' : shifted ? '시간 변경' : undefined
     return { ...i, chat_edited: true, schedule_change }
   }) }
   // 복원한 여행과 녹화 파일 없는 Slack·날씨 여행에 이전 예제의 이벤트를 섞지 않는다.

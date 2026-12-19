@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from reroute import (
     alerts,
+    external,
     flight_monitor,
     gmail_api,
     gmail_push,
@@ -39,6 +40,7 @@ from reroute.agent import (
     chat_sequence,
     chat_undo,
     indoor_chat,
+    nearby_chat,
     tools_read,
     travel_choices,
     user_events,
@@ -141,13 +143,12 @@ def _used_today() -> int:
 def _mode(demo_key: str | None) -> str:
     """이 요청이 쓸 모드. 유료(replay)는 공개 서버면 암호가 맞을 때만. 요청마다 다시 정한다."""
     mode = resolve_mode().mode
-    # Render는 RENDER_EXTERNAL_URL을 자동으로 넣는다: REROUTE_PUBLIC을 빠뜨려도 공개 서버로 잠근다
-    public = os.getenv("REROUTE_PUBLIC") == "1" or bool(os.getenv("RENDER_EXTERNAL_URL"))
-    if mode != "cached" and public:
-        secret = os.getenv("REROUTE_DEMO_KEY") or ""
-        if not (secret and demo_key and hmac.compare_digest(secret.encode(), demo_key.encode())):
-            return "cached"
-    return mode
+    return "cached" if mode != "cached" and external.public() and not _key_ok(demo_key) else mode
+
+
+def _key_ok(demo_key: str | None) -> bool:
+    secret = os.getenv("REROUTE_DEMO_KEY") or ""
+    return bool(secret and demo_key and hmac.compare_digest(secret.encode(), demo_key.encode()))
 
 
 def _gmail_mode(demo_key: str | None) -> str:
@@ -392,6 +393,19 @@ def reset(scenario_id: str = DEFAULT_SCENARIO, demo_key: str | None = None) -> N
 @contextmanager
 def _session(request: Request, demo_key: str | None, reset_id: str | None = None, *, require_open=False,
              previous_trip_id: uuid.UUID | None = None, request_id=None, allow_finished=False):
+    # 외부 지도·날씨 API(external.allowed)는 공개 서버에서 시연 암호가 맞은 이 요청 안에서만 연다
+    token = external.DEMO.set(_key_ok(demo_key))
+    try:
+        with _session_body(request, demo_key, reset_id, require_open=require_open, previous_trip_id=previous_trip_id,
+                           request_id=request_id, allow_finished=allow_finished) as s:
+            yield s
+    finally:
+        external.DEMO.reset(token)
+
+
+@contextmanager
+def _session_body(request: Request, demo_key: str | None, reset_id: str | None = None, *, require_open=False,
+                  previous_trip_id: uuid.UUID | None = None, request_id=None, allow_finished=False):
     store = trip_memory.connect(request)
     with _LOCK:
         if store is None:
@@ -469,7 +483,9 @@ def _trip(s: dict) -> dict:
     return {"scenario_id": s["scenario_id"], "mode": s["mode"], "trip_id": state.trip_id, "tz": state.tz,
             "onboarded": s["onboarded"], "traveler": state.traveler,
             **snapshot(state), **extra, "steps": s["steps"], "chat": s["chat"],
-            "schedule_log": getattr(state, "schedule_log", []), "vendor_requests": getattr(state, "vendor_requests", []),
+            "schedule_log": [{k: v for k, v in entry.items() if k != "before_place"}
+                             for entry in getattr(state, "schedule_log", [])],
+            "vendor_requests": getattr(state, "vendor_requests", []),
             "alerts": s.get("alerts", [])}
 
 
@@ -985,7 +1001,7 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
         if (watch.signal if watch else "slack_replay" in s) and slack_evidence.question(body.text, implicit=True):
             return _slack(request, s, "ask", body.text, request_id=request_id)
         s["mode"] = _mode(demo_key)
-        out = indoor_chat.reply(s, body.text, _now(s), (body.card_id, body.choice) if body.choice is not None else None) or travel_choices.reply(s, body.text) or _schedule_request(body.text, s["state"], _now(s))
+        out = indoor_chat.reply(s, body.text, _now(s), (body.card_id, body.choice) if body.choice is not None else None) or nearby_chat.reply(s, body.text, _now(s)) or travel_choices.reply(s, body.text) or _schedule_request(body.text, s["state"], _now(s))
         if out is None:
             # 소유권을 확인한 여행의 의도 해석만 허용한다. 후속 이벤트 모드는 유지한다.
             mode, store = s["mode"], None
@@ -1069,6 +1085,10 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
                 raise HTTPException(409, "최신 카드에서 다시 선택해 주세요.")
             if card["action"].get("index") is None:
                 raise HTTPException(409, "반영할 대안을 먼저 골라 주세요.")
+        # 근처 추천은 수단을 바꾸면 새 카드가 나온다: 이전(차 기준) 카드로 승인하지 않게 최신 카드만 받는다
+        if (body.ok and (card.get("_context") or {}).get("nearby")
+                and (not s["chat"] or (s["chat"][-1].get("card") or {}).get("card_id") != body.card_id)):
+            raise HTTPException(409, "최신 카드에서 다시 선택해 주세요.")
         if body.ok and not travel_choices.is_current(s, card):
             raise HTTPException(404, "이동 제안이 바뀌었어요. 최신 대안을 다시 확인해 주세요.")
         status, next_card, next_options = 200, None, []
@@ -1103,6 +1123,8 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
                     reason, blocked = weather.option_check(before, item, parse_aware(item.at), now)
                     if blocked:
                         r = schedule.Result(False, f"{reason}. 이전 카드는 적용하지 않았어요.")
+            elif (card.get("_context") or {}).get("nearby") and (stale := nearby_chat.recheck(s, card, now)):
+                r = schedule.Result(False, stale)
             else:
                 r = schedule.add_item(before, action["item"], now)
             text, status = (f"바꿨어요. {r.message}" if r.ok else r.message), 200 if r.ok else 409

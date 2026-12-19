@@ -110,6 +110,15 @@ class Delay(BaseModel, extra="forbid"):
     arrival: AwareDatetime
 
 
+class PlaceBefore(BaseModel, extra="forbid"):
+    """장소 복원에 필요한 값만 남긴다. 검색 응답과 이동 경로는 저장하지 않는다."""
+    location: str | None
+    outdoor: bool
+    weather_area: str | None
+    coords: dict[Literal["latitude", "longitude"], float] | None
+    place_coords: dict[Literal["latitude", "longitude"], float] | None
+
+
 class Change(BaseModel, extra="forbid"):
     undo: bool = Field(default=False, exclude_if=lambda v: not v)
     item_id: str
@@ -117,6 +126,7 @@ class Change(BaseModel, extra="forbid"):
     after: AwareDatetime | None
     before_name: str | None = Field(default=None, exclude_if=lambda v: v is None)
     after_name: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    before_place: PlaceBefore | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class ApprovedRide(BaseModel, extra="forbid"):
@@ -210,9 +220,22 @@ class Itinerary(BaseModel, extra="forbid"):
         ):
             name = f"제주 {name}"
         day = session.get("scenario_time") or session["created_at"]
+        changes = []
+        log = getattr(state, "schedule_log", [])
+        for entry in log:
+            row = {k: clean(v) if k in ("before_name", "after_name") and v else v
+                   for k, v in entry.items() if k != "before_place"}
+            # 마지막 변경만 복원 가능하다. 종료한 여행에는 이전 위치를 남기지 않는다.
+            if (entry is log[-1] and entry.get("before_place")
+                    and not session.get("finish") and not session.get("finished_at")):
+                place = dict(entry["before_place"])
+                for key in ("location", "weather_area"):
+                    if place.get(key):
+                        place[key] = clean(place[key])
+                row["before_place"] = place
+            changes.append(row)
         return cls(
-            schedule_log=[{k: clean(v) if k in ("before_name", "after_name") and v else v
-                           for k, v in change.items()} for change in getattr(state, "schedule_log", [])],
+            schedule_log=changes,
             ride=approved_ride(session),
             vendor_requests=[{"item_id": r["item_id"], "at": r["at"]} for r in getattr(state, "vendor_requests", [])],
             delay=session.get("active_delay"),
@@ -250,6 +273,9 @@ class Itinerary(BaseModel, extra="forbid"):
             Item.model_validate({k: v for k, v in row.items() if k in ITEM_FIELDS})
             for row in self.items
         ]
+        for item in state.items:
+            if getattr(item, "place_coords", None):
+                item.coords = item.place_coords
         if self.schedule_log:
             state.schedule_log = [change.model_dump(mode="json") for change in self.schedule_log]
         if self.vendor_requests:

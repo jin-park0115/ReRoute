@@ -32,6 +32,7 @@ def test_edits_and_exclusions():
     hotel = next(c for c in source if c.kind == "hotel")
     trip = build_trip(load_trip_state(), source, {hotel.id: {"deadline": "22:00"}})
     assert trip.items[0].checkin_until == "2027-05-24T22:00:00+09:00"
+    assert trip.items[0].location == hotel.values["location"].value  # 메일의 숙소 주소를 남긴다
     assert trip.plan == ["HTL-1"]
     for selection in ({}, {"unknown": {}}, {hotel.id: {"deadline": "25:00"}}, {hotel.id: {"unknown": "x"}}):
         with pytest.raises(ValueError):

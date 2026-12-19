@@ -89,7 +89,7 @@ export interface Item {
   home_card?: string
   added_by?: string // 사용자가 넣은 일정
   chat_edited?: boolean // 화면에서만 붙인다: 시각을 바꾸거나 추가하거나 지운 일정(ServerTrip.schedule_log)
-  schedule_change?: '장소 변경' | '시간 변경'
+  schedule_change?: '장소 변경' | '시간 변경' | '장소·시간 변경'
   place_coords?: { latitude: number; longitude: number } | null
 }
 

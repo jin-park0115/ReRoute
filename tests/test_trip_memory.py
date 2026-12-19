@@ -1050,6 +1050,28 @@ def test_weather_edit_survives_reopen_without_replaying_card(db, choice):
     assert c.post("/chat/confirm", json=action).status_code == 404
 
 
+def test_last_place_can_be_undone_after_reopen(db):
+    c = start(scenario="S25")
+    original = trip(c)
+    c.post("/chat", json={"text": "실내 대안 보여줘"})
+    card = c.post("/chat", json={"text": "두 번째 걸로"}).json()["card"]
+    assert c.post("/chat/confirm", json={"card_id": card["card_id"], "ok": True}).is_success
+    trip_memory._active.clear()
+    changed = trip(c)
+    assert "before_place" not in changed["schedule_log"][-1]
+    preview = c.post("/chat", json={"text": "되돌려줘"}).json()
+    assert preview["card"] and preview["trip"]["items"] == changed["items"]
+    assert c.post("/chat/confirm", json={"card_id": preview["card"]["card_id"], "ok": True}).is_success
+    trip_memory._active.clear()
+    restored = trip(c)
+    assert restored["schedule_log"][-1]["undo"]
+    for old in original["items"]:
+        current = next(i for i in restored["items"] if i["id"] == old["id"])
+        for field in ("name", "at", "location", "outdoor", "weather_area", "place_coords"):
+            assert current.get(field) == old.get(field)
+    assert not c.post("/chat", json={"text": "되돌려줘"}).json()["card"]
+
+
 def test_user_trip_uses_current_local_day_after_restore(db):
     rows, _ = db
     c = start()
