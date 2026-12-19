@@ -8,7 +8,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from reroute import external
-from reroute.pipeline import indoor_search
+from reroute.pipeline import indoor_search, routes
 from reroute.tools import indoor, schedule, weather
 from reroute.tools.timeutil import as_utc, parse_aware
 
@@ -16,6 +16,12 @@ SAMPLE = Path(__file__).resolve().parents[2] / "sample-data" / "indoor.json"
 ACTION = "weather_choice"
 ORDER = {"첫": 0, "두": 1, "세": 2, "네": 3, "다섯": 4}
 BLOCK = re.compile("태풍|대피|강풍|폭설|홍수|이동금지|외출금지")
+# 이동 보류 중에도 허용하는 안전 쪽 요청: 일정 정리와 숙소 복귀. 새 외출·장소 변경은 계속 막는다.
+SAFE = re.compile("빼|제외|지워|숙소|돌아가|돌아갈|그만|철수")
+OUTSIDE_TIP = (
+    "이미 밖이라면 가장 가까운 실내나 숙소로 짧게 이동하고 재난문자·기상청 안내를 따라 주세요. "
+    "이동 경로는 추천하지 않아요."
+)
 
 
 def _answer(text, card=None):
@@ -185,13 +191,21 @@ def _restricted(state, item, start, now):
     return weather.option_check(state, item, start, now)[1]
 
 
+def _end(item):
+    return parse_aware(item.at) + timedelta(
+        minutes=getattr(item, "duration_min", None) or schedule.DEFAULT_MIN
+    )
+
+
 def _valid(s, ctx, now):
+    """safe 카드(일정 제외만)는 이동 보류 중이거나 진행 중인 일정이어도 통과한다."""
     state = s["state"]
     item = next((i for i in state.items if i.id == ctx["item_id"]), None)
+    safe = ctx.get("safe")
     if (
         not item
         or ctx["schedule"] != _schedule_snapshot(state)
-        or as_utc(item.at) <= as_utc(now)
+        or as_utc(_end(item) if safe else item.at) <= as_utc(now)
         or item.revision != ctx["revision"]
         or item.at != ctx["at"]
         or item.status == "cancelled"
@@ -200,6 +214,8 @@ def _valid(s, ctx, now):
     notice = _notice(state, item)
     if notice != ctx["notice"] or as_utc(now) > as_utc(ctx["expires"]):
         return None
+    if safe:
+        return item
     if _restricted(state, item, parse_aware(item.at), now):
         return None
     if notice and (
@@ -214,6 +230,98 @@ def _valid(s, ctx, now):
     ):
         return None
     return item
+
+
+def _lodging_tip(state, item, now):
+    """정보만 보여 준다: 숙소까지 평소 교통 기준 이동시간. 좌표가 없거나 조회에 실패하면 숫자를 만들지 않는다."""
+    hotels = [h for h in state.items if h.type == "hotel" and h.status != "cancelled"]
+    if hotels and not routes.allowed():
+        return "이 서버에서는 숙소까지 이동시간 조회가 꺼져 있어요."
+    if hotels and external.limited():
+        return f"오늘 지도 조회 한도({external.daily_limit()}회)에 닿아 숙소까지 이동시간은 조회하지 않았어요."
+    found = [(h, routes.point(h) or routes.geocode(getattr(h, "location", None))) for h in hotels]
+    found = [(h, p) for h, p in found if p]
+    if not found:
+        return "숙소 주소로 위치를 찾지 못해 이동시간은 조회하지 않았어요." if hotels else ""
+    if len(found) > 1:
+        return "숙소가 여러 곳이라 이동시간은 조회하지 않았어요."
+    hotel, destination = found[0]
+    name = getattr(hotel, "name", hotel.id)
+    origin, label = routes.point(item), "현재 일정 위치"
+    area = getattr(item, "weather_area", None) or getattr(item, "location", None)
+    if not origin and area in indoor_search.AREAS:
+        lat, lon = indoor_search.AREAS[area]
+        origin, label = {"latitude": lat, "longitude": lon}, f"{area} 중심(추정)"
+    if not origin:
+        return "현재 위치 좌표가 없어 숙소까지 이동시간은 조회하지 않았어요."
+    found = routes.leg(origin, destination, now, now)
+    if not found:
+        return f"숙소({name})까지 이동시간을 조회하지 못했어요."
+    return (
+        f"참고: {label} → 숙소({name}) {found['mode']} 약 {found['minutes']}분 "
+        f"({found['provider']} {found['basis']} 기준, 태풍 등 기상 영향 미반영). 안전한 경로를 보장하지 않아요."
+    )
+
+
+def _safe_card(s, item, now, note=""):
+    """이동 보류 시 외출 추천 대신 '앱 일정에서 제외'만 제안한다. 승인 전에는 바꾸지 않는다."""
+    state = s["state"]
+    notice = _notice(state, item)
+    ongoing = as_utc(item.at) <= as_utc(now)
+    ctx = {
+        "schedule": _schedule_snapshot(state),
+        "item_id": item.id,
+        "revision": item.revision,
+        "at": item.at,
+        "notice": deepcopy(notice),
+        "expires": (now + timedelta(minutes=10)).isoformat(),
+        "safe": True,
+        "options": [
+            {
+                "kind": "skip",
+                "label": "앱 일정에서 제외",
+                "reason": "이 일정만 앱에서 제외해요. 외부 예약은 취소하지 않아요.",
+            }
+        ],
+        "title": ("[모의] " if notice and notice.get("simulated") else "")
+        + f"{getattr(item, 'name', item.id)} · {item.at[11:16]}"
+        + (f"\n{note}." if note else "")
+        + "\n외출과 장소 변경 추천은 보류해요. 대신 이 일정을 앱에서 정리할 수 있어요."
+        + ("\n" + OUTSIDE_TIP if ongoing else "")
+        + ("\n" + tip if ongoing and (tip := _lodging_tip(state, item, now)) else ""),
+    }
+    return _card(ctx, 0)
+
+
+def _safe_reply(s, compact, now):
+    """보류 중인 야외 일정에 대한 정리·복귀 요청만 받는다. 보류가 아니면 다른 흐름으로 넘긴다."""
+    state = s["state"]
+    held = []
+    for i in state.items:
+        if (
+            i.type in schedule.EDITABLE
+            and i.status != "cancelled"
+            and getattr(i, "at", None)
+            and (getattr(i, "outdoor", False) or getattr(i, "weather_area", None))
+            and as_utc(_end(i)) > as_utc(now)
+        ):
+            note, restricted = weather.option_check(state, i, parse_aware(i.at), now)
+            if restricted or _blocked(_notice(state, i)):
+                held.append((i, note))
+    named = [
+        (i, note)
+        for i, note in held
+        if getattr(i, "name", "") and re.sub(r"\s+", "", i.name) in compact
+    ]
+    held = named or held
+    if not held:
+        return None
+    if len(held) > 1:
+        return _answer(
+            "어떤 일정을 정리할까요? " + ", ".join(getattr(i, "name", i.id) for i, _ in held)
+        )
+    item, note = held[0]
+    return _safe_card(s, item, now, note)
 
 
 def reply(s, text, now, button=None):
@@ -339,6 +447,8 @@ def reply(s, text, now, button=None):
             if idx >= len(choices):
                 return _answer("해당 대안은 없어요. 기존 일정은 유지했어요.")
             return _card(ctx, idx)
+    if SAFE.search(compact) and (out := _safe_reply(s, compact, now)):
+        return out
     if BLOCK.search(compact) and re.search("실내|대안|일정", compact):
         return _answer(
             "이동 안전을 확인할 수 없어 외출 추천을 보류할게요. 기존 일정은 그대로예요."
@@ -410,12 +520,7 @@ def reply(s, text, now, button=None):
         return _answer("해당 일정은 이번 예보의 영향 대상이 아니에요.")
     note, restricted = weather.option_check(state, item, parse_aware(item.at), now)
     if _blocked(notice) or restricted:
-        label = "[모의] " if notice and notice.get("simulated") else ""
-        return _answer(
-            label
-            + (f"{note}. " if restricted and note else "")
-            + "이동 안전을 확인할 수 없어 외출과 일정 변경을 보류했어요. 기존 일정은 그대로예요."
-        )
+        return _safe_card(s, item, now, note if restricted else "")
     if (
         notice
         and notice.get("weather_item")
