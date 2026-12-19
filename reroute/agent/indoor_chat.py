@@ -7,6 +7,7 @@ from datetime import timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from reroute import external
 from reroute.pipeline import indoor_search
 from reroute.tools import indoor, schedule, weather
 from reroute.tools.timeutil import as_utc, parse_aware
@@ -127,6 +128,8 @@ def _places(s, item, now, details=None):
             rows.append(row)
         rows.sort(key=lambda r: not r.get("one_way_min"))
         result["pending"] = rows[:3]
+    if not records and s["scenario_id"] != "S25" and external.limited():
+        result["message"] = f"오늘 지도 조회 한도({external.daily_limit()}회)에 닿아 실제 장소를 찾지 않았어요. 내일 다시 시도해 주세요."
     return result
 
 
@@ -560,7 +563,12 @@ def apply(s, card, now):
         return schedule.remove_item(state, item.id)
     if selected["kind"] == "place":
         place = selected["place"]
-        if place not in _places(s, item, now, ctx.get("details"))["options"]:
+        token = external.FRESH.set(True)  # 승인 직전 재확인은 캐시 대신 새로 조회한다
+        try:
+            current = _places(s, item, now, ctx.get("details"))["options"]
+        finally:
+            external.FRESH.reset(token)
+        if place not in current:
             return stale
     if selected["kind"] == "time" and _restricted(
         state, item, parse_aware(selected["at"]), now

@@ -6,6 +6,7 @@ from datetime import date
 
 import httpx
 
+from reroute import external
 from reroute.pipeline.open_meteo import AREAS
 
 URL = "https://places.googleapis.com/v1/places:searchNearby"
@@ -32,12 +33,7 @@ VISIT_MIN = {
 
 
 def enabled():
-    return (
-        bool(os.getenv("REROUTE_GOOGLE_PLACES_KEY"))
-        and not os.getenv("CI")
-        and os.getenv("REROUTE_PUBLIC") != "1"
-        and not os.getenv("RENDER_EXTERNAL_URL")
-    )
+    return bool(os.getenv("REROUTE_GOOGLE_PLACES_KEY")) and external.allowed()
 
 
 def _point(value):
@@ -62,14 +58,14 @@ def search(area: str, day: date) -> list[dict] | None:
         "X-Goog-FieldMask": FIELDS,
         "Content-Type": "application/json",
     }
-    try:
-        data = (
-            httpx.post(URL, headers=headers, json=payload, timeout=3)
-            .raise_for_status()
-            .json()
-        )
-    except (httpx.HTTPError, ValueError):
-        return None
+
+    def fetch():
+        try:
+            return httpx.post(URL, headers=headers, json=payload, timeout=3).raise_for_status().json()
+        except (httpx.HTTPError, ValueError):
+            return None
+
+    data = external.cached(("places", area), fetch)  # 지역 중심 고정 검색이라 날짜와 무관
     if not isinstance(data, dict):
         return None
     places, routes = data.get("places", []), data.get("routingSummaries", [])

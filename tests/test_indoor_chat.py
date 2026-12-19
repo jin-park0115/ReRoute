@@ -164,7 +164,7 @@ def test_search_again(client, monkeypatch, missing):
     assert "도서관" in card["choices"][0]
     place["businessStatus"] = "CLOSED_TEMPORARILY"
     assert confirm(client, card, ok=True).status_code == 409
-    assert len(calls) == (3 if missing else 2)
+    assert len(calls) == 2  # 두 번째 질문은 10분 캐시, 승인 재확인만 새로 조회
 
 
 def test_changed_forecast(client):
