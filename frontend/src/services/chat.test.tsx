@@ -27,6 +27,58 @@ const load = (id: string): Run => {
 const s1 = load('S1')
 const first = s1.record.steps[0]
 
+function renderSchedule(trip: ServerTrip) {
+  const merged = mergeTrip(s1, 1, trip, true)!
+  const view = deriveView(merged.run, merged.pos, index.trip)
+  const r = { view, personalTrip: trip } as Replay
+  return renderToStaticMarkup(<ItineraryPage r={r} go={() => {}} trip={index.trip} demo={false} toast={() => {}} />)
+}
+
+it('약속만 승인한 상태와 이동편까지 승인한 뒤의 일정은 다르다', () => {
+  const after = '2027-05-24T22:30:00+09:00'
+  const items = first.items.map(i => i.id === 'APT-1' ? { ...i, at: after } : i)
+  const pending = server({ items, schedule_log: [{ item_id: 'APT-1', before: '2027-05-24T22:00:00+09:00', after }] })
+  const before = renderSchedule(pending)
+  expect(before).toContain('22:30')
+  expect(before).toContain('시간 변경')
+  expect(before).not.toContain('id="row-move"')
+  expect(before).not.toContain('해솔 스테이 도착 예상')
+  const rejected = renderSchedule({ ...pending, proposals: pending.proposals.map(p => ({ ...p, status: 'rejected' })) })
+  expect(rejected).toContain('제안을 거절했어요')
+  expect(rejected).not.toContain('id="row-move"')
+  const ride = {
+    proposal_id: first.proposals[0].proposal_id, alternative_id: 'ALT-LIMO', hotel_id: 'HTL-1', flight_id: 'FLT-1',
+    airport_arrive: '2027-05-24T20:30:00+09:00', depart: '2027-05-24T20:50:00+09:00',
+    arrive: '2027-05-24T22:10:00+09:00', cost: 5500, transfers: 1, pickup: {}, meeting_ids: ['APT-1'],
+  }
+  const approved = { ...first.proposals[0], status: 'approved' as const, alternative_id: ride.alternative_id }
+  const reopened = { ...pending, instance_id: 'reopened', steps: [], approved_ride: ride, proposals: [approved] }
+  const html = renderSchedule(reopened)
+  for (const fact of ['22:30', '22:10', '리무진 버스', '5,500원', 'id="row-move"']) expect(html).toContain(fact)
+  expect(html).not.toContain('이동 방법 선택')
+  for (const status of ['withdrawn', 'pending_approval', 'rejected'] as const) {
+    expect(renderSchedule({ ...reopened, proposals: [{ ...approved, status }] })).not.toContain('id="row-move"')
+  }
+})
+
+it('날씨 장소 교체 시 이전 여행을 비우고 새 지점만 지도에 표시한다', () => {
+  const step = load('S25').record.steps[0]
+  const apt = step.items.find(i => i.id === 'APT-1')!
+  const name = '승인한 전시관'
+  const travel = server({ scenario_id: 'S25', items: [{ ...apt, name }], proposals: [],
+    steps: [{ ...server().steps[0], shown: step.shown, after_event: step.after_event }],
+    schedule_log: [{ item_id: apt.id, before: apt.at!, after: apt.at!, before_name: apt.name, after_name: name }],
+  })
+  const html = renderSchedule(travel)
+  expect(html).toContain('장소 변경')
+  expect(html).toContain('10:30')
+  expect(html).not.toContain('택시')
+  expect(html).not.toContain('<iframe')
+  const located = { ...travel.items[0], place_coords: { latitude: 33.42, longitude: 126.39 } }
+  expect(renderSchedule({ ...travel, items: [located] })).toContain('1번 승인한 전시관 일정 보기')
+  expect(renderSchedule({ ...travel, items: [{ ...located, status: 'cancelled' }] })).not.toContain('<iframe')
+})
+
 it('실시간 예보는 조회 출처와 대안을 보이고 오류가 나면 과거 대안은 숨긴다', () => {
   const { items, shown } = load('S25').record.steps[0]
   const advice = { ...shown.weather![0], source_record_id: 'OPEN-METEO-example', area: '일본 도쿄' }

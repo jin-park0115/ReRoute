@@ -579,6 +579,9 @@ def apply(s, card, now):
             False,
         )
         target.indoor_visit = place
+        # 교체 전 장소의 좌표를 새 일정에 재사용하지 않는다.
+        target.place_coords = place.get("place_coords")
+        target.weather_area = None
         result.state.schedule_log[-1].update(
             before_name=getattr(item, "name", item.id), after_name=place["name"]
         )

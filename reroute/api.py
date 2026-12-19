@@ -301,7 +301,8 @@ def _initialize(s: dict, scenario_id: str, demo_key: str | None, memory: trip_me
         except (ValueError, KeyError, TypeError):
             raise HTTPException(503, "저장된 일정 형식을 확인해 주세요.") from None
         clock = archive.clock or ("live" if scenario_id == "custom" else "demo")
-        s.update(label=archive.label, scenario_time=archive.scenario_time, approved=archive.approved, clock=clock)
+        s.update(label=archive.label, scenario_time=archive.scenario_time, approved=archive.approved, clock=clock,
+                 saved_ride=archive.ride)
         if clock == "gmail" and not s["finished_at"] and gmail_api.trip_enabled():
             s["gmail"] = True
             s["gmail_booking"] = gmail_api.trip_booking(gmail_api.received(), state)
@@ -451,6 +452,8 @@ def _user_event(s: dict, type_: str, **fields) -> Decision:
 def _trip(s: dict) -> dict:
     state = s["state"]
     extra = {}
+    if ride := trip_history.approved_ride(s):
+        extra["approved_ride"] = ride.model_dump(mode="json")
     if _weather is not None and not s.get("finished_at") and weather_monitor.enabled():
         extra["weather"] = weather_monitor.panel(s)
     if "instance_id" in s:

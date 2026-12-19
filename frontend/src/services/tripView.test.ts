@@ -8,6 +8,8 @@ import { AlternativesPage } from '../pages/AlternativesPage'
 import { HomePage } from '../pages/HomePage'
 import { ItineraryPage, selectDay } from '../pages/ItineraryPage'
 import { DayMap } from '../components/itinerary/DayMap'
+import { TimeGrid } from '../components/itinerary/TimeGrid'
+import { MapPin } from 'lucide-react'
 import type { Replay } from '../hooks/useReplay'
 import { WeatherNotice } from '../components/common/WeatherNotice'
 import { describe, expect, it } from 'vitest'
@@ -23,6 +25,18 @@ const runs: Record<string, Run> = Object.fromEntries(index.scenarios.map((e) => 
   entry: e, record: JSON.parse(read(e.state)) as StateRecord, log: parseLog(read(e.log)),
 }]))
 const view = (id: string, pos: number) => deriveView(runs[id], pos, index.trip)
+
+it('전체 시간표에서도 업체 확인 대기와 장소 변경이 구별된다', () => {
+  const rows = ['업체 확인 대기', '장소 변경'].map((text, i) => ({
+    key: String(i), at: '2027-05-25T10:30:00+09:00', icon: MapPin, title: '일정', category: '약속',
+    badge: { text, tone: 'neutral' as const },
+  }))
+  const html = renderToStaticMarkup(createElement(TimeGrid, { tz: 'Asia/Seoul', open: () => {},
+    days: [{ key: '2027-05-25', date: '5.25', label: '', rows }] }))
+  expect(html).toContain('업체 확인 대기')
+  expect(html).toContain('장소 변경')
+  expect(html).not.toContain('업체 확인 완료')
+})
 
 function itinerary(state: ReturnType<typeof view>, now: string) {
   const replay = { view: state, weather: { linked: true, data: { now } } } as Replay

@@ -23,6 +23,8 @@ ITEM_FIELDS = {
     "at",
     "duration_min",
     "weather_area",
+    "outdoor",
+    "place_coords",
     "opens",
     "closes",
     "open_24h",
@@ -113,6 +115,57 @@ class Change(BaseModel, extra="forbid"):
     item_id: str
     before: AwareDatetime | None
     after: AwareDatetime | None
+    before_name: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    after_name: str | None = Field(default=None, exclude_if=lambda v: v is None)
+
+
+class ApprovedRide(BaseModel, extra="forbid"):
+    """재진입 화면용 승인 결과. 명령·원문·후보 목록은 저장하지 않는다."""
+
+    proposal_id: str
+    alternative_id: str
+    hotel_id: str
+    flight_id: str
+    airport_arrive: AwareDatetime
+    depart: AwareDatetime
+    arrive: AwareDatetime
+    cost: int
+    transfers: int
+    meeting_ids: list[str] = []
+    pickup: dict[str, AwareDatetime] = {}
+
+
+def approved_ride(session) -> ApprovedRide | None:
+    state = session["state"]
+    hotels = [i for i in state.items if i.type == "hotel" and i.status != "cancelled"]
+    if len(hotels) != 1:
+        return None
+    for p in reversed(state.proposals):
+        if p.status != "approved":
+            continue
+        saved = session.get("saved_ride")
+        if saved and (saved.proposal_id, saved.alternative_id, saved.hotel_id) == (
+            p.proposal_id, p.alternative_id, hotels[0].id
+        ) and any(i.id == saved.flight_id and i.type == "flight" and i.status != "cancelled" for i in state.items):
+            return saved
+        shown = next((s["shown"] for s in reversed(session.get("steps", []))
+                      if s["shown"].get("proposal_id") == p.proposal_id), None)
+        if not shown:
+            continue
+        ride = next((a for a in shown["alternatives"] if a["id"] == p.alternative_id
+                     and a["pass"] and a.get("kind") != "flight"), None)
+        times = (shown.get("impact") or {}).get("new_times", {})
+        flights = [i for i in state.items if i.type == "flight" and i.status != "cancelled" and i.id in times]
+        if ride and len(flights) == 1 and times.get("airport_exit"):
+            return ApprovedRide(
+                proposal_id=p.proposal_id, alternative_id=p.alternative_id, hotel_id=hotels[0].id,
+                flight_id=flights[0].id, airport_arrive=times[flights[0].id], depart=times["airport_exit"],
+                arrive=ride["arrive"], cost=ride["cost"], transfers=ride["transfers"],
+                meeting_ids=ride.get("kept") or [],
+                pickup={i.id: times[i.id] for i in state.items if i.type == "rental" and i.id in times
+                        and getattr(i, "vendor_proposal_id", None) == p.proposal_id},
+            )
+    return None
 
 
 class RequestRecord(BaseModel, extra="forbid"):
@@ -129,6 +182,7 @@ class Itinerary(BaseModel, extra="forbid"):
     scenario_time: AwareDatetime
     label: str
     approved: bool = False  # 초기 버전은 승인 여부만 저장했다.
+    ride: ApprovedRide | None = Field(default=None, exclude_if=lambda v: v is None)
     schedule_log: list[Change] = []
     vendor_requests: list[RequestRecord] = []
     delay: Delay | None = None
@@ -157,7 +211,9 @@ class Itinerary(BaseModel, extra="forbid"):
             name = f"제주 {name}"
         day = session.get("scenario_time") or session["created_at"]
         return cls(
-            schedule_log=getattr(state, "schedule_log", []),
+            schedule_log=[{k: clean(v) if k in ("before_name", "after_name") and v else v
+                           for k, v in change.items()} for change in getattr(state, "schedule_log", [])],
+            ride=approved_ride(session),
             vendor_requests=[{"item_id": r["item_id"], "at": r["at"]} for r in getattr(state, "vendor_requests", [])],
             delay=session.get("active_delay"),
             trip_id=state.trip_id,
