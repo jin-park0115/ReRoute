@@ -74,13 +74,17 @@ def _find(s, now):
     indoor_routes.enrich(records, start_point, start, now, destination or center)
     copy = state.model_copy(deep=True)
     copy.items.append(gap)
+    budget = state.traveler.get("max_extra_cost")
+    # 가격을 모르는 곳도 '가격 미확인'으로 보여 준다(예산 안이라고 단정하지 않음). 가격이 확인돼 넘으면 뺀다
     found = indoor.recommend_indoor(
         copy, GAP, now, [r for r in records if r["one_way_min"]], travel_allowed=True,
-        budget_krw=state.traveler.get("max_extra_cost"), interests=state.traveler.get("interests") or (),
+        budget_krw=None, interests=state.traveler.get("interests") or (),
         deadline=parse_aware(after.at),
     )
+    found["options"] = [p for p in found["options"] if budget is None or p["price_krw"] is None or p["price_krw"] <= budget]
     if not found["options"]:
-        return [], f"{getattr(after, 'name', after.id)} 전까지 다녀올 수 있는 곳을 찾지 못했어요. " + found["message"]
+        return [], f"{getattr(after, 'name', after.id)} 전까지 다녀올 수 있는 곳을 찾지 못했어요. " + (
+            found["message"] or f"확인된 가격이 예산({budget:,}원)을 넘어요.")
     start_label = "직전 일정 위치" if origin else "지역 중심(추정)"
     end_label = f"{getattr(after, 'name', after.id)}" if destination else f"{area} 중심(추정)"
     cards = []
@@ -91,7 +95,8 @@ def _find(s, now):
                     and p["leave"][11:16] <= r["hours"][day.isoformat()][1]), None)
         if row is None:
             continue
-        cost = "가격 미확인" if p["price_krw"] is None else f"{p['price_krw']:,}원"
+        cost = f"{p['price_krw']:,}원" if p["price_krw"] is not None else (
+            f"가격 미확인(예산 {budget:,}원 안인지 확인 필요)" if budget is not None else "가격 미확인")
         fare = "미확인" if row["fare"] is None else f"{row['fare']:,}원"
         opens, closes = row["hours"][day.isoformat()]
         cards.append({
@@ -100,6 +105,7 @@ def _find(s, now):
                 f"{start_label} → {row['mode']} {row['one_way_min']}분 → {p['name']} → {row['return_min']}분 → {end_label}"
                 f" · 운임 {fare}({row['basis']}) · {p['reason']}\n출처 {p['source']} · 외부 예약은 하지 않아요."
             ),
+            "buttons": ["일정에 추가", "보류"],  # 화면 카드는 버튼 목록이 있어야 그린다
             "action": {"type": "add_item", "item": {
                 "name": p["name"], "at": p["arrival"], "location": area,
                 "duration_min": row["visit_min"], "opens": opens, "closes": closes,

@@ -75,7 +75,12 @@ def test_route_failure_and_missing_fare(setup):
     card = ask(c)["card"]
     assert "운임 미확인" in card["text"] and "가격 미확인" in card["text"]
     api._S["state"].traveler["max_extra_cost"] = 10000
-    assert ask(c)["card"] is None  # 운임을 모르면 예산 안이라고 단정하지 않는다
+    card = ask(c)["card"]  # 운임을 모르면 예산 안이라고 단정하지 않고 확인 필요로 보여 준다
+    assert card["buttons"] == ["일정에 추가", "보류"] and card["card_id"]  # 화면이 그릴 수 있는 카드
+    assert "가격 미확인(예산 10,000원 안인지 확인 필요)" in card["text"]
+    found["fare"] = 20000  # 가격이 확인됐고 예산을 넘으면 뺀다
+    out = ask(c)
+    assert out["card"] is None and "예산(10,000원)을 넘어요" in out["reply"]
 
 
 def test_changed_schedule_or_price_blocks_approval(setup):
