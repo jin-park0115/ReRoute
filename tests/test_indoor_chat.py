@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import date, timedelta
 
 import httpx
 import pytest
@@ -612,3 +612,26 @@ def test_s28_hotel_has_mail_address():
     assert c.post("/reset", json={"scenario_id": "S28"}).is_success
     hotel = next(i for i in api._S["state"].items if i.id == "HTL-1")
     assert hotel.location == "제주특별자치도 제주시 탑동로 15"  # 예약 메일(03-haesol-stay.eml)과 같은 주소
+
+
+def test_far_date_uses_same_weekday_hours(monkeypatch):
+    """Google 영업시간은 이번 주 날짜만 준다: 먼 날짜는 같은 요일 영업시간을 쓰고 추정이라 밝힌다."""
+    monkeypatch.setattr(indoor_search, "enabled", lambda: True)
+    monkeypatch.setenv("REROUTE_GOOGLE_PLACES_KEY", "fake")
+    target = date(2027, 5, 25)  # 화요일
+    week = [date.today() + timedelta(days=n) for n in range(7)]
+    same = next(d for d in week if d.weekday() == target.weekday())
+    other = next(d for d in week if d.weekday() != target.weekday())
+
+    def period(d, hour):
+        v = {"year": d.year, "month": d.month, "day": d.day}
+        return {"open": {"date": v, "hour": hour}, "close": {"date": v, "hour": hour + 8}}
+
+    place = {"id": "g1", "primaryType": "library", "businessStatus": "OPERATIONAL", "location": {"latitude": 33.4, "longitude": 126.3},
+             "googleMapsUri": "u", "displayName": {"text": "도서관"},
+             "currentOpeningHours": {"periods": [period(same, 9), period(other, 13)]}}
+    monkeypatch.setattr(httpx, "post", lambda url, **kw: httpx.Response(
+        200, request=httpx.Request("POST", url), json={"places": [place], "routingSummaries": []}))
+    rows = indoor_search.search("제주 애월", target)
+    assert [r["hours"] for r in rows] == [{"2027-05-25": ["09:00", "17:00"]}]
+    assert rows[0]["hours_note"] == "영업시간은 같은 요일 기준(추정)"

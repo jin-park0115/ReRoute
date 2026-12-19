@@ -122,9 +122,12 @@ def airport(s, now):
     if len(codes) != 1:
         return "어느 공항인지 일정에서 확인할 수 없어요. 공항 이름과 함께 다시 물어봐 주세요."
     name, target = AIRPORTS[codes.pop()]
-    before = next((i for i in reversed(_timed(state)) if as_utc(i.at) <= as_utc(now)), None)
-    origin, label = (routes.point(before), "직전 일정 위치") if before else (None, "")
-    area = getattr(before, "location", None) if before else None
+    timed = _timed(state)
+    before = next((i for i in reversed(timed) if as_utc(i.at) <= as_utc(now)), None)
+    # 첫 일정 전이면 다음 일정 장소를 출발점으로 추정한다(현재 위치는 모른다)
+    ref = before or next((i for i in timed if as_utc(i.at) > as_utc(now)), None)
+    origin, label = (routes.point(ref), "직전 일정 위치" if before else "다음 일정 위치(추정)") if ref else (None, "")
+    area = getattr(ref, "location", None) if ref else None
     if not origin and area in indoor_search.AREAS:
         lat, lon = indoor_search.AREAS[area]
         origin, label = {"latitude": lat, "longitude": lon}, f"{area} 중심(추정)"

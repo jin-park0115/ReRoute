@@ -2,7 +2,7 @@
 
 import math
 import os
-from datetime import date
+from datetime import date, timedelta
 
 import httpx
 
@@ -78,6 +78,8 @@ def search(area: str, day: date, center: dict | None = None) -> list[dict] | Non
         or len(places) != len(routes)
     ):
         return None
+    # Google 영업시간은 이번 주 실제 날짜만 준다: 그보다 먼 날은 같은 요일 영업시간으로 추정하고 밝힌다
+    estimated = day > date.today() + timedelta(days=6)
     rows = []
     for place, route in zip(places, routes, strict=True):
         try:
@@ -93,7 +95,7 @@ def search(area: str, day: date, center: dict | None = None) -> list[dict] | Non
             for period in place["currentOpeningHours"]["periods"]:
                 start, opens = _point(period["open"])
                 end, closes = _point(period["close"])
-                if start == end == day:
+                if start == end and (start.weekday() == day.weekday() if estimated else start == day):
                     rows.append(
                         {
                             "id": place["id"],
@@ -111,6 +113,7 @@ def search(area: str, day: date, center: dict | None = None) -> list[dict] | Non
                             "tags": [TYPES[kind]],
                             "source": place["googleMapsUri"],
                             "example": False,
+                            **({"hours_note": "영업시간은 같은 요일 기준(추정)"} if estimated else {}),
                         }
                     )
         except (KeyError, TypeError, ValueError, IndexError, OverflowError):

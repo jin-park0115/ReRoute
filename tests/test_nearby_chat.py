@@ -253,3 +253,14 @@ def test_airport_spends_per_real_request(monkeypatch, limit, calls):
     monkeypatch.setattr(httpx, "post", fake)
     ask(c, "공항까지 버스랑 택시 비교해줘")
     assert len(sent) == calls  # 남은 한도만큼 실제로 요청한다(한도만 깎이고 요청은 안 하는 일 없음)
+
+
+def test_airport_before_first_item_uses_next_area(monkeypatch):
+    c = TestClient(api.app)
+    assert c.post("/reset", json={"scenario_id": "S25"}).is_success  # 시연 시작은 첫 일정(10:30) 전
+    monkeypatch.setattr(routes, "allowed", lambda: True)
+    found = {"minutes": 30, "fare": 1500, "basis": "b", "provider": "p"}
+    monkeypatch.setattr(routes, "transit", lambda o, d, t: {**found, "mode": "대중교통"})
+    monkeypatch.setattr(routes, "taxi", lambda o, d, t, n: {**found, "mode": "택시"})
+    text = ask(c, "공항까지 버스랑 택시 비교해줘")["reply"]
+    assert "제주 애월 중심(추정)" in text and "조회 실패" not in text
