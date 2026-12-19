@@ -66,7 +66,7 @@ def search(area: str, day: date, center: dict | None = None) -> list[dict] | Non
         except (httpx.HTTPError, ValueError):
             return None
 
-    data = external.cached(("places", area), fetch)  # 지역 중심 고정 검색이라 날짜와 무관
+    data = external.cached(("places", area, center["latitude"], center["longitude"]), fetch)  # 검색 중심별로, 날짜와 무관
     if not isinstance(data, dict):
         return None
     places, routes = data.get("places", []), data.get("routingSummaries", [])

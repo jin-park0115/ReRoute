@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 from reroute import external
 from reroute.agent import indoor_chat
 from reroute.pipeline import indoor_routes, indoor_search, routes
-from reroute.tools import indoor, schedule
+from reroute.tools import indoor, schedule, weather
 from reroute.tools.timeutil import as_utc, parse_aware
 from reroute.types import Item
 
@@ -52,9 +52,15 @@ def _find(s, now):
     area = getattr(after, "weather_area", None) or getattr(after, "location", None)
     if area not in indoor_search.AREAS:
         return [], f"다음 일정 지역({area or '미확인'})은 장소 검색을 지원하지 않아요."
+    minutes = int((as_utc(after.at) - as_utc(start)).total_seconds() // 60)
+    gap = Item(id=GAP, type="appointment", at=start.isoformat(), duration_min=minutes, location=area, outdoor=True)
+    note, blocked = weather.option_check(state, gap, start, now)
+    if blocked:  # 태풍 등 이동 제한 중에는 외출을 권하지 않는다
+        return [], f"{note or '이동 위험이 커서'}. 근처 장소 추천은 보류해요."
     origin = routes.point(before) if before else None
     lat, lon = indoor_search.AREAS[area]
-    start_point = origin or {"latitude": lat, "longitude": lon}
+    center = {"latitude": lat, "longitude": lon}
+    start_point = origin or center
     destination = routes.point(after)
     day = parse_aware(after.at).astimezone(tz).date()
     records = indoor_search.search(area, day, start_point)
@@ -62,10 +68,10 @@ def _find(s, now):
         return [], "실제 장소를 조회하지 못했어요. 추천 없이 기존 일정을 유지할게요."
     for row in records:
         row["one_way_min"] = None  # 지역 중심 기준 차량 시간이 아니라 실제 두 구간 조회값만 쓴다
-    indoor_routes.enrich(records, start_point, start, now, destination or start_point)
-    minutes = int((as_utc(after.at) - as_utc(start)).total_seconds() // 60)
+    # 다음 일정 좌표가 없으면 출발지가 아니라 다음 일정 지역 중심으로 돌아간다고 보고 '추정'이라 밝힌다
+    indoor_routes.enrich(records, start_point, start, now, destination or center)
     copy = state.model_copy(deep=True)
-    copy.items.append(Item(id=GAP, type="appointment", at=start.isoformat(), duration_min=minutes, location=area))
+    copy.items.append(gap)
     found = indoor.recommend_indoor(
         copy, GAP, now, [r for r in records if r["one_way_min"]], travel_allowed=True,
         budget_krw=state.traveler.get("max_extra_cost"), interests=state.traveler.get("interests") or (),
@@ -74,11 +80,15 @@ def _find(s, now):
     if not found["options"]:
         return [], f"{getattr(after, 'name', after.id)} 전까지 다녀올 수 있는 곳을 찾지 못했어요. " + found["message"]
     start_label = "직전 일정 위치" if origin else "지역 중심(추정)"
-    end_label = f"{getattr(after, 'name', after.id)}" if destination else start_label
-    rows = {r["id"]: r for r in records}
+    end_label = f"{getattr(after, 'name', after.id)}" if destination else f"{area} 중심(추정)"
     cards = []
     for p in found["options"]:
-        row = rows[p["id"]]
+        # 같은 장소가 영업 구간별로 여러 줄일 수 있다: 경로를 조회했고 추천 시각이 영업시간 안인 줄을 쓴다
+        row = next((r for r in records if r["id"] == p["id"] and r["one_way_min"]
+                    and r["hours"][day.isoformat()][0] <= p["arrival"][11:16]
+                    and p["leave"][11:16] <= r["hours"][day.isoformat()][1]), None)
+        if row is None:
+            continue
         cost = "가격 미확인" if p["price_krw"] is None else f"{p['price_krw']:,}원"
         fare = "미확인" if row["fare"] is None else f"{row['fare']:,}원"
         opens, closes = row["hours"][day.isoformat()]
@@ -93,9 +103,12 @@ def _find(s, now):
                 "duration_min": row["visit_min"], "opens": opens, "closes": closes,
             }},
             "_context": {"nearby": True, "place": p,
+                         "route": {k: row[k] for k in ("mode", "fare", "admission", "one_way_min", "return_min")},
                          "schedule": indoor_chat._schedule_snapshot(state),
                          "expires": (now + timedelta(minutes=10)).isoformat()},
         })
+    if not cards:
+        return [], "추천 후보의 경로·영업시간을 확인하지 못했어요. 기존 일정은 그대로예요."
     return cards, ""
 
 
@@ -175,7 +188,9 @@ def recheck(s, card, now):
         cards, _ = _find(s, now)
     finally:
         external.FRESH.reset(token)
-    keys = ("id", "price_krw", "arrival", "leave")  # 같은 장소·총비용·도착·출발 시각이어야 한다
-    if not any(all(c["_context"]["place"].get(k) == seen.get(k) for k in keys) for c in cards):
+    # 같은 장소·총비용·도착/출발 시각·경로(수단·운임·입장료·이동 시간)여야 한다
+    keys = ("id", "price_krw", "arrival", "leave")
+    if not any(all(c["_context"]["place"].get(k) == seen.get(k) for k in keys)
+               and c["_context"]["route"] == ctx.get("route") for c in cards):
         return stale
     return None

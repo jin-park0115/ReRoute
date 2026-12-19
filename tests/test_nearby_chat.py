@@ -1,5 +1,6 @@
-from datetime import timedelta
+from datetime import date, timedelta
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -169,3 +170,47 @@ def test_airport_counts_toward_cap(monkeypatch):
     monkeypatch.setattr(routes, "taxi", lambda *a: pytest.fail("상한이면 부르지 않아요"))
     monkeypatch.setenv("REROUTE_DAILY_MAP_CALLS", "0")
     assert "두 경로 모두 조회하지 못해" in ask(c, "공항까지 버스랑 택시 비교해줘")["reply"]
+
+
+def test_typhoon_blocks_nearby(monkeypatch):
+    c = TestClient(api.app)
+    assert c.post("/reset", json={"scenario_id": "S28"}).is_success
+    monkeypatch.setattr(indoor_search, "search", lambda *a, **kw: pytest.fail("이동 제한이면 찾지 않아요"))
+    out = ask(c)
+    assert out["card"] is None and "근처 장소 추천은 보류해요" in out["reply"]
+
+
+def test_unknown_admission_fare_change_blocks_approval(setup):
+    c, found = setup
+    for row in found["rows"]:
+        row["price_krw"] = None  # 입장료 미확인이면 총비용도 미확인
+    api._S["state"].traveler.pop("max_extra_cost", None)
+    card = ask(c)["card"]
+    found["fare"] = 9000  # 운임만 바뀜
+    assert confirm(c, card).status_code == 409
+
+
+def test_split_hours_use_matching_row_and_estimated_return(setup):
+    c, found = setup
+    next(i for i in api._S["state"].items if i.id == "APT-1").coords = None
+    morning = place(1, "해안 박물관")
+    morning["hours"] = {"2027-05-25": ["06:00", "07:00"]}  # 같은 장소의 이른 영업 구간
+    found["rows"] = [morning, place(1, "해안 박물관")]
+    card = ask(c)["card"]
+    assert card["action"]["item"]["opens"] == "09:00" and "제주 애월 중심(추정)" in card["text"]
+
+
+def test_places_cache_is_per_center(monkeypatch):
+    monkeypatch.setattr(indoor_search, "enabled", lambda: True)
+    monkeypatch.setenv("REROUTE_GOOGLE_PLACES_KEY", "fake")
+    centers = []
+
+    def post(url, json=None, **kw):
+        centers.append(json["locationRestriction"]["circle"]["center"])
+        return httpx.Response(200, json={"places": []}, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx, "post", post)
+    day = date(2027, 5, 25)
+    indoor_search.search("제주 애월", day, {"latitude": 33.4, "longitude": 126.3})
+    indoor_search.search("제주 애월", day, {"latitude": 33.5, "longitude": 126.4})
+    assert len(centers) == 2  # 다른 위치의 결과를 재사용하지 않는다
