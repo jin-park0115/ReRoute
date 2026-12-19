@@ -368,3 +368,22 @@ it('선택이 비어 있는 날씨 대안 카드는 승인 버튼을 막고 보�
   expect(html).toMatch(/<button[^>]*disabled=""[^>]*>앱 일정에 반영/)
   expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*>보류/)
 })
+
+it('날씨 대안 버튼은 채팅 문장과 함께 카드 ID와 항목 번호를 보낸다', () => {
+  const card = { card_id: 'c9', text: '', buttons: ['앱 일정에 반영', '보류'],
+    action: { type: 'weather_choice', index: 0 }, choices: ['12:00로 늦추기', '앱 일정에서 제외'] }
+  const onChoose = vi.fn()
+  const tree = ChatLog({ chat: [{ role: 'assistant', text: '안내', card } as unknown as ChatMessage], tz: 'Asia/Seoul',
+    heldAt: null, busy: false, onChoose, onConfirm: () => {} })
+  const buttons: { props: { onClick?: () => void } }[] = []
+  const walk = (node: unknown): void => {
+    if (Array.isArray(node)) return node.forEach(walk)
+    const el = node as { type?: unknown; props?: { children?: unknown; 'aria-pressed'?: boolean } }
+    if (!el?.props) return
+    if (el.type === 'button' && el.props['aria-pressed'] !== undefined) buttons.push(el as never)
+    walk(el.props.children)
+  }
+  walk(tree)
+  buttons[1].props.onClick?.()
+  expect(onChoose).toHaveBeenCalledWith('2번', { card_id: 'c9', choice: 1 })
+})

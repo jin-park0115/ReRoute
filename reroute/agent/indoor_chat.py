@@ -213,7 +213,7 @@ def _valid(s, ctx, now):
     return item
 
 
-def reply(s, text, now):
+def reply(s, text, now, button=None):
     compact = re.sub(r"\s+", "", text).rstrip(".?!")
     pending = s.pop("indoor_pending", None)
     details = None
@@ -265,7 +265,13 @@ def reply(s, text, now):
             r"(?:(첫|두|세|네|다섯)(?:번째|번)|([1-5])(?:번째|번)?)(?:걸로|으로|로|거)?(?:해줘|바꿔줘|보여줘)?",
             compact,
         )
-        if match or compact in (
+        # 카드 버튼은 (card_id, index)로 화면의 그 항목을 고른다. 채팅 번호와 달리 모호하지 않다.
+        pick = None
+        if button:
+            if button[0] != last.get("card_id") or not 0 <= button[1] < len(ctx["options"]):
+                return _answer("최신 카드에서 다시 선택해 주세요.")
+            pick = button[1]
+        if pick is not None or match or compact in (
             "다른대안",
             "다른데는없어",
             "다른곳은",
@@ -275,10 +281,14 @@ def reply(s, text, now):
             if not _valid(s, ctx, now):
                 return _answer("일정이나 예보가 바뀌었어요. 다시 조회해 주세요.")
             choices = ctx["options"]
+            if pending and ctx.get("place_rows"):
+                s["indoor_pending"] = {**pending, "length": len(s["chat"]) + 2}
+            if pick is not None:
+                return _card(ctx, pick)
             if match and ctx.get("place_rows") and pending:
                 # 장소 번호와 카드 번호가 둘 다 화면에 있어 ‘N번’만으로는 어느 쪽인지 알 수 없다.
-                s["indoor_pending"] = {**pending, "length": len(s["chat"]) + 2}
-                out = _card(ctx, saved["action"]["index"])
+                # 선택을 비워 다시 고르기 전에는 승인할 수 없게 한다.
+                out = _card(ctx, None)
                 out["reply"] = out["card"]["text"] = (
                     "‘장소 N’과 카드 항목 번호가 겹쳐요. 장소는 ‘장소 N 비용 3000원’처럼, "
                     "카드 항목은 아래 버튼으로 골라 주세요.\n\n" + out["reply"]

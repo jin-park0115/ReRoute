@@ -9,7 +9,7 @@ interface Props {
   tz: string
   heldAt: number | null // 409로 바뀌지 않았다는 답의 위치
   busy: boolean
-  onChoose?: (text: string) => void
+  onChoose?: (text: string, pick: { card_id: string; choice: number }) => void
   onConfirm: (cardId: string, ok: boolean) => void
 }
 
@@ -35,7 +35,7 @@ export function ChatLog({ chat, tz, heldAt, busy, onConfirm, onChoose }: Props) 
           <div role="group" aria-label="날씨 대안 선택" className="flex flex-col gap-2">
             {m.card.choices?.map((label, n) => (
               <button key={n} type="button" disabled={busy || n === m.card?.action.index}
-                aria-pressed={n === m.card?.action.index} onClick={() => onChoose(`${n + 1}번`)}
+                aria-pressed={n === m.card?.action.index} onClick={() => onChoose(`${n + 1}번`, { card_id: card!.card_id, choice: n })}
                 className="rounded-xl border p-2 text-left aria-pressed:bg-sky-100">
                 {n === m.card?.action.index ? '✓ ' : ''}{label}
               </button>

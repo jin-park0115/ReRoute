@@ -479,6 +479,35 @@ def test_codex_bare_number_with_unpriced_places_does_not_cancel(client, monkeypa
     assert first and "장소 2 · 도서관2" in first["text"]
     out = client.post("/chat", json={"text": "2번"}).json()
     card = out["card"]
-    assert card and card["action"]["index"] == first["action"]["index"] and "장소 2" in out["reply"]
+    assert card and card["action"]["index"] is None and "장소 2" in out["reply"]
+    assert confirm(client, card, ok=True).status_code == 409
     assert ask(client, "장소 2 비용 1000원")  # 비용 보완 흐름은 그대로
     assert next(i for i in api._S["state"].items if i.id == "APT-1").status != "cancelled"
+
+
+def test_review_button_pick_with_unpriced_places(client, monkeypatch):
+    monkeypatch.setitem(api._S, "scenario_id", "custom")
+    monkeypatch.setattr(indoor_search, "enabled", lambda: True)
+    monkeypatch.setenv("REROUTE_GOOGLE_PLACES_KEY", "fake")
+    monkeypatch.delenv("REROUTE_KAKAO_REST_KEY", raising=False)
+    day = {"year": 2027, "month": 5, "day": 25}
+    hours = {"periods": [{"open": {"date": day, "hour": 9}, "close": {"date": day, "hour": 18}}]}
+    places = [{"id": f"g{n}", "primaryType": "library", "businessStatus": "OPERATIONAL",
+               "googleMapsUri": f"https://maps.google.com/?cid={n}", "displayName": {"text": f"도서관{n}"},
+               "currentOpeningHours": hours} for n in (1, 2)]
+    monkeypatch.setattr(httpx, "post", lambda url, **kw: httpx.Response(
+        200, request=httpx.Request("POST", url),
+        json={"places": places, "routingSummaries": [{"legs": [{"duration": "300s"}]}] * 2}))
+    first = ask(client)
+    skip = first["choices"].index("앱 일정에서 제외")
+    # 다른 카드 ID로 누른 버튼은 거부
+    out = client.post("/chat", json={"text": f"{skip + 1}번", "card_id": "old", "choice": skip}).json()
+    assert out["card"] is None
+    first = ask(client)
+    card = client.post("/chat", json={"text": f"{skip + 1}번", "card_id": first["card_id"],
+                                      "choice": skip}).json()["card"]
+    assert card["action"]["index"] == skip
+    assert _walk().at.startswith("2027-05-25T10:30") and _walk().status != "cancelled"
+    assert confirm(client, card, ok=True).is_success
+    walk = next((i for i in api._S["state"].items if i.id == "APT-1"), None)
+    assert walk is None or walk.status == "cancelled"

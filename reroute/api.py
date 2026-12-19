@@ -759,6 +759,8 @@ def finish_trip(request: Request):
 class ChatIn(BaseModel):
     text: str = Field(min_length=1, max_length=500)
     request_id: uuid.UUID | None = None
+    card_id: str | None = None  # 카드 버튼으로 고른 항목(choice)이 속한 카드
+    choice: int | None = Field(None, ge=0, le=20)
 
 
 class ConfirmIn(BaseModel):
@@ -977,7 +979,7 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
         if (watch.signal if watch else "slack_replay" in s) and slack_evidence.question(body.text, implicit=True):
             return _slack(request, s, "ask", body.text, request_id=request_id)
         s["mode"] = _mode(demo_key)
-        out = indoor_chat.reply(s, body.text, _now(s)) or travel_choices.reply(s, body.text) or _schedule_request(body.text, s["state"], _now(s))
+        out = indoor_chat.reply(s, body.text, _now(s), (body.card_id, body.choice) if body.choice is not None else None) or travel_choices.reply(s, body.text) or _schedule_request(body.text, s["state"], _now(s))
         if out is None:
             # 소유권을 확인한 여행의 의도 해석만 허용한다. 후속 이벤트 모드는 유지한다.
             mode, store = s["mode"], None
