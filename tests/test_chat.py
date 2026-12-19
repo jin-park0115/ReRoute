@@ -1024,6 +1024,9 @@ def test_same_message_correct_shift(client):
     ("좋아요", True),
     ("괜찮아요", True),
     ("괜찮으면 진행해줘", True),
+    ("그쪽은 사람이 많을까?", False),
+    ("그쪽", True),
+    ("그쪽으로 할까?", True),
 ])
 def test_unclear_with_pending_asks_only_when_about_proposal(s1, text, asks):
     state = s1["state"]
@@ -1055,3 +1058,23 @@ def test_hesitant_approval_asks_on_rules_path(s1, text):
     out = chat.reply(text, state, None)
     assert out["intent"]["kind"] == "unclear" and "승인할지 거절할지" in out["reply"]
     assert out["card"] is None and out["action"] is None and state.model_dump() == before
+
+
+def test_unclear_with_pending_on_model_paths(s1, monkeypatch):
+    """interpret는 그대로 두고 모델 답만 가짜로: AI·로컬 경로에서도 #228 동작이 같다."""
+    monkeypatch.setattr(chat.agent, "make_model", lambda *a, **k: _Fake(Intent(kind="unclear")))
+    out = chat.reply("요즘 좀 지쳐서 느긋하게 다니고 싶어요", s1["state"], mode="replay")
+    assert out["by"] == "ai" and "승인을 기다리는 제안" in out["reply"] and "승인할지 거절할지" not in out["reply"]
+    big = _local_on(monkeypatch, Intent(kind="unclear"))  # 로컬이 못 알아들으면 상위 모델로
+    out = chat.reply("요즘 좀 지쳐서 느긋하게 다니고 싶어요", s1["state"], mode="replay")
+    assert out["by"] == "ai" and big and "승인을 기다리는 제안" in out["reply"]
+    _local_on(monkeypatch, Intent(kind="approve", alternative_id="ALT-TAXI"))  # 모델이 승인이라 해도 '할까'는 되묻기
+    out = chat.reply("택시로 할까?", s1["state"], mode="replay")
+    assert out["intent"]["kind"] == "unclear" and out["card"] is None and "승인할지 거절할지" in out["reply"]
+
+
+def test_hesitant_vs_firm_taxi_on_rules_path(s1):
+    """'할까'는 되묻고 '할게'는 확인 카드(승인 실행은 카드에서 한 번 더)."""
+    assert chat.reply("택시로 할까?", s1["state"], None)["card"] is None
+    out = chat.reply("택시로 할게", s1["state"], None)
+    assert out["intent"]["kind"] == "approve" and out["card"]["action"]["type"] == "user_approved"
