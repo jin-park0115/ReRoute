@@ -177,7 +177,8 @@ export interface ChatCard {
   travel_options?: { name: string; cost: number; arrive: IsoTime; reason: string; recommended: boolean }[]
   text: string
   buttons: string[]
-  action: { type: string }
+  choices?: string[]
+  action: { type: string; index?: number | null }
   travel?: {
     cost: number
     arrive: IsoTime

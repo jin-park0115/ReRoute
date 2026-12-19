@@ -384,9 +384,9 @@ async function chat(path: string, body: object): Promise<ChatResult> {
   const res = await send<Omit<ChatResult, 'held'>>(path, postBody(body))
   return { ...res.body, held: res.held }
 }
-export const sendChat = (text: string, request_id?: string, tripId?: string) => {
+export const sendChat = (text: string, request_id?: string, tripId?: string, pick?: { card_id: string; choice: number }) => {
   if (personal && tripId !== active?.id) throw new ApiError(412, '여행을 다시 확인해 주세요.')
-  return chat('/chat', { text, request_id })
+  return chat('/chat', { text, request_id, ...pick })
 }
 export type DemoOutcome = 'confirmed' | 'declined' | 'timeout'
 export const replayReply = (request_id: string, outcome: DemoOutcome) => chat('/chat/demo-reply', { request_id, outcome })

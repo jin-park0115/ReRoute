@@ -9,11 +9,12 @@ interface Props {
   tz: string
   heldAt: number | null // 409로 바뀌지 않았다는 답의 위치
   busy: boolean
+  onChoose?: (text: string, pick: { card_id: string; choice: number }) => void
   onConfirm: (cardId: string, ok: boolean) => void
 }
 
 /** 서버의 대화 기록(trip.chat)을 그대로 그린다. 확인 카드는 마지막 말일 때만 누를 수 있다 */
-export function ChatLog({ chat, tz, heldAt, busy, onConfirm }: Props) {
+export function ChatLog({ chat, tz, heldAt, busy, onConfirm, onChoose }: Props) {
   return chat.map((m, i) => {
     if (m.role === 'user') return <UserBubble key={i} text={m.text} />
     const card = m.card
@@ -30,6 +31,17 @@ export function ChatLog({ chat, tz, heldAt, busy, onConfirm }: Props) {
         )}
         {i === heldAt && <div className="mb-2"><Badge>바뀌지 않음</Badge></div>}
         <p className="whitespace-pre-line break-words">{m.text}</p>
+        {open && onChoose && m.card?.action.type === 'weather_choice' && (
+          <div role="group" aria-label="날씨 대안 선택" className="flex flex-col gap-2">
+            {m.card.choices?.map((label, n) => (
+              <button key={n} type="button" disabled={busy || n === m.card?.action.index}
+                aria-pressed={n === m.card?.action.index} onClick={() => onChoose(`${n + 1}번`, { card_id: card!.card_id, choice: n })}
+                className="rounded-xl border p-2 text-left aria-pressed:bg-sky-100">
+                {n === m.card?.action.index ? '✓ ' : ''}{label}
+              </button>
+            ))}
+          </div>
+        )}
         {!!m.card?.travel_options?.length && (
           <ol aria-label="이동 대안" className="mt-3 space-y-2 text-sm">
             {m.card.travel_options.map((option, index) => (
@@ -48,7 +60,7 @@ export function ChatLog({ chat, tz, heldAt, busy, onConfirm }: Props) {
         {open && (
           <div className={rejectId ? 'mt-3 grid gap-2' : 'mt-3 flex gap-2'}>
             {card.buttons.map((label, k) => (
-              <button key={label} type="button" disabled={busy} onClick={() => onConfirm(card.card_id, k === 0)}
+              <button key={label} type="button" disabled={busy || (k === 0 && card.action.type === 'weather_choice' && card.action.index == null)} onClick={() => onConfirm(card.card_id, k === 0)}
                 className={`min-h-11 flex-1 rounded-xl px-3 disabled:opacity-45 ${k === 0 ? 'bg-primary text-white' : 'border border-field bg-white'}`}>
                 {k === 0 ? confirmLabel(card, label) : label}
               </button>

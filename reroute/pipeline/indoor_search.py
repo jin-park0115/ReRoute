@@ -1,0 +1,121 @@
+"""지역 대표 좌표로 실내 시설을 검색한다. 일정명과 사용자의 위치는 전송하지 않는다."""
+
+import math
+import os
+from datetime import date
+
+import httpx
+
+from reroute.pipeline.open_meteo import AREAS
+
+URL = "https://places.googleapis.com/v1/places:searchNearby"
+TYPES = {
+    "museum": "박물관",
+    "art_museum": "미술",
+    "art_gallery": "미술",
+    "aquarium": "수족관",
+    "movie_theater": "영화",
+    "library": "독서",
+}
+FIELDS = (
+    "places.location,places.id,places.displayName,places.primaryType,places.googleMapsUri,"
+    "places.businessStatus,places.currentOpeningHours,places.priceLevel,routingSummaries.legs.duration"
+)
+VISIT_MIN = {
+    "museum": 60,
+    "art_museum": 60,
+    "art_gallery": 40,
+    "aquarium": 90,
+    "movie_theater": 150,
+    "library": 40,
+}
+
+
+def enabled():
+    return (
+        bool(os.getenv("REROUTE_GOOGLE_PLACES_KEY"))
+        and not os.getenv("CI")
+        and os.getenv("REROUTE_PUBLIC") != "1"
+        and not os.getenv("RENDER_EXTERNAL_URL")
+    )
+
+
+def _point(value):
+    day = date(**value["date"])
+    return day, f"{value.get('hour', 0):02d}:{value.get('minute', 0):02d}"
+
+
+def search(area: str, day: date) -> list[dict] | None:
+    if area not in AREAS or not enabled():
+        return None
+    lat, lon = AREAS[area]
+    center = {"latitude": lat, "longitude": lon}
+    payload = {
+        "includedPrimaryTypes": list(TYPES),
+        "languageCode": "ko",
+        "maxResultCount": 10,
+        "locationRestriction": {"circle": {"center": center, "radius": 3000.0}},
+        "routingParameters": {"origin": center, "travelMode": "DRIVE"},
+    }
+    headers = {
+        "X-Goog-Api-Key": os.environ["REROUTE_GOOGLE_PLACES_KEY"],
+        "X-Goog-FieldMask": FIELDS,
+        "Content-Type": "application/json",
+    }
+    try:
+        data = (
+            httpx.post(URL, headers=headers, json=payload, timeout=3)
+            .raise_for_status()
+            .json()
+        )
+    except (httpx.HTTPError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    places, routes = data.get("places", []), data.get("routingSummaries", [])
+    if isinstance(places, list) and routes == []:
+        routes = [{} for _ in places]
+    if (
+        not isinstance(places, list)
+        or not isinstance(routes, list)
+        or len(places) != len(routes)
+    ):
+        return None
+    rows = []
+    for place, route in zip(places, routes, strict=True):
+        try:
+            kind = place["primaryType"]
+            if place["businessStatus"] != "OPERATIONAL" or kind not in TYPES:
+                continue
+            minutes = None
+            if isinstance(route, dict) and route.get("legs"):
+                duration = route["legs"][0]["duration"]
+                if not isinstance(duration, str) or not duration.endswith("s"):
+                    continue
+                minutes = math.ceil(float(duration[:-1]) / 60)
+            for period in place["currentOpeningHours"]["periods"]:
+                start, opens = _point(period["open"])
+                end, closes = _point(period["close"])
+                if start == end == day:
+                    rows.append(
+                        {
+                            "id": place["id"],
+                            "coords": place.get("location"),
+                            "kind": kind,
+                            "name": place["displayName"]["text"],
+                            "area": area,
+                            "indoor": True,
+                            "hours": {day.isoformat(): [opens, closes]},
+                            "one_way_min": minutes,
+                            "visit_min": VISIT_MIN[kind],
+                            "price_krw": 0
+                            if place.get("priceLevel") == "PRICE_LEVEL_FREE"
+                            else None,
+                            "tags": [TYPES[kind]],
+                            "source": place["googleMapsUri"],
+                            "example": False,
+                        }
+                    )
+        except (KeyError, TypeError, ValueError, IndexError, OverflowError):
+            continue
+    return rows
