@@ -4,6 +4,7 @@ import re
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 
+from reroute import external
 from reroute.agent import indoor_chat
 from reroute.pipeline import indoor_routes, indoor_search, routes
 from reroute.tools import indoor, schedule
@@ -41,9 +42,11 @@ def _find(s, now):
         start = max(now, parse_aware(before.at) + timedelta(minutes=getattr(before, "duration_min", None) or schedule.DEFAULT_MIN))
     floor = start.replace(second=0, microsecond=0)
     start = floor if floor == start else floor + timedelta(minutes=1)  # 분 단위로 올림
-    after = next((i for i in items if as_utc(i.at) > as_utc(start)), None)
+    after = next((i for i in items if as_utc(i.at) > as_utc(now)), None)
     if not after:
         return [], "다음 일정이 없어 빈 시간을 계산할 수 없어요."
+    if as_utc(after.at) <= as_utc(start):  # 진행 중 일정이 끝나기 전에 다음 일정이 시작한다
+        return [], f"{getattr(after, 'name', after.id)}까지 빈 시간이 없어요."
     if parse_aware(after.at).astimezone(tz).date() != start.astimezone(tz).date():
         return [], "오늘 남은 일정이 없어요. 다음 일정 날짜에 다시 물어봐 주세요."
     area = getattr(after, "weather_area", None) or getattr(after, "location", None)
@@ -112,7 +115,13 @@ def airport(s, now):
         origin, label = {"latitude": lat, "longitude": lon}, f"{area} 중심(추정)"
     if not origin:
         return "출발 위치 좌표가 없어 공항 이동을 비교할 수 없어요. 일정의 장소를 먼저 확인해 주세요."
-    found = (("대중교통", routes.transit(origin, target, now)), ("택시", routes.taxi(origin, target, now, now)))
+    minute = now.strftime("%Y%m%d%H%M")
+    found = (  # 지도 API 하루 상한·캐시를 거친다
+        ("대중교통", external.cached(("airport-transit", *origin.values(), *target.values(), minute),
+                                  lambda: routes.transit(origin, target, now))),
+        ("택시", external.cached(("airport-taxi", *origin.values(), *target.values(), minute),
+                               lambda: routes.taxi(origin, target, now, now))),
+    ) if routes.allowed() else (("대중교통", None), ("택시", None))
     lines = [f"{label} → {name} ({now.astimezone(ZoneInfo(state.tz)):%H:%M} 출발 기준)"]
     for mode, r in found:
         if r is None:
@@ -158,9 +167,15 @@ def recheck(s, card, now):
     stale = "일정이나 장소 경로·가격이 달라졌어요. 근처 장소를 다시 물어봐 주세요."
     if as_utc(now) > as_utc(ctx["expires"]) or ctx["schedule"] != indoor_chat._schedule_snapshot(s["state"]):
         return stale
-    cards, _ = _find(s, now)  # 지금 시각으로 다시 조회한다. 같은 장소의 총비용이 그대로여야 한다
     seen = ctx["place"]
-    if not any(c["_context"]["place"]["id"] == seen["id"] and c["_context"]["place"]["price_krw"] == seen["price_krw"]
-               for c in cards):
+    if as_utc(seen["arrival"]) <= as_utc(now):
+        return stale
+    token = external.FRESH.set(True)  # 캐시가 아니라 지금 다시 조회한다
+    try:
+        cards, _ = _find(s, now)
+    finally:
+        external.FRESH.reset(token)
+    keys = ("id", "price_krw", "arrival", "leave")  # 같은 장소·총비용·도착·출발 시각이어야 한다
+    if not any(all(c["_context"]["place"].get(k) == seen.get(k) for k in keys) for c in cards):
         return stale
     return None

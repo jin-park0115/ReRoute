@@ -1,7 +1,9 @@
+from datetime import timedelta
+
 import pytest
 from fastapi.testclient import TestClient
 
-from reroute import api
+from reroute import api, external
 from reroute.pipeline import indoor_search, routes
 
 Q = "다음 일정까지 2시간 남는데 근처 어디 갈까?"
@@ -101,6 +103,7 @@ def test_airport_bus_vs_taxi(monkeypatch, bus, taxi):
     state = api._S["state"]
     next(i for i in state.items if i.id == "APT-1").at = "2027-05-25T08:00:00+09:00"
     next(i for i in state.items if i.id == "APT-1").coords = NEXT
+    monkeypatch.setattr(routes, "allowed", lambda: True)  # CI에서는 게이트가 닫혀 있어 직접 연다
     seen = []
 
     def result(kind, mode, fare):
@@ -130,3 +133,39 @@ def test_free_phrase_and_start_after_ongoing(setup):
     card = ask(c, "다음 일정까지 시간 비는데 근처 어디 갈까")["card"]
     assert card["action"]["item"]["at"] == "2027-05-25T09:30:00+09:00"  # 09:20 종료 + 이동 10분, 분 단위
     assert found["legs"][0][0] == hotel.coords and "직전 일정 위치" in card["text"]
+
+
+def test_recheck_is_fresh_and_same_slot(setup, monkeypatch):
+    c, _ = setup
+    card = ask(c)["card"]
+    now = api._now
+    monkeypatch.setattr(api, "_now", lambda s: now(s) + timedelta(minutes=9))  # 출발이 늦어져 도착 시각이 달라짐
+    assert confirm(c, card).status_code == 409
+    fresh = []
+    leg = routes.leg
+    monkeypatch.setattr(routes, "leg", lambda *a: fresh.append(external.FRESH.get()) or leg(*a))
+    card = ask(c)["card"]
+    assert confirm(c, card).is_success
+    assert fresh[0] is False and fresh[-1] is True  # 승인 직전은 캐시 대신 새로 조회
+
+
+def test_overlapping_next_item_has_no_gap(setup):
+    c, found = setup
+    state = api._S["state"]
+    hotel = next(i for i in state.items if i.id == "HTL-1")
+    walk = next(i for i in state.items if i.id == "APT-1")
+    hotel.at, hotel.duration_min = "2027-05-25T08:30:00+09:00", 180  # 산책(10:30) 뒤까지 이어짐
+    out = ask(c)
+    assert out["card"] is None and f"{walk.name}까지 빈 시간이 없어요" in out["reply"] and not found["legs"]
+
+
+def test_airport_counts_toward_cap(monkeypatch):
+    c = TestClient(api.app)
+    assert c.post("/reset", json={"scenario_id": "S25"}).is_success
+    next(i for i in api._S["state"].items if i.id == "APT-1").coords = NEXT
+    next(i for i in api._S["state"].items if i.id == "APT-1").at = "2027-05-25T08:00:00+09:00"
+    monkeypatch.setattr(routes, "allowed", lambda: True)
+    monkeypatch.setattr(routes, "transit", lambda *a: pytest.fail("상한이면 부르지 않아요"))
+    monkeypatch.setattr(routes, "taxi", lambda *a: pytest.fail("상한이면 부르지 않아요"))
+    monkeypatch.setenv("REROUTE_DAILY_MAP_CALLS", "0")
+    assert "두 경로 모두 조회하지 못해" in ask(c, "공항까지 버스랑 택시 비교해줘")["reply"]
