@@ -149,8 +149,11 @@ def test_search_again(client, monkeypatch, missing):
     if missing == "museum":
         assert "3,600원" in card["choices"][0]
         assert "2027-05-01" in card["text"]
-        record["ADULT_CHRGE"] = "2000"
-        assert confirm(client, card, ok=True).status_code == 409
+        record["ADULT_CHRGE"] = "2000"  # 같은 장소면 막지 않고 다시 조회한 비용을 넣고 알린다
+        out = confirm(client, card, ok=True)
+        assert out.status_code == 200 and "총 4,600원 · 운임 2,600원 · 입장료 2,000원" in out.json()["reply"]
+        visit = next(i for i in api._S["state"].items if getattr(i, "indoor_visit", None)).indoor_visit
+        assert (visit["price_krw"], visit["fare"], visit["admission"]) == (4600, 2600, 2000)
         return
     if missing:
         assert card is None
@@ -670,3 +673,15 @@ def test_transit_switch_on_weather_card(client, monkeypatch):
     assert confirm(client, old, ok=True).status_code == 404  # 새 카드가 나오면 이전 카드는 정리된다
     assert confirm(client, new, ok=True).is_success
     assert seen[-1] == "transit"  # 승인 직전에도 같은 수단으로 다시 확인
+
+
+def test_same_visit_requires_times_and_mode():
+    from reroute.agent.indoor_chat import cost_note, same_visit
+    old = {"id": "p", "arrival": "10:00", "leave": "11:00", "mode": "택시", "price_krw": None, "fare": 1000, "admission": None}
+    assert same_visit(old, {**old, "fare": 1100})
+    assert not same_visit(old, {**old, "arrival": "10:30"}) and not same_visit(old, {**old, "mode": "대중교통"})
+    assert "운임 1,100원" in cost_note(old, {**old, "fare": 1100}, 50000)  # 총액이 둘 다 미확인이어도 알린다
+    assert "예산 50,000원 안인지 확인 필요" in cost_note(old, {**old, "fare": 1100}, 50000)
+    assert cost_note(old, dict(old)) == ""
+    assert "비용 정보가 달라졌어요" in cost_note(old, {**old, "fare": None})  # 알던 값이 미확인으로
+    assert "비용 정보가 달라졌어요" in cost_note(old, {**old, "admission": 500})  # 미확인이던 값이 확인됨

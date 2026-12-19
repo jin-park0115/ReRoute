@@ -126,6 +126,8 @@ def recommend_indoor(
             "matched": matched,
             "one_way_min": place.one_way_min,
             "max_stay_min": stay,
+            # 승인 직전 재확인에서 수단·비용 항목별로 비교한다
+            "mode": row.get("mode"), "fare": row.get("fare"), "admission": row.get("admission"),
             **({"coords": row["coords"]} if row.get("coords") else {}),
         }
     if not options:
