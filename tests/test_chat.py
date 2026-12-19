@@ -1005,3 +1005,42 @@ def test_same_message_correct_shift(client):
     trip = result.json()["trip"]
     assert next(i for i in trip["items"] if i["id"] == "APT-1")["at"] == expected
     assert len(trip["schedule_log"]) == 1
+
+
+
+@pytest.mark.parametrize("text,asks", [
+    ("요즘 좀 지쳐서 그런데 이번엔 전체적으로 좀 느긋하게 다니고 싶은 마음이에요", False),  # #228 재현 문장
+    ("그래서 좀 쉬고 싶어", False),
+    ("내일 뭐 할까", False),
+    ("이번 여행은 천천히 할게", False),
+    ("오늘은 컨디션이 괜찮아", False),
+    ("짐이 많아서 걱정이야", False),
+    ("음 글쎄 그걸로 할까", True),
+    ("시간 되면 택시로 바꿔줘", True),
+    ("리무진 말고 해줘", True),
+    ("그래", True),
+    ("오늘은 컨디션이 좋아졌어", False),
+    ("요즘 걷는 게 좋아", False),
+    ("좋아요", True),
+    ("괜찮아요", True),
+])
+def test_unclear_with_pending_asks_only_when_about_proposal(s1, text, asks):
+    state = s1["state"]
+    assert any(p.status == "pending_approval" for p in state.proposals)
+    before = state.model_dump()
+    out = chat.respond(Intent(kind="unclear"), state, text=text)
+    assert ("승인할지 거절할지" in out["reply"]) is asks
+    if not asks:
+        assert out["reply"].startswith(chat.HELP) and "승인을 기다리는 제안" in out["reply"]
+    assert out["card"] is None and out["action"] is None and state.model_dump() == before
+
+
+def test_unclear_reply_path_passes_text(s1, monkeypatch):
+    monkeypatch.setattr(chat, "interpret", lambda *a, **k: (Intent(kind="unclear"), "ai", 1))
+    out = chat.reply("요즘 좀 지쳐서 느긋하게 다니고 싶어요", s1["state"], None)
+    assert "승인할지 거절할지" not in out["reply"] and "승인을 기다리는 제안" in out["reply"]
+    # 글을 넘기지 않는 기존 호출, 대기 제안이 없을 때는 그대로
+    assert "승인할지 거절할지" in chat.respond(Intent(kind="unclear"), s1["state"])["reply"]
+    for p in s1["state"].proposals:
+        p.status = "rejected"
+    assert chat.respond(Intent(kind="unclear"), s1["state"], text="그래")["reply"] == chat.HELP

@@ -45,6 +45,18 @@ class Intent(BaseModel):
 
 
 CHAT_TIMEOUT = 15  # 초. 유료 해석 한 번이 서버 잠금을 잡는 최대 시간(재시도 없음)
+# 대기 제안을 가리키는 말(#228). 흔한 어미(할까·괜찮·그래서)는 제안과 무관한 문장에도 나와서 넣지 않는다
+APPROVISH = re.compile(r"제안|그걸|그거로|그쪽|승인|거절|싫어|별로|오케이|ㅇㅋ")
+SHORT_ANSWER = re.compile(r"(?:응|네|예|아니(?:요)?|(?:그래|괜찮아|됐어|글쎄|좋아)(?:요)?)[\s.!?~]*")
+
+
+def _about_pending(text: str, state: TripState) -> bool:
+    """승인·거절 비슷한 말이거나 대안 이름(택시 등)을 말했으면 대기 제안 이야기로 본다."""
+    names = [a["name"] for a in state.alternatives if a.get("name")]
+    return bool(APPROVISH.search(text) or SHORT_ANSWER.fullmatch(text.strip())
+                or any(n.replace(" ", "") in text.replace(" ", "") or (len(w := n.split()[0]) > 1 and w in text) for n in names))
+
+
 HELP = "무엇을 도와드릴까요? 예: '렌터카 어떻게 됐어?', '택시로 해줘', '그 제안 싫어, 너무 비싸', '예산 3만 원으로'"
 OUT_OF_SCOPE = "이 여행 일정과 관련된 것만 도와드릴 수 있어요."
 OPTION_LABEL = {"max_extra_cost": "추가 비용 한도", "max_transfers": "환승 횟수 한도"}
@@ -757,7 +769,7 @@ def delay_followup(state: TripState, reported_at: datetime, minutes: int, out: d
 
 def respond(intent: Intent, state: TripState, now: datetime | None = None,
             booking_cards: list[dict] | None = None, bookings: dict | None = None, *,
-            offer_options: bool = True) -> dict[str, Any]:
+            offer_options: bool = True, text: str | None = None) -> dict[str, Any]:
     """{reply, card, action}. bookings: 챗봇이 인용해도 되는 예약 메일(가린 글, booking_sources). booking_cards: 지금 유효한 예약 준비 카드(서버가 기록에서 읽어 넘김). card가 있으면 [바꾸기] 뒤에, action만 있으면 바로 실행할 사용자 이벤트."""
     out: dict[str, Any] = {"reply": HELP, "card": None, "action": None}
     pending = [p for p in state.proposals if p.status == "pending_approval"]
@@ -826,6 +838,8 @@ def respond(intent: Intent, state: TripState, now: datetime | None = None,
                 out["reply"] = r.message
             else:
                 out["card"] = {"text": f"{r.message} 이렇게 추가할까요?", "action": {"type": "add_item", "item": item}}
+        case "unclear" if pending and text is not None and not _about_pending(text, state):
+            out["reply"] = HELP + "\n승인을 기다리는 제안도 있어요. 정하셨으면 '승인해줘' 또는 '거절할게'라고 말씀해 주세요."
         case "unclear" if pending:
             out["reply"] = "제안을 승인할지 거절할지 분명하게 말씀해 주세요. 예: '승인해줘', '거절할게'"
         case "approve" | "reject" if not pending:
@@ -956,4 +970,4 @@ def reply(text: str, state: TripState, mode: str | None, now: datetime | None = 
     if (picked := pick_option(text, options or [])) is not None:
         return {**picked, "intent": {"kind": "pick"}, "by": "rules", "llm_calls": 0}
     intent, by, calls = interpret(text, state, mode, now, reserve)
-    return {**respond(intent, state, now, booking_cards, bookings), "intent": intent.model_dump(exclude_none=True), "by": by, "llm_calls": calls}
+    return {**respond(intent, state, now, booking_cards, bookings, text=text), "intent": intent.model_dump(exclude_none=True), "by": by, "llm_calls": calls}
