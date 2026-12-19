@@ -319,6 +319,9 @@ def transit(setup, monkeypatch):
         found["modes"].append((mode, detail))
         if found.get("transit") == "fail" and detail:
             return None
+        if found.get("transit") == "slow" and detail:  # 노선은 있지만 오래 걸림
+            return {"mode": "대중교통", "minutes": 300, "fare": 1500, "basis": "출발 시각 예측",
+                    "provider": "Google Routes", "steps": [STEP]}
         return {"mode": "대중교통", "minutes": 12, "fare": 1500, "basis": "출발 시각 예측", "provider": "Google Routes",
                 **({"steps": [STEP]} if detail else {})}
 
@@ -330,7 +333,7 @@ def test_compare_then_transit_card_then_approve(transit):
     c, found = transit
     before = len(api._S["state"].items)
     first = ask(c)["card"]
-    assert "편도 차 10분 · 대중교통 약 12분(시간표 기준)" in first["text"] and "대중교통으로" in first["text"]
+    assert "가는 길 차 10분 · 대중교통 약 12분(시간표 기준)" in first["text"] and "대중교통으로" in first["text"]
     picked = ask(c, "대중교통으로")["card"]
     assert "201 승차" in picked["text"] and "배차·지연은 반영하지 않았어요" in picked["text"]
     assert "대중교통 12분" in picked["text"] and "3,000원" in picked["text"]  # 왕복 운임 1500×2
@@ -349,13 +352,21 @@ def test_pick_second_then_transit(transit):
     assert "작은 미술관" in ask(c, "대중교통으로")["card"]["text"]
 
 
+def test_transit_late_says_when(transit):
+    c, found = transit
+    found["transit"] = "slow"
+    ask(c)
+    out = ask(c, "1번 대중교통으로")
+    assert out["card"] is None and "300분" in out["reply"] and "늦어요" in out["reply"] and "그대로" in out["reply"]
+
+
 def test_transit_failure_keeps_schedule(transit):
     c, found = transit
     found["transit"] = "fail"
     before = len(api._S["state"].items)
     ask(c)
     out = ask(c, "1번 대중교통으로")
-    assert out["card"] is None and "노선을 확인하지 못했어요" in out["reply"] and "그대로" in out["reply"]
+    assert out["card"] is None and "경로를 확인하지 못했어요" in out["reply"] and "그대로" in out["reply"]
     assert len(api._S["state"].items) == before
 
 

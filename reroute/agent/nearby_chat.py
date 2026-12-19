@@ -81,10 +81,10 @@ def _find(s, now, mode=None, place_id=None, depart=None):
     for row in records:
         row["one_way_min"] = None  # 지역 중심 기준 차량 시간이 아니라 실제 두 구간 조회값만 쓴다
     # 다음 일정 좌표가 없으면 출발지가 아니라 다음 일정 지역 중심으로 돌아간다고 보고 '추정'이라 밝힌다
-    indoor_routes.enrich(records, start_point, start, now, destination or center, mode)
+    budget = state.traveler.get("max_extra_cost")
+    indoor_routes.enrich(records, start_point, start, now, destination or center, mode, budget)
     copy = state.model_copy(deep=True)
     copy.items.append(gap)
-    budget = state.traveler.get("max_extra_cost")
     # 가격을 모르는 곳도 '가격 미확인'으로 보여 준다(예산 안이라고 단정하지 않음). 가격이 확인돼 넘으면 뺀다
     found = indoor.recommend_indoor(
         copy, GAP, now, [r for r in records if r["one_way_min"]], travel_allowed=True,
@@ -94,6 +94,10 @@ def _find(s, now, mode=None, place_id=None, depart=None):
     # 합계를 몰라도 확인된 부분(운임·입장료)만으로 예산을 넘으면 뺀다
     known = {r["id"]: r.get("known_fare", 0) + (r.get("admission") or 0) for r in records if r["one_way_min"]}
     found["options"] = [p for p in found["options"] if budget is None or known.get(p["id"], 0) <= budget]
+    if not found["options"] and mode == "transit":
+        reason = indoor_routes.transit_reason(next(iter(records), None), start, parse_aware(after.at), state.tz)
+        if reason:
+            return [], reason
     if not found["options"]:
         return [], f"{getattr(after, 'name', after.id)} 전까지 다녀올 수 있는 곳을 찾지 못했어요. " + (
             found["message"] or f"확인된 가격이 예산({budget:,}원)을 넘어요.")
@@ -218,8 +222,7 @@ def _by_transit(s, card, now):
         external.FRESH.reset(token)
     if not cards:
         return indoor_chat._answer(
-            f"{place['name']}: 대중교통으로는 다음 일정 전에 다녀오기 어렵거나 노선을 확인하지 못했어요. "
-            f"{message} 기존 추천과 일정은 그대로예요.".replace("  ", " "))
+            f"{place['name']}: {message} 기존 추천과 일정은 그대로예요.".replace("  ", " "))
     return indoor_chat._answer(cards[0]["text"], dict(cards[0]))
 
 
