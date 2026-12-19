@@ -10,6 +10,7 @@ from time import monotonic
 DEMO: ContextVar[bool] = ContextVar("reroute_external_demo", default=False)
 FRESH: ContextVar[bool] = ContextVar("reroute_external_fresh", default=False)  # 승인 재확인: 캐시를 읽지 않음
 CACHE_SEC = 600
+CACHE_MAX = 500  # shortcut: 프로세스 메모리 상한, 여러 대로 늘리면 공유 저장소로
 _LOCK = Lock()
 _USED: dict = {"day": None, "calls": 0}
 _CACHE: dict = {}  # shortcut: 프로세스 메모리, 여러 대로 늘리면 공유 저장소로
@@ -49,15 +50,22 @@ def spend() -> bool:
         return True
 
 
-def cached(key, fetch, fresh=None):
+def cached(key, fetch, fresh=None, *, spend_once=True):
     """같은 조회는 CACHE_SEC 동안 재사용. 성공(None 아님)만 담고, 상한이면 부르지 않고 None.
-    fresh: 다른 스레드에서 부를 때 FRESH를 대신 넘긴다(스레드 풀은 ContextVar를 물려받지 않음)."""
+    fresh: 다른 스레드에서 부를 때 FRESH를 대신 넘긴다(스레드 풀은 ContextVar를 물려받지 않음).
+    spend_once=False: fetch가 실제 HTTP 요청마다 spend()를 직접 부른다(대체 API로 여러 번 부르는 조회)."""
     hit = _CACHE.get(key)
     if hit and not (FRESH.get() if fresh is None else fresh) and monotonic() - hit[0] < CACHE_SEC:
         return hit[1]
-    if not spend():
+    if not (spend() if spend_once else not limited()):
         return None
     value = fetch()
     if value is not None:
-        _CACHE[key] = (monotonic(), value)
+        with _LOCK:
+            now = monotonic()
+            for old in [k for k, (at, _) in _CACHE.items() if now - at >= CACHE_SEC]:
+                del _CACHE[old]  # 만료된 조회는 지운다(출발 시각별 키가 쌓이지 않게)
+            if len(_CACHE) >= CACHE_MAX:
+                _CACHE.pop(next(iter(_CACHE)))
+            _CACHE[key] = (now, value)
     return value

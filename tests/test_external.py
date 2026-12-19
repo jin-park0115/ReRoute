@@ -77,3 +77,16 @@ def test_session_sets_gate_per_request(public, monkeypatch, key, expected):
     assert TestClient(api.app).get("/trip", headers=headers).is_success
     assert seen and set(seen) == {expected}
     assert not external.DEMO.get()  # 요청이 끝나면 닫힌다
+
+
+def test_cache_prunes_and_spend_per_request(monkeypatch):
+    monkeypatch.setattr(external, "CACHE_MAX", 2)
+    for n in range(3):
+        external.cached(("k", n), lambda n=n: n)
+    assert list(external._CACHE) == [("k", 1), ("k", 2)]  # 상한을 넘으면 오래된 것부터
+    external._CACHE[("k", 1)] = (external._CACHE[("k", 1)][0] - external.CACHE_SEC, 1)
+    external.cached(("k", 3), lambda: 3)
+    assert ("k", 1) not in external._CACHE  # 만료된 항목은 지운다
+    used = external._USED["calls"]
+    assert external.cached(("k", 4), lambda: external.spend() and external.spend() and 4, spend_once=False) == 4
+    assert external._USED["calls"] == used + 2  # 실제 요청 수만큼 센다
