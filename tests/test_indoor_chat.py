@@ -637,3 +637,36 @@ def test_far_date_uses_same_weekday_hours(monkeypatch):
     rows = indoor_search.search("제주 애월", target)
     assert [r["hours"] for r in rows] == [{"2027-05-25": ["09:00", "17:00"]}]
     assert rows[0]["hours_note"] == "영업시간은 같은 요일 기준(추정)"
+
+
+def test_transit_switch_on_weather_card(client, monkeypatch):
+    """'1번 대중교통으로': 그 장소만 대중교통으로 다시 계산한 새 카드. 일정은 승인 전까지 그대로."""
+    from reroute.agent import indoor_chat
+
+    old = ask(client)
+    assert "‘1번 대중교통으로’" in old["text"]
+    assert "예제 데이터" in client.post("/chat", json={"text": "1번 대중교통으로"}).json()["reply"]  # S25 예제는 조회 안 함
+    old = ask(client)
+    real = indoor_chat._places
+    seen = []
+
+    def places(s, item, now, details=None, mode=None, place_id=None):
+        out = real(s, item, now, details)
+        seen.append(mode)
+        if mode == "transit":
+            out["options"] = [{**p, "example": False, "reason": p["reason"] + " 대중교통 시간표 기준 추정이에요."}
+                              for p in out["options"] if p["id"] == place_id]
+        return out
+
+    monkeypatch.setattr(indoor_chat, "_places", places)
+    ctx = api._S["cards"][old["card_id"]]["_context"]
+    for o in ctx["options"]:
+        if o["kind"] == "place":
+            o["place"]["example"] = False
+    before = api._S["state"].model_dump()
+    new = ask(client, "1번 대중교통으로")
+    assert "대중교통" in new["choices"][0] and "시간표 기준 추정" in new["text"]
+    assert api._S["state"].model_dump() == before and seen == ["transit"]
+    assert confirm(client, old, ok=True).status_code == 404  # 새 카드가 나오면 이전 카드는 정리된다
+    assert confirm(client, new, ok=True).is_success
+    assert seen[-1] == "transit"  # 승인 직전에도 같은 수단으로 다시 확인

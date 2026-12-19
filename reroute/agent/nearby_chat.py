@@ -11,6 +11,7 @@ from reroute.tools import indoor, schedule, weather
 from reroute.tools.timeutil import as_utc, parse_aware
 from reroute.types import Item
 
+LEAD = timedelta(minutes=10)  # 출발까지 여유 = 카드 유효 시간
 ASK = re.compile(r"(근처|주변).*(어디|갈|추천|가볼|뭐하)")
 PICK = re.compile(r"(?:장소)?([1-3])번(?:으로|걸로|추가)?(?:해줘|할게)?")
 GAP = "NEARBY-GAP"
@@ -31,17 +32,24 @@ def _timed(state):
     )
 
 
-def _find(s, now):
-    """(카드 목록, 안내문). 조회 실패나 검증 실패면 카드 없이 사유만 돌려준다. 값을 만들지 않는다."""
+def _find(s, now, mode=None, place_id=None, depart=None):
+    """(카드 목록, 안내문). 조회 실패나 검증 실패면 카드 없이 사유만 돌려준다. 값을 만들지 않는다.
+    mode='transit'이면 place_id 한 곳만 대중교통 상세(노선·시각)로 다시 계산한다.
+    depart: 승인 직전 재확인은 카드에 적은 출발 시각 그대로 다시 조회한다(1분만 지나도 시각이 바뀌어 늘 거절되던 문제)."""
     state = s["state"]
     tz = ZoneInfo(state.tz)
     items = _timed(state)
     before = next((i for i in reversed(items) if as_utc(i.at) <= as_utc(now)), None)
-    start = now
+    # 카드를 읽고 승인할 시간(카드 유효 10분)을 두고 출발한다
+    start = now + LEAD
     if before:  # 진행 중인 일정이 끝난 뒤에 출발한다
-        start = max(now, parse_aware(before.at) + timedelta(minutes=getattr(before, "duration_min", None) or schedule.DEFAULT_MIN))
+        start = max(start, parse_aware(before.at) + timedelta(minutes=getattr(before, "duration_min", None) or schedule.DEFAULT_MIN))
     floor = start.replace(second=0, microsecond=0)
     start = floor if floor == start else floor + timedelta(minutes=1)  # 분 단위로 올림
+    if depart is not None:
+        if as_utc(depart) < as_utc(now):  # 출발 시각이 지났으면 새로 추천받아야 한다
+            return [], "출발 시각이 지났어요."
+        start = depart
     after = next((i for i in items if as_utc(i.at) > as_utc(now)), None)
     if not after:
         return [], "다음 일정이 없어 빈 시간을 계산할 수 없어요."
@@ -68,10 +76,12 @@ def _find(s, now):
     records = indoor_search.search(area, day, start_point, indoor_search.radius_for(minutes))
     if records is None:
         return [], "실제 장소를 조회하지 못했어요. 추천 없이 기존 일정을 유지할게요."
+    if place_id:
+        records = [r for r in records if r["id"] == place_id]
     for row in records:
         row["one_way_min"] = None  # 지역 중심 기준 차량 시간이 아니라 실제 두 구간 조회값만 쓴다
     # 다음 일정 좌표가 없으면 출발지가 아니라 다음 일정 지역 중심으로 돌아간다고 보고 '추정'이라 밝힌다
-    indoor_routes.enrich(records, start_point, start, now, destination or center)
+    indoor_routes.enrich(records, start_point, start, now, destination or center, mode)
     copy = state.model_copy(deep=True)
     copy.items.append(gap)
     budget = state.traveler.get("max_extra_cost")
@@ -105,17 +115,21 @@ def _find(s, now):
             "text": (
                 f"{p['name']} {p['arrival'][11:16]}~{p['leave'][11:16]} 일정을 추가할까요? 총 {cost}\n"
                 f"{start_label} → {row['mode']} {row['one_way_min']}분 → {p['name']} → {row['return_min']}분 → {end_label}"
-                f" · 운임 {fare}({row['basis']}) · {p['reason']}\n출처 {p['source']} · 외부 예약은 하지 않아요."
+                f" · 운임 {fare}({row['basis']}) · {p['reason']}"
+                + (f"\n{indoor_routes.steps_text(row, state.tz)}" if mode == "transit" else "")
+                + (f"\n{indoor_routes.compare_text(row)} · ‘대중교통으로’라고 하면 탈 노선과 시각을 확인해요."
+                   if mode is None and "transit_min" in row else "")
+                + f"\n출처 {p['source']} · 외부 예약은 하지 않아요."
             ),
-            "buttons": ["일정에 추가", "보류"],  # 화면 카드는 버튼 목록이 있어야 그린다
+            "buttons": ["일정에 추가", "취소"],  # 화면은 카드마다 버튼 목록이 있어야 그린다(없으면 루티 화면이 멈춤)
             "action": {"type": "add_item", "item": {
                 "name": p["name"], "at": p["arrival"], "location": area,
                 "duration_min": row["visit_min"],
                 # 같은 요일로 추정한 영업시간은 확정 제약으로 저장하지 않는다
                 **({} if row.get("hours_note") else {"opens": opens, "closes": closes}),
             }},
-            "_context": {"nearby": True, "place": p,
-                         "route": {k: row[k] for k in ("mode", "fare", "admission", "one_way_min", "return_min")},
+            "_context": {"nearby": True, "place": p, "pick_mode": mode, "depart": start.isoformat(),
+                         "route": {k: row.get(k) for k in ("mode", "fare", "admission", "one_way_min", "return_min", "steps")},
                          "schedule": indoor_chat._schedule_snapshot(state),
                          "expires": (now + timedelta(minutes=10)).isoformat()},
         })
@@ -169,24 +183,44 @@ def reply(s, text, now):
         s.pop("nearby_pending", None)
         return indoor_chat._answer(airport(s, now))
     pending = s.pop("nearby_pending", None)
-    if pending and (m := PICK.fullmatch(compact)):
-        n = int(m.group(1))
+    transit = indoor_chat.TRANSIT.fullmatch(compact)
+    if pending and ((m := PICK.fullmatch(compact)) or transit):
         if len(s["chat"]) != pending["length"] or as_utc(now) > as_utc(pending["cards"][0]["_context"]["expires"]):
             return indoor_chat._answer("이전 추천이 만료됐어요. 근처 장소를 다시 물어봐 주세요.")
+        n = int((transit or m)[1] or pending.get("selected", 1))
         if n > len(pending["cards"]):
             return indoor_chat._answer("해당 번호의 후보가 없어요. 기존 일정은 그대로예요.")
-        return indoor_chat._answer(pending["cards"][n - 1]["text"], dict(pending["cards"][n - 1]))
+        s["nearby_pending"] = {**pending, "length": len(s["chat"]) + 2, "selected": n}
+        card = pending["cards"][n - 1]
+        if transit:
+            return _by_transit(s, card, now)
+        return indoor_chat._answer(card["text"], dict(card))
     if not ASK.search(compact) or re.search("실내|비와|비오|비가|비내|날씨|공항", compact):
         return None
     cards, message = _find(s, now)
     if not cards:
         return indoor_chat._answer(message)
     first = dict(cards[0])
+    s["nearby_pending"] = {"cards": cards, "length": len(s["chat"]) + 2, "selected": 1}  # 번호·대중교통 선택용
     if len(cards) > 1:
-        s["nearby_pending"] = {"cards": cards, "length": len(s["chat"]) + 2}
         others = ", ".join(f"{n}. {c['_context']['place']['name']}" for n, c in enumerate(cards, 1))
         first["text"] += f"\n다른 후보: {others} ('2번'처럼 말하면 바꿔요)"
     return indoor_chat._answer(first["text"], first)
+
+
+def _by_transit(s, card, now):
+    """고른 후보만 대중교통 상세로 새로 조회한다. 못 맞추거나 노선을 못 찾으면 알리고, 일정은 바꾸지 않는다."""
+    place = card["_context"]["place"]
+    token = external.FRESH.set(True)
+    try:
+        cards, message = _find(s, now, "transit", place["id"], parse_aware(card["_context"]["depart"]))
+    finally:
+        external.FRESH.reset(token)
+    if not cards:
+        return indoor_chat._answer(
+            f"{place['name']}: 대중교통으로는 다음 일정 전에 다녀오기 어렵거나 노선을 확인하지 못했어요. "
+            f"{message} 기존 추천과 일정은 그대로예요.".replace("  ", " "))
+    return indoor_chat._answer(cards[0]["text"], dict(cards[0]))
 
 
 def recheck(s, card, now):
@@ -200,7 +234,9 @@ def recheck(s, card, now):
         return stale
     token = external.FRESH.set(True)  # 캐시가 아니라 지금 다시 조회한다
     try:
-        cards, _ = _find(s, now)
+        # 대중교통을 골랐으면 같은 수단·같은 장소로만 다시 확인한다(택시로 대신하지 않는다)
+        cards, _ = _find(s, now, ctx.get("pick_mode"), seen["id"] if ctx.get("pick_mode") else None,
+                         parse_aware(ctx["depart"]))
     finally:
         external.FRESH.reset(token)
     # 같은 장소·총비용·도착/출발 시각·경로(수단·운임·입장료·이동 시간)여야 한다

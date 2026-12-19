@@ -67,9 +67,28 @@ def _minutes(value: float) -> int:
     return minutes
 
 
-def transit(origin: dict, destination: dict, departure: datetime) -> dict | None:
-    """Google Routes 대중교통. 출발 시각 기준 예측이고 운임은 1인 KRW 정수일 때만 쓴다.
-    7일보다 먼 출발은 같은 요일·시각 시간표로 조회하고 기준에 '(추정)'을 밝힌다."""
+def _transit_steps(route: dict) -> list[dict]:
+    """탈 노선·정류장·시각. 도보 구간은 빼고, 없는 값은 만들지 않는다(빈 문자열·None 그대로)."""
+    steps = []
+    for leg in route.get("legs") or []:
+        for step in leg.get("steps") or []:
+            if not (t := step.get("transitDetails")):
+                continue
+            stops, line = t.get("stopDetails") or {}, t.get("transitLine") or {}
+            steps.append({
+                "line": line.get("nameShort") or line.get("name"),
+                "from": (stops.get("departureStop") or {}).get("name"),
+                "to": (stops.get("arrivalStop") or {}).get("name"),
+                "depart": stops.get("departureTime"),
+                "arrive": stops.get("arrivalTime"),
+            })
+    return steps
+
+
+def transit(origin: dict, destination: dict, departure: datetime, detail: bool = False) -> dict | None:
+    """Google Routes 대중교통. 출발 시각 기준 시간표 예측이고 운임은 1인 KRW 정수일 때만 쓴다.
+    detail이면 탈 노선·정류장·시각(steps)도 받는다. 실시간 지연은 반영하지 않는다.
+    7일보다 먼 출발은 같은 요일·시각 시간표로 조회하고 기준에 '(추정)'을 밝힌다(steps도 그 날 시간표)."""
     key = os.getenv("REROUTE_GOOGLE_PLACES_KEY")
     if not key or not allowed() or not external.spend():  # 실제 요청 1회 = 상한 1회
         return None
@@ -82,7 +101,8 @@ def transit(origin: dict, destination: dict, departure: datetime) -> dict | None
         data = httpx.post(
             GOOGLE,
             headers={"X-Goog-Api-Key": key,
-                     "X-Goog-FieldMask": "routes.duration,routes.travelAdvisory.transitFare"},
+                     "X-Goog-FieldMask": "routes.duration,routes.travelAdvisory.transitFare"
+                     + (",routes.legs.steps.transitDetails" if detail else "")},
             json={"origin": point(origin), "destination": point(destination),
                   "travelMode": "TRANSIT", "departureTime": query.isoformat()},
             timeout=2,
@@ -97,8 +117,11 @@ def transit(origin: dict, destination: dict, departure: datetime) -> dict | None
         minutes = _minutes(float(duration[:-1]))
     except ERRORS:
         return None
-    return {"mode": "대중교통", "minutes": minutes, "fare": won if won is None or won >= 0 else None,
-            "basis": "동일 요일·시각 시간표 기준(추정)" if estimated else "출발 시각 예측", "provider": "Google Routes"}
+    out = {"mode": "대중교통", "minutes": minutes, "fare": won if won is None or won >= 0 else None,
+           "basis": "동일 요일·시각 시간표 기준(추정)" if estimated else "출발 시각 예측", "provider": "Google Routes"}
+    if detail:
+        out["steps"] = _transit_steps(route)
+    return out
 
 
 def taxi(origin: dict, destination: dict, departure: datetime, now: datetime) -> dict | None:
@@ -213,4 +236,15 @@ def leg(origin: dict, destination: dict, departure: datetime, now: datetime) -> 
     key = ("leg", tuple(origin.values()), tuple(destination.values()), *slot(departure))
     # 택시 실패 후 대중교통까지 부르면 상한도 2회 센다(taxi·transit이 요청마다 spend)
     fetch = lambda: taxi(origin, destination, departure, now) or transit(origin, destination, departure)
+    return external.cached(key, fetch, spend_once=False)
+
+
+def leg_for_mode(origin: dict, destination: dict, departure: datetime, now: datetime,
+                 mode: str, detail: bool = False) -> dict | None:
+    """한 수단만 조회한다('taxi'|'transit'). 다른 수단으로 대신하지 않는다: 대중교통을 고른 사람에게 택시를 주지 않게."""
+    if not allowed() or mode not in ("taxi", "transit"):
+        return None
+    key = ("leg", mode, detail, tuple(origin.values()), tuple(destination.values()), *slot(departure))
+    fetch = ((lambda: taxi(origin, destination, departure, now)) if mode == "taxi"
+             else (lambda: transit(origin, destination, departure, detail)))
     return external.cached(key, fetch, spend_once=False)

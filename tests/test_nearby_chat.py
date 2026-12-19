@@ -48,7 +48,7 @@ def test_recommend_then_add_only_after_approval(setup):
     c, found = setup
     before = len(api._S["state"].items)
     card = ask(c)["card"]
-    assert card["action"]["type"] == "add_item" and "_context" not in card
+    assert card["action"]["type"] == "add_item" and "_context" not in card and card["buttons"]
     assert "해안 박물관" in card["text"] and "6,000원" in card["text"] and "지역 중심(추정)" in card["text"]
     assert found["legs"][1][1] == NEXT  # 후보 → 다음 일정 좌표
     assert len(api._S["state"].items) == before
@@ -76,7 +76,7 @@ def test_route_failure_and_missing_fare(setup):
     assert "운임 미확인" in card["text"] and "가격 미확인" in card["text"]
     api._S["state"].traveler["max_extra_cost"] = 10000
     card = ask(c)["card"]  # 운임을 모르면 예산 안이라고 단정하지 않고 확인 필요로 보여 준다
-    assert card["buttons"] == ["일정에 추가", "보류"] and card["card_id"]  # 화면이 그릴 수 있는 카드
+    assert card["buttons"] == ["일정에 추가", "취소"] and card["card_id"]  # 화면이 그릴 수 있는 카드
     assert "가격 미확인(예산 10,000원 안인지 확인 필요)" in card["text"]
     found["fare"] = 20000  # 가격이 확인됐고 예산을 넘으면 뺀다
     out = ask(c)
@@ -145,14 +145,17 @@ def test_recheck_is_fresh_and_same_slot(setup, monkeypatch):
     c, _ = setup
     card = ask(c)["card"]
     now = api._now
-    monkeypatch.setattr(api, "_now", lambda s: now(s) + timedelta(minutes=9))  # 출발이 늦어져 도착 시각이 달라짐
+    monkeypatch.setattr(api, "_now", lambda s: now(s) + timedelta(minutes=11))  # 카드의 출발 시각(10분 뒤)이 지남
     assert confirm(c, card).status_code == 409
+    monkeypatch.setattr(api, "_now", now)
+    card = ask(c)["card"]
     fresh = []
     leg = routes.leg
-    monkeypatch.setattr(routes, "leg", lambda *a: fresh.append(external.FRESH.get()) or leg(*a))
-    card = ask(c)["card"]
-    assert confirm(c, card).is_success
-    assert fresh[0] is False and fresh[-1] is True  # 승인 직전은 캐시 대신 새로 조회
+    monkeypatch.setattr(routes, "leg", lambda *a: fresh.append((external.FRESH.get(), a[2])) or leg(*a))
+    monkeypatch.setattr(api, "_now", lambda s: now(s) + timedelta(minutes=9))  # 읽는 동안 9분 지나도
+    assert confirm(c, card).is_success  # 카드에 적은 같은 출발 시각으로 재확인해 통과
+    assert fresh and all(f is True for f, _ in fresh)  # 승인 직전은 캐시 대신 새로 조회
+    assert api._S["state"].items[-1].at == card["action"]["item"]["at"]
 
 
 def test_overlapping_next_item_has_no_gap(setup):
@@ -297,3 +300,56 @@ def test_one_known_leg_fare_over_budget(setup, monkeypatch):
     api._S["state"].traveler["max_extra_cost"] = 10000
     out = ask(c)
     assert out["card"] is None and "예산(10,000원)을 넘어요" in out["reply"]
+
+
+STEP = {"line": "201", "from": "가 정류장", "to": "나 정류장",
+        "depart": "2027-05-25T01:08:00Z", "arrive": "2027-05-25T01:20:00Z"}
+
+
+@pytest.fixture
+def transit(setup, monkeypatch):
+    c, found = setup
+    found["modes"] = []
+
+    def by_mode(origin, destination, departure, now, mode, detail=False):
+        found["modes"].append((mode, detail))
+        if found.get("transit") == "fail" and detail:
+            return None
+        return {"mode": "대중교통", "minutes": 12, "fare": 1500, "basis": "출발 시각 예측", "provider": "Google Routes",
+                **({"steps": [STEP]} if detail else {})}
+
+    monkeypatch.setattr(routes, "leg_for_mode", by_mode)
+    return c, found
+
+
+def test_compare_then_transit_card_then_approve(transit):
+    c, found = transit
+    before = len(api._S["state"].items)
+    first = ask(c)["card"]
+    assert "편도 차 10분 · 대중교통 약 12분(시간표 기준)" in first["text"] and "대중교통으로" in first["text"]
+    picked = ask(c, "대중교통으로")["card"]
+    assert "201 승차" in picked["text"] and "배차·지연은 반영하지 않았어요" in picked["text"]
+    assert "대중교통 12분" in picked["text"] and "3,000원" in picked["text"]  # 왕복 운임 1500×2
+    assert len(api._S["state"].items) == before  # 수단만 바꿨다: 일정은 그대로
+    assert confirm(c, first).status_code == 409  # 이전(차 기준) 카드는 승인하지 않는다
+    found["modes"].clear()
+    assert confirm(c, picked).is_success
+    assert ("transit", True) in found["modes"] and ("taxi", False) not in found["modes"]  # 같은 수단으로 재확인
+    assert api._S["state"].items[-1].name == "해안 박물관"
+
+
+def test_pick_second_then_transit(transit):
+    c, _ = transit
+    ask(c)
+    ask(c, "2번")
+    assert "작은 미술관" in ask(c, "대중교통으로")["card"]["text"]
+
+
+def test_transit_failure_keeps_schedule(transit):
+    c, found = transit
+    found["transit"] = "fail"
+    before = len(api._S["state"].items)
+    ask(c)
+    out = ask(c, "1번 대중교통으로")
+    assert out["card"] is None and "노선을 확인하지 못했어요" in out["reply"] and "그대로" in out["reply"]
+    assert len(api._S["state"].items) == before
