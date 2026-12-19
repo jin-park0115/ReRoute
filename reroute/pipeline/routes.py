@@ -41,6 +41,14 @@ def future(departure: datetime) -> bool:
     return _aware(departure) - clock() > SOON
 
 
+def slot(departure: datetime) -> tuple:
+    """캐시 키용 출발 구분: UTC 분(시간대가 달라도 겹치지 않게), 택시 예측 여부, 버스 대체 조회 시각."""
+    at = _aware(departure)
+    query, estimated = _timetable_departure(at)
+    utc = lambda t: t.astimezone(UTC).strftime("%Y%m%d%H%M")
+    return utc(at), future(at), utc(query) if estimated else None
+
+
 def _timetable_departure(departure: datetime) -> tuple[datetime, bool]:
     """먼 출발이면 앞으로 7일 안의 같은 요일·같은 서울 시각으로 바꾼다. (조회 시각, 추정 여부)"""
     real = clock().astimezone(SEOUL)
@@ -69,7 +77,7 @@ def transit(origin: dict, destination: dict, departure: datetime) -> dict | None
     def point(coords):
         return {"location": {"latLng": coords}}
 
-    query, estimated = _timetable_departure(departure)
+    query, estimated = _timetable_departure(_aware(departure))
     try:
         data = httpx.post(
             GOOGLE,
@@ -103,10 +111,11 @@ def taxi(origin: dict, destination: dict, departure: datetime, now: datetime) ->
     def point(coords):
         return f"{coords['longitude']},{coords['latitude']}"
 
+    departure = _aware(departure)  # 시간대 없는 시각을 서버 시간대로 읽지 않게
     ahead = future(departure)
     params = {"origin": point(origin), "destination": point(destination), "summary": "true"}
     if ahead:
-        params["departure_time"] = departure.astimezone(ZoneInfo("Asia/Seoul")).strftime("%Y%m%d%H%M")
+        params["departure_time"] = departure.astimezone(SEOUL).strftime("%Y%m%d%H%M")
     try:
         summary = httpx.get(
             KAKAO_FUTURE if ahead else KAKAO,
@@ -114,7 +123,7 @@ def taxi(origin: dict, destination: dict, departure: datetime, now: datetime) ->
         ).raise_for_status().json()["routes"][0]["summary"]
         minutes = _minutes(summary["duration"])
         given = summary.get("fare") or {}
-        parts = (given.get("taxi"), given.get("toll", 0))
+        parts = (given.get("taxi"), given.get("toll"))
         fare = sum(parts) if all(type(x) is int and x >= 0 for x in parts) else None  # 누락은 0원이 아니라 미확인
     except ERRORS:
         return None
@@ -200,8 +209,8 @@ def leg(origin: dict, destination: dict, departure: datetime, now: datetime) -> 
     """택시(카카오)를 먼저, 실패하거나 키가 없으면 대중교통. 날씨 카드와 일반 챗봇이 같이 쓴다."""
     if not allowed():
         return None
-    # 현재 교통/예측 구분도 키에 넣는다: 같은 출발 분이라도 기준이 바뀌면 캐시를 다시 쓰지 않는다
-    key = ("leg", tuple(origin.values()), tuple(destination.values()), departure.strftime("%Y%m%d%H%M"), future(departure))
+    # 조회 기준(현재 교통/예측, 시간표 대체)이 바뀌면 같은 출발이라도 캐시를 다시 쓰지 않는다
+    key = ("leg", tuple(origin.values()), tuple(destination.values()), *slot(departure))
     # 택시 실패 후 대중교통까지 부르면 상한도 2회 센다(taxi·transit이 요청마다 spend)
     fetch = lambda: taxi(origin, destination, departure, now) or transit(origin, destination, departure)
     return external.cached(key, fetch, spend_once=False)

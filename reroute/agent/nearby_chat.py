@@ -130,11 +130,11 @@ def airport(s, now):
         origin, label = {"latitude": lat, "longitude": lon}, f"{area} 중심(추정)"
     if not origin:
         return "출발 위치 좌표가 없어 공항 이동을 비교할 수 없어요. 일정의 장소를 먼저 확인해 주세요."
-    minute = now.strftime("%Y%m%d%H%M")
+    slot = routes.slot(now)
     found = (  # 지도 API 하루 상한·캐시를 거친다
-        ("대중교통", external.cached(("airport-transit", *origin.values(), *target.values(), minute),
+        ("대중교통", external.cached(("airport-transit", *origin.values(), *target.values(), *slot),
                                   lambda: routes.transit(origin, target, now), spend_once=False)),
-        ("택시", external.cached(("airport-taxi", *origin.values(), *target.values(), minute, routes.future(now)),
+        ("택시", external.cached(("airport-taxi", *origin.values(), *target.values(), *slot),
                                lambda: routes.taxi(origin, target, now, now), spend_once=False)),
     ) if routes.allowed() else (("대중교통", None), ("택시", None))
     lines = [f"{label} → {name} ({now.astimezone(ZoneInfo(state.tz)):%H:%M} 출발 기준)"]

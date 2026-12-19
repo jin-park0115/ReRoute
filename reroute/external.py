@@ -25,7 +25,10 @@ def allowed() -> bool:
 
 
 def daily_limit() -> int:
-    return int(os.getenv("REROUTE_DAILY_MAP_CALLS") or 200)
+    try:
+        return int(os.getenv("REROUTE_DAILY_MAP_CALLS") or 200)
+    except ValueError:
+        return 0  # 잘못된 설정이면 부르지 않는다(요청을 깨뜨리지 않고 닫힌 쪽으로)
 
 
 def _today() -> int:

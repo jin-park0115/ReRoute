@@ -102,6 +102,37 @@ def test_leg_cache_splits_current_and_future(keys, monkeypatch):
     assert len(calls) == 2
 
 
+def test_naive_toll_and_timezone_keys(keys, monkeypatch):
+    real = datetime.fromisoformat("2026-12-19T15:30:00+09:00")
+    monkeypatch.setattr(routes, "clock", lambda: real)
+    seen, sent = [], []
+    kakao(monkeypatch, {"duration": 600, "fare": {"taxi": 9000}}, seen)
+    naive = datetime(2027, 5, 25, 9, 0)
+    assert routes.taxi(A, B, naive, naive)["fare"] is None  # 통행료가 빠지면 0원이 아니라 미확인
+    assert seen[0][1]["departure_time"] == "202705250900"  # 시간대 없는 시각은 서울 시각
+    monkeypatch.setattr(httpx, "post", lambda url, json, **kw: sent.append(json["departureTime"]) or httpx.Response(
+        200, request=httpx.Request("POST", url), json={"routes": [{"duration": "60s"}]}))
+    routes.transit(A, B, datetime(2026, 12, 20, 10, 0))
+    assert sent == ["2026-12-20T10:00:00+09:00"]  # Google에도 시간대를 붙여 보낸다
+    seoul, utc = (datetime.fromisoformat(f"2027-05-25T09:00:00+0{h}:00") for h in (9, 0))
+    assert routes.slot(seoul) != routes.slot(utc)  # 9시간 다른 출발은 캐시가 겹치지 않는다
+    assert routes.slot(seoul)[2] and not routes.slot(real + timedelta(days=1))[2]  # 시간표 대체 여부도 키에
+
+
+def test_slot_changes_at_seven_day_boundary(monkeypatch):
+    edge = NOW - routes.TIMETABLE
+    monkeypatch.setattr(routes, "clock", lambda: edge - timedelta(seconds=1))
+    far = routes.slot(NOW)
+    monkeypatch.setattr(routes, "clock", lambda: edge)
+    assert far[2] and routes.slot(NOW)[2] is None  # 경계를 넘으면 실제 시각 조회로, 캐시도 따로
+
+
+@pytest.mark.parametrize("value, limit", [("", 200), ("5", 5), ("many", 0)])
+def test_daily_limit_bad_config_closes(monkeypatch, value, limit):
+    monkeypatch.setenv("REROUTE_DAILY_MAP_CALLS", value)
+    assert routes.external.daily_limit() == limit
+
+
 def test_point_uses_stored_coords_only():
     assert routes.point(Item(id="a", type="x", coords=A)) == A
     assert routes.point(Item(id="a", type="x", lat=33, lng=126)) == {"latitude": 33.0, "longitude": 126.0}
