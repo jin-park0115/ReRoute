@@ -24,7 +24,7 @@ def setup(monkeypatch):
     assert c.post("/reset", json={"scenario_id": "S25"}).is_success
     next(i for i in api._S["state"].items if i.id == "APT-1").coords = NEXT
     found = {"rows": [place(1, "해안 박물관"), place(2, "작은 미술관")], "legs": [], "fare": 3000}
-    monkeypatch.setattr(indoor_search, "search", lambda area, day, center=None: [dict(r) for r in found["rows"]])
+    monkeypatch.setattr(indoor_search, "search", lambda area, day, center=None, radius=3000.0: [dict(r) for r in found["rows"]])
 
     def leg(origin, destination, departure, now):
         found["legs"].append((origin, destination))

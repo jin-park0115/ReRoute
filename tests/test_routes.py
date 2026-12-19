@@ -117,7 +117,7 @@ def test_deadline_exact_arrival(deadline, ok):
     found = recommend_indoor(plan(), "walk", NOW, [row], travel_allowed=True, deadline=limit)["options"]
     assert bool(found) is ok
     if ok:
-        assert found[0]["coords"] == B and "다음 일정까지 0분 여유" in found[0]["reason"]
+        assert found[0]["coords"] == B and "다음 일정에 늦지 않게 최대 60분 머물 수 있어요(기본 관람 60분)" in found[0]["reason"]
 
 
 def test_leg_falls_back_to_transit_when_taxi_fails(keys, monkeypatch):
