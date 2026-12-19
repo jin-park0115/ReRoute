@@ -1023,6 +1023,7 @@ def test_same_message_correct_shift(client):
     ("요즘 걷는 게 좋아", False),
     ("좋아요", True),
     ("괜찮아요", True),
+    ("괜찮으면 진행해줘", True),
 ])
 def test_unclear_with_pending_asks_only_when_about_proposal(s1, text, asks):
     state = s1["state"]
@@ -1044,3 +1045,13 @@ def test_unclear_reply_path_passes_text(s1, monkeypatch):
     for p in s1["state"].proposals:
         p.status = "rejected"
     assert chat.respond(Intent(kind="unclear"), s1["state"], text="그래")["reply"] == chat.HELP
+
+
+@pytest.mark.parametrize("text", ["음 글쎄 그걸로 할까", "괜찮으면 진행해줘"])
+def test_hesitant_approval_asks_on_rules_path(s1, text):
+    """규칙 경로(/chat)에서 되묻기만 하고 새 카드·상태 변경이 없어야 한다(상재 #242 리뷰)."""
+    state = s1["state"]
+    before = state.model_dump()
+    out = chat.reply(text, state, None)
+    assert out["intent"]["kind"] == "unclear" and "승인할지 거절할지" in out["reply"]
+    assert out["card"] is None and out["action"] is None and state.model_dump() == before
