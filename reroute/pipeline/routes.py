@@ -36,7 +36,7 @@ def _minutes(value: float) -> int:
 def transit(origin: dict, destination: dict, departure: datetime) -> dict | None:
     """Google Routes 대중교통. 출발 시각 기준 예측이고 운임은 1인 KRW 정수일 때만 쓴다."""
     key = os.getenv("REROUTE_GOOGLE_PLACES_KEY")
-    if not key or not allowed():
+    if not key or not allowed() or not external.spend():  # 실제 요청 1회 = 상한 1회
         return None
 
     def point(coords):
@@ -68,7 +68,7 @@ def transit(origin: dict, destination: dict, departure: datetime) -> dict | None
 def taxi(origin: dict, destination: dict, departure: datetime, now: datetime) -> dict | None:
     """카카오 자동차 길찾기. 곧 출발하면 현재 교통, 아니면 미래 운행 정보로 예측한다. 택시비+통행료."""
     key = os.getenv("REROUTE_KAKAO_REST_KEY")
-    if not key or not allowed():
+    if not key or not allowed() or not external.spend():
         return None
 
     def point(coords):
@@ -103,7 +103,6 @@ def point(item) -> dict | None:
     return None
 
 
-_PLACES: dict[str, dict] = {}  # shortcut: 성공한 주소 좌표만 프로세스 메모리에 둔다, 여러 서버로 늘면 공용 캐시로
 
 
 AMBIGUOUS = "ambiguous"
@@ -120,6 +119,8 @@ def _kakao_place(text: str):
     if not key:
         return None
     for kind in ("address", "keyword"):  # 주소로 먼저, 없으면 장소명 검색
+        if not external.spend():
+            return None
         try:
             docs = httpx.get(KAKAO_LOCAL.format(kind), headers={"Authorization": "KakaoAK " + key},
                              params={"query": text, "size": 2}, timeout=2).raise_for_status().json()["documents"]
@@ -134,7 +135,7 @@ def _kakao_place(text: str):
 
 def _google_place(text: str):
     key = os.getenv("REROUTE_GOOGLE_PLACES_KEY")
-    if not key:
+    if not key or not external.spend():
         return None
     try:
         places = httpx.post(GOOGLE_TEXT, headers={"X-Goog-Api-Key": key, "X-Goog-FieldMask": "places.location"},
@@ -160,11 +161,10 @@ def _geocode(text: str) -> dict | None:
 def geocode(text) -> dict | None:
     """예약 메일의 주소를 카카오 로컬 검색으로 좌표로 바꾼다. 실패·동명 여러 곳이면 None. 주소 글자만 보낸다."""
     text = text.strip() if isinstance(text, str) else ""
-    if not 4 <= len(text) <= 200 or (text not in _PLACES and not allowed()):
+    if not 4 <= len(text) <= 200 or not allowed():
         return None
-    if text not in _PLACES and (found := external.cached(("geocode", text), lambda: _geocode(text))):
-        _PLACES[text] = found
-    return _PLACES.get(text)
+    # 상한은 카카오·Google 실제 요청마다 센다. 결과는 공통 캐시(10분)에만 둔다
+    return external.cached(("geocode", text), lambda: _geocode(text), spend_once=False)
 
 
 def leg(origin: dict, destination: dict, departure: datetime, now: datetime) -> dict | None:
@@ -172,5 +172,6 @@ def leg(origin: dict, destination: dict, departure: datetime, now: datetime) -> 
     if not allowed():
         return None
     key = ("leg", tuple(origin.values()), tuple(destination.values()), departure.strftime("%Y%m%d%H%M"))
-    # shortcut: 택시 실패 후 대중교통까지 불러도 상한은 1회로 센다, 정확한 과금 집계가 필요하면 호출마다 spend
-    return external.cached(key, lambda: taxi(origin, destination, departure, now) or transit(origin, destination, departure))
+    # 택시 실패 후 대중교통까지 부르면 상한도 2회 센다(taxi·transit이 요청마다 spend)
+    fetch = lambda: taxi(origin, destination, departure, now) or transit(origin, destination, departure)
+    return external.cached(key, fetch, spend_once=False)

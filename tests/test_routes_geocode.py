@@ -9,10 +9,8 @@ from reroute.pipeline import routes
 def keys(monkeypatch):
     monkeypatch.setattr(routes, "allowed", lambda: True)
     monkeypatch.setenv("REROUTE_KAKAO_REST_KEY", "fake")
-    routes._PLACES.clear()
     external._CACHE.clear()
     yield
-    routes._PLACES.clear()
     external._CACHE.clear()
 
 
@@ -40,7 +38,6 @@ def test_address_match(monkeypatch):
 def test_keyword_fallback_and_ambiguity(monkeypatch):
     serve(monkeypatch, {"address.json": [], "keyword.json": ONE})
     assert routes.geocode("제주시 해안로 1")["latitude"] == 33.51
-    routes._PLACES.clear()
     external._CACHE.clear()
     serve(monkeypatch, {"address.json": [], "keyword.json": ONE * 2})
     assert routes.geocode("제주시 해안로 1") is None  # 여러 곳이면 고르지 않는다
@@ -53,7 +50,6 @@ def test_blocked_missing_or_failing(monkeypatch):
     assert routes.geocode("제주시 해안로 1")  # 실패는 저장하지 않아 다음에 다시 조회한다
     assert routes.geocode(None) is None and routes.geocode("숙소") is None
     monkeypatch.setattr(routes, "allowed", lambda: False)
-    routes._PLACES.clear()
     external._CACHE.clear()
     monkeypatch.setattr(httpx, "get", lambda *a, **kw: pytest.fail("network"))
     assert routes.geocode("제주시 해안로 1") is None
@@ -73,7 +69,6 @@ def test_google_fallback_when_kakao_fails(monkeypatch):
     spot = {"location": {"latitude": 33.48, "longitude": 126.49}}
     google(monkeypatch, [spot])
     assert routes.geocode("제주시 해안로 1") == {"latitude": 33.48, "longitude": 126.49}
-    routes._PLACES.clear()
     external._CACHE.clear()
     google(monkeypatch, [spot, spot])
     assert routes.geocode("제주시 해안로 1") is None  # 두 곳이면 고르지 않는다
@@ -99,3 +94,12 @@ def test_leg_is_gated_cached_and_capped(monkeypatch):
     external._CACHE.clear()
     external._USED["calls"] = 0
     assert routes.leg(a, b, when, when) is None and len(calls) == 1  # 게이트 닫힘
+
+
+def test_each_paid_request_counts(monkeypatch):
+    monkeypatch.setenv("REROUTE_DAILY_MAP_CALLS", "1")
+    monkeypatch.setenv("REROUTE_GOOGLE_PLACES_KEY", "fake")
+    serve(monkeypatch, {"address.json": [], "keyword.json": []})
+    monkeypatch.setattr(httpx, "post", lambda *a, **kw: pytest.fail("한도를 넘어 Google을 부르면 안 돼요"))
+    assert routes.geocode("제주시 해안로 1") is None  # 카카오 주소 검색 1회로 한도 소진
+    assert external.limited()
