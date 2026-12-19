@@ -269,6 +269,9 @@ describe('ChatLog', () => {
     travel.destination = ''
     expect(draw([proposal])).not.toContain('google.com/maps')
     expect(draw([{ ...card, card: { ...card.card!, action: { type: 'edit_item' } } }])).toContain('앱 일정에 반영')
+    const over = { ...card, card: { ...card.card!, buttons: ['예산 넘어도 추가', '취소'], action: { type: 'add_item', over_budget: true } } }
+    expect(draw([over])).toContain('예산 넘어도 추가')
+    expect(draw([over])).not.toContain('앱 일정에 반영')
   })
 
   it('이동 대안의 순서와 추천을 표시하고 거절과 취소를 구분한다', () => {

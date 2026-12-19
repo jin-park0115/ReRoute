@@ -178,7 +178,7 @@ export interface ChatCard {
   text: string
   buttons: string[]
   choices?: string[]
-  action: { type: string; index?: number | null }
+  action: { type: string; index?: number | null; over_budget?: boolean }
   travel?: {
     cost: number
     arrive: IsoTime
