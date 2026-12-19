@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from reroute import api, external, weather_monitor
-from reroute.pipeline import indoor_routes, indoor_search
+from reroute.pipeline import indoor_routes, indoor_search, routes
 
 
 @pytest.fixture
@@ -49,8 +49,10 @@ def test_limit_stops_calls(public, monkeypatch):
         assert indoor_search.search("제주시", date(2027, 5, 25)) is None
         assert external.limited()
         row = {"coords": {"latitude": 33.4, "longitude": 126.4}, "one_way_min": None, "visit_min": 40, "price_krw": 0}
-        monkeypatch.setattr(indoor_routes, "_transit", lambda *a: pytest.fail("상한이면 부르지 않아요"))
-        indoor_routes.enrich([row], {"latitude": 33.5, "longitude": 126.5}, datetime(2027, 5, 25, 10))
+        for name in ("taxi", "transit"):
+            monkeypatch.setattr(routes, name, lambda *a: pytest.fail("상한이면 부르지 않아요"))
+        when = datetime(2027, 5, 25, 10)
+        indoor_routes.enrich([row], {"latitude": 33.5, "longitude": 126.5}, when, when)
         assert "mode" not in row  # 값을 만들어 내지 않는다
     finally:
         external.DEMO.reset(token)
@@ -90,3 +92,18 @@ def test_cache_prunes_and_spend_per_request(monkeypatch):
     used = external._USED["calls"]
     assert external.cached(("k", 4), lambda: external.spend() and external.spend() and 4, spend_once=False) == 4
     assert external._USED["calls"] == used + 2  # 실제 요청 수만큼 센다
+
+
+def test_demo_key_reaches_route_threads(public, monkeypatch):
+    """경로 조회는 스레드에서 돈다: 시연 암호가 맞은 요청이면 스레드 안에서도 게이트가 열려야 한다."""
+    seen = []
+    monkeypatch.setattr(routes, "taxi", lambda *a: seen.append(external.allowed()) or None)
+    monkeypatch.setattr(routes, "transit", lambda *a: None)
+    row = {"coords": {"latitude": 33.4, "longitude": 126.4}, "one_way_min": None, "visit_min": 40, "price_krw": 0}
+    when = datetime(2027, 5, 25, 10)
+    token = external.DEMO.set(True)
+    try:
+        indoor_routes.enrich([row], {"latitude": 33.5, "longitude": 126.5}, when, when)
+    finally:
+        external.DEMO.reset(token)
+    assert seen == [True]

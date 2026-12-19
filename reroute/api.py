@@ -40,6 +40,7 @@ from reroute.agent import (
     chat_sequence,
     chat_undo,
     indoor_chat,
+    nearby_chat,
     tools_read,
     travel_choices,
     user_events,
@@ -995,7 +996,7 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
         if (watch.signal if watch else "slack_replay" in s) and slack_evidence.question(body.text, implicit=True):
             return _slack(request, s, "ask", body.text, request_id=request_id)
         s["mode"] = _mode(demo_key)
-        out = indoor_chat.reply(s, body.text, _now(s), (body.card_id, body.choice) if body.choice is not None else None) or travel_choices.reply(s, body.text) or _schedule_request(body.text, s["state"], _now(s))
+        out = indoor_chat.reply(s, body.text, _now(s), (body.card_id, body.choice) if body.choice is not None else None) or nearby_chat.reply(s, body.text, _now(s)) or travel_choices.reply(s, body.text) or _schedule_request(body.text, s["state"], _now(s))
         if out is None:
             # 소유권을 확인한 여행의 의도 해석만 허용한다. 후속 이벤트 모드는 유지한다.
             mode, store = s["mode"], None
@@ -1113,6 +1114,8 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
                     reason, blocked = weather.option_check(before, item, parse_aware(item.at), now)
                     if blocked:
                         r = schedule.Result(False, f"{reason}. 이전 카드는 적용하지 않았어요.")
+            elif (card.get("_context") or {}).get("nearby") and (stale := nearby_chat.recheck(s, card, now)):
+                r = schedule.Result(False, stale)
             else:
                 r = schedule.add_item(before, action["item"], now)
             text, status = (f"바꿨어요. {r.message}" if r.ok else r.message), 200 if r.ok else 409

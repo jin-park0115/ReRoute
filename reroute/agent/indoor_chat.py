@@ -47,11 +47,35 @@ def _records(s, area, day):
     return indoor_search.search(area, day)
 
 
+def _neighbors(state, item):
+    """직전 일정(날짜 무관)과 같은 날 다음 일정. 취소·시간 없는 일정은 뺀다."""
+    start = as_utc(item.at)
+    end = start + timedelta(minutes=getattr(item, "duration_min", None) or schedule.DEFAULT_MIN)
+    day = parse_aware(item.at).astimezone(ZoneInfo(state.tz)).date()
+    others = sorted(
+        (
+            i
+            for i in state.items
+            if i.id != item.id and i.status != "cancelled" and getattr(i, "at", None)
+        ),
+        key=lambda i: as_utc(i.at),
+    )
+    before = [i for i in others if as_utc(i.at) < start]
+    after = [
+        i
+        for i in others
+        if as_utc(i.at) >= end
+        and parse_aware(i.at).astimezone(ZoneInfo(state.tz)).date() == day
+    ]
+    return (before[-1] if before else None), (after[0] if after else None)
+
+
 def _places(s, item, now, details=None):
     state = s["state"]
     area = getattr(item, "weather_area", None) or getattr(item, "location", None)
     day = parse_aware(item.at).astimezone(ZoneInfo(state.tz)).date()
     records = _records(s, area, day)
+    deadline = None
     if records and s["scenario_id"] != "S25" and area in indoor_search.AREAS:
         from reroute.pipeline import indoor_fees, indoor_routes
 
@@ -60,8 +84,20 @@ def _places(s, item, now, details=None):
             records = [r for r in records if r["id"] == details["id"]]
         indoor_fees.enrich(records, day)
         records.sort(key=lambda row: not row.get("fee_date"))
+        before, after = _neighbors(state, item)
+        origin = routes.point(before) if before else None
+        destination = routes.point(after) if after else None
+        deadline = parse_aware(after.at) if destination else None
+        start_label = "직전 일정 위치" if origin else "지역 중심(추정)"
+        end_label = (
+            f"다음 일정({getattr(after, 'name', after.id)})" if destination else start_label
+        )
         indoor_routes.enrich(
-            records, {"latitude": lat, "longitude": lon}, parse_aware(item.at)
+            records,
+            origin or {"latitude": lat, "longitude": lon},
+            parse_aware(item.at),
+            now,
+            destination,
         )
         for row in records:
             if row.get("mode"):
@@ -70,10 +106,8 @@ def _places(s, item, now, details=None):
                     "미확인" if row["admission"] is None else f"{row['admission']:,}원"
                 )
                 row["route_text"] = (
-                    f"지역 중심 기준 {row['mode']} 갈 때 {row['one_way_min']}분, 올 때 {row['return_min']}분 · 왕복 예상 운임 {fare} · 입장료 {admission}"
+                    f"{start_label} → 후보 {row['mode']} {row['one_way_min']}분, 후보 → {end_label} {row['return_min']}분 · 예상 운임 {fare}({row['basis']}) · 입장료 {admission}"
                 )
-                if row["mode"] == "택시":
-                    row["route_text"] += " (카카오 현재 교통 기준)"
             if row.get("fee_date"):
                 row["route_text"] = (
                     row.get("route_text", f"입장료 {row['admission']:,}원")
@@ -107,6 +141,7 @@ def _places(s, item, now, details=None):
         travel_allowed=True,
         budget_krw=state.traveler.get("max_extra_cost"),
         interests=state.traveler.get("interests") or (),
+        deadline=deadline,
     )
 
     if records and not details and not result["options"] and s["scenario_id"] != "S25":
@@ -128,7 +163,7 @@ def _places(s, item, now, details=None):
                 if budget is not None and (row.get("fare") or 0) > budget:
                     continue
                 if not indoor.recommend_indoor(
-                    state, item.id, now, [row], travel_allowed=True
+                    state, item.id, now, [row], travel_allowed=True, deadline=deadline
                 )["options"]:
                     continue
             rows.append(row)
@@ -582,7 +617,7 @@ def reply(s, text, now, button=None):
             if p["example"]
             else "Google Maps · 사용자 확인 비용 반영"
             if details
-            else "Google Maps · 지역 중심 기준 이동 추정"
+            else "Google Maps · 경로 조회 추정"
         )
         options.append(
             {
@@ -692,6 +727,8 @@ def apply(s, card, now):
             False,
         )
         target.indoor_visit = place
+        if place.get("coords"):
+            target.coords = place["coords"]
         result.state.schedule_log[-1].update(
             before_name=getattr(item, "name", item.id), after_name=place["name"]
         )
