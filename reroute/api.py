@@ -1123,6 +1123,8 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
                 r = schedule.Result(False, stale)
             else:
                 r = schedule.add_item(before, action["item"], now)
+                if r.ok and card.get("_note"):  # 승인 직전 재조회로 바뀐 비용을 알린다
+                    r.message += card["_note"]
             text, status = (f"바꿨어요. {r.message}" if r.ok else r.message), 200 if r.ok else 409
             if r.ok:
                 s["state"] = r.state

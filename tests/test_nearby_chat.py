@@ -86,8 +86,11 @@ def test_route_failure_and_missing_fare(setup):
 def test_changed_schedule_or_price_blocks_approval(setup):
     c, found = setup
     card = ask(c)["card"]
-    found["fare"] = 5000
-    assert confirm(c, card).status_code == 409
+    found["fare"] = 5000  # 같은 장소·시각이면 운임만 바뀌어도 승인하고, 바뀐 비용을 알린다
+    out = confirm(c, card)
+    assert out.is_success and "총 10,000원 · 운임 10,000원 · 입장료 0원" in out.json()["reply"]
+    assert c.post("/reset", json={"scenario_id": "S25"}).is_success  # 빈 시간이 채워졌으니 처음 상태로
+    next(i for i in api._S["state"].items if i.id == "APT-1").coords = NEXT
     card = ask(c)["card"]
     next(i for i in api._S["state"].items if i.id == "APT-1").at = "2027-05-25T10:00:00+09:00"
     count = len(api._S["state"].items)
@@ -188,14 +191,15 @@ def test_typhoon_blocks_nearby(monkeypatch):
     assert out["card"] is None and "근처 장소 추천은 보류해요" in out["reply"]
 
 
-def test_unknown_admission_fare_change_blocks_approval(setup):
+def test_unknown_admission_fare_change_is_reported(setup):
     c, found = setup
     for row in found["rows"]:
         row["price_krw"] = None  # 입장료 미확인이면 총비용도 미확인
     api._S["state"].traveler.pop("max_extra_cost", None)
     card = ask(c)["card"]
-    found["fare"] = 9000  # 운임만 바뀜
-    assert confirm(c, card).status_code == 409
+    found["fare"] = 9000  # 운임만 바뀜: 막지 않고 바뀐 운임을 알린다
+    out = confirm(c, card)
+    assert out.is_success and "총 미확인 · 운임 18,000원 · 입장료 미확인" in out.json()["reply"]
 
 
 def test_split_hours_use_matching_row_and_estimated_return(setup):
@@ -353,3 +357,18 @@ def test_transit_failure_keeps_schedule(transit):
     out = ask(c, "1번 대중교통으로")
     assert out["card"] is None and "노선을 확인하지 못했어요" in out["reply"] and "그대로" in out["reply"]
     assert len(api._S["state"].items) == before
+
+
+def test_changed_mode_or_admission(setup, monkeypatch):
+    c, found = setup
+    card = ask(c)["card"]
+    found["rows"][0]["price_krw"] = 500  # 입장료만 바뀜: 승인하고 알린다
+    out = confirm(c, card)
+    assert out.is_success and "입장료 500원" in out.json()["reply"]
+    assert c.post("/reset", json={"scenario_id": "S25"}).is_success
+    next(i for i in api._S["state"].items if i.id == "APT-1").coords = NEXT
+    found["rows"][0]["price_krw"] = 0
+    card = ask(c)["card"]
+    # 택시가 실패해 대중교통으로 바뀌면 같은 제안이 아니다
+    monkeypatch.setattr(routes, "leg", lambda *a: {"mode": "대중교통", "minutes": 10, "fare": 3000, "basis": "b", "provider": "p"})
+    assert confirm(c, card).status_code == 409

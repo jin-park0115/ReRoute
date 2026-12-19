@@ -239,9 +239,10 @@ def recheck(s, card, now):
                          parse_aware(ctx["depart"]))
     finally:
         external.FRESH.reset(token)
-    # 같은 장소·총비용·도착/출발 시각·경로(수단·운임·입장료·이동 시간)여야 한다
-    keys = ("id", "price_krw", "arrival", "leave")
-    if not any(all(c["_context"]["place"].get(k) == seen.get(k) for k in keys)
-               and c["_context"]["route"] == ctx.get("route") for c in cards):
+    # 같은 장소가 같은 도착·출발 시각으로 다시 나오면 된다(새 목록은 예산·시간을 다시 통과한 것).
+    # 일정에는 이름·시각만 들어가므로 운임 몇백 원 차이로 승인을 막지 않는다
+    same = next((c for c in cards if indoor_chat.same_visit(seen, c["_context"]["place"])), None)
+    if same is None:
         return stale
+    card["_note"] = indoor_chat.cost_note(seen, same["_context"]["place"], s["state"].traveler.get("max_extra_cost"))
     return None

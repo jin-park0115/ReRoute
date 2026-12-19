@@ -751,6 +751,25 @@ def _by_transit(s, ctx, idx, item, now):
     return _card({**ctx, "options": options}, idx)
 
 
+def same_visit(old, new) -> bool:
+    """같은 장소·같은 방문 시각·같은 이동 수단이어야 같은 제안이다."""
+    return all(old.get(k) == new.get(k) for k in ("id", "arrival", "leave", "mode"))
+
+
+def cost_note(old, new, budget=None) -> str:
+    """다시 조회해 총비용·운임·입장료 중 하나라도 바뀌면 항목별로 알린다. 모르는 값은 '미확인'."""
+    keys = ("price_krw", "fare", "admission")
+    if all(old.get(k) == new.get(k) for k in keys):
+        return ""
+    # 값이 생기거나 사라진 경우는 '바뀌었다'고 단정하지 않는다
+    lead = ("비용이 바뀌었어요" if all((old.get(k) is None) == (new.get(k) is None) for k in keys)
+            else "비용 정보가 달라졌어요")
+    won = lambda v: f"{v:,}원" if v is not None else "미확인"
+    check = f"(예산 {budget:,}원 안인지 확인 필요)" if new.get("price_krw") is None and budget is not None else ""
+    return (f" · 다시 조회해 {lead}: 총 {won(new.get('price_krw'))}{check}"
+            f" · 운임 {won(new.get('fare'))} · 입장료 {won(new.get('admission'))}")
+
+
 def apply(s, card, now):
     ctx = card["_context"]
     item = _valid(s, ctx, now)
@@ -772,8 +791,12 @@ def apply(s, card, now):
                        else _places(s, item, now, ctx.get("details")))["options"]
         finally:
             external.FRESH.reset(token)
-        if place not in current:
+        # 같은 장소가 새 목록에 있으면(예산·시간을 다시 통과) 새로 조회한 값으로 넣는다. 운임 몇백 원 차이로 막지 않는다
+        fresh = next((p for p in current if same_visit(place, p)), None)
+        if fresh is None:
             return stale
+        note = cost_note(place, fresh, state.traveler.get("max_extra_cost"))
+        place = fresh
     if selected["kind"] == "time" and _restricted(
         state, item, parse_aware(selected["at"]), now
     ):
@@ -797,4 +820,5 @@ def apply(s, card, now):
             before_name=getattr(item, "name", item.id), after_name=place["name"]
         )
         result.message = f"{getattr(item, 'name', item.id)} → {place['name']} (왕복 이동 포함, 기존 시간 유지)"
+        result.message += note
     return result
