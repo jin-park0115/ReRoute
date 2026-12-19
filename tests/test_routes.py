@@ -128,3 +128,69 @@ def test_leg_falls_back_to_transit_when_taxi_fails(keys, monkeypatch):
     monkeypatch.setattr(httpx, "post", lambda url, **kw: httpx.Response(
         200, request=httpx.Request("POST", url), json={"routes": [{"duration": "600s"}]}))
     assert routes.leg(A, B, NOW, NOW)["mode"] == "대중교통"
+
+
+def test_leg_for_mode_never_swaps_provider(keys, monkeypatch):
+    """대중교통은 Google만, 택시는 카카오만. 실패해도 다른 수단으로 대신하지 않는다."""
+    def down(url, **kwargs):
+        raise httpx.ConnectError("kakao down")
+
+    seen = []
+
+    def post(url, **kw):
+        seen.append(kw["headers"]["X-Goog-FieldMask"])
+        return httpx.Response(200, request=httpx.Request("POST", url), json={"routes": [{
+            "duration": "1500s",
+            "legs": [{"steps": [
+                {"travelMode": "WALK"},
+                {"transitDetails": {"transitLine": {"nameShort": "201"},
+                                    "stopDetails": {"departureStop": {"name": "가 정류장"}, "arrivalStop": {"name": "나 정류장"},
+                                                    "departureTime": "2027-05-25T01:08:00Z", "arrivalTime": "2027-05-25T01:30:00Z"}}},
+            ]}]}]})
+
+    monkeypatch.setattr(httpx, "get", down)
+    monkeypatch.setattr(httpx, "post", post)
+    when = NOW + timedelta(minutes=7)  # 다른 테스트와 캐시가 겹치지 않게
+    assert routes.leg_for_mode(A, B, when, NOW, "taxi") is None and seen == []
+    found = routes.leg_for_mode(A, B, when, NOW, "transit", detail=True)
+    assert found["mode"] == "대중교통" and found["minutes"] == 25
+    assert found["steps"] == [{"line": "201", "from": "가 정류장", "to": "나 정류장",
+                               "depart": "2027-05-25T01:08:00Z", "arrive": "2027-05-25T01:30:00Z"}]
+    assert "transitDetails" in seen[-1]
+    assert "steps" not in routes.leg_for_mode(A, B, when, NOW, "transit")  # 비교용은 상세 없이 따로 캐시
+    assert "transitDetails" not in seen[-1]
+    row = {"steps": {"out": found["steps"], "back": []}}
+    text = indoor_routes.steps_text(row, "Asia/Seoul")
+    assert "10:08 가 정류장에서 201 승차, 10:30 나 정류장 하차" in text and "돌아오는 길: 노선 정보 없음" in text
+
+
+def test_enrich_compare_and_transit_mode(monkeypatch):
+    calls = []
+    monkeypatch.setattr(routes, "leg", lambda o, d, t, n: {"mode": "택시", "minutes": 10, "fare": 1000, "basis": "현재 교통", "provider": "카카오"})
+
+    def by_mode(o, d, t, n, mode, detail=False):
+        calls.append((mode, detail))
+        if calls[-1] == ("transit", True) and d == "fail":
+            return None
+        return {"mode": "대중교통", "minutes": 25, "fare": 1500, "basis": "출발 시각 예측", "provider": "Google",
+                **({"steps": []} if detail else {})}
+
+    monkeypatch.setattr(routes, "leg_for_mode", by_mode)
+    row = {"coords": B, "one_way_min": None, "visit_min": 30, "price_krw": 0}
+    indoor_routes.enrich([row], A, NOW, NOW, C)
+    assert row["mode"] == "택시" and row["transit_min"] == 25 and calls == [("transit", False)]
+    assert indoor_routes.compare_text(row) == "편도 차 10분 · 대중교통 약 25분(시간표 기준)"
+    indoor_routes.enrich([row], A, NOW, NOW, C, "transit")
+    assert row["mode"] == "대중교통" and row["one_way_min"] == row["return_min"] == 25 and row["price_krw"] == 3000
+    assert row["steps"] == {"out": [], "back": []}
+    indoor_routes.enrich([row], A, NOW, NOW, "fail", "transit")  # 대중교통 실패: 택시로 대신하지 않고 비운다
+    assert row["one_way_min"] is None and row["mode"] is None
+
+
+def test_transit_reason_is_timetable_estimate():
+    row = {"id": "p", "name": "전시관", "area": "제주 애월", "indoor": True, "mode": "대중교통",
+           "hours": {"2027-05-25": ["09:00", "18:00"]}, "one_way_min": 10, "return_min": 20,
+           "visit_min": 60, "price_krw": 0, "tags": [], "source": "x", "example": False, "coords": B}
+    found = recommend_indoor(plan(), "walk", NOW, [row], travel_allowed=True,
+                             deadline=datetime.fromisoformat("2027-05-25T12:30:00+09:00"))["options"]
+    assert found[0]["max_stay_min"] == 90 and "시간표 기준 추정" in found[0]["reason"]

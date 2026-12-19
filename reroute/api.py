@@ -1080,6 +1080,10 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
                 raise HTTPException(409, "최신 카드에서 다시 선택해 주세요.")
             if card["action"].get("index") is None:
                 raise HTTPException(409, "반영할 대안을 먼저 골라 주세요.")
+        # 근처 추천은 수단을 바꾸면 새 카드가 나온다: 이전(차 기준) 카드로 승인하지 않게 최신 카드만 받는다
+        if (body.ok and (card.get("_context") or {}).get("nearby")
+                and (not s["chat"] or (s["chat"][-1].get("card") or {}).get("card_id") != body.card_id)):
+            raise HTTPException(409, "최신 카드에서 다시 선택해 주세요.")
         if body.ok and not travel_choices.is_current(s, card):
             raise HTTPException(404, "이동 제안이 바뀌었어요. 최신 대안을 다시 확인해 주세요.")
         status, next_card, next_options = 200, None, []
