@@ -1,12 +1,17 @@
 """로컬 Gemma 2차 판정(선택). Ollama 없이 답만 바꿔 끼워 합치는 규칙을 본다."""
 
+import json
 from datetime import datetime
+from types import SimpleNamespace
 
 import pytest
-from test_schedule_table import _run
+from test_schedule_table import _msg, _run, _state
 
-from reroute.gates import local_slack
+from reroute.gates import channel_filter, local_slack
 from reroute.gates.local_slack import Label
+
+NOW = datetime.fromisoformat("2027-05-24T14:00:00+09:00")
+WARM = local_slack.warm  # _ollama가 바꿔 끼우기 전의 진짜 warm
 
 
 @pytest.fixture
@@ -72,7 +77,162 @@ def test_quote_must_be_in_message_and_sensitive_is_never_sent(monkeypatch, gemma
 @pytest.mark.parametrize(("after", "expected"), [("05-24 07:30", "19:30"), ("05-24 20:00", "20:00"),
                                                   ("05-25 10:00", "10:00"), ("05-24 13:00", None), ("5월", None)])
 def test_after_reads_evening_for_past_morning_clock(after, expected):
-    from test_schedule_table import _state
-    now = datetime.fromisoformat("2027-05-24T14:00:00+09:00")
-    got = local_slack.after(Label(decision="proposed", item="APT-1", after=after, quote="x"), _state(), now)
+    got = local_slack.after(Label(decision="proposed", item="APT-1", after=after, quote="x"), _state(), NOW)
     assert (got.strftime("%H:%M") if got else None) == expected
+
+
+def test_tier_is_recorded_and_disagreement_is_shown(gemma):
+    text = "저녁 약속 8시로 바꿨어"
+    gemma["label"] = None  # 모델이 답하지 않음 → 규칙 결과 그대로
+    _, state = _run(text)
+    assert channel_filter.changes(state)[-1]["tier"] == "rule"
+    gemma["label"] = Label(decision="confirmed", item="APT-1", after="05-24 20:00", quote="8시로 바꿨어")
+    d, state = _run(text)
+    assert channel_filter.changes(state)[-1]["tier"] == "rule" and local_slack.DIFFERENT not in d.reason
+    gemma["label"] = Label(decision="proposed", item="APT-1", after=None, quote="8시로 바꿨어")
+    d, state = _run(text)
+    record = channel_filter.changes(state)[-1]
+    assert (record["tier"], record["rule_status"], record["status"]) == ("local", "confirmed", "proposed")
+    assert local_slack.DIFFERENT in d.reason
+
+
+def test_disagreement_keeps_the_rule_why(gemma):
+    """why는 다른 단계가 정해 둔 말로 비교한다(아파서·반대 등). 로컬 모델이 상태만 낮추고 why는 규칙 것 그대로."""
+    rule, state = _run("저녁 약속 8시로 바꿨어")
+    sick = rule.schedule_change.model_copy(update={"why": "아파서"})
+    gemma["label"] = Label(decision="clue", item="APT-1", after=None, quote="8시로 바꿨어")
+    got = local_slack.review(_msg("저녁 약속 8시로 바꿨어", 1), state, sick)
+    assert (got.status, got.why) == ("clue", "아파서")
+    assert local_slack.tier(sick, got) == {"tier": "local", "rule_status": "confirmed"}
+    assert local_slack.tier(sick, sick) == {"tier": "rule"}
+
+
+def test_personal_reasons_are_never_sent_to_the_model(monkeypatch, gemma):
+    monkeypatch.setattr(local_slack, "ask", lambda *a: pytest.fail("병원·아픈 사정이 든 말은 모델에 보내지 않음"))
+    assert _run("병원 가야 해서 저녁 약속 8시로 바꿨어")[0].decision == "change_confirmed"
+
+
+def test_reading_the_rule_missed_is_marked_local_even_after_agreement(gemma):
+    text = "그건 그쪽이랑 얘기해봄 ㅋㅋ 8시 어떰"
+    gemma["label"] = Label(decision="proposed", item="APT-1", after="05-24 20:00", quote="8시 어떰")
+    d, state = _run(text)
+    assert d.decision == "change_proposed" and local_slack.READ_BY_LOCAL in d.reason
+    assert (channel_filter.changes(state)[-1]["tier"], channel_filter.changes(state)[-1]["rule_status"]) == ("local", None)
+    gemma["label"] = None
+    reply = channel_filter.handle(_msg("ㅇㅋ", 1).model_copy(update={"author": "동행자B"}), state)
+    assert reply.decision == "change_confirmed"  # 확정은 사람의 동의로, 항목·시각은 로컬 모델이 읽은 값
+    assert channel_filter.changes(state)[-1]["tier"] == "local" and local_slack.READ_BY_LOCAL in reply.reason
+
+
+def _ollama(monkeypatch, content=None, error=None):
+    """Ollama 대신 답하는 가짜 연결. 받은 주소·https 여부·시간 제한·요청 본문과 warm 호출 수를 seen에 남긴다."""
+    seen = {"warm": 0}
+
+    class Connection:
+        secure = False
+
+        def __init__(self, host, port, timeout):
+            seen.update(host=host, port=port, timeout=timeout, secure=self.secure)
+
+        def request(self, method, path, body, headers):
+            if error:
+                raise error
+            seen.update(path=path, payload=json.loads(body))
+
+        def getresponse(self):
+            return SimpleNamespace(status=200, read=lambda _n=None: json.dumps({"message": {"content": content}}).encode())
+
+        def close(self):
+            pass
+
+    class SecureConnection(Connection):
+        secure = True
+
+    monkeypatch.setattr(local_slack, "HTTPConnection", Connection)
+    monkeypatch.setattr(local_slack, "HTTPSConnection", SecureConnection)
+    monkeypatch.setattr(local_slack, "warm", lambda: seen.update(warm=seen["warm"] + 1))
+    return seen
+
+
+def _answer(**values):
+    return json.dumps({"decision": "proposed", "item": "APT-1", "after": "05-24 20:00", "quote": "8시로 미루자"} | values)
+
+
+def test_ask_waits_briefly_and_keeps_the_model_loaded(monkeypatch):
+    seen = _ollama(monkeypatch, _answer())
+    label = local_slack.ask("저녁 약속 8시로 미루자", _state(), NOW)
+    assert (label.decision, label.item, label.after) == ("proposed", "APT-1", "05-24 20:00")
+    assert (seen["secure"], seen["host"], seen["port"], seen["path"]) == (False, "127.0.0.1", 11434, "/api/chat")
+    assert seen["timeout"] == local_slack.TIMEOUT <= 3  # 메시지마다 기다려도 슬랙 처리가 밀리지 않게
+    assert seen["payload"]["model"] == local_slack.DEFAULT_MODEL
+    assert seen["payload"]["keep_alive"] == -1 and seen["payload"]["think"] is False
+
+
+@pytest.mark.parametrize(("url", "where"), [
+    ("http://localhost:11434", (False, "127.0.0.1", 11434, "/api/chat")),  # IPv6로 먼저 잇느라 2초 늦지 않게
+    ("http://100.101.102.103:11434", (False, "100.101.102.103", 11434, "/api/chat")),  # Tailscale
+    ("http://192.168.0.7:11434/", (False, "192.168.0.7", 11434, "/api/chat")),  # 같은 사설망
+    ("https://models.example.com/ollama", (True, "models.example.com", 443, "/ollama/api/chat")),  # https 프록시 뒤
+])
+def test_model_server_and_name_come_from_slack_only_settings(monkeypatch, url, where):
+    monkeypatch.setenv("REROUTE_LOCAL_SLACK_URL", url)
+    monkeypatch.setenv("REROUTE_LOCAL_SLACK_MODEL", "gemma4:12b")
+    monkeypatch.setenv("LOCAL_MODEL", "gemma3:4b")  # 챗봇용 설정은 슬랙 판정과 상관없다
+    monkeypatch.setenv("LOCAL_MODEL_URL", "http://127.0.0.1:9999/v1")
+    seen = _ollama(monkeypatch, _answer())
+    assert local_slack.ask("저녁 약속 8시로 미루자", _state(), NOW) is not None
+    assert (seen["secure"], seen["host"], seen["port"], seen["path"]) == where
+    assert seen["payload"]["model"] == "gemma4:12b"
+
+
+@pytest.mark.parametrize("url", [
+    "http://models.example.com:11434",  # 인터넷 주소를 http로: 원문이 평문으로 지나간다
+    "http://8.8.8.8:11434", "http://[2001:4860::8888]:11434",
+    "http://user:pw@10.0.0.1:11434",  # 계정을 주소에 넣지 않는다
+    "ftp://10.0.0.1", "http://10.0.0.1:99999", "http://10.0.0.1:11434?x=1", "주소 아님",
+])
+def test_unsafe_model_server_turns_the_second_look_off(monkeypatch, gemma, url):
+    monkeypatch.setenv("REROUTE_LOCAL_SLACK_URL", url)
+    monkeypatch.setattr(local_slack, "ask", lambda *a: pytest.fail("받을 수 없는 주소로는 원문을 보내지 않음"))
+    assert not local_slack.enabled()
+    assert _run("저녁 약속 8시로 바꿨어")[0].decision == "change_confirmed"  # 규칙 결과 그대로
+
+
+@pytest.mark.parametrize(("content", "error"), [
+    (_answer(quote="9시로 미루자"), None),  # 원문에 없는 인용
+    (_answer(item="APT-404"), None),  # 없는 항목
+    ("JSON 아님", None),
+    (None, TimeoutError("timed out")),  # 시간 제한을 넘김
+    (None, ConnectionRefusedError()),  # Ollama가 꺼져 있음
+])
+def test_ask_gives_up_so_the_rule_result_stands(monkeypatch, content, error):
+    seen = _ollama(monkeypatch, content, error)
+    assert local_slack.ask("저녁 약속 8시로 미루자", _state(), NOW) is None
+    assert seen["warm"] == (1 if isinstance(error, TimeoutError) else 0)  # 시간을 넘기면 뒤에서 모델을 올려 둔다
+
+
+def test_warm_loads_the_model_in_the_background_one_at_a_time(monkeypatch):
+    started = []
+
+    class Thread:  # 뒤에서 돌리는 대신 바로 돌려 본다
+        def __init__(self, target, name, daemon):
+            assert daemon
+            started.append(target)
+
+        def start(self):
+            started[-1]()
+
+    seen = _ollama(monkeypatch)
+    monkeypatch.setattr(local_slack.threading, "Thread", Thread)
+    monkeypatch.setenv("REROUTE_LOCAL_SLACK_URL", "http://10.0.0.5:11434")  # 판정과 같은 서버·모델을 올린다
+    monkeypatch.setenv("REROUTE_LOCAL_SLACK_MODEL", "gemma4:12b")
+    WARM()
+    assert (seen["host"], seen["path"]) == ("10.0.0.5", "/api/generate")
+    assert seen["payload"] == {"model": "gemma4:12b", "keep_alive": -1}
+    assert seen["timeout"] == local_slack.WARM_TIMEOUT > local_slack.TIMEOUT
+    assert local_slack._warming.acquire(blocking=False)  # 끝나면 다음 warm을 받을 수 있다
+    try:
+        WARM()  # 이미 올리는 중이면 새로 시작하지 않는다
+        assert len(started) == 1
+    finally:
+        local_slack._warming.release()

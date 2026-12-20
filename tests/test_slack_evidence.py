@@ -86,6 +86,18 @@ def test_unsettled_never_reports_agreement(session, why, phase):
     assert "명시적 합의" not in ev.answer("저녁 몇 시로 정했어?", result)
 
 
+@pytest.mark.parametrize(("extra", "label"), [
+    ({}, "제안"), ({"tier": "rule"}, "제안"),  # tier가 없는 예전 기록은 규칙이 남긴 것
+    ({"tier": "local", "rule_status": "confirmed"}, "제안 · 규칙과 로컬 모델 판단 다름"),
+    ({"tier": "local", "rule_status": None}, "제안 · 로컬 모델이 읽음"),
+    ({"tier": "local", "rule_status": "proposed"}, "제안 · 로컬 모델이 읽음"),
+])
+def test_local_model_reading_is_labelled_in_panel_and_answer(session, extra, label):
+    result = ev.notices(session, [row(**extra)], {"a": proof()}, "제주여행")
+    assert result[0]["label"] == label
+    assert ev.answer("저녁 몇 시로 정했어?", result).startswith(f"친구와 저녁 약속 · {label}")
+
+
 def test_edited_post_removes_attached_agreement(session):
     rows = [row(), row("b", status="confirmed")]
     proofs = {"a": proof(), "b": proof("b")}

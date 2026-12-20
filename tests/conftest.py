@@ -10,6 +10,9 @@ os.environ["KAC_MONITOR_ENABLED"] = "0"
 os.environ["SUPABASE_URL"] = ""
 os.environ["SUPABASE_PUBLISHABLE_KEY"] = ""
 os.environ["REROUTE_GMAIL_TRIP"] = "0"  # 로컬 .env의 시연 Gmail 여행도 격리한다
+# 로컬 .env에 슬랙 2차 판정(로컬 Gemma)을 켜 두어도 테스트는 모델 서버를 부르지 않는다. 필요한 테스트만 직접 켠다
+for _key in ("REROUTE_LOCAL_SLACK", "REROUTE_LOCAL_SLACK_MODEL", "REROUTE_LOCAL_SLACK_URL"):
+    os.environ[_key] = ""
 
 import pytest
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel

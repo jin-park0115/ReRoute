@@ -208,11 +208,12 @@ def _handle(event: Event, state: TripState) -> Decision:
     if _chatter(text):
         # 지난 일·남의 일·후기·다른 교통수단 잡담: 일정 낱말이 있어도 우리 일정의 변화가 아니다(원문 없이 버림)
         return _second_look(event, state) or _ignore(event, state, "ignore_private", "private")
-    if change := local_slack.review(event, state, _detect(event, state)):
+    rule = _detect(event, state)
+    if change := local_slack.review(event, state, rule):
         if _outside_trip(change, state):
             return _ignore(event, state, "ignore_private", "private")  # 여행 기간 밖의 새 약속은 여행 일정이 아니다
         # 인용은 원문 전체가 아니라 감지에 쓴 짧은 발췌만(원문에 섞인 다른 이야기를 남기지 않게)
-        return _schedule(event, state, change, _cite(event, change.quote))
+        return _schedule(event, state, change, _cite(event, change.quote), local_slack.tier(rule, change))
     if flight := _flight_clue(event, state):
         return flight
     if unread := schedule_change.unread_mention(event, state):
@@ -485,7 +486,9 @@ def _reply(event: Event, state: TripState) -> Decision | None:
             return Decision(decision="clue_only_unverified", citations=_cite(event, agreement_quote), schedule_change=shown,
                             reason=f"{rec['item']} · {label} · 일정 그대로, 사람이 확인")
         agreed = ScheduleChange(**base, status="confirmed", who=who, why=rec.get("why"), quote=agreement_quote)
-        return _schedule(event, state, agreed, _cite(event, agreed.quote))
+        # 로컬 모델이 읽은 제안에 대한 동의: 확정은 사람이 했지만 항목·시각은 로컬 모델이 읽은 값이다
+        tier = {"tier": "local", "rule_status": "confirmed"} if rec.get("tier") == "local" else None
+        return _schedule(event, state, agreed, _cite(event, agreed.quote), tier)
 
     own = _detect_quiet(event, state)
     if own is not None and own.status != "clue":
@@ -599,7 +602,7 @@ def _second_look(event: Event, state: TripState) -> Decision | None:
     change = local_slack.review(event, state, None)
     if change is None or _outside_trip(change, state):
         return None
-    return _schedule(event, state, change, _cite(event, change.quote))
+    return _schedule(event, state, change, _cite(event, change.quote), local_slack.tier(None, change))
 
 
 def _raw_dropped(decision: Decision, drop: bool = True) -> Decision:
@@ -706,8 +709,10 @@ def _agreed(state: TripState) -> dict[str, datetime | None]:
     return out
 
 
-def _schedule(event: Event, state: TripState, change: ScheduleChange, cite: list[Citation]) -> Decision:
-    """감지만 기록한다. 일정 반영은 #33 확인 카드(edit_item·add_item)가 changes(state)를 읽어 처리한다."""
+def _schedule(event: Event, state: TripState, change: ScheduleChange, cite: list[Citation],
+              tier: dict | None = None) -> Decision:
+    """감지만 기록한다. 일정 반영은 #33 확인 카드(edit_item·add_item)가 changes(state)를 읽어 처리한다.
+    tier: 어느 단계가 판단했는지(local_slack.tier). 없으면 규칙."""
     seen = changes(state)
     after = change.after.isoformat() if change.after else None
     rank = STATUS_RANK[change.status]
@@ -739,9 +744,10 @@ def _schedule(event: Event, state: TripState, change: ScheduleChange, cite: list
         if prev is not None:
             return duplicate(prev)
     waits = change.status == "proposed" and schedule_change.suggestion(event.text or "")
-    seen.append({"event_id": event.event_id, "at": str(event.occurred_at), **_talk(event), **change.model_dump(mode="json", exclude={"quote"}),
-                 **({"rel": rel} if rel is not None else {}), **({"place": place} if place else {}),
-                 **({"open": True} if waits else {})})
+    record = {"event_id": event.event_id, "at": str(event.occurred_at), **_talk(event), **change.model_dump(mode="json", exclude={"quote"}),
+              **({"rel": rel} if rel is not None else {}), **({"place": place} if place else {}),
+              **({"open": True} if waits else {}), **(tier or {"tier": "rule"})}
+    seen.append(record)
 
     when = " → ".join(_hm_day(t) for t in (change.before, change.after) if t) or "시각 미상"
     if change.why == schedule_change.SIT_OUT:
@@ -751,6 +757,8 @@ def _schedule(event: Event, state: TripState, change: ScheduleChange, cite: list
         return Decision(decision="clue_only_unverified", citations=cite, schedule_change=change,
                         reason=f"{change.item}에 대한 시간 이야기 · {schedule_change.UNREAD}(규칙이 못 읽음) · 알림만, 일정 그대로")
     head = f"{CHANGE_LABEL.get(change.change, '일정')} 감지 · {change.item} {when}" + _why(change)
+    if (shown := local_slack.note(record)) and shown not in head:  # 로컬 모델이 바꾸거나 새로 읽은 판단
+        head += f" · {shown}"
     if change.status == "confirmed":
         return Decision(decision="change_confirmed", citations=cite, schedule_change=change,
                         reason=f"{head} (확정) · 반영은 '이렇게 바꿀까요?' 확인 카드(#33)를 거쳐서만")
