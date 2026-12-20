@@ -135,22 +135,25 @@ def test_counter_time_and_rental_deadline_are_separate(gmail_trip, arrival, coun
     inbox.append(mail("mail-delay", "RR901편 제주 도착 예정 시각 변경 안내",
                       f"[ReRoute 연동 테스트]\n2027년 1월 15일 RR901편 제주 도착 예정 시각이 10:40에서 {arrival}으로 변경되었습니다.", 2))
     client.get("/trip")
-    for question in ("렌터카 어떻게 됐어?", "오늘 일정에 변동 있어?"):
+    for question in ("렌터카 어떻게 됐어?", "오늘 일정에 변동 있어?", "바뀐 거 있어?", "변경 사항 없어?"):
         reply = client.post("/chat", json={"text": question}).json()["reply"]
         assert f"카운터 도착 예상은 {counter}" in reply and "11:40" in reply
         assert expected in reply and f"인수 완료 예상은 {done}" in reply
         assert ("마감(21:00)까지" in reply) is (done <= "21:00")
+        assert ("렌터카 외에 놓치거나 취소되는 일정은 없어요" in reply) is (done <= "21:00")
         assert "예약대로" not in reply
     assert car.model_dump() == before
 
 
-@pytest.mark.parametrize("missing", ["bag", "shuttle", "deadline"])
+@pytest.mark.parametrize("missing", ["bag", "shuttle", "deadline", "no_leg"])
 def test_counter_time_unknown_is_not_a_promise(missing):
     from reroute.agent import chat
 
     state = build_trip(load_trip_state(), cards(), {c.id: {} for c in cards()})
     state.traveler["checked_bag"] = None if missing == "bag" else True
     car = next(i for i in state.items if i.type == "rental")
+    if missing == "no_leg":
+        state.legs.clear()
     if missing == "shuttle":
         state.legs[0]["travel_min"] = None
     if missing == "deadline":
@@ -174,6 +177,49 @@ def test_cancellation_after_delay_replaces_delay_news(gmail_trip):
     assert [s["after_event"] for s in steps] == ["EVT-MAIL-DELAY", "EVT-MAIL-CANCEL"]
     reply = client.post("/chat", json={"text": "렌터카 어떻게 됐어?"}).json()["reply"]
     assert reply.startswith("RR901편 결항 소식을 받았어요.") and "바뀌었어요" not in reply
+    # 결항된 항공편을 직접 물으면 '예약대로'를 덧붙이지 않는다
+    flight = client.post("/chat", json={"text": "항공편 어떻게 됐어?"}).json()["reply"]
+    assert flight == "RR901편 결항 소식을 받았어요. 대체 항공편과 이후 일정을 확인해 주세요."
+
+
+def test_later_delay_without_judgement_is_not_reassured_by_older_news(gmail_trip, monkeypatch):
+    # 10:40→12:40 뒤 12:40→20:40이 영향 판단 없이 보류되면, 이전 12:40의 '놓치는 일정 없어요'로 답하지 않는다
+    from reroute.types import Decision
+
+    client, inbox = gmail_trip
+    data = client.get("/bookings").json()
+    assert client.post("/trip", json={"selected": {c["id"]: {} for c in data["cards"]}}).status_code == 200
+    inbox.append(DELAY)
+    client.get("/trip")
+    monkeypatch.setattr(api, "decide", lambda *a, **k: Decision(decision="hold", reason="근거 확인 필요"))
+    inbox.append(mail("mail-later", "RR901편 제주 도착 예정 시각 변경 안내",
+                      "[ReRoute 연동 테스트]\n2027년 1월 15일 RR901편 제주 도착 예정 시각이 12:40에서 20:40으로 변경되었습니다.", 3))
+    assert client.get("/trip").json()["steps"][-1]["decision"] == "hold"
+    reply = client.post("/chat", json={"text": "렌터카 어떻게 됐어?"}).json()["reply"]
+    assert reply.startswith("RR901 도착이 12:40에서 20:40(으)로 바뀌었어요. 일부 일정은 영향을 아직 확인하지 못했어요.")
+    assert "놓치거나" not in reply and "인수할 수 있어요" not in reply
+    # '오늘 일정에 변동 있어?'도 자료 검색이 아니라 같은 상태 답
+    assert client.post("/chat", json={"text": "오늘 일정에 변동 있어?"}).json()["reply"].startswith("RR901 도착이 12:40에서 20:40")
+
+
+def test_two_delay_mails_in_one_poll_read_as_consecutive(gmail_trip):
+    # 두 지연 메일이 한 번에 들어와도 앞 메일을 처리한 뒤 다음 메일을 읽는다(12:40→20:40을 '출발 변경일 수 있음'으로 보류하지 않게)
+    client, inbox = gmail_trip
+    data = client.get("/bookings").json()
+    assert client.post("/trip", json={"selected": {c["id"]: {} for c in data["cards"]}}).status_code == 200
+    inbox += [DELAY, mail("mail-later", "RR901편 제주 도착 예정 시각 변경 안내",
+                          "[ReRoute 연동 테스트]\n2027년 1월 15일 RR901편 제주 도착 예정 시각이 12:40에서 20:40으로 변경되었습니다.", 3)]
+    steps = client.get("/trip").json()["steps"]
+    assert [s["event"]["type"] for s in steps] == ["flight_arrival_changed", "flight_arrival_changed"]
+    assert steps[-1]["event"]["after"] == "2027-01-15T20:40:00+09:00"
+
+
+def test_unclear_change_is_not_reassured_by_older_news():
+    from reroute.agent import chat
+
+    state = build_trip(load_trip_state(), cards(), {c.id: {} for c in cards()})
+    reply = chat.status_text(state, None, {"flight": "RR901", "unclear": True})
+    assert reply.startswith("RR901 변경 안내를 받았지만 바뀐 시각을 확인하지 못했어요. 일정 영향은 아직 확인 중이에요.")
 
 
 def test_status_reply_names_risk_from_latest_delay():

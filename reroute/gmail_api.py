@@ -2,6 +2,7 @@
 import logging
 import os
 import threading
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from time import monotonic
 
@@ -119,10 +120,10 @@ def accept(event: Event, state: TripState) -> bool:
             and any(word in event.body.lower() for word in ("도착", "arrival", "arrive")))
 
 
-def news(s: dict) -> list[Event]:
-    """Gmail로 만든 여행이 아직 처리하지 않은 소식 메일 → 이벤트. 처리한 메일 ID는 api가 s["gmail_seen"]에 남긴다."""
+def news(s: dict) -> Iterator[Event]:
+    """Gmail로 만든 여행이 아직 처리하지 않은 소식 메일 → 이벤트. 처리한 메일 ID는 api가 s["gmail_seen"]에 남긴다.
+    한 건씩 내준다: 앞 메일(10:40→12:40)을 처리한 뒤에 다음 메일(12:40→20:40)을 읽어야 연속 지연으로 알아본다."""
     state, seen = s["state"], s.setdefault("gmail_seen", set())
-    events = []
     for mail in received():
         if mail.record_id in seen:
             continue
@@ -147,8 +148,9 @@ def news(s: dict) -> list[Event]:
                     # 제안의 원래 지연 키는 도착일이다. 출발일로 고른 예약의 도착 시각을 연결한다.
                     event.before = parse_aware(matches[0].arrive)
             # 날짜가 없거나 예약이 여럿이면 before를 비워 관문에서 보류만 한다.
-        events.append(event)
-    return [*events, *_airport(s), *_timeouts(state, seen)]
+        yield event
+    yield from _airport(s)
+    yield from _timeouts(state, seen)
 
 
 def trip_booking(mails: list[gmail.Mail], state: TripState) -> dict | None:

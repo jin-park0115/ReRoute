@@ -124,8 +124,6 @@ def _read_intent(t: str, state: TripState) -> Intent | None:
     request = re.search(r"추천|알려|방법|어떻게|만드는 법|써\s*줄|써\s*줘|지어\s*줘|골라\s*줘|주의할|궁금", t)
     if request and not travel and not re.search(r"추가|승인|거절|바꿔|옮겨", t):
         return Intent(kind="out_of_scope")
-    if re.fullmatch(r"(?:오늘\s*)?일정에?\s*변동\s*(?:있어|있나요|있어요)[?？]?", t):
-        return Intent(kind="status")
     if is_knowledge_question(t) or (
         re.search(r"렌터카|차량\s*인수|대한항공|국내선|숙박업|호텔|숙소|수하물|셔틀|항공", t)
         and re.search(r"규정|기준|근거|위약금|환급|노쇼|영업시간|마감|배차|연결\s*보호", t)
@@ -138,6 +136,10 @@ def _read_intent(t: str, state: TripState) -> Intent | None:
         item = _item_by_words(t, state)
         if item:
             return Intent(kind="status", item_id=item)
+    # '오늘 일정에 변동 있어?'처럼 전체 변화를 묻는 말: 자료 검색(ask)이 아니라 상태 답(최근 소식 포함)
+    if (re.search(r"변동|바뀐\s*(?:거|것|게|일정)|달라진\s*(?:거|것|게|일정)|변경\s*사항", t) and re.search(r"있|없", t)
+            and not re.search(r"해\s*줘|바꿔|취소해|옮겨|미뤄|추가|승인해|거절해", t)):
+        return Intent(kind="status", item_id=_item_by_words(t, state))
     return None
 
 
@@ -542,14 +544,18 @@ def status_text(state: TripState, item_id: str | None, news: dict | None = None)
     base = _item_status(state, item_id)
     if not news:
         return base
+    item = next((i for i in state.items if i.id == item_id), None) or next((i for i in state.items if i.type == "rental"), None)
     if news.get("cancelled"):
-        return f"{news['flight']}편 결항 소식을 받았어요. 대체 항공편과 이후 일정을 확인해 주세요.\n{base}"
+        head = f"{news['flight']}편 결항 소식을 받았어요. 대체 항공편과 이후 일정을 확인해 주세요."
+        # 결항된 항공편을 물었으면 예약 상태('예약대로')를 덧붙이지 않는다
+        return head if item is not None and getattr(item, "flight", None) == news["flight"] else f"{head}\n{base}"
+    if news.get("unclear"):
+        return f"{news['flight']} 변경 안내를 받았지만 바뀐 시각을 확인하지 못했어요. 일정 영향은 아직 확인 중이에요.\n{base}"
     fmt ="%H:%M" if _hm(news["before"], state, "%d") == _hm(news["after"], state, "%d") else "%m/%d %H:%M"  # 날을 넘기면 날짜도
     before, after = (_hm(news[k], state, fmt) for k in ("before", "after"))
     head = f"{news['flight']} 도착이 {before}에서 {after}(으)로 바뀌었어요."
     live = {i.id: i for i in state.items if i.status in ("booked", "at_risk") and not getattr(i, "chat_edited", False)}
     risk = [live[i] for i in news["at_risk"] if i in live]
-    item = next((i for i in state.items if i.id == item_id), None) or next((i for i in state.items if i.type == "rental"), None)
     pickup = rental_status(state, item, news) if item and item.type == "rental" and item.id in live else None
     if pickup:
         base = pickup
@@ -557,8 +563,8 @@ def status_text(state: TripState, item_id: str | None, news: dict | None = None)
         if news.get("unknown"):
             return f"{head} 일부 일정은 영향을 아직 확인하지 못했어요.\n{base}"
         if pickup:
-            return f"{head}\n{base}"
-        return f"{head} 다시 계산해 보니 다른 일정은 그대로 지킬 수 있어요.\n{base}"
+            return f"{head} 렌터카 외에 놓치거나 취소되는 일정은 없어요.\n{base}"
+        return f"{head} 다시 계산해 보니 놓치거나 취소되는 일정은 없어요.\n{base}"
     if not risk:  # 위험했던 일정은 이미 바꾸거나 취소했다
         return f"{head}\n{base}"
     pending = any(p.status == "pending_approval" for p in state.proposals)
