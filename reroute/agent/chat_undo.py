@@ -6,11 +6,11 @@ import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from reroute.tools import schedule
+from reroute.tools import schedule, weather
 from reroute.tools.timeutil import parse_aware
 from reroute.types import TripState
 
-_UNAVAILABLE = "되돌릴 수 있는 최근 일정 변경이 없어요. 앱에서 바꾼 시각이나 추가한 일정만 되돌릴 수 있어요."
+_UNAVAILABLE = "되돌릴 수 있는 최근 일정 변경이 없어요. 앱에서 바꾼 장소·시각이나 추가한 일정을 한 번만 되돌릴 수 있어요."
 _STALE = "그새 일정이나 변경 기록이 달라졌어요. 다시 확인해 주세요."
 
 
@@ -36,7 +36,13 @@ def _action(state: TripState) -> dict | None:
     item = next((i for i in state.items if i.id == last.get("item_id")), None)
     if not item or item.type not in schedule.EDITABLE or item.status == "cancelled":
         return None
-    if getattr(item, "at", None) != last["after"] or last["before"] == last["after"]:
+    if getattr(item, "at", None) != last["after"]:
+        return None
+    # 예전 기록에는 장소명만 있다. 이름으로 주소나 좌표를 추측하지 않는다.
+    if last["before"] == last["after"] and (
+        not last.get("before_place") or not last.get("before_name")
+        or last.get("after_name") != getattr(item, "name", None)
+    ):
         return None
     if last["before"] is None and (getattr(item, "added_by", None) != "chat" or not item.id.startswith("USR-")):
         return None
@@ -49,13 +55,37 @@ def confirm(state: TripState, action: dict, now: datetime) -> schedule.Result:
     """카드에는 복원할 값을 저장하지 않고, 확인 시 검증한 기록에서 다시 읽는다."""
     if not action or action != _action(state):
         return schedule.Result(False, _STALE)
-    before = state.schedule_log[-1]["before"]
+    last = state.schedule_log[-1]
+    before = last["before"]
     if before is None:
         result = schedule.remove_item(state, action["item_id"])
     else:
         result = schedule.edit_item(state, action["item_id"], {"at": before}, now, action["revision"])
-    if result.ok:
-        result.state.schedule_log[-1]["undo"] = True
+    if not result.ok:
+        return result
+    entry = result.state.schedule_log[-1]
+    if place := last.get("before_place"):
+        target = next(i for i in result.state.items if i.id == action["item_id"])
+        target.name = last["before_name"]
+        target.location = place["location"]
+        target.outdoor = place["outdoor"]
+        target.weather_area = place["weather_area"]
+        target.place_coords = place["place_coords"]
+        target.coords = place["coords"] or target.place_coords
+        if hasattr(target, "indoor_visit"):
+            del target.indoor_visit
+        reason, blocked = weather.option_check(result.state, target, parse_aware(target.at), now)
+        if blocked:
+            hint = ""
+            if target.weather_area:
+                hint = f" {target.weather_area} 날씨 알림을 켜고 최신 예보를 확인해 주세요."
+            return schedule.Result(False, f"{reason}. 장소를 되돌리지 않았어요.{hint}")
+        entry.update(before_name=last["after_name"], after_name=target.name)
+        result.state.schedule_log[-2].pop("before_place")
+        result.message = f"{last['after_name']} → {target.name} (시각 유지)"
+        if reason:
+            result.message += f" · {reason}"
+    entry["undo"] = True
     return result
 
 

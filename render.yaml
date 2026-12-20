@@ -46,3 +46,10 @@ services:
         sync: false
       - key: REROUTE_GMAIL_LIVE   # 1 = 실제 메일을 실제 모델로 판단(하루 상한 안에서). 비우면 녹화가 없어 소식이 모두 보류된다
         sync: false
+      # 외부 지도 API: 공개 서버에서도 부르되 아래 하루 상한과 10분 캐시로 막는다(reroute/external.py)
+      - key: REROUTE_GOOGLE_PLACES_KEY   # Google Places·Routes 공용
+        sync: false
+      - key: REROUTE_KAKAO_REST_KEY      # 있으면 택시 경로(카카오), 없으면 대중교통(Google Routes)
+        sync: false
+      - key: REROUTE_DAILY_MAP_CALLS     # 지도 API 하루 호출 상한. 비우면 200
+        sync: false

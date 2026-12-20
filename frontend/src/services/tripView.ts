@@ -30,6 +30,7 @@ export interface Vendor {
 }
 
 export interface TripView {
+  ride?: Snapshot['approved_ride']
   weather?: WeatherAdvice[]
   weatherMissing?: string[]
   tz: string
@@ -196,6 +197,11 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
   const logOf = (s: Step) => run.log.find((l) => l.event_id === s.after_event)
   const byId = (id: string) => snap.items.find((i) => i.id === id)
   const flight = snap.items.find((i) => i.type === 'flight')
+  const saved = snap.approved_ride
+  const ride = saved && flight?.id === saved.flight_id && flight.status !== 'cancelled'
+    && byId(saved.hotel_id)?.type === 'hotel' && byId(saved.hotel_id)?.status !== 'cancelled'
+    && snap.proposals.some(p => p.status === 'approved' && p.proposal_id === saved.proposal_id && p.alternative_id === saved.alternative_id)
+    ? saved : undefined
 
   const flightStep = findLast(steps, (s) => s.event.type === 'flight_arrival_changed' && logOf(s)?.decision !== 'silent_duplicate')
   const analysis = findLast(steps, (s) => s.event.source !== 'weather' && s.shown.impact)
@@ -272,7 +278,8 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
 
   return {
     tz, budget: run.record.budget, maxTransfers: run.entry.options?.max_transfers ?? trip.max_transfers, stage, items: snap.items, flight,
-    arrival: appliedFlight ? flight?.arrive : flightStep?.event.after ?? flight?.arrive ?? undefined,
+    ride,
+    arrival: appliedFlight ? flight?.arrive : flightStep?.event.after ?? ride?.airport_arrive ?? flight?.arrive ?? undefined,
     arrivalSource: !appliedFlight && flightStep?.event.body ? { source_record_id: flightStep.event.source_record_id, quote: flightStep.event.body } : undefined,
     impact, impactCitations: analysis ? logOf(analysis)?.citations ?? [] : [],
     openRisks, delayImpact, offer, chosen, rejection, question, vendor, last, sources, weather: weatherNotices(steps, snap.items),

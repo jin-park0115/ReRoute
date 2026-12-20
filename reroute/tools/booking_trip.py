@@ -81,6 +81,7 @@ def build_trip(template: TripState, cards: list[Card], selected: dict[str, dict[
             if not deadline:
                 raise ValueError("숙소 체크인 마감이 필요해요.")
             item.name, item.checkin_until = title, deadline.isoformat()
+            item.location = values.get("location")  # 메일의 숙소 주소. 숙소까지 이동시간 조회에 쓴다
             if at:
                 item.checkin_at = at.isoformat()
         else:

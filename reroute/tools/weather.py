@@ -154,7 +154,7 @@ def _assess(state: TripState, forecast: Forecast, watch_item: str | None, now: d
         covered = True
         peak, risk = window
         if risk.hazards:
-            risks.append({"item_id": item.id, "name": getattr(item, "name", None) or item.id, "area": forecast.area,
+            risks.append({"item_id": item.id, "name": item.display_name, "area": forecast.area,
                           "start": start, "end": end, "peak_pct": peak, "hazards": risk.hazards,
                           "severity": risk.severity, "evidence": risk.evidence, "restrict_travel": risk.restrict_travel})
     return risks, missing, covered
@@ -289,7 +289,7 @@ def handle(event: Event, state: TripState) -> Decision:
     snapshot = {"weather_area": forecast.area, "weather_missing": missing, "tool_calls": calls}
     gap = ""
     if missing:
-        names = [getattr(item, "name", item.id) or item.id for item in state.items if item.id in missing]
+        names = [item.display_name for item in state.items if item.id in missing]
         gap = f" {', '.join(names)} 일정은 시간대별 예보가 부족해 판단을 보류해요."
         if not watch_item:
             pending[forecast.area] = {"items": missing, "issued_at": forecast.issued_at.isoformat()}

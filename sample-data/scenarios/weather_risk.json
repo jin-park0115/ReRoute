@@ -116,6 +116,7 @@
         "items.APT-1.location": "제주 애월",
         "items.APT-1.outdoor": true,
         "items.APT-1.at": "2027-05-25T10:30:00+09:00",
+        "items.HTL-1.location": "제주특별자치도 제주시 탑동로 15",
         "plan": [
           "FLT-1",
           "CAR-1",

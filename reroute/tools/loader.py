@@ -114,9 +114,10 @@ def apply_overrides(state_dict: dict, overrides: dict) -> dict:
                 items[item_id]["reservation_id"] = value
             case ["items", item_id, "depart"] if item_id in items and items[item_id]["type"] == "flight":
                 items[item_id]["depart"] = parse_aware(value).isoformat()
-            case ["items", item_id, "location"] if item_id in items and items[item_id]["type"] == "ticket":
+            # 숙소 주소는 숙소까지 이동시간 조회용(예약 메일의 주소와 같은 값)
+            case ["items", item_id, "location"] if item_id in items and items[item_id]["type"] in ("ticket", "hotel"):
                 if not isinstance(value, str) or not value.strip():
-                    raise ValueError("입장권의 장소가 필요합니다")
+                    raise ValueError("장소가 필요합니다")
                 items[item_id]["location"] = value
             case ["items", item_id, "outdoor"] if item_id in items:
                 if type(value) is not bool:

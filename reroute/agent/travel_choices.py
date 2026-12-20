@@ -43,6 +43,23 @@ def _options(s):
     return proposal, choices
 
 
+def meeting_card(s, before):
+    """약속 승인 후 해당 약속을 지킬 이동편이 하나로 좁혀졌을 때만 별도 승인 카드를 준다."""
+    proposal, choices = _options(s)
+    if not proposal or len(choices) != 1 or any(p.proposal_id == proposal.proposal_id for p in before.proposals):
+        return None
+    edited = s["state"].schedule_log[-1]["item_id"]
+    if edited not in (choices[0].get("kept") or []):
+        return None
+    intent = chat.Intent(kind="approve", alternative_id=proposal.alternative_id)
+    card = chat.respond(intent, s["state"])["card"]
+    if card:
+        card["text"] = "이 이동편을 앱 일정에 반영할까요?"
+        if proposal.rental_item_ids:
+            card["text"] += " 렌터카 문의는 시연용으로만 기록하고 실제로 보내지 않아요."
+    return card
+
+
 def card_details(s, action):
     """직접 선택한 교통편도 목록과 같은 조건으로 표시한다."""
     details = travel_details(s["state"], s["steps"], action)

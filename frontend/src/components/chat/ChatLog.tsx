@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { dayLabel, hhmm } from '../../services/tripView'
 import type { ChatMessage, HotelCheckin } from '../../types/records'
+import { splitReply, type Part } from '../../services/chatText'
 import { Badge, Evidence } from '../common/ui'
 import { FlightBooking } from '../flight/FlightBooking'
 
@@ -9,16 +10,19 @@ interface Props {
   tz: string
   heldAt: number | null // 409로 바뀌지 않았다는 답의 위치
   busy: boolean
+  onChoose?: (text: string, pick: { card_id: string; choice: number }) => void
   onConfirm: (cardId: string, ok: boolean) => void
 }
 
 /** 서버의 대화 기록(trip.chat)을 그대로 그린다. 확인 카드는 마지막 말일 때만 누를 수 있다 */
-export function ChatLog({ chat, tz, heldAt, busy, onConfirm }: Props) {
+export function ChatLog({ chat, tz, heldAt, busy, onConfirm, onChoose }: Props) {
   return chat.map((m, i) => {
     if (m.role === 'user') return <UserBubble key={i} text={m.text} />
     const card = m.card
     const open = !!card && i === chat.length - 1
     const rejectId = card?.action.type === 'user_approved' && card.reject_card_id
+    const choosing = open && !!onChoose && card.action.type === 'weather_choice' && !!card.choices?.length
+    const reply = splitReply(m.text, choosing ? card.choices : undefined, card?.action.index)
     return (
       <div key={i} className="box mr-8 rounded-tl-md">
         {m.historical_card && <Badge tone="neutral">지난 카드 · 다시 실행할 수 없어요</Badge>}
@@ -29,7 +33,23 @@ export function ChatLog({ chat, tz, heldAt, busy, onConfirm }: Props) {
           </div>
         )}
         {i === heldAt && <div className="mb-2"><Badge>바뀌지 않음</Badge></div>}
-        <p className="whitespace-pre-line break-words">{m.text}</p>
+        <div className="space-y-1 break-words">
+          {reply.lines.map((parts, k) => (
+            <p key={k} className={k === 0 && card ? 'font-semibold' : undefined}><Line parts={parts} /></p>
+          ))}
+        </div>
+        {choosing && (
+          <div role="group" aria-label="날씨 대안 선택" className="mt-2 flex flex-col gap-2">
+            {card!.choices!.map((label, n) => (
+              <button key={n} type="button" disabled={busy || n === m.card?.action.index}
+                aria-pressed={n === m.card?.action.index} onClick={() => onChoose!(`${n + 1}번`, { card_id: card!.card_id, choice: n })}
+                className="rounded-xl border p-2 text-left aria-pressed:bg-sky-100">
+                {n === m.card?.action.index ? '✓ ' : ''}{n + 1}. {label}
+                {reply.details[n]?.map((d, k) => <span key={k} className="mt-0.5 block text-sm text-sub">{d}</span>)}
+              </button>
+            ))}
+          </div>
+        )}
         {!!m.card?.travel_options?.length && (
           <ol aria-label="이동 대안" className="mt-3 space-y-2 text-sm">
             {m.card.travel_options.map((option, index) => (
@@ -48,7 +68,7 @@ export function ChatLog({ chat, tz, heldAt, busy, onConfirm }: Props) {
         {open && (
           <div className={rejectId ? 'mt-3 grid gap-2' : 'mt-3 flex gap-2'}>
             {card.buttons.map((label, k) => (
-              <button key={label} type="button" disabled={busy} onClick={() => onConfirm(card.card_id, k === 0)}
+              <button key={label} type="button" disabled={busy || (k === 0 && card.action.type === 'weather_choice' && card.action.index == null)} onClick={() => onConfirm(card.card_id, k === 0)}
                 className={`min-h-11 flex-1 rounded-xl px-3 disabled:opacity-45 ${k === 0 ? 'bg-primary text-white' : 'border border-field bg-white'}`}>
                 {k === 0 ? confirmLabel(card, label) : label}
               </button>
@@ -61,6 +81,11 @@ export function ChatLog({ chat, tz, heldAt, busy, onConfirm }: Props) {
             )}
           </div>
         )}
+        {!!reply.notes.length && (
+          <div className="mt-2 space-y-0.5 text-xs text-sub">
+            {reply.notes.map((note, k) => <p key={k}>{note}</p>)}
+          </div>
+        )}
         {!!m.citations?.length && (
           <Evidence summary={`출처 ${m.citations.length}개`} quotes={m.citations}
             sources={Object.fromEntries(m.citations.map((c) => [c.source_record_id, { label: c.label }]))} />
@@ -71,8 +96,15 @@ export function ChatLog({ chat, tz, heldAt, busy, onConfirm }: Props) {
   })
 }
 
+function Line({ parts }: { parts: Part[] }) {
+  return parts.map((part, k) => typeof part === 'string' ? part : (
+    <a key={k} href={part.href} target="_blank" rel="noopener noreferrer" className="text-primary underline">지도에서 보기</a>
+  ))
+}
+
 function confirmLabel(card: NonNullable<ChatMessage['card']>, label: string) {
   if (card.action.type === 'user_rejected') return card.travel ? '추천 거절하고 선호 대안 저장' : '거절하기'
+  if (card.action.over_budget) return label  // '예산 넘어도 추가': 예산 초과를 알고 고르게
   return card.travel || ['edit_item', 'add_item'].includes(card.action.type) ? '앱 일정에 반영' : label
 }
 
