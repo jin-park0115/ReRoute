@@ -1,5 +1,6 @@
 """시연 Gmail로 만든 여행: 예약 메일 → 카드 → 여행, 이후 소식 메일 → 같은 여행의 관문. Gmail·모델은 부르지 않는다."""
 from datetime import UTC, datetime, timedelta
+from email.message import EmailMessage
 
 import pytest
 from fastapi.testclient import TestClient
@@ -220,7 +221,12 @@ def pending_trip(overnight_offset=None):
     # #265: 회신에 인용된 예전 지연·예약 문구는 새 결항을 가리지 않고, 인용에만 있는 결항은 결항이 아니다
     (f"2027년 1월 15일 RR901편이 결항되었습니다.\n> {DELAY.text.splitlines()[1]}", "P0"),
     ("2027년 1월 15일 RR901편이 결항되었습니다.\n> 예약이 확정되었습니다.", "P0"),
-    ("2027년 1월 15일 RR901편이 결항되었습니다.\n1월 14일 (목) 오후 2:15, 고객님 작성:\n" + DELAY.text.splitlines()[1], "P0"),
+    ("2027년 1월 15일 RR901편이 결항되었습니다.\n1월 14일 (목) 오후 2:15, 고객님 작성:\n> " + DELAY.text.splitlines()[1], "P0"),
+    (f"> {DELAY.text.splitlines()[1]}\n2027년 1월 15일 RR901편이 결항되었습니다.", "P0"),  # 인용 뒤에 새로 쓴 결항
+    ("2027년 1월 15일 RR901편이 결항되었습니다.\n-----Original Message-----\n" + DELAY.text.splitlines()[1], "P0"),
+    # 전달 메일: 전달한 새 결항은 읽고 그 안에 인용된 예전 지연은 뺀다(리뷰 P2)
+    ("---------- Forwarded message ---------\n보낸사람: 항공사\n2027년 1월 15일 RR901편이 결항되었습니다.\n> "
+     + DELAY.text.splitlines()[1], "P0"),
     ("문의 감사합니다.\n> 2027년 1월 15일 RR901편이 결항되었습니다.", "unrelated"),
     ("2027년 1월 15일 RR901편 결항 시 전액 환불됩니다.", "unrelated"),
 ])
@@ -250,6 +256,25 @@ def test_reply_subject_and_forward_are_read_as_new_mail():
     assert gmail.to_event(reply, state)[0].type == "flight_cancelled"  # 회신 제목의 "예약 확정"은 예전 메일 제목
     forward = mail("fwd", "Fwd: 지연", "이거 봐\n---------- Forwarded message ---------\n> " + DELAY.text.splitlines()[1])
     assert gmail.to_event(forward, state)[0].type == "flight_arrival_changed"  # 전달 메일은 전달한 내용이 소식
+
+
+@pytest.mark.parametrize(("html", "kind"), [
+    # HTML 인용(blockquote)에만 있는 결항은 결항이 아니다(리뷰 P1)
+    ("<p>문의 감사합니다.</p><blockquote>2027년 1월 15일 RR901편이 결항되었습니다.</blockquote>", None),
+    (f"<div>2027년 1월 15일 RR901편이 결항되었습니다.</div><blockquote><p>{DELAY.text.splitlines()[1]}</p></blockquote>",
+     "flight_cancelled"),
+    ("<blockquote><blockquote>2027년 1월 15일 RR901편이 결항되었습니다.</blockquote></blockquote><p>감사합니다</p>", None),
+])
+def test_html_quote_is_not_new_news(html, kind):
+    m = EmailMessage()
+    m["From"], m["Subject"] = "air@example.com", "Re: 항공권 예약 확정"
+    m["Date"], m["Message-ID"] = "Mon, 14 Dec 2026 15:30:00 +0900", "<html-quote@example.com>"
+    m["Authentication-Results"] = "mx.example; dkim=pass"
+    m.set_content(html, subtype="html")
+    notice = gmail.parse_mail(bytes(m), {"air@example.com": {"label": "항공사"}})
+    state = build_trip(load_trip_state(), cards(), {c.id: {} for c in cards()})
+    event, _ = gmail.to_event(notice, state)
+    assert (event.type if event else None) == kind
 
 
 def test_cancellation_with_ambiguous_booking_keeps_proposals(monkeypatch):

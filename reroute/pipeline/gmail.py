@@ -99,7 +99,7 @@ def _text(msg) -> str:
         return ""
     body = part.get_content()
     if part.get_content_type() == "text/html":
-        body = html.unescape(re.sub(r"<[^>]+>", "\n", body))
+        body = _html_text(body)
     return "\n".join(line.strip() for line in body.splitlines() if line.strip())
 
 
@@ -287,8 +287,8 @@ def cancellation_day(mail: Mail, flight: str, tz: str) -> date | None:
     """결항 대상 편명과 함께 적힌 날짜 또는 운항일만 쓴다. 수신일·메일 꼬리로 추정하지 않는다."""
     days = set()
     received = mail.received_at.astimezone(ZoneInfo(tz))
-    for line in [mail.subject, *mail.text.splitlines()]:
-        if line.strip().startswith((">", "--")):
+    for line in [mail.subject, *new_text(mail.text).splitlines()]:  # 인용은 뺀 새 본문만 (#265)
+        if line.strip().startswith("--"):
             break
         numbers = set(re.findall(_FLIGHT_NO, line))
         if numbers - {flight}:
@@ -322,20 +322,49 @@ def _date(line: str, received: datetime):
 
 
 _REPLY_SUBJECT = re.compile(r"\s*(?:re|답장|회신)\s*:", re.IGNORECASE)
-_REPLY_HEAD = re.compile(r"(?:작성|wrote):$|^-+\s*(?:original message|원본 메일)", re.IGNORECASE)
+_REPLY_HEAD = re.compile(r"(?:작성|wrote):$")  # 이 줄 아래 > 인용이 예전 메일
+_ORIGINAL_HEAD = re.compile(r"^-+\s*(?:original message|원본 메일)", re.IGNORECASE)  # 아래는 인용 표시 없는 예전 메일
 _FORWARD_HEAD = re.compile(r"^-+\s*(?:forwarded message|전달된 메일)", re.IGNORECASE)
+_MAIL_HEADER = re.compile(r"(?:from|to|cc|date|subject|보낸\s*사람|받는\s*사람|날짜|제목)\s*:", re.IGNORECASE)
+_QUOTES = re.compile(r"(?:>\s?)*")
+
+
+def _html_text(body: str) -> str:
+    """HTML → 줄. 태그를 지우면 인용 경계가 사라지므로 <blockquote> 안의 줄은 깊이만큼 > 를 붙인다 (#265)."""
+    out, depth = [], 0
+    for tag, text in re.findall(r"(<[^>]*>)|([^<]+)", body):
+        if tag:
+            if re.match(r"</?\s*blockquote\b", tag, re.IGNORECASE):
+                depth = max(depth + (-1 if tag[1] == "/" else 1), 0)
+            out.append("\n")
+        else:
+            out.append("\n".join("> " * depth + line if line.strip() else line
+                                 for line in html.unescape(text).splitlines()))
+    return "".join(out)
+
+
+def _depth(line: str) -> int:
+    return _QUOTES.match(line)[0].count(">")
 
 
 def new_text(text: str) -> str:
-    """이번 메일에 새로 쓴 본문: 회신에 붙은 예전 메일(> 인용, '…작성:' 아래)은 뺀다 (#265).
-    전달 메일은 전달한 내용이 곧 소식이라 그대로 둔다(발신자 확인은 관문이 한다)."""
-    kept = []
-    for line in text.splitlines():
+    """이번 메일에 새로 쓴 본문 (#265). 회신의 > 인용·'…작성:' 줄은 건너뛰고(인용 뒤에 새로 쓴 글은 남김),
+    'Original Message' 아래는 예전 메일이라 뺀다. 전달 메일은 전달한 메일이 곧 소식이라 남기되,
+    전달 본문 전체에 붙은 인용 단계만 벗기고 그 안의 예전 인용은 다시 뺀다(발신자 확인은 관문이 한다)."""
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
         if _FORWARD_HEAD.match(line):
-            return text
-        if line.startswith(">") or _REPLY_HEAD.search(line):
+            sent = lines[i + 1:]
+            body = [x for x in sent if x.strip(" >") and not _MAIL_HEADER.match(x.lstrip("> "))]
+            base = min(map(_depth, body), default=0)
+            sent = [re.sub(rf"^(?:>\s?){{{base}}}", "", x) for x in sent]
+            return "\n".join(x for x in (new_text("\n".join(lines[:i])), new_text("\n".join(sent))) if x)
+    kept = []
+    for line in lines:
+        if _ORIGINAL_HEAD.match(line):
             break
-        kept.append(line)
+        if not (line.startswith(">") or _REPLY_HEAD.search(line)):
+            kept.append(line)
     return "\n".join(kept)
 
 
