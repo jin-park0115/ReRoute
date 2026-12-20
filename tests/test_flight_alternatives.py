@@ -149,7 +149,10 @@ def test_same_destination_for_ranking(trip):
 def test_baggage_and_required_ticket(trip):
     state, _ = trip
     state.traveler["checked_bag"] = None
-    assert compare(trip) == []
+    ground = lambda: [(a.id, a.arrive, a.passed) for a in compare(trip) if a.kind == "ground"]
+    unknown = ground()
+    state.traveler["checked_bag"] = True
+    assert unknown and unknown == ground()  # 두 갈래 모두 위험이면 수하물 있음(더 늦은 출발)으로 찾는다
     state.traveler["checked_bag"] = False
     assert flights(compare(trip, must_keep=["CAR-1"]))["RR202"].passed
     ticket = next(i for i in state.items if i.id == "TKT-1")

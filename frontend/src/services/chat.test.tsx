@@ -185,6 +185,11 @@ describe('mergeTrip: 챗봇이 바꾼 것을 다른 화면에', () => {
     expect(viewOf(offered).stage).toBe('intervene')
     expect(viewOf(server({ ...base, proposals: decided('approved'), steps: [{ ...server().steps[0], event: news }, step('apply_approved')] })).stage)
       .toBe('approved')
+    // 위험이 남은 채 보류되면 홈 제목이 "예정대로"가 아니라 "확인이 필요해요"가 되도록 위험 목록이 남는다
+    const held = { ...asked, reason: '검증 실패: 대안 ALT-TAXI는 통과 후보가 아님', shown: { ...server().steps[0].shown, alternatives: [], drafts: [] } }
+    const v = viewOf(server({ ...base, proposals: [], steps: [held] }))
+    expect(v.stage).toBe('normal')
+    expect(v.impact?.at_risk.length).toBeGreaterThan(0)
   })
 
   it('녹화 파일 없는 Slack 여행의 내 일정에는 서버가 승인한 시각만 보인다', () => {

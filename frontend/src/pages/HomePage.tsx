@@ -7,7 +7,9 @@ import type { Item } from '../types/records'
 import { WeatherNotice } from '../components/common/WeatherNotice'
 
 const HEAD: Record<TripView['stage'], (v: TripView, trip: Trip) => [string, string]> = {
-  normal: (v) => ['오늘 일정은\n예정대로예요', v.impact ? '다시 계산해 보니 오늘 일정을 모두 지킬 수 있어요.' : '변경 소식이 오면 영향을 바로 확인해 드릴게요.'],
+  normal: (v) => v.impact?.at_risk.length  // 위험이 남았는데 제안 없이 보류된 경우: "예정대로"라고 하지 않는다
+    ? ['확인이 필요한\n일정이 있어요', '변경 소식을 반영했지만 추천할 이동편을 정하지 못했어요. 루티에게 물어보세요.']
+    : ['오늘 일정은\n예정대로예요', v.impact ? '다시 계산해 보니 오늘 일정을 모두 지킬 수 있어요.' : '변경 소식이 오면 영향을 바로 확인해 드릴게요.'],
   question: () => ['확인할 정보가\n하나 있어요', '답에 따라 오늘 일정에 미치는 영향이 달라져요.'],
   intervene: (v) => [
     v.openRisks.length ? `오늘 일정 ${v.openRisks.length}건을\n조정해야 해요` : '이동 방법을\n확인해 주세요',

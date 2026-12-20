@@ -72,6 +72,19 @@ def event(**kw):
         "after": datetime(2027, 1, 15, 3, 40, tzinfo=UTC), **kw})
 
 
+def test_unknown_checked_bag_still_finds_alternatives():
+    # 온보딩을 건너뛴 Gmail 여행은 위탁 수하물을 모른다. 두 갈래 모두 위험하면 질문 없이 대안을 찾아야 한다
+    from reroute.tools import alternatives, calc
+
+    state = build_trip(load_trip_state(), cards(), {c.id: {} for c in cards()})
+    state.traveler["checked_bag"] = None
+    late = event(trip_id=state.trip_id, sender_verified=True, after=datetime(2027, 1, 15, 11, 40, tzinfo=UTC))
+    impact = calc.propagate_delay(state, late)
+    assert impact.at_risk == ["CAR-1"] and "airport_exit" not in impact.new_times
+    taxi = next(a for a in alternatives.find_alternatives(state, impact, state.traveler, event=late) if a.id == "ALT-TAXI")
+    assert taxi.passed and taxi.arrive == datetime.fromisoformat("2027-01-15T21:50:00+09:00")  # 수하물 있음 기준 21:00 출발
+
+
 def test_only_this_trips_news_passes():
     state = build_trip(load_trip_state(), cards(), {c.id: {} for c in cards()})
     assert gmail_api.accept(event(), state)
