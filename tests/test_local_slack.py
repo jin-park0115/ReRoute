@@ -107,6 +107,28 @@ def test_prompt_lists_chat_nicknames_for_items():
     assert "밥약" in prompt and "렌카" in prompt and "비행기" in prompt
 
 
+@pytest.mark.parametrize(("text", "mentioned"), [
+    ("렌카 그냥 내일 돌려주면 안됨?", True), ("해솔 사장님 좋으시던데", True), ("박물관 굳이?", True),
+    ("배터리 10퍼 남음 충전기 누구 있어?", False), ("점심 뭐먹지", False),
+])
+def test_mentions_item_by_name_or_chat_nickname(text, mentioned):
+    assert local_slack.mentions_item(text, _state()) is mentioned
+
+
+def test_chatter_without_our_items_is_not_sent_to_the_model(monkeypatch, gemma):
+    monkeypatch.setattr(local_slack, "ask", lambda *a: pytest.fail("우리 일정 이야기가 없는 잡담은 모델에 보내지 않음"))
+    assert _run("배터리 10퍼 남음 충전기 누구 있어?")[0].decision == "ignore_private"
+
+
+def test_chatter_about_our_items_still_gets_a_second_look(monkeypatch, gemma):
+    text = "렌트카 반납 그냥 내일로 하면 안됨? 오늘 너무 빡세"  # 규칙은 잡담으로 버리는 말
+    asked = []
+    label = Label(decision="proposed", item="CAR-1", after=None, quote="반납 그냥 내일로 하면 안됨?")
+    monkeypatch.setattr(local_slack, "ask", lambda t, s, n: (asked.append(t), label)[1])
+    d, _ = _run(text)
+    assert asked == [text] and d.decision == "change_proposed"
+
+
 def test_quote_must_be_in_message_and_sensitive_is_never_sent(monkeypatch, gemma):
     monkeypatch.setattr(local_slack, "ask", lambda *a: pytest.fail("민감한 말은 모델에 보내지 않음"))
     assert _run("주민번호 900101-1234567 보내줘")[0].decision == "ignore_sensitive"

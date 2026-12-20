@@ -602,7 +602,10 @@ _DROPPED: dict[int, weakref.ref] = {}  # 원문을 지울 결정(인용 문구�
 
 
 def _second_look(event: Event, state: TripState) -> Decision | None:
-    """규칙이 잡담으로 버리려는 말을 로컬 모델이 한 번 더 본다(켜져 있을 때만). 찾으면 제안 또는 사람 확인 단서."""
+    """규칙이 잡담으로 버리려는 말을 로컬 모델이 한 번 더 본다(켜져 있을 때만). 찾으면 제안 또는 사람 확인 단서.
+    우리 일정을 가리키는 말·시각이 없는 잡담은 보내지 않는다(12/20 시험지 100문장: 이 경로 호출 29 → 18, 놓친 판정 0)."""
+    if not local_slack.mentions_item(event.text or "", state):
+        return None
     change = local_slack.review(event, state, None)
     if change is None or _outside_trip(change, state):
         return None

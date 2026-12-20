@@ -140,6 +140,24 @@ ALIASES = {"appointment": "약속, 밥약, 저녁, 밥", "rental": "렌터카, �
            "hotel": "숙소, 체크인", "ticket": "입장권, 표, 예약"}
 
 
+CLOCK = re.compile(r"\d{1,2}\s*시(?!간)")  # "8시 어때": 일정 이름 없이 방금 하던 이야기의 시각만 말할 수 있다
+
+
+def mentions_item(text: str, state: TripState) -> bool:
+    """우리 일정을 가리키는 말(일정 이름의 낱말·단톡방 별칭)이나 시각이 있는가.
+    일정 낱말이 없는 잡담은 이것이 있을 때만 Gemma에 보낸다(대부분인 잡담마다 0.8초씩 쓰지 않게)."""
+    if CLOCK.search(text):
+        return True
+    words = set()
+    for item in state.items:
+        if item.status == "cancelled":
+            continue
+        words.update(w.strip() for w in ALIASES.get(item.type, "").split(","))
+        words.update(w for w in schedule_change._name(item).split() if len(w) >= 2)
+    words.discard("")
+    return any(w in text for w in words)
+
+
 def system(state: TripState, now: datetime) -> str:
     zone = ZoneInfo(state.tz)
     now = now.astimezone(zone)
