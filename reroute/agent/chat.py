@@ -649,12 +649,14 @@ def _wanted(state: TripState, intent: Intent) -> datetime | None:
     return new.astimezone(ZoneInfo(state.tz)) if new else None
 
 
-def _with_options(out: dict[str, Any], state: TripState, intent: Intent, now: datetime | None) -> None:
-    """#170: 말한 변경이 다른 일정과 부딪히면 풀 방법 후보를 붙인다(코드가 만들고 순위를 정한다)."""
+def _with_options(out: dict[str, Any], state: TripState, intent: Intent, now: datetime | None,
+                  arrive: datetime | None = None) -> None:
+    """#170: 말한 변경이 다른 일정과 부딪히면 풀 방법 후보를 붙인다(코드가 만들고 순위를 정한다).
+    arrive: 늦는다는 신고에서 그 일정에 도착하는 시각. 이보다 이른 후보는 추천하지 않는다(#178)."""
     new = _wanted(state, intent)
     if new is None:
         return
-    _, found = resolve.for_change(state, intent.item_id, new, now or datetime.now(UTC))
+    _, found = resolve.for_change(state, intent.item_id, new, now or datetime.now(UTC), not_before=arrive)
     if (more := resolve.text(found)):
         if out["card"]:
             out["card"]["text"] += more
@@ -753,7 +755,9 @@ def delay_followup(state: TripState, reported_at: datetime, minutes: int, out: d
     target = impact.new_times.get(f"arrival.{first}")
     fix = Intent(kind="edit", item_id=first, at=target.isoformat() if target else None,
                  minutes=None if target else minutes)
-    done = respond(fix, state, now or reported_at, offer_options=False)  # 약속은 일정 수정 카드, 업체 예약(렌터카)은 업체 문의 카드로 같은 길을 탄다
+    arrive = impact.new_times.get(f"arrive.{first}")
+    done = respond(fix, state, now or reported_at, arrive=arrive,
+                   offer_options=arrival is None and target is None and arrive is not None)
     if len(impact.at_risk) > 1:  # 첫 일정을 고치면 뒤 계산이 바뀐다: 카드는 1장, 나머지는 다시 계산
         head += "(이걸 바꾼 뒤 다시 계산해 드릴게요)\n"
     if done["card"]:
@@ -769,7 +773,7 @@ def delay_followup(state: TripState, reported_at: datetime, minutes: int, out: d
 
 def respond(intent: Intent, state: TripState, now: datetime | None = None,
             booking_cards: list[dict] | None = None, bookings: dict | None = None, *,
-            offer_options: bool = True, text: str | None = None) -> dict[str, Any]:
+            offer_options: bool = True, text: str | None = None, arrive: datetime | None = None) -> dict[str, Any]:
     """{reply, card, action}. bookings: 챗봇이 인용해도 되는 예약 메일(가린 글, booking_sources). booking_cards: 지금 유효한 예약 준비 카드(서버가 기록에서 읽어 넘김). card가 있으면 [바꾸기] 뒤에, action만 있으면 바로 실행할 사용자 이벤트."""
     out: dict[str, Any] = {"reply": HELP, "card": None, "action": None}
     pending = [p for p in state.proposals if p.status == "pending_approval"]
@@ -812,11 +816,11 @@ def respond(intent: Intent, state: TripState, now: datetime | None = None,
                 else:
                     out["card"] = card
                     if offer_options:
-                        _with_options(out, state, intent, now)
+                        _with_options(out, state, intent, now, arrive)
             elif not r.ok:
                 out["reply"] = r.message
                 if offer_options and "겹쳐" in r.message:
-                    _with_options(out, state, intent, now)
+                    _with_options(out, state, intent, now, arrive)
             else:
                 # 카드에는 미리 본 절대 시각과 그때의 버전을 담는다: 확인 시 '지금 + 분'으로 다시 계산하지 않게
                 seen = next(i for i in state.items if i.id == intent.item_id)
@@ -830,7 +834,7 @@ def respond(intent: Intent, state: TripState, now: datetime | None = None,
                                "action": {"type": "edit_item", "item_id": intent.item_id, "changes": {"at": shown.at},
                                           "revision": seen.revision}}
                 if offer_options:
-                    _with_options(out, state, intent, now)
+                    _with_options(out, state, intent, now, arrive)
         case "add":
             item = {"name": intent.title, "at": intent.at}
             r = schedule.add_item(state, item, now or datetime.now(UTC))

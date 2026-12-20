@@ -109,3 +109,21 @@ def test_api_keeps_options_for_next_message():
     assert picked["card"]["action"]["type"] == "vendor_request" and "19:40" in picked["card"]["action"]["text"]
     done = client.post("/chat/confirm", json={"card_id": picked["card"]["card_id"], "ok": True}).json()
     assert done["trip"]["vendor_requests"][-1]["simulated"] is True
+
+
+def test_not_before_drops_options_earlier_than_arrival(s1):
+    """늦는다는 신고(#178): 도착보다 이른 시각의 후보는 탈락. 시각과 무관한 문의·도착 뒤 후보는 그대로."""
+    _, found = resolve.for_change(s1, "CAR-1", _at("2027-05-24T20:30:00+09:00"), NOW,
+                                  not_before=_at("2027-05-24T20:00:00+09:00"))
+    early = next(o for o in found if o.label.startswith("픽업 19:40"))
+    assert not early.passed and early.card is None and "도착(20:00)보다 이른 시각" in early.reason
+    assert found[0].passed and found[0].label.startswith("다음 날")
+
+
+def test_self_delay_does_not_recommend_pickup_before_arrival():
+    from test_chat import _at as at_hm
+    from test_chat import _trip
+    out = chat.reply("늦잠 자서 1시간 늦어", _trip(), mode=None, now=at_hm(18, 30))
+    assert out["options"][0]["label"].startswith("다음 날") and out["options"][0]["passed"]
+    assert not next(o for o in out["options"] if o["label"].startswith("픽업 19:40"))["passed"]
+    assert "(추천)" in out["card"]["text"] and "① 다음 날" in out["card"]["text"]

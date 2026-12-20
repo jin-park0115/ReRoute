@@ -25,6 +25,7 @@ class Option:
     shift_min: int = 0  # 사용자가 말한 시각에서 얼마나 옮기는지(작을수록 원래 뜻에 가깝다)
     vendor: bool = False  # 업체 확인이 필요한 후보
     card: dict[str, Any] | None = field(default=None)  # {"text", "action"}: 통과한 후보만
+    at: datetime | None = None  # 이 후보가 일정을 놓는 시각(없으면 시각과 무관한 문의). 도착 전 후보를 거를 때 쓴다
 
     def as_dict(self) -> dict[str, Any]:
         return {"id": self.id, "label": self.label, "passed": self.passed, "reason": self.reason, "card": self.card}
@@ -56,13 +57,13 @@ def _edit_option(oid: str, orig: TripState, item_id: str, new_at: datetime, want
     shift = abs(_mins(new_at, wanted))
     r = schedule.edit_item(orig, item_id, {"at": new_at.isoformat()}, now)
     if not r.ok:
-        return Option(oid, label, False, r.message, shift)
+        return Option(oid, label, False, r.message, shift, at=new_at)
     if any(c.kind == kind for c in r.conflicts):
-        return Option(oid, label, False, "옮겨도 충돌이 남아요.", shift)
+        return Option(oid, label, False, "옮겨도 충돌이 남아요.", shift, at=new_at)
     item = _item(orig, item_id)
     note, blocked = weather.option_check(orig, item, new_at, now)
     if blocked:
-        return Option(oid, label, False, note, shift)
+        return Option(oid, label, False, note, shift, at=new_at)
     message = r.message
     if note:
         label += f" · {note}"
@@ -70,13 +71,13 @@ def _edit_option(oid: str, orig: TripState, item_id: str, new_at: datetime, want
     card = {"text": f"{message} 이렇게 바꿀까요?",
             "action": {"type": "edit_item", "item_id": item_id, "changes": {"at": new_at.isoformat()},
                        "revision": item.revision}}
-    return Option(oid, label, True, "", shift, card=card)
+    return Option(oid, label, True, "", shift, card=card, at=new_at)
 
 
-def _vendor_option(oid: str, item: Item, label: str, draft: str, shift: int) -> Option:
+def _vendor_option(oid: str, item: Item, label: str, draft: str, shift: int, at: datetime | None = None) -> Option:
     text = (f"{_name(item)}은(는) 업체 예약이라 업체에 아래 문자를 보낼게요"
             f"(시연용 모의 발송, 실제로 보내지 않아요).\n\"{draft}\"")
-    return Option(oid, label, True, "", shift, vendor=True,
+    return Option(oid, label, True, "", shift, vendor=True, at=at,
                   card={"text": text, "action": {"type": "vendor_request", "item_id": item.id, "text": draft}})
 
 
@@ -116,19 +117,19 @@ def _rental_hours(orig: TripState, moved: TripState, car: Item, c: schedule.Conf
         last = add_minutes(local_time(wanted.date(), car.closes, moved.tz), -dur)
         label = f"픽업 {last:%H:%M}(으)로 문의"
         if as_utc(last) < as_utc(now):
-            out.append(Option("A", label, False, "이미 지난 시각이에요.", abs(_mins(last, wanted))))
+            out.append(Option("A", label, False, "이미 지난 시각이에요.", abs(_mins(last, wanted)), at=last))
         elif schedule.conflicts(moved, car.model_copy(update={"pickup_at": last.isoformat()}), now):
-            out.append(Option("A", label, False, "영업시간 안에 들지 않아요.", abs(_mins(last, wanted))))
+            out.append(Option("A", label, False, "영업시간 안에 들지 않아요.", abs(_mins(last, wanted)), at=last))
         else:
-            out.append(_vendor_option("A", car, label, _rental_request(old, car, last), abs(_mins(last, wanted))))
+            out.append(_vendor_option("A", car, label, _rental_request(old, car, last), abs(_mins(last, wanted)), last))
         day = wanted.date() + timedelta(days=1)
         nxt = max(local_time(day, car.opens, moved.tz), local_time(day, NEXT_DAY_PICKUP, moved.tz), key=as_utc)
         out.append(_vendor_option("B", car, f"다음 날 {nxt:%H:%M} 픽업 문의", _rental_request(old, car, nxt),
-                                  abs(_mins(nxt, wanted))))
+                                  abs(_mins(nxt, wanted)), nxt))
     else:  # rental_opens: 영업 시작 시각으로
         first = local_time(wanted.date(), car.opens, moved.tz)
         out.append(_vendor_option("A", car, f"픽업 {first:%H:%M}(영업 시작)(으)로 문의", _rental_request(old, car, first),
-                                  abs(_mins(first, wanted))))
+                                  abs(_mins(first, wanted)), first))
     return out
 
 
@@ -145,9 +146,10 @@ _BUILD = {"hotel_deadline": _hotel_deadline, "rental_closes": _rental_hours, "re
           "overlap": _overlap}
 
 
-def for_change(state: TripState, item_id: str, new_at: datetime, now: datetime) -> tuple[schedule.Conflict | None,
-                                                                                             list[Option]]:
-    """사용자가 말한 변경(item_id를 new_at으로)의 첫 충돌과 해결 후보(순위순). 충돌이 없으면 (None, [])."""
+def for_change(state: TripState, item_id: str, new_at: datetime, now: datetime,
+               not_before: datetime | None = None) -> tuple[schedule.Conflict | None, list[Option]]:
+    """사용자가 말한 변경(item_id를 new_at으로)의 첫 충돌과 해결 후보(순위순). 충돌이 없으면 (None, []).
+    not_before: 사람이 그 일정에 도착하는 시각(늦는다는 신고, #178). 이보다 이른 시각의 후보는 탈락시킨다."""
     moved = state.model_copy(deep=True)
     item = _item(moved, item_id)
     if item is None:
@@ -157,6 +159,12 @@ def for_change(state: TripState, item_id: str, new_at: datetime, now: datetime) 
     if conflict is None:
         return None, []
     found = _BUILD[conflict.kind](state, moved, item, conflict, now)
+    if not_before is not None:
+        arrive = _local(not_before, state)
+        for o in found:
+            if o.passed and o.at is not None and as_utc(o.at) < as_utc(arrive):
+                o.passed, o.card = False, None
+                o.reason = f"도착({_hm(arrive, _local(o.at, state))})보다 이른 시각이에요."
     # 통과한 것 → 업체 확인이 없는 것(내가 바꿀 수 있는 것) → 덜 옮기는 것 → id
     return conflict, sorted(found, key=lambda o: (not o.passed, o.vendor, o.shift_min, o.id))
 
