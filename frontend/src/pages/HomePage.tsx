@@ -1,4 +1,4 @@
-import { iconFor, VENDOR } from '../components/common/labels'
+import { iconFor, VENDOR, rejectionSummary } from '../components/common/labels'
 import { BottomBar, Evidence, Line, type LineProps, type PageProps } from '../components/common/ui'
 import { HeroCarousel } from '../components/home/HeroCarousel'
 import { deriveAlerts, nextItem, openAlerts } from '../services/alerts'
@@ -21,7 +21,7 @@ const HEAD: Record<TripView['stage'], (v: TripView, trip: Trip) => [string, stri
       : v.vendor?.status === 'confirmed' ? '렌터카 업체가 변경을 확인했어요.'
       : v.vendor?.status === 'waiting' ? '렌터카 업체의 확인을 기다리고 있어요.' : '남은 일정을 확인해 주세요.'],
   rejected: (v, trip) => ['추천을 거절했어요',
-    `${v.chosen ? `${altName(trip, v.chosen)} 선호를 기록했어요. ` : ''}기존 일정과 예약은 그대로예요.`],
+    `${v.chosen ? `${altName(trip, v.chosen)} 선호를 기록했어요. ` : ''}${rejectionSummary(v)}`],
   withdrawn: (v) => v.last?.decision === 'correct'
     ? ['도착 시각이\n정정됐어요', '다시 계산해 보니 오늘 일정을 모두 지킬 수 있어요. 앞선 변경 제안은 철회했어요.']
     : ['앞선 제안을\n철회했어요', v.last?.reason ?? '최신 일정 기준으로 다시 확인해 주세요.'],

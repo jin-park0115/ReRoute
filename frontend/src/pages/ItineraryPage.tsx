@@ -2,7 +2,7 @@ import { MapPin, Trash2 } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { FlightBooking } from '../components/flight/FlightBooking'
 import { AirportTaxi } from '../components/alternatives/AirportTaxi'
-import { airport, iconFor, VENDOR } from '../components/common/labels'
+import { airport, iconFor, VENDOR, rejectionSummary } from '../components/common/labels'
 import { BottomBar, type LineProps, type PageProps } from '../components/common/ui'
 import { ChevronDown } from 'lucide-react'
 import { DayMap, MAP_MAX, type Pin } from '../components/itinerary/DayMap'
@@ -245,7 +245,7 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
                 <h2 className="mt-1.5 mb-1.5">{altName(trip, c)} · {altCost(c)}</h2>
                 <p className="sub">{appliedFlight ? (v.flight?.vendor_status === 'confirmed' ? '항공사가 변경을 확인했어요.' : '앱 일정에만 반영했어요. 항공권 변경은 항공사에 직접 해 주세요.')
                   : status === 'approved' ? '앱 일정에 반영했어요.'
-                  : status === 'rejected' ? '선호로만 기록했어요. 기존 일정과 예약은 그대로예요.'
+                  : status === 'rejected' ? `선호를 기록했어요. ${rejectionSummary(v)}`
                     : c.kind === 'flight' ? '아직 승인 전이에요. 예산에는 항공편 변경 비용만 반영했어요.'
                     : `아직 승인 전이에요. 추가 예산 ${won(v.budget ?? 0)} 이내예요.`}</p>
                 {ride && applied && !appliedFlight && (
@@ -263,7 +263,7 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
             ) : (
               <>
                 <h2 className="mt-1.5 mb-1.5">{status === 'rejected' ? '제안을 거절했어요' : '조건에 맞는 이동 방법이 없어요'}</h2>
-                <p className="sub">{status === 'rejected' ? '기존 일정은 그대로예요.' :
+                <p className="sub">{status === 'rejected' ? rejectionSummary(v) :
                   missedCheckin ? '숙소에 늦은 체크인을 문의해 주세요.' : '이동 방법 비교에서 제외 이유를 확인해 주세요.'}</p>
               </>
             )}

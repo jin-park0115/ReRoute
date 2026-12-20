@@ -1,6 +1,6 @@
 import { ArrowLeft, Circle, CircleCheck } from 'lucide-react'
 import { useState } from 'react'
-import { airport } from '../components/common/labels'
+import { airport, rejectionSummary } from '../components/common/labels'
 import { Badge, BottomBar, Evidence, type PageProps } from '../components/common/ui'
 import { FlightBooking } from '../components/flight/FlightBooking'
 import { FlightChoice } from '../components/flight/FlightChoice'
@@ -43,6 +43,7 @@ export function AlternativesPage({ r, trip, go, demo }: PageProps) {
     ? <button type="button" className="primary" onClick={() => go('itinerary')}>{offer?.proposal?.status === 'approved' ? '변경한 일정 보기' : '내 일정 보기'}　→</button>
     : <button type="button" className="primary" disabled={!action || !!r.busy} onClick={() => action && r.act(action)}>
       {!action ? (demo ? '시연 기록에 없는 선택이에요' : '지금은 선택할 수 없어요')
+        : rejecting && rejectingFlight ? `${name} 선호 기록 · 초안 만들기　→`
         : rejecting ? `${name} 선호 기록하기　→`
         : flightPick ? `${name}편 일정에 반영하기　→`
           : `${ro(name)} 일정에 반영하기　→`}
@@ -142,8 +143,9 @@ export function AlternativesPage({ r, trip, go, demo }: PageProps) {
         <Evidence summary="추천 이유와 근거" steps={v.impact?.calc_steps} quotes={offer?.citations} sources={v.sources} />
         <BudgetCompare r={r} trip={trip} />
         {passed.length > 0 && <p className="sub mt-4">
-          {rejected ? '추천을 거절했어요. 기존 일정과 예약은 그대로예요.'
-            : rejecting ? `${rejectingFlight ? '항공편 변경 제안' : '추천'}을 거절하고 선호만 기록해요. 일정과 예약은 바뀌지 않아요.`
+          {rejected ? `추천을 거절했어요. ${rejectionSummary(v)}`
+            : rejecting && rejectingFlight ? `기존 항공편을 유지하고 ${name} 선호를 기록해요. 이 이동 방법에 맞춰 연락 초안을 만들어요. 자동으로 보내지 않아요.`
+            : rejecting ? '추천을 거절하고 선호만 기록해요. 일정과 예약은 바뀌지 않아요.'
             : pending && !action ? '선택할 수 있는 이동 방법을 확인해 주세요.'
             : flightPick ? '항공사에 보낼 변경 문의는 연락 초안에서 확인할 수 있어요.'
             : pending ? '반영하면 앱 일정이 바뀌고 렌터카 업체 회신을 기다려요. 예약 변경과 메시지 발송은 직접 해 주세요.'

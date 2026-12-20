@@ -40,7 +40,7 @@ it('S5 추천 거절은 선호로만 표시하고 S1 승인만 일정에 반영�
       home: renderToStaticMarkup(<HomePage {...props} />),
       compare: renderToStaticMarkup(<AlternativesPage {...props} />),
       plan: renderToStaticMarkup(<ItineraryPage {...props} toast={() => {}} />),
-      toast: decisionToast(run.log[1], run.record.steps[1].event),
+      toast: decisionToast(run.log[1], run.record.steps[1].event, view.openRisks.length),
     }
   }
   const run = load('S5')
@@ -51,7 +51,22 @@ it('S5 추천 거절은 선호로만 표시하고 S1 승인만 일정에 반영�
   expect(rejected.plan).toContain('리무진 버스')
   for (const text of Object.values(rejected)) {
     expect(text).toContain('기존 일정')
+    expect(text).toContain('2건은 조정이 필요해요')
     expect(text).not.toMatch(/바꿨어요|변경한 일정|업체 회신을 기다|일정에 반영했어요|id="row-move"/)
+  }
+  const flight = screens(load('S9'))
+  for (const text of [flight.home, flight.compare, flight.plan]) {
+    expect(text).toContain('2건은 조정이 필요해요')
+    expect(text).toContain('연락 초안')
+    expect(text).not.toContain('선호로만')
+  }
+  expect(flight.toast).toContain('2건은 조정이 필요해요')
+  const cleared = load('S5')
+  cleared.record.steps[1].items.forEach(i => {
+    if (i.id === 'APT-1' || i.id === 'CAR-1') i.status = 'cancelled'
+  })
+  for (const text of Object.values(screens(cleared))) {
+    expect(text).not.toContain('조정이 필요해요')
   }
   const approved = screens(s1)
   expect(approved.home).toContain('렌터카 업체의 확인을 기다리고 있어요')
