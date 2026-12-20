@@ -21,7 +21,7 @@ from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from reroute.gates import schedule_change, utterance
+from reroute.gates import local_slack, schedule_change, utterance
 from reroute.tools import calc
 from reroute.tools.loader import DATA
 from reroute.tools.timeutil import parse_aware
@@ -193,8 +193,10 @@ def _handle(event: Event, state: TripState) -> Decision:
             return _ignore(event, state, "ignore_sensitive", "sensitive")
         return _schedule(event, state, change, _cite(event, change.quote))
     clue = any(w in text for w in CLUE_WORDS)  # #28 기준의 일정 단서
-    if any(w in text for w in EMOTION_WORDS) or not (clue or schedule_change.has_schedule_words(text)):
+    if any(w in text for w in EMOTION_WORDS):
         return _ignore(event, state, "ignore_private", "private")
+    if not (clue or schedule_change.has_schedule_words(text)):
+        return _second_look(event, state) or _ignore(event, state, "ignore_private", "private")
     slack = event.source == "slack"
     command = COMMAND.search(text)
     if command:
@@ -205,8 +207,8 @@ def _handle(event: Event, state: TripState) -> Decision:
                                      reason="동행자의 예약 변경 지시는 따르지 않음 · 예약 변경은 여행자 본인 승인으로만"), slack)
     if _chatter(text):
         # 지난 일·남의 일·후기·다른 교통수단 잡담: 일정 낱말이 있어도 우리 일정의 변화가 아니다(원문 없이 버림)
-        return _ignore(event, state, "ignore_private", "private")
-    if change := _detect(event, state):
+        return _second_look(event, state) or _ignore(event, state, "ignore_private", "private")
+    if change := local_slack.review(event, state, _detect(event, state)):
         if _outside_trip(change, state):
             return _ignore(event, state, "ignore_private", "private")  # 여행 기간 밖의 새 약속은 여행 일정이 아니다
         # 인용은 원문 전체가 아니라 감지에 쓴 짧은 발췌만(원문에 섞인 다른 이야기를 남기지 않게)
@@ -217,7 +219,7 @@ def _handle(event: Event, state: TripState) -> Decision:
         # 우리 일정을 가리키는 말과 시각이 있는데 규칙이 못 읽음 → 버리지 않고 사람이 볼 단서로(일정은 그대로)
         return _schedule(event, state, unread, _cite(event, unread.quote))
     if not clue:  # 일정 말 때문에 통과했는데 감지된 변화가 없으면 #28처럼 사적 대화로 버린다(원문을 남기지 않게)
-        return _ignore(event, state, "ignore_private", "private")
+        return _ignore(event, state, "ignore_private", "private")  # 로컬 모델은 위 review에서 이미 봤다
     fact = extract(event, state)
     if slack:  # 지연 말("버스 20분 늦어")이나 단서 낱말만 인용
         hit = DELAY.search(text) or next((m for w in CLUE_WORDS if (m := re.search(re.escape(w) + r"\S{0,4}", text))), None)
@@ -590,6 +592,14 @@ UNKNOWN_AUTHOR = "동행자"  # 슬랙 어댑터가 사용자를 모를 때 쓰�
 
 SCHEDULE_DUPLICATE = "이미 감지한 일정 변화"
 _DROPPED: dict[int, weakref.ref] = {}  # 원문을 지울 결정(인용 문구로 표시하지 않고 결정 객체 자체로 기억)
+
+
+def _second_look(event: Event, state: TripState) -> Decision | None:
+    """규칙이 잡담으로 버리려는 말을 로컬 모델이 한 번 더 본다(켜져 있을 때만). 찾으면 제안 또는 사람 확인 단서."""
+    change = local_slack.review(event, state, None)
+    if change is None or _outside_trip(change, state):
+        return None
+    return _schedule(event, state, change, _cite(event, change.quote))
 
 
 def _raw_dropped(decision: Decision, drop: bool = True) -> Decision:
