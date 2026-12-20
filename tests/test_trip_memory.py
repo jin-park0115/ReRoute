@@ -145,6 +145,114 @@ def reject(c, pid):
     return c.post("/reject", json={"proposal_id": pid, "reason": "cost_over", "chosen_instead": "ALT-LIMO"})
 
 
+@pytest.mark.parametrize("bag", [True, False])
+@pytest.mark.parametrize("restart", [True, False])
+def test_baggage_question_survives_restart_and_answer_is_trip_only(db, bag, restart):
+    rows, _ = db
+    c = start(scenario="S3")
+    original = trip(c)
+    if restart:
+        trip_memory._active.clear()
+    opened = trip(c)
+    assert opened["steps"] == original["steps"]
+    assert opened["notified"] == original["notified"]
+    assert "위탁 수하물" in opened["steps"][0]["reason"]
+    assert "msg-ke1207" not in str(rows[c.headers["X-Trip-Id"]]["itinerary"])
+    reply = {"text": "수하물 있어" if bag else "수하물 없어"}
+    response = c.post("/chat", json=reply)
+    assert response.is_success
+    result = response.json()["trip"]
+    assert result["traveler"]["checked_bag"] is bag
+    assert result["steps"][-1]["decision"] == ("intervene" if bag else "resume_silent")
+    assert len(result["proposals"]) == int(bag)
+    assert "checked_bag" in result["overrides"] and "checked_bag" not in result["shared"]
+    c.post("/chat", json=reply)
+    assert trip(c)["proposals"] == result["proposals"]
+    trip_memory._active.clear()
+    restored = trip(c)
+    assert restored["traveler"]["checked_bag"] is bag
+    assert len(restored["proposals"]) == int(bag)
+    assert all(not n["event_id"].startswith("Q-") for n in restored["notified"])
+    c.post("/chat", json={"text": "수하물 없어" if bag else "수하물 있어"})
+    assert trip(c)["traveler"]["checked_bag"] is bag
+    assert trip(c)["proposals"] == restored["proposals"]
+
+
+@pytest.mark.parametrize("change", ["correction", "cancelled", "other_flight", "unverified"])
+def test_baggage_question_expires_only_for_matching_new_notice(db, change):
+    c = start(scenario="S3")
+    session, = trip_memory._active.values()
+    original = session["events"]["EVT-301"]
+    event = original.model_copy(update={
+        "event_id": "NEW", "source_record_id": "NEW", "occurred_at": original.occurred_at + timedelta(minutes=5),
+        "type": "flight_arrival_changed" if change == "correction" else "flight_cancelled",
+        "flight": "KE9999" if change == "other_flight" else original.flight,
+        "sender_verified": change != "unverified", "after": original.before if change == "correction" else None,
+    })
+    api._process(session, event)
+    assert c.post("/chat", json={"text": "오늘 일정 알려줘"}).is_success
+    for _ in range(2):
+        trip_memory._active.clear()
+        current = trip(c)
+        if change in ("other_flight", "unverified"):
+            assert "위탁 수하물" in current["steps"][0]["reason"]
+            break
+        assert not current["proposals"]
+        c.post("/chat", json={"text": "수하물 있어"})
+        assert trip(c)["traveler"]["checked_bag"] is None
+        assert not trip(c)["proposals"]
+
+
+@pytest.mark.parametrize("mismatch", ["booking", "event", "arrival"])
+def test_baggage_question_rejects_replaced_booking_or_event(db, mismatch):
+    rows, _ = db
+    c = start(scenario="S3")
+    itinerary = rows[c.headers["X-Trip-Id"]]["itinerary"]
+    ref = itinerary["baggage_question"]
+    if mismatch == "booking":
+        ref["flight_id"] = "FLT-2"
+    elif mismatch == "event":
+        ref["event_id"] = "EVT-999"
+    else:
+        ref["change"]["after"] = "2027-05-24T10:15:00Z"
+    trip_memory._active.clear()
+    assert not trip(c)["steps"]
+    c.post("/chat", json={"text": "수하물 있어"})
+    assert trip(c)["traveler"]["checked_bag"] is None and not trip(c)["proposals"]
+
+
+def test_baggage_question_restored_proposal_can_be_approved_once(db):
+    c = start(scenario="S3")
+    trip_memory._active.clear()
+    trip(c)
+    assert c.post("/chat", json={"text": "수하물 있어"}).is_success
+    proposal, = trip(c)["proposals"]
+    assert proposal["source_event_id"] == "EVT-301"
+    assert c.post("/approve", json={"proposal_id": proposal["proposal_id"]}).is_success
+    trip_memory._active.clear()
+    restored = trip(c)
+    assert restored["proposals"] == [{**proposal, "status": "approved"}]
+    assert not restored["steps"]
+    assert not c.post("/approve", json={"proposal_id": proposal["proposal_id"]}).is_success
+
+
+def test_baggage_question_does_not_cross_users_or_trips(db):
+    pending = start(scenario="S3")
+    another = start(scenario="S1")
+    other_user = start("B", scenario="S3")
+    assert other_user.post("/chat", json={"text": "수하물 없어"}).is_success
+    trip_memory._active.clear()
+    for c in (another, other_user):
+        before = trip(c)
+        c.post("/chat", json={"text": "수하물 있어"})
+        assert trip(c)["proposals"] == before["proposals"]
+        assert trip(c)["traveler"]["checked_bag"] == before["traveler"]["checked_bag"]
+    assert trip(pending)["traveler"]["checked_bag"] is None
+    assert pending.post("/chat", json={"text": "수하물 있어"}).is_success
+    assert len(trip(pending)["proposals"]) == 1
+    assert trip(other_user)["traveler"]["checked_bag"] is False
+
+
 def test_identity_and_trip_boundaries(db):
     guest = TestClient(api.app)
     assert guest.get("/trip").status_code == 401
