@@ -68,9 +68,9 @@ def local_model() -> BaseChatModel | None:
 
 def make_model(mode: Mode = "replay", ambiguous: bool = False, **limits) -> BaseChatModel:
     """limits: 유료 호출에만 붙는 timeout·max_retries (예: 서버 잠금 안에서 부르는 채팅 해석)."""
-    name = config.pick_model(ambiguous)
-    if not name and mode == "cached":  # 새 클론엔 .env가 없다: 예제를 녹화한 모델 이름으로 재생
-        name = config.RECORDED_MODEL
+    # cached는 .env와 상관없이 예제를 녹화한 모델 이름으로 재생한다: 녹화 키에 모델 이름이 들어가서
+    # .env의 애매한 판단 모델(예: Claude)로 찾으면 키가 있는 환경에서만 녹화를 못 찾는다(#269)
+    name = config.RECORDED_MODEL if mode == "cached" else config.pick_model(ambiguous)
     if not name:
         raise RuntimeError(".env에 LLM_MODEL(또는 OPENAI_MODEL)이 없습니다")
     if mode == "cached":

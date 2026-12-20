@@ -138,7 +138,7 @@ def export_cache(src: Path = CACHE_DIR, dest: Path = SHIPPED_DIR, events_path: P
     for f in files:
         text = f.read_text(encoding="utf-8")
         decoded = json.dumps(json.loads(text), ensure_ascii=False)  # \uXXXX로 저장된 한글도 비교되게
-        if _KEY_PATTERNS.search(decoded):
+        if _KEY_PATTERNS.search(re.sub(r'"encrypted_content": "[^"]*"', "", decoded)):  # 암호화된 추론 덩어리는 우연히 sk-가 섞인다
             problems.append(f"{f.name}: API 키 모양")
         if any(s in decoded for s in secrets):
             problems.append(f"{f.name}: .env·환경변수 값")
