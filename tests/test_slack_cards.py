@@ -252,3 +252,36 @@ def test_overlap_and_late_risk(room):
     assert "겹쳐" in notice(c)["blocked"] and "card" not in notice(c)
     change(w, "b", after=AT)
     assert "지각 위험" in notice(c)["card"]["impact"]
+
+
+MORNING = "2027-05-24T08:00:00+09:00"
+
+
+@pytest.mark.parametrize("whole", [True, False])
+def test_routie_asks_the_time_and_the_answer_still_needs_a_card(room, whole):
+    # 시각을 하나로 못 정한 말: 루티가 묻고, 사용자가 고른 시각도 일정을 바로 바꾸지 않는다(확정이면 확인 카드)
+    client, watch = room
+    before = api._S["state"].model_copy(deep=True)
+    change(watch, status="clue", after=None, question="친구와 저녁 약속 시각이 05/24 08:00 · 05/24 20:00 중 언제인가요?",
+           options=[MORNING, AT], confirm=whole)
+    asked = notice(client)
+    assert asked["question"].endswith("중 언제인가요?") and "card" not in asked
+    assert [o["label"] for o in asked["options"]] == ["05/24 08:00", "05/24 20:00"]
+    assert all(o["choice_id"].startswith("SLQ-") and "value" not in o for o in asked["options"])  # 원문 ID·값은 서버에만
+    r = client.post("/slack/watch", json={"action": "answer", "value": asked["options"][1]["choice_id"]})
+    assert r.is_success and "앱 일정은 아직 그대로" in r.json()["reply"]
+    assert api._S["state"].items == before.items
+    answered = notice(client)
+    assert "question" not in answered and "사용자가 시각을 고름" in answered["label"]
+    if not whole:
+        assert answered["phase"] == "clue" and "card" not in answered
+        return
+    assert answered["phase"] == "confirmed" and answered["card"]
+    assert confirm(client, answered["card"]["card_id"]).is_success
+    assert next(i for i in api._S["state"].items if i.id == "APT-1").at.startswith("2027-05-24T20:00")
+
+
+def test_stale_choice_is_refused(room):
+    client, _ = room
+    r = client.post("/slack/watch", json={"action": "answer", "value": "SLQ-" + "0" * 32})
+    assert r.status_code == 404

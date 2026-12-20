@@ -72,9 +72,13 @@ def test_same_change_twice_is_one_change_but_confirmation_upgrades_a_proposal():
     assert len(channel_filter.changes(state)) == 2
 
 
-def test_sensitive_wins_even_with_schedule():
+def test_sensitive_message_keeps_only_the_change():
+    # 로컬 판정이라 실제 일정 변화는 버리지 않는다. 번호는 인용·감지 결과에 남지 않는다
     d = channel_filter.handle(_msg("내 번호 010-1234-5678로 연락해 저녁 8시에 보자"), _state())
-    assert d.decision == "ignore_sensitive" and d.schedule_change is None
+    assert d.decision == "change_proposed" and [c.quote for c in d.citations] == ["저녁 8시에 보자"]
+    assert "010" not in d.schedule_change.quote
+    d = channel_filter.handle(_msg("내 번호 010-1234-5678로 연락해"), _state())
+    assert d.decision == "ignore_sensitive" and d.schedule_change is None and d.citations == []
 
 
 @pytest.mark.parametrize("sid", SLACK_IDS)
@@ -292,8 +296,8 @@ def test_long_message_is_fast():
 
 # Codex 리뷰에서 나온 경우들
 @pytest.mark.parametrize(("text", "decision"), [
-    ("내 번호 010 1234 5678 저녁 9시로 하자", "ignore_sensitive"),  # 띄어 쓴 전화번호
-    ("내일 10시에 서울 강남구 테헤란로 123 김철수네 집에서 보자", "ignore_sensitive"),  # 도로명 주소
+    ("내 번호 010 1234 5678 연락 줘", "ignore_sensitive"),  # 띄어 쓴 전화번호
+    ("서울 강남구 테헤란로 123 김철수네 집 주소야", "ignore_sensitive"),  # 도로명 주소
     ("어제 저녁 8시에 혼자 울었어", "ignore_private"),
 ])
 def test_sensitive_and_private_variants(text, decision):

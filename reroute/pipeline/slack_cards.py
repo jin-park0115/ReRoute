@@ -10,6 +10,7 @@ from reroute.tools import resolve, schedule
 from reroute.tools.timeutil import as_utc, parse_aware
 
 PREFIX = "SLK-"
+CHOICE = "SLQ-"  # 루티 질문의 고르기 버튼. 원문 ID 대신 서버에만 둔 번호를 보낸다
 STALE = "대화 근거나 일정이 달라져서 적용하지 않았어요. 최신 알림을 확인해 주세요."
 
 
@@ -59,9 +60,15 @@ def _build(session, now):
     generation = watch.generation if watch else "replay"
     previous = session.get("slack_pending", {})
     pending, trials = {}, {}
+    old_choices = {v: k for k, v in session.get("slack_choices", {}).items()}
+    choices = {}
     versions = tuple((i.id, i.revision, i.status, getattr(i, "at", None), getattr(i, "pickup_at", None),
                       getattr(i, "arrive", None), getattr(i, "checkin_until", None)) for i in state.items)
     for notice, (row, proof, anchor) in zip(panel["notices"], targets, strict=True):
+        for option in notice.get("options", ()):
+            key = (state.trip_id, generation, row["event_id"], option.pop("value"))
+            option["choice_id"] = old_choices.get(key) or CHOICE + uuid4().hex
+            choices[option["choice_id"]] = key
         if notice["phase"] != "confirmed":
             continue
         item = next((i for i in state.items if i.id == row["item_id"]), None)
@@ -106,7 +113,20 @@ def _build(session, now):
         if vendor:
             notice["card"]["type"] = "vendor_request"
     session["slack_pending"] = pending
+    session["slack_choices"] = choices
     return panel, trials
+
+
+def answer(session, choice_id, now):
+    """루티 질문에 사용자가 고른 시각을 기억한다. 일정은 바꾸지 않는다: 확정이면 반영 전 확인 카드가 새로 뜬다."""
+    _build(session, now)  # 지금 보이는 질문의 버튼만 받는다
+    key = session.get("slack_choices", {}).get(choice_id)
+    if key is None:
+        return "이미 지난 질문이에요. 최신 알림을 확인해 주세요.", 404
+    _, _, event_id, value = key
+    session.setdefault("slack_answers", {})[event_id] = value
+    at = parse_aware(value).astimezone(ZoneInfo(session["state"].tz))
+    return f"{at:%m/%d %H:%M}로 볼게요. 확정된 변경이면 반영 전 확인 카드를 띄워 드릴게요. 앱 일정은 아직 그대로예요.", 200
 
 
 def panel(session, now: datetime):

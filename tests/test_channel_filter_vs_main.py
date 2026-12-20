@@ -1,8 +1,8 @@
 """main과 결과 비교(#119): 일정 감지를 더해도 기존 #28 결정이 바뀌거나 개인정보 보호가 약해지면 안 된다.
 
 기준은 tests/snapshots/channel_filter_main.json: 지금 저장소의 예문·시나리오를 main의 필터로 돌린 결정(make_main_snapshot.py).
-허용되는 차이는 '일정 변화를 감지한 경우'뿐이다. 민감 정보(번호·주소·돈)로 버린 메시지는 무엇이 와도 그대로 버리고,
-사정(건강·연애) 때문에 버렸던 메시지만 일정 변화를 감지하면 이유를 뺀 발췌로 남긴다(#119).
+허용되는 차이는 '일정 변화를 감지한 경우'뿐이다. 민감 정보(번호·주소·돈)나 사정(건강·연애) 때문에 버렸던 메시지는
+일정 변화를 감지했을 때만 민감한 말·이유를 뺀 발췌로 남긴다(#119, 12/21: 판정은 로컬에서만 하니 실제 변화는 버리지 않는다).
 """
 
 import json
@@ -44,9 +44,10 @@ def _check(before: str, d, text: str) -> None:
     if d.decision == "ignore_sensitive" or (before, d.decision) in INTENDED:
         return  # 더 엄격해진 쪽(민감 정보로 버림)과 일부러 바꾼 결정은 허용
     if before == "ignore_sensitive":
-        # 번호·주소·돈이 섞인 메시지는 절대 통과하지 않는다. 사정만 있던 메시지는 감지한 변화(발췌)로만 남는다
-        assert not _identifying(text) and d.schedule_change is not None
-        assert not any(w in d.schedule_change.quote for w in channel_filter.REASON_WORDS)
+        # 감지한 변화(발췌)로만 남는다. 발췌·인용에는 번호·주소·돈도, 사정(이유)도 없다
+        assert d.schedule_change is not None
+        kept = [d.schedule_change.quote, *(c.quote for c in d.citations)]
+        assert not any(_identifying(q) or any(w in q for w in channel_filter.REASON_WORDS) for q in kept)
     elif not detected:
         assert d.decision == before  # 감지하지 않은 메시지는 main과 같은 결정(사적 대화가 단서로 새지 않게)
 
