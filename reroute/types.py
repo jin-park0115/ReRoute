@@ -50,6 +50,12 @@ class Item(_Open):
     status: ItemStatus = "booked"
     revision: int = 1
 
+    @property
+    def display_name(self) -> str:
+        if self.type == "flight" and getattr(self, "flight", None):
+            return self.flight
+        return getattr(self, "name", None) or self.id
+
 
 class Citation(BaseModel):
     source_record_id: str

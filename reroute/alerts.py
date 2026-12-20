@@ -16,7 +16,7 @@ USER_CHOICE = ("user_approved", "user_rejected")
 
 
 def _names(state: TripState, ids: list[str]) -> str:
-    names = [getattr(i, "name", None) or i.id for i in state.items if i.id in ids]
+    names = [i.display_name for i in state.items if i.id in ids]
     return ", ".join(names)
 
 

@@ -120,11 +120,11 @@ def conflicts(state: TripState, item: Item, now: datetime) -> list[Conflict]:
         o_start, o_end = _span(other, state)
         if as_utc(start) < as_utc(o_end) and as_utc(o_start) < as_utc(end):
             return [Conflict("overlap", other.id, _mins(min(end, o_end, key=as_utc), max(start, o_start, key=as_utc)),
-                             f"{getattr(other, 'name', other.id)}({o_start:%m/%d %H:%M})과 시간이 겹쳐서 바꾸지 않았어요.", True)]
+                             f"{other.display_name}({o_start:%m/%d %H:%M})과 시간이 겹쳐서 바꾸지 않았어요.", True)]
         gap = _mins(o_start, end) if as_utc(end) <= as_utc(o_start) else _mins(start, o_end)
         if gap < buffer:
             tight.append(Conflict("tight", other.id, buffer - gap,
-                                  f"{getattr(other, 'name', other.id)}({o_start:%m/%d %H:%M})과 사이가 {gap}분이라 "
+                                  f"{other.display_name}({o_start:%m/%d %H:%M})과 사이가 {gap}분이라 "
                                   f"정해 둔 여유 {buffer}분보다 빠듯해요.", False))
     opens, closes = getattr(item, "opens", None), getattr(item, "closes", None)
     if opens and closes and not (as_utc(local_time(start.date(), opens, state.tz)) <= as_utc(start)
@@ -222,8 +222,8 @@ def edit_item(state: TripState, item_id: str, changes: dict[str, Any], now: date
     if item is None:
         return Result(False, "여행에 없는 일정이에요.")
     if revision is not None and item.revision != revision:
-        return Result(False, f"{getattr(item, 'name', item.id)}이(가) 그새 바뀌어서 이 카드로는 바꾸지 않았어요. 다시 말씀해 주시면 새로 보여 드릴게요.")
-    name = getattr(item, "name", item.id)
+        return Result(False, f"{item.display_name}이(가) 그새 바뀌어서 이 카드로는 바꾸지 않았어요. 다시 말씀해 주시면 새로 보여 드릴게요.")
+    name = item.display_name
     if item.type not in EDITABLE:
         return Result(False, f"{name}은(는) 업체 예약이라 직접 바꾸지 않아요. 업체에 변경 요청을 보낼 수 있어요.", vendor=True)
     if item.id in state.traveler.get("must_keep", []):
@@ -255,7 +255,7 @@ def remove_item(state: TripState, item_id: str) -> Result:
     item = next((i for i in state.items if i.id == item_id and i.status != "cancelled"), None)
     if item is None:
         return Result(False, "여행에 없는 일정이에요.")
-    name = getattr(item, "name", item.id)
+    name = item.display_name
     if item.type not in EDITABLE:
         return Result(False, f"{name}은(는) 실제 예약이라 여기서 지울 수 없어요. 취소는 예약한 곳에서 해 주세요.", vendor=True)
     if item.id in state.traveler.get("must_keep", []):

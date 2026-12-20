@@ -30,6 +30,19 @@ def _travel(state, minutes):
     next(leg for leg in state.legs if leg["from"] == "APT-1")["travel_min"] = minutes
 
 
+@pytest.mark.parametrize(("number", "name", "expected"), [
+    ("KE1207", None, "KE1207"), ("KE1207", "제주행", "KE1207"), (None, "제주행", "제주행"), (None, None, "FLT-1"),
+])
+def test_flight_inquiry_and_status_use_display_name(s1, number, name, expected):
+    flight = next(item for item in s1.items if item.id == "FLT-1")
+    flight.flight, flight.name = number, name
+    card = resolve.vendor_inquiry(s1, flight, NOW, NOW)
+    assert card["text"].startswith(f"{expected}은(는) 업체 예약")
+    assert card["action"]["text"].startswith(f"[{expected}] 항공편")
+    assert card["action"]["item_id"] == "FLT-1"
+    assert chat.status_text(s1, flight.id).startswith(f"{expected}:")
+
+
 def test_hotel_deadline_known_travel_prefers_moving_appointment(s1):
     _travel(s1, 30)
     before = s1.model_dump()

@@ -47,7 +47,7 @@ def _item(state: TripState, item_id: str | None) -> Item | None:
 
 
 def _name(item: Item) -> str:
-    return getattr(item, "name", None) or item.id
+    return item.display_name
 
 
 def _edit_option(oid: str, orig: TripState, item_id: str, new_at: datetime, wanted: datetime, now: datetime,
@@ -174,7 +174,7 @@ def vendor_inquiry(state: TripState, item: Item, wanted: datetime, now: datetime
                                            + option.card["text"]}
         draft = _rental_request(_local(item.pickup_at, state), item, wanted)
     else:
-        name = getattr(item, "flight", None) or _name(item)
+        name = _name(item)
         target = {"flight": "항공편", "hotel": "체크인", "rental": "픽업"}[item.type]
         draft = f"[{name}] {target} 시각을 {wanted:%m/%d %H:%M}으로 변경할 수 있는지 확인 부탁드립니다."
     return _vendor_option("A", item, "변경 가능 여부 문의", draft, 0).card
