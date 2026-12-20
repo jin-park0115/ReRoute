@@ -2,7 +2,7 @@
 // 시연 암호(X-Demo-Key)는 화면 코드에 넣지 않는다: 화면에서 부르는 서버는 항상 녹화 재생(cached)이다.
 import { authHeaders, forget, personal, remember, withTripScope, type Scope } from './session'
 import type { OptionName, Traveler } from './onboarding'
-import type { BookingRecord, Proposal, Run, RunLogLine, ServerStep, ServerTrip, Step, TripEvent, WeatherPanelStatus } from '../types/records'
+import type { BookingRecord, Proposal, Run, RunLogLine, ServerStep, ServerTrip, Step, TaxiEstimate, TripEvent, WeatherPanelStatus } from '../types/records'
 
 export const API_URL = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '')
 
@@ -60,6 +60,26 @@ async function send<T>(path: string, init?: RequestInit, ms = 15000, scope = act
 }
 const call = async <T,>(path: string, init?: RequestInit, ms?: number) => (await send<T>(path, init, ms)).body
 const postBody = (body: object): RequestInit => ({ method: 'POST', body: JSON.stringify(body) })
+
+export interface TaxiResult {
+  trip: ServerTrip
+  status: 'pending' | 'approved' | 'excluded' | 'hold'
+  estimate?: TaxiEstimate
+  quote_id?: string
+  reason?: string
+  note?: string
+  message?: string
+}
+
+export async function checkTaxi(input: { quote_id: string } | {
+  trip_id: string; flight_id: string; destination_id: string; airport: string
+  destination: { latitude: number; longitude: number }; confirmed: true
+}) {
+  const scope = active
+  const { body } = await send<TaxiResult>('/airport-taxi', postBody(input))
+  if (scope !== active || !body.trip) throw new ApiError(409, '여행을 다시 확인해 주세요.')
+  return body
+}
 
 // 단일 여행 모드에서 연결한 탭만 살아 있음을 알린다. Slack 메시지는 읽지 않는다.
 export function keepSlackTab() {

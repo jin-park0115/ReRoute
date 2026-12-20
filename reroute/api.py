@@ -50,6 +50,7 @@ from reroute.gates import channel_filter
 from reroute.gates.prefilter import gate_in, no_impact
 from reroute.gates.recheck import pending_for_flight, superseded_question
 from reroute.pipeline import (
+    airport_taxi,
     slack_cards,
     slack_evidence,
     slack_oauth,
@@ -64,6 +65,7 @@ from reroute.pipeline.state import withdraw
 from reroute.tools import calc, followup, policy, schedule, weather
 from reroute.tools.alternatives import find_alternatives, no_meeting_route
 from reroute.tools.booking_trip import build_trip
+from reroute.tools.flight_match import resolve_flight
 from reroute.tools.loader import ROOT, load_scenario_inputs, load_trip_state
 from reroute.tools.policy import Reason
 from reroute.tools.presentation import active_booking_cards, shown
@@ -208,6 +210,9 @@ def _process(s: dict, event: Event) -> Decision:
     else:
         gate = gate_in(event, state)
         if s.get("gmail") and event.type == "flight_cancelled":
+            if (event.source in ("email", "kac") and event.sender_verified and event.before
+                    and (flight := resolve_flight(state, event))):
+                s.setdefault("cancelled_arrivals", set()).add(flight.id)
             for p in pending_for_flight(event, state):
                 withdraw(state, p.proposal_id)
         if not gate["pass"]:
@@ -301,6 +306,8 @@ def _initialize(s: dict, scenario_id: str, demo_key: str | None, memory: trip_me
             archive.restore(state)
         except (ValueError, KeyError, TypeError):
             raise HTTPException(503, "저장된 일정 형식을 확인해 주세요.") from None
+        if archive.airport_taxi:
+            s["airport_taxi"] = archive.airport_taxi
         clock = archive.clock or ("live" if scenario_id == "custom" else "demo")
         s.update(label=archive.label, scenario_time=archive.scenario_time, approved=archive.approved, clock=clock,
                  saved_ride=archive.ride)
@@ -329,7 +336,8 @@ def _initialize(s: dict, scenario_id: str, demo_key: str | None, memory: trip_me
                 events = []
     if memory is not None:
         initial = trip_memory.Memory.capture(state)
-        memory.restore(state)
+        # 과거 Gmail의 선택 이력은 읽되, 예제 교통편을 실제 운임 후보로 넣지 않는다.
+        memory.restore(state, prior_choices=MODES.keys() if archive and archive.clock == "gmail" else ())
         if not s["finished_at"]:
             prefs.apply_preferences(state, prefs.defaults(scenario_id), s["shared"], s["overrides"])
         s["personalized"] = bool(memory.rejections or memory.cleared or trip_memory.Memory.capture(state) != initial)
@@ -471,6 +479,13 @@ def _trip(s: dict) -> dict:
                      label=trip_history.Itinerary.capture(s).label,
                      expires_at=(end + trip_history.RETENTION).isoformat() if end else None,
                      shared=s["shared"], shared_revision=s["shared_revision"], overrides=sorted(s["overrides"]))
+    if s.get("airport_taxi"):
+        extra["airport_taxi"] = s["airport_taxi"].model_dump(mode="json")
+    if s.get("gmail") and not s.get("finished_at"):
+        extra["taxi_airports"] = {i.id: i.arrival_airport for i in state.items
+                                  if i.type == "flight" and i.status != "cancelled"
+                                  and i.id not in s.get("cancelled_arrivals", set())
+                                  and getattr(i, "arrival_airport", None) in airport_taxi.AIRPORTS}
     if "delay_impact" in s:
         extra["delay_impact"] = s["delay_impact"]
     if "slack_watch" in s or "slack_replay" in s:
@@ -493,6 +508,27 @@ def _answer(s: dict, d: Decision) -> JSONResponse:
 class ResetIn(BaseModel):
     scenario_id: str = DEFAULT_SCENARIO
     previous_trip_id: uuid.UUID | None = None
+
+
+class TaxiConfirm(BaseModel, extra="forbid"):
+    quote_id: str = Field(min_length=32, max_length=32)
+
+
+@app.post("/airport-taxi")
+def post_airport_taxi(request: Request, body: airport_taxi.Route | TaxiConfirm) -> JSONResponse:
+    """Gmail 여행에서만 사용자가 확인한 편도 구간을 비교·재확인한다."""
+    # 다른 탭에서 바꾼 공통 예산과 수하물 설정도 승인 직전에 다시 읽는다.
+    with _session(request, None) as s:
+        if s["scenario_id"] != "custom" or not s.get("gmail") or s.get("finished_at"):
+            raise HTTPException(412, "실제 항공 예약이 있는 여행을 열어 주세요.")
+        if "instance_id" not in s and external.public():
+            raise HTTPException(403, "개인 여행에서만 조회할 수 있어요.")
+        if isinstance(body, TaxiConfirm):
+            result = airport_taxi.review(s, _now(s), ref=body.quote_id)
+        else:
+            result = airport_taxi.review(s, _now(s), route=body)
+        held = result["status"] == "hold" or isinstance(body, TaxiConfirm) and result["status"] != "approved"
+        return JSONResponse({**result, "trip": _trip(s)}, status_code=409 if held else 200)
 
 
 class ApproveIn(BaseModel):
@@ -1457,6 +1493,8 @@ def create_trip(request: Request, body: CreateTripIn, demo_key: str | None = Dem
              "bookings": chat.booking_sources(picked, mails, booking_trip, booking_trip)}  # 고른 예약 메일만 근거로
         if from_gmail:
             # 실제 메일함의 여행은 실제 시각으로 돈다. 이후 소식 메일은 세션을 열 때마다 관문·에이전트로 들어간다
+            # 예제 택시·리무진 운임은 실제 메일 여행의 근거로 쓰지 않는다.
+            state.alternatives = []
             s.update(gmail=True, clock="gmail", created_at=datetime.now(ZoneInfo(state.tz)))
             s["gmail_booking"] = gmail_api.trip_booking([m for m in mails if m.record_id in body.selected], state)
         else:

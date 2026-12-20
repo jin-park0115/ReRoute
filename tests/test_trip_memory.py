@@ -1185,6 +1185,60 @@ def test_gmail_booking_trip_reconnects_without_reopening_settled_news(db, monkey
     assert restored["gmail_seen"] == {"mail-old"}
 
 
+def test_airport_taxi_only_restores_approved_receipt_in_its_trip(db, monkeypatch):
+    from reroute.pipeline import routes
+
+    rows, _ = db
+    c = start()
+    cards = c.get("/bookings").json()["cards"]
+    flight, hotel = (next(card for card in cards if card["kind"] == kind) for kind in ("flight", "hotel"))
+
+    def booking(mails, state):
+        next(i for i in state.items if i.type == "flight").arrival_airport = "CJU"
+
+    monkeypatch.setattr(gmail_api, "trip_enabled", lambda: True)
+    monkeypatch.setattr(gmail_api, "booking_cards", lambda mode: (cards, []))
+    monkeypatch.setattr(gmail_api, "trip_booking", booking)
+    monkeypatch.setattr(gmail_api, "received", list)
+    monkeypatch.setattr(gmail_api, "news", lambda s: [])
+    monkeypatch.setattr(api, "_now", lambda s: datetime.fromisoformat("2027-05-24T17:50:00+09:00"))
+    monkeypatch.setenv("REROUTE_KAKAO_REST_KEY", "fake-key")
+    monkeypatch.setattr(routes, "taxi_summary", lambda *a: {"duration": 1200, "fare": {"taxi": 7000, "toll": 0}})
+    selected = {flight["id"]: {}, hotel["id"]: {"deadline": "23:59"}}
+    data = c.post("/trip", json={"selected": selected}).json()
+    c.headers["X-Trip-Id"] = data["instance_id"]
+    row = rows[data["instance_id"]]
+    assert c.post("/options", json={"checked_bag": True}).is_success
+    assert c.post("/preferences", json={"revision": -1, "options": {"max_extra_cost": 10000}}).is_success
+    body = {"trip_id": data["trip_id"], "flight_id": next(iter(data["taxi_airports"])), "airport": "CJU",
+            "destination_id": next(i["id"] for i in data["items"] if i["type"] == "hotel"),
+            "destination": {"latitude": 33.48765, "longitude": 126.54321}, "confirmed": True}
+    ref = c.post("/airport-taxi", json=body).json()["quote_id"]
+    assert "airport_taxi" not in row["itinerary"] and ref not in str(row)
+    other = start(scenario="S5")
+    assert c.post("/airport-taxi", json={"quote_id": ref}).status_code == 409
+    trip(c)
+    ref = c.post("/airport-taxi", json=body).json()["quote_id"]
+    # 다른 탭에서 공통 예산을 줄였으면 예전 견적을 그대로 저장할 수 없다.
+    assert other.post("/preferences", json={"revision": 0, "options": {"max_extra_cost": 5000}}).is_success
+    held = c.post("/airport-taxi", json={"quote_id": ref})
+    assert held.status_code == 409 and held.json()["status"] == "excluded"
+    assert c.post("/options", json={"max_extra_cost": 10000}).is_success
+    ref = c.post("/airport-taxi", json=body).json()["quote_id"]
+    done = c.post("/airport-taxi", json={"quote_id": ref}).json()
+    assert done["status"] == "approved" and done["estimate"]["cost"] == 7000
+    assert all(value not in str(row) for value in (ref, "33.48765", "126.54321", "fake-key"))
+    trip_memory._active.clear()
+    assert trip(c)["airport_taxi"] == done["estimate"]
+    assert "airport_taxi" not in trip(other)
+    # 이전 버전의 Gmail 여행에서 직접 고른 교통편 기록은 유지하고, 예제 운임은 복원하지 않는다.
+    row["memory"]["rejections"] = [{"proposal_id": f"PRP-{uuid4().hex}", "reason": "cost_over",
+                                    "chosen": "ALT-LIMO", "at": "2027-05-24T17:45:00+09:00"}]
+    trip_memory._active.clear()
+    assert trip(c)["preferences_log"][0]["chosen"] == "ALT-LIMO"
+    assert not next(s for s in trip_memory._active.values() if s["instance_id"] == data["instance_id"])["state"].alternatives
+
+
 def test_authenticated_trip_weather_panel_follows_watch_and_correction(db, monkeypatch):
     from datetime import UTC, datetime, timedelta
 

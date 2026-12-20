@@ -98,7 +98,7 @@ export function useReplay(demo: boolean) {
     const merged = runs[runId] ? mergeTrip(runs[runId], pos, trip, serverSchedule) : null
     linked.current = !!merged
     syncWeather(trip.weather, !!merged)
-    if (trip.instance_id) {
+    if (trip.instance_id || trip.scenario_id === 'custom') {
       setPersonalTrip(trip)
       setConnectionError('')
     }
