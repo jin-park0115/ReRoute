@@ -11,6 +11,7 @@ import type { Replay } from '../hooks/useReplay'
 import { HomePage } from '../pages/HomePage'
 import type { WeatherPanelStatus } from '../types/records'
 import { ChatLog } from '../components/chat/ChatLog'
+import { splitReply } from './chatText'
 import { WeatherPanel } from '../components/chat/WeatherPanel'
 import type { ChatMessage, RecordIndex, Run, ServerTrip, StateRecord } from '../types/records'
 import { ApiError, confirmCard, mergeTrip } from './api'
@@ -389,4 +390,80 @@ it('날씨 대안 버튼은 채팅 문장과 함께 카드 ID와 항목 번호�
   walk(tree)
   buttons[1].props.onClick?.()
   expect(onChoose).toHaveBeenCalledWith('2번', { card_id: 'c9', choice: 1 })
+})
+
+describe('루티 답변 가독성(1단계)', () => {
+  const INDOOR = ['애월 해안 산책 · 10:30 대안',
+    '1. [예제] 해안 전시실 · 10:35~11:15 · 0원 · 선택',
+    '   가는 길 차 1분 · 대중교통 약 23분(시간표 기준)(오는 길은 다를 수 있어요)',
+    '2. 12:00로 늦추기 · 보류',
+    '‘1번 대중교통으로’처럼 말하면 그 출발 시각 기준 탈 노선과 시각을 다시 확인해요.',
+    '갈 때 5분 · 올 때 5분 · 원래 일정 끝에 늦지 않게 최대 50분 머물 수 있어요(기본 관람 40분).',
+    '번호로 다른 대안을 고르거나 보류할 수 있어요. 외부 예약은 변경되지 않아요.'].join('\n')
+  const card = (index: number | null, choices = ['[예제] 해안 전시실 · 10:35~11:15 · 0원', '12:00로 늦추기']) => ({
+    card_id: 'c1', text: INDOOR, buttons: ['앱 일정에 반영', '보류'], action: { type: 'weather_choice', index }, choices })
+  const draw = (chat: ChatMessage[], onChoose?: () => void) => renderToStaticMarkup(
+    <ChatLog chat={chat} tz="Asia/Seoul" heldAt={null} busy={false} onChoose={onChoose} onConfirm={() => {}} />)
+  const say = (text: string, c?: unknown) => ({ role: 'assistant', text, card: c } as unknown as ChatMessage)
+
+  it('열린 카드는 버튼과 같은 번호 줄을 빼고, 비교 설명은 그 버튼에 붙인다', () => {
+    const html = draw([say(INDOOR, card(0))], () => {})
+    expect(html).not.toContain('· 선택')
+    expect(html).toMatch(/<button[^>]*>✓ 1\. \[예제\] 해안 전시실 · 10:35~11:15 · 0원<span[^>]*>가는 길 차 1분/)
+    expect(html).toMatch(/<button[^>]*>2\. 12:00로 늦추기<\/button>/)
+    expect(html).toMatch(/<p class="font-semibold">애월 해안 산책 · 10:30 대안<\/p>/)
+    expect(html).toContain('최대 50분 머물 수 있어요')  // 본문
+    expect(html).toMatch(/text-xs[^>]*><p>‘1번 대중교통으로’처럼/)  // 안내는 아래 작은 글씨
+    const none = draw([say(INDOOR, card(null))], () => {})
+    expect(none).not.toContain('✓')
+    expect(none).toMatch(/<button[^>]*disabled=""[^>]*>앱 일정에 반영/)
+  })
+
+  it('지난 카드·라벨이 다르거나 선택지가 없으면 번호 줄을 그대로 둔다', () => {
+    const past = draw([say(INDOOR, card(0)), say('다른 말')], () => {})
+    expect(past).toContain('1. [예제] 해안 전시실 · 10:35~11:15 · 0원 · 선택')
+    expect(past).toContain('가는 길 차 1분')
+    const other = draw([say(INDOOR, card(0, ['다른 라벨', '12:00로 늦추기']))], () => {})
+    expect(other).toContain('1. [예제] 해안 전시실 · 10:35~11:15 · 0원 · 선택')
+    expect(draw([say(INDOOR, card(0, []))], () => {})).toContain('2. 12:00로 늦추기 · 보류')
+  })
+
+  it('구글 지도 주소만 링크로 바꾸고 긴 경로 줄은 항목 앞에서 나눈다', () => {
+    const near = ['애월도서관 09:20~10:00 일정을 추가할까요? 총 미확인',
+      '지역 중심(추정) → 택시 4분 → 애월도서관 → 3분 → 제주 애월 중심(추정) · 운임 10,400원(출발 시각 예측) · 갈 때 4분 · 올 때 3분 · 다음 일정에 늦지 않게 최대 67분 머물 수 있어요(기본 관람 40분). 영업시간은 같은 요일 기준(추정). 가는 길 차 4분 · 대중교통 약 13분(시간표 기준)(오는 길은 다를 수 있어요) · ‘대중교통으로’라고 하면 탈 노선과 시각을 확인해요.',
+      '출처 https://maps.google.com/?cid=1&g_mp=abc · 외부 예약은 하지 않아요.',
+      '비슷한 주소 https://maps.google.com.evil.test/x 와 https://example.com/maps'].join('\n')
+    const html = draw([say(near, { card_id: 'n', text: near, buttons: ['일정에 추가', '취소'], action: { type: 'add_item' } })])
+    expect(html).toContain('<a href="https://maps.google.com/?cid=1&amp;g_mp=abc" target="_blank" rel="noopener noreferrer"')
+    expect(html.match(/<a /g)).toHaveLength(1)
+    expect(html).toContain('https://maps.google.com.evil.test/x')
+    for (const line of ['<p>지역 중심(추정) → 택시 4분 → 애월도서관 → 3분 → 제주 애월 중심(추정)</p>', '<p>운임 10,400원(출발 시각 예측)</p>',
+      '<p>영업시간은 같은 요일 기준(추정).</p>', '<p>가는 길 차 4분 · 대중교통 약 13분(시간표 기준)(오는 길은 다를 수 있어요)</p>', '<p>외부 예약은 하지 않아요.</p>'])
+      expect(html).toContain(line)
+    expect(html).toContain('<p>‘대중교통으로’라고 하면 탈 노선과 시각을 확인해요.</p>')
+  })
+
+  it('선택 상태가 버튼과 다르거나 안내에 다른 정보가 섞이면 본문에 둔다', () => {
+    const wrong = draw([say(INDOOR, card(null))], () => {})  // 본문은 1번 '선택', 버튼은 미선택
+    expect(wrong).toContain('1. [예제] 해안 전시실 · 10:35~11:15 · 0원 · 선택')
+    expect(wrong).toContain('2. 12:00로 늦추기 · 보류')
+    expect(splitReply('가는 길\n‘취소’라고 하면 비용이 발생해요.\n출처 · 외부 예약은 하지 않아요. · 취소 수수료 5,000원').notes).toEqual([])
+    const twice = splitReply('a\n외부 예약은 하지 않아요.\n외부 예약은 하지 않아요.')
+    expect(twice.notes).toHaveLength(2)
+    expect(draw([say('a\n외부 예약은 하지 않아요.\n외부 예약은 하지 않아요.')])).toContain('외부 예약은 하지 않아요.</p><p>외부 예약은')
+  })
+
+  it('지도 주소는 도메인·경로 경계를 지켜 링크로 만든다', () => {
+    const hrefs = (t: string) => splitReply(t).lines.flat().filter((x) => typeof x !== 'string').map((x) => (x as { href: string }).href)
+    expect(hrefs('https://google.com/maps/place/x https://www.google.com/maps?q=1 https://maps.google.com')).toEqual(
+      ['https://google.com/maps/place/x', 'https://www.google.com/maps?q=1', 'https://maps.google.com'])
+    expect(hrefs('https://www.google.com/mapsXYZ https://maps.google.com.evil.test/ https://maps.google.comx/')).toEqual([])
+  })
+
+  it('카드 없는 짧은 답과 내 말은 전처럼 그대로 보인다', () => {
+    const html = draw([{ role: 'user', text: '안녕\n둘째 줄' } as ChatMessage, say('바른렌터카: 예약대로, 19:00 픽업이에요.')])
+    expect(html).toContain('<p>바른렌터카: 예약대로, 19:00 픽업이에요.</p>')
+    expect(html).not.toContain('font-semibold')
+    expect(html).toContain('안녕\n둘째 줄')
+  })
 })

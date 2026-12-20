@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { dayLabel, hhmm } from '../../services/tripView'
 import type { ChatMessage, HotelCheckin } from '../../types/records'
+import { splitReply, type Part } from '../../services/chatText'
 import { Badge, Evidence } from '../common/ui'
 import { FlightBooking } from '../flight/FlightBooking'
 
@@ -20,6 +21,8 @@ export function ChatLog({ chat, tz, heldAt, busy, onConfirm, onChoose }: Props) 
     const card = m.card
     const open = !!card && i === chat.length - 1
     const rejectId = card?.action.type === 'user_approved' && card.reject_card_id
+    const choosing = open && !!onChoose && card.action.type === 'weather_choice' && !!card.choices?.length
+    const reply = splitReply(m.text, choosing ? card.choices : undefined, card?.action.index)
     return (
       <div key={i} className="box mr-8 rounded-tl-md">
         {m.historical_card && <Badge tone="neutral">지난 카드 · 다시 실행할 수 없어요</Badge>}
@@ -30,14 +33,19 @@ export function ChatLog({ chat, tz, heldAt, busy, onConfirm, onChoose }: Props) 
           </div>
         )}
         {i === heldAt && <div className="mb-2"><Badge>바뀌지 않음</Badge></div>}
-        <p className="whitespace-pre-line break-words">{m.text}</p>
-        {open && onChoose && m.card?.action.type === 'weather_choice' && (
-          <div role="group" aria-label="날씨 대안 선택" className="flex flex-col gap-2">
-            {m.card.choices?.map((label, n) => (
+        <div className="space-y-1 break-words">
+          {reply.lines.map((parts, k) => (
+            <p key={k} className={k === 0 && card ? 'font-semibold' : undefined}><Line parts={parts} /></p>
+          ))}
+        </div>
+        {choosing && (
+          <div role="group" aria-label="날씨 대안 선택" className="mt-2 flex flex-col gap-2">
+            {card!.choices!.map((label, n) => (
               <button key={n} type="button" disabled={busy || n === m.card?.action.index}
-                aria-pressed={n === m.card?.action.index} onClick={() => onChoose(`${n + 1}번`, { card_id: card!.card_id, choice: n })}
+                aria-pressed={n === m.card?.action.index} onClick={() => onChoose!(`${n + 1}번`, { card_id: card!.card_id, choice: n })}
                 className="rounded-xl border p-2 text-left aria-pressed:bg-sky-100">
-                {n === m.card?.action.index ? '✓ ' : ''}{label}
+                {n === m.card?.action.index ? '✓ ' : ''}{n + 1}. {label}
+                {reply.details[n]?.map((d, k) => <span key={k} className="mt-0.5 block text-sm text-sub">{d}</span>)}
               </button>
             ))}
           </div>
@@ -73,6 +81,11 @@ export function ChatLog({ chat, tz, heldAt, busy, onConfirm, onChoose }: Props) 
             )}
           </div>
         )}
+        {!!reply.notes.length && (
+          <div className="mt-2 space-y-0.5 text-xs text-sub">
+            {reply.notes.map((note, k) => <p key={k}>{note}</p>)}
+          </div>
+        )}
         {!!m.citations?.length && (
           <Evidence summary={`출처 ${m.citations.length}개`} quotes={m.citations}
             sources={Object.fromEntries(m.citations.map((c) => [c.source_record_id, { label: c.label }]))} />
@@ -81,6 +94,12 @@ export function ChatLog({ chat, tz, heldAt, busy, onConfirm, onChoose }: Props) 
       </div>
     )
   })
+}
+
+function Line({ parts }: { parts: Part[] }) {
+  return parts.map((part, k) => typeof part === 'string' ? part : (
+    <a key={k} href={part.href} target="_blank" rel="noopener noreferrer" className="text-primary underline">지도에서 보기</a>
+  ))
 }
 
 function confirmLabel(card: NonNullable<ChatMessage['card']>, label: string) {
