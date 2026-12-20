@@ -111,6 +111,49 @@ def test_mail_news_enters_the_same_trip_once(gmail_trip):
     assert (steps[0]["decision"], steps[0]["llm_calls"]) == ("silent_no_impact", 0)  # 21:00 마감 전에 인수할 수 있다
     assert steps[0]["event"]["type"] == "flight_arrival_changed" and "body" not in steps[0]["event"]  # 화면용 요약, 원문 제외
     assert len(client.get("/trip").json()["steps"]) == 1  # 같은 메일은 한 번만
+    # 루티 상태 답도 도착 변경을 알린다(예약 상태는 그대로라 예전엔 "예약대로"만 답했다)
+    reply = client.post("/chat", json={"text": "렌터카 어떻게 됐어?"}).json()["reply"]
+    assert reply.startswith("RR901 도착이 10:40에서 12:40(으)로 바뀌었어요. 다시 계산해 보니 다른 일정은 그대로 지킬 수 있어요.")
+
+
+def test_cancellation_after_delay_replaces_delay_news(gmail_trip):
+    # 지연 뒤에 결항 메일이 오면 상태 답이 "도착이 바뀌었어요"가 아니라 결항으로 시작한다
+    client, inbox = gmail_trip
+    data = client.get("/bookings").json()
+    assert client.post("/trip", json={"selected": {c["id"]: {} for c in data["cards"]}}).status_code == 200
+    inbox += [DELAY, mail("mail-cancel", "RR901편 결항 안내", "[ReRoute 연동 테스트]\n2027년 1월 15일 RR901편이 결항되었습니다.", 3)]
+    steps = client.get("/trip").json()["steps"]
+    assert [s["after_event"] for s in steps] == ["EVT-MAIL-DELAY", "EVT-MAIL-CANCEL"]
+    reply = client.post("/chat", json={"text": "렌터카 어떻게 됐어?"}).json()["reply"]
+    assert reply.startswith("RR901편 결항 소식을 받았어요.") and "바뀌었어요" not in reply
+
+
+def test_status_reply_names_risk_from_latest_delay():
+    from reroute.agent import chat
+
+    state = build_trip(load_trip_state(), cards(), {c.id: {} for c in cards()})
+    news = {"flight": "RR901", "before": "2027-01-15T10:40:00+09:00", "after": "2027-01-15T20:40:00+09:00", "at_risk": ["CAR-1"]}
+    assert chat.status_text(state, None).endswith("예약대로, 11:40 픽업이에요.")  # 소식이 없으면 예전 답 그대로
+    reply = chat.status_text(state, None, news)
+    assert reply.startswith("RR901 도착이 10:40에서 20:40(으)로 바뀌었어요. 영향 있는 일정: ")
+    assert "추천할 이동편은 아직 정하지 못했어요" in reply and "예약은 그대로지만 바뀐 도착 시각으로는 지키기 어려워요" in reply
+    next(i for i in state.items if i.id == "CAR-1").status = "rescheduled"  # 이미 바꾼 일정은 위험으로 다시 말하지 않는다
+    assert "영향 있는 일정" not in chat.status_text(state, None, news)
+    unknown = {**news, "at_risk": [], "unknown": True}  # 계산이 덜 끝났으면 "다 지킬 수 있어요"라고 하지 않는다
+    assert "아직 확인하지 못했어요" in chat.status_text(state, None, unknown)
+    overnight = {**news, "after": "2027-01-16T01:10:00+09:00"}
+    assert chat.status_text(state, None, overnight).startswith("RR901 도착이 01/15 10:40에서 01/16 01:10(으)로")
+
+
+def test_rejected_news_is_not_told_as_a_change(monkeypatch):
+    # 관문에서 막힌 소식(확인 안 된 발신자)은 영향 계산이 없다: 챗봇에 "바뀌었어요"로 남기지 않는다
+    monkeypatch.setenv("REROUTE_MODE", "cached")
+    state = build_trip(load_trip_state(), cards(), {c.id: {} for c in cards()})
+    s = {"gmail": True, "state": state, "steps": [], "events": {}, "mode": "cached"}
+    api._process(s, event(trip_id=state.trip_id, sender_verified=False))
+    assert s["steps"] and "news" not in s["steps"][-1]
+    api._process(s, event(trip_id=state.trip_id, event_id="C", type="flight_cancelled", after=None, sender_verified=False))
+    assert "news" not in s["steps"][-1]  # 확인 안 된 결항 소식도 남기지 않는다
 
 
 def test_unknown_bag_delay_keeps_risk_without_example_fares(gmail_trip):

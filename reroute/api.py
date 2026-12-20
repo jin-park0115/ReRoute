@@ -47,7 +47,7 @@ from reroute.agent import (
 )
 from reroute.config import resolve_mode
 from reroute.gates import channel_filter
-from reroute.gates.prefilter import gate_in, no_impact
+from reroute.gates.prefilter import _impacts, gate_in, no_impact
 from reroute.gates.recheck import pending_for_flight, superseded_question
 from reroute.pipeline import (
     airport_taxi,
@@ -70,7 +70,7 @@ from reroute.tools.loader import ROOT, load_scenario_inputs, load_trip_state
 from reroute.tools.policy import Reason
 from reroute.tools.presentation import active_booking_cards, shown
 from reroute.tools.timeutil import parse_aware
-from reroute.types import Decision, Event
+from reroute.types import Decision, Event, TripState
 
 DEFAULT_SCENARIO = "S1"
 app = FastAPI(title="ReRoute (localhost)")
@@ -157,6 +157,24 @@ def _gmail_mode(demo_key: str | None) -> str:
     """Gmail로 만든 여행: 녹화가 있을 수 없는 실제 메일이라, REROUTE_GMAIL_LIVE=1이면 공개 서버도 실제 모델(하루 상한 안에서)."""
     mode = _mode(demo_key)
     return resolve_mode().mode if mode == "cached" and os.getenv("REROUTE_GMAIL_LIVE") == "1" else mode
+
+
+def _news(state: TripState, event: Event, d: Decision) -> dict | None:
+    """챗봇 상태 답용 도착 변경 요약. 관문에서 막힌 소식·질문 대기(계산 없는 보류)·다른 여행 소식은 남기지 않는다.
+    '영향 없음'은 관문이 계산만 하고 impact를 넘기지 않아 같은 계산(_impacts)으로 다시 센다(AI 호출 0회).
+    확인된 결항 소식은 앞선 지연 소식을 덮는다(결항 뒤에 "도착이 바뀌었어요"라고 하지 않게)."""
+    if event.type == "flight_cancelled":
+        ok = event.sender_verified and d.decision != "silent_duplicate" and resolve_flight(state, event)
+        return {"flight": event.flight, "cancelled": True} if ok else None
+    if (event.type != "flight_arrival_changed" or not (event.before and event.after) or d.decision == "silent_duplicate"
+            or (d.decision == "hold" and not d.impact) or not resolve_flight(state, event)):
+        return None
+    impacts = [d.impact] if d.impact else _impacts(event, state)
+    common = set.intersection(*(set(i.at_risk) for i in impacts))  # 수하물을 모르면 두 갈래 모두 위험한 것만
+    unknown = (len({frozenset(i.at_risk) for i in impacts}) > 1
+               or any(i.transfer_time_unknown or i.unconfirmed for i in impacts))
+    return {"flight": event.flight, "before": event.before.isoformat(), "after": event.after.isoformat(),
+            "at_risk": [i for i in impacts[0].at_risk if i in common], "unknown": unknown}
 
 
 def _process(s: dict, event: Event) -> Decision:
@@ -247,6 +265,8 @@ def _process(s: dict, event: Event) -> Decision:
         "after_event": event.event_id, "decision": d.decision, "reason": d.reason,
         "proposal_status": d.proposal.status if d.proposal else None, "llm_calls": d.llm_calls,
         "shown": shown(state, event, d),
+        # 챗봇 상태 답용 도착 변경 요약: 지연이 와도 예약 상태는 그대로라 이것으로 알린다
+        **({"news": news} if (news := _news(state, event, d)) else {}),
         # Gmail로 만든 여행은 녹화 기록이 없어, 화면이 이 소식을 그릴 수 있게 이벤트 요약을 함께 둔다(원문 제외)
         **({"event": event.model_dump(mode="json", include={"event_id", "source", "source_record_id", "trip_id", "type",
                                                              "flight", "before", "after", "tz", "occurred_at", "item"})}
@@ -1066,7 +1086,8 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
             context = previous[1] if previous and previous[0] == last_id else None
             query = chat.preview_followup(body.text, context, s["state"])
             out = chat.reply(query, s["state"], mode, _now(s), active_booking_cards(s["state"], s["steps"]),
-                             s.get("bookings"), s.get("chat_options"), reserve)
+                             s.get("bookings"), s.get("chat_options"), reserve,
+                             news=next((step["news"] for step in reversed(s["steps"]) if "news" in step), None))
         s["cards"] = {k: v for k, v in s["cards"].items() if v.get("action", {}).get("type") != indoor_chat.ACTION}
         _say(s, "user", body.text, request_id=request_id)
         if not out.pop("_retry_schedule", False):
