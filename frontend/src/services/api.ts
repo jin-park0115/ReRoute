@@ -362,6 +362,12 @@ export const watchWeather = (action: 'start' | 'stop', item_id: string, area: st
 let lastOpen = 0
 const opening = new Map<string, Promise<OnboardingTrip>>()
 
+/** 여행 열기의 409는 보류가 아니라 실패다: 녹화 누락 장면(#269). 직전 여행을 새 장면 결과처럼 쓰지 않게 안내를 던진다 */
+function opened<T>({ held, body }: { held: boolean; body: T }): T {
+  if (held) throw new ApiError(409, (body as { detail?: string }).detail ?? '이 장면을 열 수 없어요. 기존 여행은 그대로예요.')
+  return body
+}
+
 async function loadTrip(scenario: string, reset: boolean): Promise<OnboardingTrip> {
   const seq = ++lastOpen
   const open = (scope: Scope) => fetchTrip(scope, reset, seq)
@@ -374,8 +380,8 @@ async function fetchTrip(scope: Scope, reset: boolean, seq: number): Promise<Onb
   const create = reset || !scope.id
   const previous = active?.scenario === 'custom' && active.owner === scope.owner && scenario !== 'custom'
     ? active.id : undefined
-  const { body } = await send<OnboardingTrip>(create ? '/reset' : '/trip',
-    create ? postBody({ scenario_id: scenario, previous_trip_id: previous }) : undefined, 60000, scope)
+  const body = opened(await send<OnboardingTrip>(create ? '/reset' : '/trip',
+    create ? postBody({ scenario_id: scenario, previous_trip_id: previous }) : undefined, 60000, scope))
   if (!body.instance_id || (scope.id && body.instance_id !== scope.id) || body.scenario_id !== scenario) {
     throw new ApiError(412, '여행 정보를 다시 확인해 주세요.')
   }
@@ -397,8 +403,8 @@ function openTrip(scenario: string, reset: boolean) {
 
 export const getTrip = (scenario = active?.scenario ?? 'S1') =>
   personal ? openTrip(scenario, false) : call<OnboardingTrip>('/trip', undefined, 60000)
-export const resetTrip = (scenario_id: string) =>
-  personal ? openTrip(scenario_id, true) : call<OnboardingTrip>('/reset', postBody({ scenario_id }), 60000)
+export const resetTrip = async (scenario_id: string) =>
+  personal ? openTrip(scenario_id, true) : opened(await send<OnboardingTrip>('/reset', postBody({ scenario_id }), 60000))
 export const saveOptions = (options: Traveler) => call<OnboardingTrip>('/options', postBody(options))
 export const clearMemory = () => call<OnboardingTrip>('/memory', { method: 'DELETE' })
 

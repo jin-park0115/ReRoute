@@ -14,7 +14,7 @@ import { ChatLog } from '../components/chat/ChatLog'
 import { splitReply } from './chatText'
 import { WeatherPanel } from '../components/chat/WeatherPanel'
 import type { ChatMessage, RecordIndex, Run, ServerTrip, StateRecord } from '../types/records'
-import { ApiError, confirmCard, mergeTrip } from './api'
+import { ApiError, confirmCard, mergeTrip, resetTrip } from './api'
 import { parseLog } from './records'
 import { deriveView } from './tripView'
 
@@ -431,6 +431,12 @@ describe('서버 응답', () => {
     expect(await confirmCard('CARD-1', true)).toMatchObject({ held: true, reply: '이미 지난 시각이에요.' })
     answer(404, { detail: '없거나 이미 처리한 카드' })
     await expect(confirmCard('CARD-1', true)).rejects.toEqual(new ApiError(404, '없거나 이미 처리한 카드'))
+  })
+
+  it('녹화 누락 장면 열기(409)는 직전 여행을 돌려주지 않고 안내로 실패한다(#269)', async () => {
+    const detail = 'S8의 녹화된 응답이 없어 이 장면을 열 수 없어요. 기존 여행은 그대로예요.'
+    answer(409, { detail })
+    await expect(resetTrip('S8')).rejects.toEqual(new ApiError(409, detail))
   })
 })
 

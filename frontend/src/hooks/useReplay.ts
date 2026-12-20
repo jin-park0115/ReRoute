@@ -1,6 +1,6 @@
 // 기록 재생 상태: 어떤 기록의 몇 번째 이벤트까지 처리했는지. 화면 데이터는 tripView가 만든다.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { actOnServer, API_URL, ApiError, getTrip, mergeTrip, processOnServer, resetTrip } from '../services/api'
+import { actOnServer, API_URL, getTrip, mergeTrip, processOnServer, resetTrip } from '../services/api'
 import { useWeather } from './useWeather'
 import { personal } from '../services/session'
 import { loadAll } from '../services/records'
@@ -171,8 +171,6 @@ export function useReplay(demo: boolean) {
     const id = runs[runId].record.scenario_id
     let trip = restart.current ? null : await getTrip(id)
     if (trip?.scenario_id !== id) trip = await resetTrip(id)
-    // 녹화 누락(409)이면 본문은 안내뿐이다: 직전 여행을 새 장면 결과처럼 보여 주지 않는다(#269)
-    if (trip.scenario_id !== id) throw new ApiError(409, (trip as { detail?: string }).detail ?? '이 장면을 열 수 없어요. 기존 여행은 그대로예요.')
     restart.current = false
     return trip!
   }, [demo, custom, runs, runId])
