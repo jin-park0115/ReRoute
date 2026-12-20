@@ -251,12 +251,66 @@ def test_enrich_compare_and_transit_mode(monkeypatch):
     row = {"coords": B, "one_way_min": None, "visit_min": 30, "price_krw": 0}
     indoor_routes.enrich([row], A, NOW, NOW, C)
     assert row["mode"] == "택시" and row["transit_min"] == 25 and calls == [("transit", False)]
-    assert indoor_routes.compare_text(row) == "편도 차 10분 · 대중교통 약 25분(시간표 기준)"
+    assert indoor_routes.compare_text(row) == "가는 길 차 10분 · 대중교통 약 25분(시간표 기준)(오는 길은 다를 수 있어요)"
     indoor_routes.enrich([row], A, NOW, NOW, C, "transit")
     assert row["mode"] == "대중교통" and row["one_way_min"] == row["return_min"] == 25 and row["price_krw"] == 3000
     assert row["steps"] == {"out": [], "back": []}
     indoor_routes.enrich([row], A, NOW, NOW, "fail", "transit")  # 대중교통 실패: 택시로 대신하지 않고 비운다
     assert row["one_way_min"] is None and row["mode"] is None
+
+
+def test_enrich_routes_nearest_first(monkeypatch):
+    seen = []
+    monkeypatch.setattr(routes, "leg", lambda o, d, t, n: seen.append(d) or {
+        "mode": "택시", "minutes": 5, "fare": 1000, "basis": "현재 교통", "provider": "카카오"})
+    monkeypatch.setattr(routes, "leg_for_mode", lambda *a, **k: None)
+    far = [{"coords": {"latitude": A["latitude"] + 0.1 * i, "longitude": A["longitude"]},
+            "one_way_min": None, "visit_min": 30, "price_krw": 0, "name": f"far{i}"} for i in (1, 2, 3)]
+    near = {"coords": dict(A), "one_way_min": None, "visit_min": 30, "price_krw": 0, "name": "near"}
+    rows = [*far, near]  # 구글 인기순: 먼 곳이 앞
+    indoor_routes.enrich(rows, A, NOW, NOW, C)
+    assert rows[0]["name"] == "near" and near["one_way_min"] == 5 and far[2]["one_way_min"] is None
+
+
+def test_enrich_budget_retries_one_by_transit(monkeypatch):
+    monkeypatch.setattr(routes, "leg", lambda o, d, t, n: {
+        "mode": "택시", "minutes": 10, "fare": 20000, "basis": "현재 교통", "provider": "카카오"})
+    calls = []
+
+    def by_mode(o, d, t, n, mode, detail=False):
+        calls.append(mode)
+        return {"mode": "대중교통", "minutes": 25, "fare": 1500, "basis": "출발 시각 예측", "provider": "Google"}
+
+    monkeypatch.setattr(routes, "leg_for_mode", by_mode)
+    pricey = {"coords": dict(A), "one_way_min": None, "visit_min": 30, "price_krw": 50000, "admission": 50000}
+    unknown = {"coords": dict(A), "one_way_min": None, "visit_min": 30, "price_krw": None}  # 입장료 미확인
+    cheap = {"coords": B, "one_way_min": None, "visit_min": 30, "price_krw": 2000}
+    indoor_routes.enrich([pricey, unknown, cheap], A, NOW, NOW, C, budget=10000)
+    assert unknown["mode"] == "택시"  # 입장료가 확인된 곳을 먼저 다시 본다
+    # 입장료만으로 넘는 곳은 건너뛰고 다음 곳만 대중교통 왕복으로 바꾼다
+    assert pricey["mode"] == "택시" and cheap["mode"] == "대중교통"
+    assert cheap["fare"] == 3000 and cheap["price_krw"] == 5000 and cheap["one_way_min"] == 25
+    assert indoor_routes.compare_text(cheap).startswith("가는 길 차 10분 · 대중교통 약 25분")  # 택시 시간 보존
+    calls.clear()
+    row = {"coords": B, "one_way_min": None, "visit_min": 30, "price_krw": 2000}
+    indoor_routes.enrich([row], A, NOW, NOW, C, budget=50000)  # 택시로 예산 안이면 다시 보지 않는다
+    assert row["mode"] == "택시" and calls == ["transit"]  # 비교용 가는 편 1회뿐
+
+
+def test_transit_reason_names_the_cause(monkeypatch):
+    monkeypatch.setattr(routes.external, "limited", lambda: False)
+    start = datetime.fromisoformat("2027-05-25T09:17:00+09:00")
+    deadline = datetime.fromisoformat("2027-05-25T10:30:00+09:00")
+    row = {"one_way_min": 13, "return_min": 52, "visit_min": 40}
+    text = indoor_routes.transit_reason(row, start, deadline, "Asia/Seoul")
+    assert "오는 길 52분" in text and "11:02에 돌아와" in text and "(10:30)보다 32분 늦어요" in text
+    assert indoor_routes.transit_reason({**row, "return_min": None}, start, deadline, "Asia/Seoul") == "대중교통 경로를 확인하지 못했어요."
+    assert indoor_routes.transit_reason(None, start, deadline, "Asia/Seoul") == "이 장소를 다시 찾지 못했어요."
+    assert indoor_routes.transit_reason({**row, "return_min": 5}, start, deadline, "Asia/Seoul") == ""
+    assert "원래 일정 끝(10:30)" in indoor_routes.transit_reason(row, start, deadline, "Asia/Seoul", "원래 일정 끝")
+    monkeypatch.setattr(routes.external, "limited", lambda: True)
+    assert "늦어요" in indoor_routes.transit_reason(row, start, deadline, "Asia/Seoul")  # 조회는 됐으니 한도 탓이 아니다
+    assert "한도" in indoor_routes.transit_reason({**row, "one_way_min": None}, start, deadline, "Asia/Seoul")
 
 
 def test_transit_reason_is_timetable_estimate():

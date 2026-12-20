@@ -96,7 +96,7 @@ def _places(s, item, now, details=None, mode=None, place_id=None):
         indoor_fees.enrich(records, day)
         records.sort(key=lambda row: not row.get("fee_date"))
         destination = routes.point(after) if after else None
-        deadline = parse_aware(after.at) if destination else None
+        deadline = parse_aware(after.at) if after else None  # 다음 일정 좌표가 없어도 시작 시각 제약은 지킨다
         start_label = "직전 일정 위치" if origin else "지역 중심(추정)"
         end_label = (
             f"다음 일정({getattr(after, 'name', after.id)})" if destination else start_label
@@ -108,6 +108,7 @@ def _places(s, item, now, details=None, mode=None, place_id=None):
             now,
             destination,
             mode,
+            state.traveler.get("max_extra_cost"),
         )
         for row in records:
             if row.get("mode"):
@@ -156,6 +157,15 @@ def _places(s, item, now, details=None, mode=None, place_id=None):
         deadline=deadline,
     )
 
+    if mode == "transit" and not result["options"]:
+        end = deadline or start + timedelta(minutes=getattr(item, "duration_min", None) or schedule.DEFAULT_MIN)
+        from reroute.pipeline import indoor_routes
+
+        result["transit_reason"] = (
+            "예제 장소나 지원하지 않는 지역이라 대중교통 경로는 조회하지 않아요."
+            if s["scenario_id"] == "S25" or area not in indoor_search.AREAS
+            else indoor_routes.transit_reason(next(iter(records or []), None), start, end, state.tz,
+                                              "다음 일정" if deadline else "원래 일정 끝"))
     for p in result["options"]:  # 장소마다 차·대중교통 편도 비교(조회한 경우만)
         row = next((r for r in records or [] if r["id"] == p["id"] and "transit_min" in r), None)
         if row:
@@ -728,8 +738,9 @@ def _by_transit(s, ctx, idx, item, now):
     place = ctx["options"][idx]["place"]
     token = external.FRESH.set(True)
     try:
-        found = next((p for p in _places(s, item, now, mode="transit", place_id=place["id"])["options"]
-                      if p["id"] == place["id"]), None)
+        picked = _places(s, item, now, mode="transit", place_id=place["id"])
+        found = next((p for p in picked["options"] if p["id"] == place["id"]), None)
+        reason = picked.get("transit_reason")
     finally:
         external.FRESH.reset(token)
     options = list(ctx["options"])
@@ -737,7 +748,7 @@ def _by_transit(s, ctx, idx, item, now):
         options.pop(idx)
         out = _card({**ctx, "options": options}, None)
         out["reply"] = out["card"]["text"] = (
-            f"{place['name']}: 대중교통으로는 다음 일정에 늦거나 노선을 확인하지 못해 후보에서 뺐어요. 기존 일정은 그대로예요.\n\n"
+            f"{place['name']}: {reason or '대중교통으로는 영업시간·예산 조건을 맞추지 못했어요.'} 후보에서 뺐어요. 기존 일정은 그대로예요.\n\n"
             + out["reply"])
         return out
     cost = "가격 미확인" if found["price_krw"] is None else f"{found['price_krw']:,}원"
