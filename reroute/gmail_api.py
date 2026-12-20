@@ -175,6 +175,7 @@ def trip_booking(mails: list[gmail.Mail], state: TripState) -> dict | None:
             continue
         item.depart = row["depart"]
         item.departure_airport = row["departure_airport"]
+        item.arrival_airport = row["location"]  # 예제에서 빌린 지역 대신 일치하는 예약 원문 기준
         booking = booking or row
     if booking:
         monitor.track(booking)

@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from pydantic import AwareDatetime, BaseModel, Field, field_validator
 
 from reroute.agent.chat import mask
+from reroute.pipeline.airport_taxi import Receipt, TaxiArrival, capture_arrival
 from reroute.tools.indoor import place_coords as checked_place_coords
 from reroute.tools.timeutil import parse_aware
 from reroute.types import Item, Proposal, TripState
@@ -202,6 +203,8 @@ class Itinerary(BaseModel, extra="forbid"):
     schedule_log: list[Change] = []
     vendor_requests: list[RequestRecord] = []
     delay: Delay | None = None
+    airport_taxi: Receipt | None = Field(default=None, exclude_if=lambda v: v is None)
+    taxi_arrival: TaxiArrival | None = Field(default=None, exclude_if=lambda v: v is None)
     settled: list[Proposal] | None = None
     clock: Literal["live", "demo", "gmail"] | None = None
 
@@ -245,6 +248,8 @@ class Itinerary(BaseModel, extra="forbid"):
             ride=approved_ride(session),
             vendor_requests=[{"item_id": r["item_id"], "at": r["at"]} for r in getattr(state, "vendor_requests", [])],
             delay=session.get("active_delay"),
+            airport_taxi=session.get("airport_taxi"),
+            taxi_arrival=capture_arrival(session),
             trip_id=state.trip_id,
             tz=state.tz,
             items=items,
@@ -289,5 +294,5 @@ class Itinerary(BaseModel, extra="forbid"):
             state.vendor_requests = [dict(r.model_dump(mode="json"), simulated=True, text="업체 변경 요청 (원문 미저장)")
                                      for r in self.vendor_requests]
         state.plan, state.legs = self.plan.copy(), [dict(leg) for leg in self.legs]
-        if not any(i.type == "flight" for i in state.items):
+        if self.clock == "gmail" or not any(i.type == "flight" for i in state.items):
             state.alternatives = []

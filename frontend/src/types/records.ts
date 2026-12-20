@@ -222,7 +222,28 @@ export interface WeatherPanelStatus {
   }[]
   history: { event_id: string; at: string; reason: string; body: string }[]
 }
+export interface TaxiEstimate {
+  source: 'kakao_mobility'
+  traffic_basis?: 'current' | 'forecast'
+  flight_arrival?: IsoTime | null
+  flight_number?: string | null
+  airport: string
+  flight_id: string
+  destination_id: string
+  destination_revision: number
+  checked_at: IsoTime
+  depart: IsoTime
+  arrive: IsoTime
+  minutes: number
+  taxi: number
+  toll: number
+  cost: number
+}
+
 export interface ServerTrip extends Snapshot {
+  taxi_airports?: Record<string, string>
+  airport_taxi?: TaxiEstimate
+  airport_taxi_notice?: string
   label?: string
   expires_at?: string | null
   weather?: WeatherPanelStatus

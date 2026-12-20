@@ -124,26 +124,35 @@ def transit(origin: dict, destination: dict, departure: datetime, detail: bool =
     return out
 
 
-def taxi(origin: dict, destination: dict, departure: datetime, now: datetime) -> dict | None:
-    """카카오 자동차 길찾기. 곧 출발하면 현재 교통, 아니면 미래 운행 정보로 예측한다. 택시비+통행료.
-    '곧'은 실제 현재 시각(clock) 기준이다: now는 시연 시계라 2027 출발도 '지금'으로 보이기 때문."""
+def taxi_summary(origin: dict, destination: dict, *, forecast: datetime | None = None) -> dict | None:
+    """카카오 편도 원자료. 예측 시각을 지정하지 않으면 항상 조회 당시의 교통 기준이다."""
     key = os.getenv("REROUTE_KAKAO_REST_KEY")
-    if not key or not allowed() or not external.spend():
+    if not key or not key.strip() or not allowed() or not external.spend():
         return None
 
     def point(coords):
         return f"{coords['longitude']},{coords['latitude']}"
 
-    departure = _aware(departure)  # 시간대 없는 시각을 서버 시간대로 읽지 않게
-    ahead = future(departure)
     params = {"origin": point(origin), "destination": point(destination), "summary": "true"}
-    if ahead:
-        params["departure_time"] = departure.astimezone(SEOUL).strftime("%Y%m%d%H%M")
+    if forecast:
+        params["departure_time"] = _aware(forecast).astimezone(SEOUL).strftime("%Y%m%d%H%M")
     try:
-        summary = httpx.get(
-            KAKAO_FUTURE if ahead else KAKAO,
+        route = httpx.get(
+            KAKAO_FUTURE if forecast else KAKAO,
             headers={"Authorization": "KakaoAK " + key}, params=params, timeout=2,
-        ).raise_for_status().json()["routes"][0]["summary"]
+        ).raise_for_status().json()["routes"][0]
+        return route["summary"] if route.get("result_code", 0) == 0 else None
+    except ERRORS:
+        return None
+
+
+def taxi(origin: dict, destination: dict, departure: datetime, now: datetime) -> dict | None:
+    """시연 시계가 아닌 실제 현재 시각 기준으로 현재 교통과 미래 예측을 구분한다."""
+    ahead = future(departure)
+    summary = taxi_summary(origin, destination, forecast=departure if ahead else None)
+    if not summary:
+        return None
+    try:
         minutes = _minutes(summary["duration"])
         given = summary.get("fare") or {}
         parts = (given.get("taxi"), given.get("toll"))
