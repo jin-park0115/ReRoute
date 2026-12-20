@@ -9,6 +9,8 @@ import type { PageProps } from '../components/common/ui'
 import { ItineraryPage } from '../pages/ItineraryPage'
 import type { Replay } from '../hooks/useReplay'
 import { HomePage } from '../pages/HomePage'
+import { AlternativesPage } from '../pages/AlternativesPage'
+import { decisionToast } from '../components/common/labels'
 import type { WeatherPanelStatus } from '../types/records'
 import { ChatLog } from '../components/chat/ChatLog'
 import { splitReply } from './chatText'
@@ -27,6 +29,35 @@ const load = (id: string): Run => {
 }
 const s1 = load('S1')
 const first = s1.record.steps[0]
+
+it('S5 추천 거절은 선호로만 표시하고 S1 승인만 일정에 반영한다', () => {
+  function screens(run: Run) {
+    const pos = 2
+    const view = deriveView(run, pos, index.trip)
+    const r = { view, run, pos, actions: [], runs: {}, weather: { linked: false } } as unknown as Replay
+    const props = { r, go: () => {}, trip: index.trip, demo: true }
+    return {
+      home: renderToStaticMarkup(<HomePage {...props} />),
+      compare: renderToStaticMarkup(<AlternativesPage {...props} />),
+      plan: renderToStaticMarkup(<ItineraryPage {...props} toast={() => {}} />),
+      toast: decisionToast(run.log[1], run.record.steps[1].event),
+    }
+  }
+  const run = load('S5')
+  expect(run.log[1].decision).toBe('record_rejection')
+  expect(run.log[1].reason).toContain('기존 일정 유지')
+  const rejected = screens(run)
+  expect(rejected.home).toContain('리무진 버스 선호를 기록했어요')
+  expect(rejected.plan).toContain('리무진 버스')
+  for (const text of Object.values(rejected)) {
+    expect(text).toContain('기존 일정')
+    expect(text).not.toMatch(/바꿨어요|변경한 일정|업체 회신을 기다|일정에 반영했어요|id="row-move"/)
+  }
+  const approved = screens(s1)
+  expect(approved.home).toContain('렌터카 업체의 확인을 기다리고 있어요')
+  expect(approved.plan).toContain('앱 일정에 반영했어요')
+  expect(approved.toast).toContain('이동 계획을 일정에 반영했어요')
+})
 
 function renderSchedule(trip: ServerTrip) {
   const merged = mergeTrip(s1, 1, trip, true)!

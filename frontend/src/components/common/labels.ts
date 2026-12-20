@@ -49,12 +49,13 @@ const DECISION: Partial<Record<DecisionKind, string>> = {
   resume_resolved: '업체가 변경을 확인했어요',
   correct: '도착 시각이 정정돼 앞선 제안을 철회했어요',
   apply_approved: '이동 계획을 일정에 반영했어요',
-  record_rejection: '제안을 거절하고 고른 방법으로 바꿨어요',
+  record_rejection: '추천을 거절했어요. 기존 일정은 그대로예요.',
 }
 
 /** 이벤트를 처리한 직후 띄울 한 줄 */
 export function decisionToast(log: RunLogLine | undefined, event: TripEvent): string {
   if (!log) return '새 소식이 도착했어요'
+  if (log.decision === 'record_rejection' && event.chosen_instead) return '선호를 기록했어요. 기존 일정은 그대로예요.'
   if (event.source === 'weather' && log.decision === 'intervene') return '야외 일정의 기상 예보를 확인해 주세요'
   if (event.type === 'reply_timeout') return '업체 회신 마감이 지났어요'
   if (event.type === 'vendor_reply' && log.decision !== 'resume_resolved') return '업체 회신을 확인해 주세요'

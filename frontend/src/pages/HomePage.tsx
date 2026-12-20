@@ -2,7 +2,7 @@ import { iconFor, VENDOR } from '../components/common/labels'
 import { BottomBar, Evidence, Line, type LineProps, type PageProps } from '../components/common/ui'
 import { HeroCarousel } from '../components/home/HeroCarousel'
 import { deriveAlerts, nextItem, openAlerts } from '../services/alerts'
-import { activeWeather, allMissCheckin, altName, dayLabel, delayWarning, hhmm, minutesBetween, ro, when, type Trip, type TripView } from '../services/tripView'
+import { activeWeather, allMissCheckin, altName, dayLabel, delayWarning, hhmm, minutesBetween, when, type Trip, type TripView } from '../services/tripView'
 import type { Item } from '../types/records'
 import { WeatherNotice } from '../components/common/WeatherNotice'
 
@@ -20,8 +20,8 @@ const HEAD: Record<TripView['stage'], (v: TripView, trip: Trip) => [string, stri
     v.chosen?.kind === 'flight' ? (v.flight?.vendor_status === 'confirmed' ? '항공사에서 변경을 확인했어요.' : '항공권 변경은 항공사에 직접 확인해 주세요.')
       : v.vendor?.status === 'confirmed' ? '렌터카 업체가 변경을 확인했어요.'
       : v.vendor?.status === 'waiting' ? '렌터카 업체의 확인을 기다리고 있어요.' : '남은 일정을 확인해 주세요.'],
-  rejected: (v, trip) => ['추천 대신\n고른 방법으로 바꿨어요',
-    `${v.chosen ? `${ro(altName(trip, v.chosen))} 숙소까지 이동해요. ` : ''}다른 일정은 아직 조정이 필요해요.`],
+  rejected: (v, trip) => ['추천을 거절했어요',
+    `${v.chosen ? `${altName(trip, v.chosen)} 선호를 기록했어요. ` : ''}기존 일정과 예약은 그대로예요.`],
   withdrawn: (v) => v.last?.decision === 'correct'
     ? ['도착 시각이\n정정됐어요', '다시 계산해 보니 오늘 일정을 모두 지킬 수 있어요. 앞선 변경 제안은 철회했어요.']
     : ['앞선 제안을\n철회했어요', v.last?.reason ?? '최신 일정 기준으로 다시 확인해 주세요.'],
@@ -102,7 +102,7 @@ export function HomePage({ r, trip, go }: PageProps) {
     : noMeetingRoute ? { label: '이동 방법별 제외 이유 보기', to: 'alternatives' as const }
     : canCompare ? { label: offer.alternatives.some((a) => a.kind === 'flight') ? '항공편과 이동 방법 비교하기' : '숙소까지 이동 방법 비교하기', to: 'alternatives' as const }
       : v.stage === 'intervene' && offer?.drafts.length ? { label: '연락 초안 확인하기', to: 'messages' as const }
-        : { label: v.stage === 'approved' || v.stage === 'rejected' ? '변경한 일정 보기' : '내 일정 보기', to: 'itinerary' as const }
+        : { label: v.stage === 'approved' ? '변경한 일정 보기' : '내 일정 보기', to: 'itinerary' as const }
 
   return (
     <>

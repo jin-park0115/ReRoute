@@ -37,13 +37,15 @@ export function AlternativesPage({ r, trip, go, demo }: PageProps) {
 
   const flightPick = pick?.kind === 'flight'
   const rejectingFlight = hasFlight && !flightPick && v.chosen?.kind === 'flight'
+  const rejecting = action?.event.type === 'user_rejected'
+  const rejected = offer?.proposal?.status === 'rejected'
   const cta = !pending
-    ? <button type="button" className="primary" onClick={() => go('itinerary')}>변경한 일정 보기　→</button>
+    ? <button type="button" className="primary" onClick={() => go('itinerary')}>{offer?.proposal?.status === 'approved' ? '변경한 일정 보기' : '내 일정 보기'}　→</button>
     : <button type="button" className="primary" disabled={!action || !!r.busy} onClick={() => action && r.act(action)}>
       {!action ? (demo ? '시연 기록에 없는 선택이에요' : '지금은 선택할 수 없어요')
+        : rejecting ? `${name} 선호 기록하기　→`
         : flightPick ? `${name}편 일정에 반영하기　→`
-          : rejectingFlight ? `기존 편 유지하고 ${name} 선택하기　→`
-            : `${ro(name)} ${pick?.id === offer?.recommended ? '일정에 반영하기' : '바꾸기'}　→`}
+          : `${ro(name)} 일정에 반영하기　→`}
     </button>
 
   return (
@@ -140,7 +142,9 @@ export function AlternativesPage({ r, trip, go, demo }: PageProps) {
         <Evidence summary="추천 이유와 근거" steps={v.impact?.calc_steps} quotes={offer?.citations} sources={v.sources} />
         <BudgetCompare r={r} trip={trip} />
         {passed.length > 0 && <p className="sub mt-4">
-          {pending && rejectingFlight ? '항공편 변경 제안을 거절하고 기존 편으로 이동해요. 렌터카와 약속은 따로 조정해야 해요.'
+          {rejected ? '추천을 거절했어요. 기존 일정과 예약은 그대로예요.'
+            : rejecting ? `${rejectingFlight ? '항공편 변경 제안' : '추천'}을 거절하고 선호만 기록해요. 일정과 예약은 바뀌지 않아요.`
+            : pending && !action ? '선택할 수 있는 이동 방법을 확인해 주세요.'
             : flightPick ? '항공사에 보낼 변경 문의는 연락 초안에서 확인할 수 있어요.'
             : pending ? '반영하면 앱 일정이 바뀌고 렌터카 업체 회신을 기다려요. 예약 변경과 메시지 발송은 직접 해 주세요.'
             : '이동 계획이 정해졌어요. 렌터카와 약속은 연락 초안에서 확인해 주세요.'}
@@ -149,7 +153,7 @@ export function AlternativesPage({ r, trip, go, demo }: PageProps) {
       <BottomBar page="alternatives" go={go} cta={offer && passed.length ? (
         <>
           {cta}
-          {pending && flightPick && action && <p className="mt-1 text-center text-xs text-sub">앱 일정만 바뀌어요. 항공권 변경은 항공사에 직접 해 주세요.</p>}
+          {pending && flightPick && action && !rejecting && <p className="mt-1 text-center text-xs text-sub">앱 일정만 바뀌어요. 항공권 변경은 항공사에 직접 해 주세요.</p>}
         </>
       ) : offer?.drafts.some((d) => d.kind === 'vendor_request') ? (
         <button type="button" className="primary" onClick={() => go('messages')}>렌터카 문의 초안 확인하기　→</button>
