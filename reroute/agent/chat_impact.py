@@ -4,7 +4,7 @@ import re
 from datetime import datetime
 
 from ..tools import calc, schedule
-from ..tools.timeutil import add_minutes, as_utc
+from ..tools.timeutil import add_minutes, as_utc, local_time, parse_aware
 from ..types import Impact, Item, TripState
 
 
@@ -21,25 +21,44 @@ def rental_status(state: TripState, car: Item, news: dict) -> str | None:
     pickup = schedule._local(car.pickup_at, state)
     name = f"{car.display_name}의 예약 시각은 {pickup:%H:%M}이에요."
     bag = state.traveler.get("checked_bag")
-    if bag is None:
-        return f"{name} 위탁 수하물 여부를 확인해야 픽업 가능 시각을 알 수 있어요."
-    if len(origins) != 1 or getattr(flight, "baggage_min_checked" if bag else "baggage_min_none", None) is None:
-        return f"{name} 수하물과 이동 시간을 확인해야 픽업 가능 시각을 알 수 있어요."
+    # 수하물·셔틀 시간이 없어도 항공편 도착 자체가 예약보다 늦으면 지각은 확실하다.
+    fallback = name
+    if as_utc(parse_aware(news["after"])) > as_utc(pickup):
+        fallback += " 공항 도착만으로도 예약 시각보다 늦어요."
+    bags = (False, True) if bag is None else (bag,)
+    if len(origins) != 1 or any(getattr(flight, "baggage_min_checked" if b else "baggage_min_none", None) is None
+                                for b in bags) or getattr(car, "duration_min", None) is None:
+        return f"{fallback} 수하물과 이동 시간을 확인해야 픽업 가능 시각을 알 수 있어요."
     impact = calc.impact_for_flight(state, flight, news["after"])
     suffix = f".{car.id}" if sum(i.type == "rental" for i in state.items) > 1 else ""
-    counter = impact.new_times.get("rental_counter" + suffix)
-    done = impact.new_times.get("pickup_done" + suffix)
-    if counter is None or done is None:
-        return f"{name} 셔틀과 인수 소요 시간을 확인해야 픽업 가능 시각을 알 수 있어요."
-    fmt = "%H:%M" if pickup.date() == counter.date() == done.date() else "%m/%d %H:%M"
-    timing = "예약 시각보다 늦어요." if as_utc(counter) > as_utc(pickup) else "예약 시각에 맞출 수 있어요."
-    result = f"{name} 카운터 도착 예상은 {counter:{fmt}}여서 {timing} 인수 완료 예상은 {done:{fmt}}예요."
+    # 수하물이 미정이면 계산 도구가 돌려준 두 경우를 예약과 마감 각각에 대조한다.
+    prefixes = ("if_no_bag.", "if_bag.") if bag is None else ("",)
+    times = impact.new_times
+    if any(prefix + key + suffix not in times for prefix in prefixes for key in ("rental_counter", "pickup_done")):
+        return f"{fallback} 셔틀과 인수 소요 시간을 확인해야 픽업 가능 시각을 알 수 있어요."
+    counters = sorted((times[k + "rental_counter" + suffix] for k in prefixes), key=as_utc)
+    done = sorted((times[k + "pickup_done" + suffix] for k in prefixes), key=as_utc)
+    fmt = "%H:%M" if all(t.date() == pickup.date() for t in counters + done) else "%m/%d %H:%M"
+
+    def span(values):
+        return " ~ ".join(dict.fromkeys(t.strftime(fmt) for t in values))
+
+    if as_utc(counters[0]) > as_utc(pickup):
+        timing = "예약 시각보다 늦어요."
+    elif as_utc(counters[-1]) <= as_utc(pickup):
+        timing = "예약 시각에 맞출 수 있어요."
+    else:
+        timing = "예약 시각에 맞출 수 있을지는 위탁 수하물 여부를 확인해야 해요."
+    result = f"{name} 카운터 도착 예상은 {span(counters)}예요. {timing} 인수 완료 예상은 {span(done)}예요."
     if getattr(car, "open_24h", False):
         return result + " 24시간 영업하는 지점이에요."
     if not getattr(car, "closes", None):
         return result + " 영업 마감 시각은 업체에 확인해 주세요."
-    if car.id in impact.at_risk:
+    close = as_utc(local_time(pickup.date(), car.closes, state.tz))
+    if as_utc(done[0]) > close:
         return result + f" {car.closes} 마감을 넘겨 당일 인수가 어려워요."
+    if as_utc(done[-1]) > close:
+        return result + f" 영업 마감({car.closes})까지 인수할 수 있을지는 위탁 수하물 여부를 확인해야 해요."
     return result + f" 영업 마감({car.closes})까지 인수할 수 있을 것으로 보여요."
 
 
