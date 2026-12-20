@@ -127,6 +127,19 @@ def test_status_reply_names_risk_from_latest_delay():
     assert "추천할 이동편은 아직 정하지 못했어요" in reply and "예약은 그대로지만 바뀐 도착 시각으로는 지키기 어려워요" in reply
     next(i for i in state.items if i.id == "CAR-1").status = "rescheduled"  # 이미 바꾼 일정은 위험으로 다시 말하지 않는다
     assert "영향 있는 일정" not in chat.status_text(state, None, news)
+    unknown = {**news, "at_risk": [], "unknown": True}  # 계산이 덜 끝났으면 "다 지킬 수 있어요"라고 하지 않는다
+    assert "아직 확인하지 못했어요" in chat.status_text(state, None, unknown)
+    overnight = {**news, "after": "2027-01-16T01:10:00+09:00"}
+    assert chat.status_text(state, None, overnight).startswith("RR901 도착이 01/15 10:40에서 01/16 01:10(으)로")
+
+
+def test_rejected_news_is_not_told_as_a_change(monkeypatch):
+    # 관문에서 막힌 소식(확인 안 된 발신자)은 영향 계산이 없다: 챗봇에 "바뀌었어요"로 남기지 않는다
+    monkeypatch.setenv("REROUTE_MODE", "cached")
+    state = build_trip(load_trip_state(), cards(), {c.id: {} for c in cards()})
+    s = {"gmail": True, "state": state, "steps": [], "events": {}, "mode": "cached"}
+    api._process(s, event(trip_id=state.trip_id, sender_verified=False))
+    assert s["steps"] and "news" not in s["steps"][-1]
 
 
 def pending_trip(overnight_offset=None):
