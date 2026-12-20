@@ -6,6 +6,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { firstRun, loadAll, loadRun } from './records'
 
 const DIR = fileURLToPath(new URL('../../public/records', import.meta.url))
+const S33 = JSON.parse(readFileSync(join(DIR, 'S33.state.json'), 'utf-8'))
+/** 실제 S33 기록에서 한 곳만 망가뜨린다 */
+const broken = (f: (r: typeof S33) => void) => { const r = structuredClone(S33); f(r); return JSON.stringify(r) }
 
 function serve(down: string[], replace: Record<string, string> = {}) {
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
@@ -41,6 +44,10 @@ describe('예제 기록 일부 실패', () => {
     ['S33.state.json', '{}'], // 200인 빈 객체(리뷰 P2)
     ['S33.state.json', '{"initial": {"items": [], "proposals": []}, "steps": [{}]}'], // 단계 안이 비었음
     ['S33.jsonl', '{"no_event_id": 1}\n'],
+    // 배열 안 원소(재리뷰 P2): 화면이 i.type·p.proposal_id·a.id를 바로 읽는다
+    ['S33.state.json', broken((r) => { r.initial.items = [null] })],
+    ['S33.state.json', broken((r) => { r.steps[0].proposals = [{ proposal_id: 'P' }] })],
+    ['S33.state.json', broken((r) => { r.steps[0].shown.alternatives = [null] })],
   ])('200이어도 필수 구조가 없는 장면(%s=%s)은 형식 오류로 빠지고 나머지는 열린다', async (name, body) => {
     serve([], { [name]: body })
     const { index, runs, failed } = await loadAll()

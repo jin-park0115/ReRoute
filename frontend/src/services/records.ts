@@ -16,13 +16,18 @@ export function parseLog(text: string): RunLogLine[] {
 }
 
 type Loose = any // 읽은 JSON의 모양을 검사하는 자리
-const isSnapshot = (s: Loose) => !!s && Array.isArray(s.items) && Array.isArray(s.proposals)
+/** 객체이고 주어진 칸이 모두 문자열인지 */
+const hasText = (o: Loose, ...keys: string[]) => !!o && typeof o === 'object' && keys.every((k) => typeof o[k] === 'string')
+const listOf = (a: Loose, ok: (x: Loose) => boolean) => Array.isArray(a) && a.every(ok)
+// 화면이 원소에서 바로 읽는 칸(i.type, p.proposal_id 등)까지 본다: [null] 같은 원소도 걸러 낸다(#277 재리뷰)
+const isSnapshot = (s: Loose) => !!s && listOf(s.items, (i) => hasText(i, 'id', 'type', 'status'))
+  && listOf(s.proposals, (p) => hasText(p, 'proposal_id', 'alternative_id', 'status'))
 
 /** 화면이 바로 읽는 구조(시작 상태, 단계마다 이벤트·화면용 결과, 로그의 이벤트 ID)가 있는지. 200인 빈 JSON도 걸러 낸다 */
 function looksRight(record: Loose, log: Loose[]): boolean {
   return isSnapshot(record?.initial) && Array.isArray(record.steps)
     && record.steps.every((s: Loose) => isSnapshot(s) && typeof s.after_event === 'string' && typeof s.event?.type === 'string'
-      && Array.isArray(s.shown?.alternatives) && Array.isArray(s.shown?.drafts))
+      && listOf(s.shown?.alternatives, (a) => hasText(a, 'id')) && listOf(s.shown?.drafts, (d) => !!d && typeof d === 'object'))
     && log.every((l) => typeof l?.event_id === 'string')
 }
 
