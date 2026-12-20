@@ -609,6 +609,27 @@ def test_disagreement_keeps_the_schedule_and_flags_it(reply):
     assert _talk([("A", "저녁 약속 8시로 미룰까?"), ("B", reply)])[1] == ("clue_only_unverified", "20:00", "제안에 반대 의견")
 
 
+@pytest.mark.parametrize(("lines", "want"), [
+    # A 제안 → B 반대 → C 동의: B의 반대가 풀리지 않아 확정하지 않고 사람에게 묻는다
+    ([("A", "저녁 약속 8시로 미룰까?"), ("B", "싫어"), ("C", "좋아")],
+     ("clue_only_unverified", "20:00", "B의 반대가 남아 있음")),
+    # 반대한 사람이 스스로 동의로 바꾸면 확정
+    ([("A", "저녁 약속 8시로 미룰까?"), ("B", "싫어"), ("B", "아 그래 좋아")], ("change_confirmed", "20:00", None)),
+    ([("A", "저녁 약속 8시로 미룰까?"), ("B", "싫어"), ("C", "그래 8시로 하자")],
+     ("clue_only_unverified", "20:00", "B의 반대가 남아 있음")),
+    ([("A", "저녁 약속 8시로 미룰까?"), ("B", "싫어"), ("B", "그래 8시로 하자")], ("change_confirmed", "20:00", None)),
+    ([("A", "저녁 약속 8시로 미룰까?"), ("B", "싫어"), ("B", "8시 괜찮아")], ("change_confirmed", "20:00", None)),
+    ([("A", "저녁 약속 8시로 미룰까?"), ("C", "그래 8시로 하자")], ("change_confirmed", "20:00", None)),
+    # B 반대 → C 동의(보류) → B 동의: 남은 반대가 없어 확정
+    ([("A", "저녁 약속 8시로 미룰까?"), ("B", "싫어"), ("C", "좋아"), ("B", "그래 ㅇㅋ")], ("change_confirmed", "20:00", None)),
+    # 두 사람이 반대, 한 사람만 마음을 바꿈 → 남은 사람 이름으로 보류
+    ([("A", "저녁 약속 8시로 미룰까?"), ("B", "싫어"), ("C", "난 반대"), ("B", "아 그래 좋아")],
+     ("clue_only_unverified", "20:00", "C의 반대가 남아 있음")),
+])
+def test_agreement_does_not_override_someone_elses_open_objection(lines, want):
+    assert _talk(lines)[-1] == want
+
+
 def test_reversal_after_confirmation_goes_back_to_the_original_time():
     out = _talk([("A", "저녁 약속 8시로 바꿨어"), ("B", "아 잠깐 나 안 될 듯"), ("A", "그럼 그냥 원래대로 하자")])
     assert out == [("change_confirmed", "20:00", None), ("clue_only_unverified", "20:00", "확정 뒤 반대 의견"),

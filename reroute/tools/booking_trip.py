@@ -3,7 +3,7 @@
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from reroute.agent.booking_extract import REGIONS, Card
+from reroute.agent.booking_extract import REGIONS, Card, hhmm
 from reroute.pipeline.gmail import _date
 from reroute.tools.timeutil import local_time, parse_aware
 from reroute.types import Item, TripState
@@ -41,8 +41,8 @@ def build_trip(template: TripState, cards: list[Card], selected: dict[str, dict[
         if not day:
             raise ValueError(f"{card.title}의 날짜를 확인해 주세요.")
         try:
-            at = local_time(day, values.get("time", ""), template.tz) if card.at else None
-            deadline = local_time(day, values.get("deadline", ""), template.tz) if card.deadline else None
+            at = local_time(day, hhmm(values.get("time")) or "", template.tz) if card.at else None
+            deadline = local_time(day, hhmm(values.get("deadline")) or "", template.tz) if card.deadline else None
         except (ValueError, TypeError):
             raise ValueError(f"{card.title}의 시각 형식을 확인해 주세요.") from None
         title = values.get("title", card.title)
@@ -81,6 +81,7 @@ def build_trip(template: TripState, cards: list[Card], selected: dict[str, dict[
             if not deadline:
                 raise ValueError("숙소 체크인 마감이 필요해요.")
             item.name, item.checkin_until = title, deadline.isoformat()
+            item.location = values.get("location")  # 메일의 숙소 주소. 숙소까지 이동시간 조회에 쓴다
             if at:
                 item.checkin_at = at.isoformat()
         else:

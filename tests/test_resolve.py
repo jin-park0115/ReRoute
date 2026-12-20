@@ -30,6 +30,19 @@ def _travel(state, minutes):
     next(leg for leg in state.legs if leg["from"] == "APT-1")["travel_min"] = minutes
 
 
+@pytest.mark.parametrize(("number", "name", "expected"), [
+    ("KE1207", None, "KE1207"), ("KE1207", "제주행", "KE1207"), (None, "제주행", "제주행"), (None, None, "FLT-1"),
+])
+def test_flight_inquiry_and_status_use_display_name(s1, number, name, expected):
+    flight = next(item for item in s1.items if item.id == "FLT-1")
+    flight.flight, flight.name = number, name
+    card = resolve.vendor_inquiry(s1, flight, NOW, NOW)
+    assert card["text"].startswith(f"{expected}은(는) 업체 예약")
+    assert card["action"]["text"].startswith(f"[{expected}] 항공편")
+    assert card["action"]["item_id"] == "FLT-1"
+    assert chat.status_text(s1, flight.id).startswith(f"{expected}:")
+
+
 def test_hotel_deadline_known_travel_prefers_moving_appointment(s1):
     _travel(s1, 30)
     before = s1.model_dump()
@@ -54,7 +67,8 @@ def test_hotel_deadline_unknown_travel_does_not_guess(s1):
 def test_rental_closes_options(s1):
     conflict, found = resolve.for_change(s1, "CAR-1", _at("2027-05-24T20:30:00+09:00"), NOW)
     assert conflict.kind == "rental_closes"
-    assert [o.label for o in found] == ["픽업 19:40(으)로 문의", "다음 날 09:00 픽업 문의"]
+    assert [o.label for o in found] == ["픽업 19:40(으)로 문의", "다음 날 09:00 픽업 문의",
+                                        "렌터카 취소 문의하고 택시·대중교통으로 이동"]
     assert all(o.card["action"]["type"] == "vendor_request" for o in found)
     assert "05/24 19:00 → 05/24 19:40" in found[0].card["action"]["text"]
 
@@ -96,3 +110,32 @@ def test_api_keeps_options_for_next_message():
     assert picked["card"]["action"]["type"] == "vendor_request" and "19:40" in picked["card"]["action"]["text"]
     done = client.post("/chat/confirm", json={"card_id": picked["card"]["card_id"], "ok": True}).json()
     assert done["trip"]["vendor_requests"][-1]["simulated"] is True
+
+
+def test_not_before_drops_options_earlier_than_arrival(s1):
+    """늦는다는 신고(#178): 도착보다 이른 시각의 후보는 탈락. 시각과 무관한 문의·도착 뒤 후보는 그대로."""
+    _, found = resolve.for_change(s1, "CAR-1", _at("2027-05-24T20:30:00+09:00"), NOW,
+                                  not_before=_at("2027-05-24T20:00:00+09:00"))
+    early = next(o for o in found if o.label.startswith("픽업 19:40"))
+    assert not early.passed and early.card is None and "도착(20:00)보다 이른 시각" in early.reason
+    assert found[0].passed and found[0].label.startswith("다음 날")
+
+
+def test_self_delay_does_not_recommend_pickup_before_arrival():
+    from test_chat import _at as at_hm
+    from test_chat import _trip
+    out = chat.reply("늦잠 자서 1시간 늦어", _trip(), mode=None, now=at_hm(18, 30))
+    assert out["options"][0]["label"].startswith("다음 날") and out["options"][0]["passed"]
+    assert not next(o for o in out["options"] if o["label"].startswith("픽업 19:40"))["passed"]
+    assert "(추천)" in out["card"]["text"] and "① 다음 날" in out["card"]["text"]
+
+
+def test_no_car_option_stays_but_after_rental_options(s1):
+    """렌터카가 있으면 렌터카를 쓰는 후보를 먼저, 택시·대중교통 후보는 빼지 않고 뒤에(#170, 동현 님 제안)."""
+    _, found = resolve.for_change(s1, "CAR-1", _at("2027-05-24T20:30:00+09:00"), NOW)
+    taxi = found[-1]
+    assert taxi.no_car and taxi.passed and taxi.shift_min == 0  # 덜 옮겨도 렌터카 후보보다 뒤
+    assert taxi.card["action"] == {"type": "vendor_request", "item_id": "CAR-1", "text": taxi.card["action"]["text"]}
+    assert "예약 취소 문의" in taxi.card["action"]["text"] and "수수료" in taxi.card["action"]["text"]
+    _, early = resolve.for_change(s1, "CAR-1", _at("2027-05-25T07:00:00+09:00"), NOW)
+    assert early[-1].no_car  # 영업 시작 전 픽업(rental_opens)도 같은 후보

@@ -39,12 +39,9 @@ def _trial(state, item, change, after, title, now):
 def _preview(result, change):
     if change == "cancelled":
         return "앱에서 이 약속만 취소해요. 다른 일정과 업체 예약은 그대로예요."
-    item_id = result.state.schedule_log[-1]["item_id"]
-    notes = ["겹치는 일정은 없어요."]
-    if item_id in result.at_risk:
-        notes.append("공항에서 출발하는 시각을 고려하면 지각 위험이 있어요.")
-    elif "지각 위험이 사라져요." in result.message:
-        notes.append("지각 위험이 사라져요.")
+    notes = [] if result.state.schedule_log[-1]["item_id"] in result.at_risk else ["겹치는 일정은 없어요."]
+    if result.risk_note:
+        notes.append(result.risk_note.strip())
     notes.extend(c.step for c in result.conflicts)
     return " ".join(notes)
 

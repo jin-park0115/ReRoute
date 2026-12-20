@@ -11,6 +11,7 @@ import type { Replay } from '../hooks/useReplay'
 import { HomePage } from '../pages/HomePage'
 import type { WeatherPanelStatus } from '../types/records'
 import { ChatLog } from '../components/chat/ChatLog'
+import { splitReply } from './chatText'
 import { WeatherPanel } from '../components/chat/WeatherPanel'
 import type { ChatMessage, RecordIndex, Run, ServerTrip, StateRecord } from '../types/records'
 import { ApiError, confirmCard, mergeTrip } from './api'
@@ -26,6 +27,58 @@ const load = (id: string): Run => {
 }
 const s1 = load('S1')
 const first = s1.record.steps[0]
+
+function renderSchedule(trip: ServerTrip) {
+  const merged = mergeTrip(s1, 1, trip, true)!
+  const view = deriveView(merged.run, merged.pos, index.trip)
+  const r = { view, personalTrip: trip } as Replay
+  return renderToStaticMarkup(<ItineraryPage r={r} go={() => {}} trip={index.trip} demo={false} toast={() => {}} />)
+}
+
+it('약속만 승인한 상태와 이동편까지 승인한 뒤의 일정은 다르다', () => {
+  const after = '2027-05-24T22:30:00+09:00'
+  const items = first.items.map(i => i.id === 'APT-1' ? { ...i, at: after } : i)
+  const pending = server({ items, schedule_log: [{ item_id: 'APT-1', before: '2027-05-24T22:00:00+09:00', after }] })
+  const before = renderSchedule(pending)
+  expect(before).toContain('22:30')
+  expect(before).toContain('시간 변경')
+  expect(before).not.toContain('id="row-move"')
+  expect(before).not.toContain('해솔 스테이 도착 예상')
+  const rejected = renderSchedule({ ...pending, proposals: pending.proposals.map(p => ({ ...p, status: 'rejected' })) })
+  expect(rejected).toContain('제안을 거절했어요')
+  expect(rejected).not.toContain('id="row-move"')
+  const ride = {
+    proposal_id: first.proposals[0].proposal_id, alternative_id: 'ALT-LIMO', hotel_id: 'HTL-1', flight_id: 'FLT-1',
+    airport_arrive: '2027-05-24T20:30:00+09:00', depart: '2027-05-24T20:50:00+09:00',
+    arrive: '2027-05-24T22:10:00+09:00', cost: 5500, transfers: 1, pickup: {}, meeting_ids: ['APT-1'],
+  }
+  const approved = { ...first.proposals[0], status: 'approved' as const, alternative_id: ride.alternative_id }
+  const reopened = { ...pending, instance_id: 'reopened', steps: [], approved_ride: ride, proposals: [approved] }
+  const html = renderSchedule(reopened)
+  for (const fact of ['22:30', '22:10', '리무진 버스', '5,500원', 'id="row-move"']) expect(html).toContain(fact)
+  expect(html).not.toContain('이동 방법 선택')
+  for (const status of ['withdrawn', 'pending_approval', 'rejected'] as const) {
+    expect(renderSchedule({ ...reopened, proposals: [{ ...approved, status }] })).not.toContain('id="row-move"')
+  }
+})
+
+it('날씨 장소 교체 시 이전 여행을 비우고 새 지점만 지도에 표시한다', () => {
+  const step = load('S25').record.steps[0]
+  const apt = step.items.find(i => i.id === 'APT-1')!
+  const name = '승인한 전시관'
+  const travel = server({ scenario_id: 'S25', items: [{ ...apt, name }], proposals: [],
+    steps: [{ ...server().steps[0], shown: step.shown, after_event: step.after_event }],
+    schedule_log: [{ item_id: apt.id, before: apt.at!, after: apt.at!, before_name: apt.name, after_name: name }],
+  })
+  const html = renderSchedule(travel)
+  expect(html).toContain('장소 변경')
+  expect(html).toContain('10:30')
+  expect(html).not.toContain('택시')
+  expect(html).not.toContain('<iframe')
+  const located = { ...travel.items[0], place_coords: { latitude: 33.42, longitude: 126.39 } }
+  expect(renderSchedule({ ...travel, items: [located] })).toContain('1번 승인한 전시관 일정 보기')
+  expect(renderSchedule({ ...travel, items: [{ ...located, status: 'cancelled' }] })).not.toContain('<iframe')
+})
 
 it('실시간 예보는 조회 출처와 대안을 보이고 오류가 나면 과거 대안은 숨긴다', () => {
   const { items, shown } = load('S25').record.steps[0]
@@ -97,6 +150,23 @@ const viewOf = (trip: ServerTrip) => {
 }
 
 describe('mergeTrip: 챗봇이 바꾼 것을 다른 화면에', () => {
+  it('장소와 시각을 바꾼 순서에 관계없이 두 표시를 남기고 되돌린 변경만 뺀다', () => {
+    const item = first.items.find(i => i.id === late.item_id)!
+    const place = { ...late, after: late.before, before_name: item.name!, after_name: '실내 전시관' }
+    const later = { ...place, before: late.after, after: late.after }
+    const undoTime = { ...late, before: late.after, after: late.before, undo: true }
+    const undoPlace = { ...later, before_name: later.after_name, after_name: later.before_name, undo: true }
+    const show = (schedule_log: ServerTrip['schedule_log'], at = late.after, name = place.after_name) => {
+      const t = server({ schedule_log, items: [{ ...item, at, name }], scenario_id: 'custom', steps: [], proposals: [] })
+      return viewOf(t).items[0]
+    }
+    expect(show([place, late]).schedule_change).toBe('장소·시간 변경')
+    expect(show([late, later]).schedule_change).toBe('장소·시간 변경')
+    expect(show([place, late, undoTime], late.before).schedule_change).toBe('장소 변경')
+    expect(show([late, later, undoPlace], late.after, item.name).schedule_change).toBe('시간 변경')
+    expect(show([place, undoPlace], late.before, item.name).chat_edited).toBeFalsy()
+  })
+
   it('예약으로 새 여행을 만들면 예제의 제안이나 다음 소식을 이어 쓰지 않는다', () => {
     const items = first.items.filter((i) => i.id === 'HTL-1')
     const trip = server({ instance_id: 'new', scenario_id: 'custom', items, proposals: [], notified: [], steps: [] })
@@ -269,6 +339,9 @@ describe('ChatLog', () => {
     travel.destination = ''
     expect(draw([proposal])).not.toContain('google.com/maps')
     expect(draw([{ ...card, card: { ...card.card!, action: { type: 'edit_item' } } }])).toContain('앱 일정에 반영')
+    const over = { ...card, card: { ...card.card!, buttons: ['예산 넘어도 추가', '취소'], action: { type: 'add_item', over_budget: true } } }
+    expect(draw([over])).toContain('예산 넘어도 추가')
+    expect(draw([over])).not.toContain('앱 일정에 반영')
   })
 
   it('이동 대안의 순서와 추천을 표시하고 거절과 취소를 구분한다', () => {
@@ -356,5 +429,110 @@ describe('사용자 여행 기록', () => {
     expect(v.budget).toBe(45000)
     expect(v.maxTransfers).toBe(0)
     expect(first.proposals[0].alternative_id).toBe('ALT-TAXI')
+  })
+})
+
+it('선택이 비어 있는 날씨 대안 카드는 승인 버튼을 막고 보류는 둔다', () => {
+  const card = { card_id: 'c1', text: '', buttons: ['앱 일정에 반영', '보류'],
+    action: { type: 'weather_choice', index: null }, choices: ['09:30 앞당기기'] }
+  const html = renderToStaticMarkup(
+    <ChatLog chat={[{ role: 'assistant', text: '안내', card } as unknown as ChatMessage]} tz="Asia/Seoul"
+      heldAt={null} busy={false} onChoose={() => {}} onConfirm={() => {}} />)
+  expect(html).toMatch(/<button[^>]*disabled=""[^>]*>앱 일정에 반영/)
+  expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*>보류/)
+})
+
+it('날씨 대안 버튼은 채팅 문장과 함께 카드 ID와 항목 번호를 보낸다', () => {
+  const card = { card_id: 'c9', text: '', buttons: ['앱 일정에 반영', '보류'],
+    action: { type: 'weather_choice', index: 0 }, choices: ['12:00로 늦추기', '앱 일정에서 제외'] }
+  const onChoose = vi.fn()
+  const tree = ChatLog({ chat: [{ role: 'assistant', text: '안내', card } as unknown as ChatMessage], tz: 'Asia/Seoul',
+    heldAt: null, busy: false, onChoose, onConfirm: () => {} })
+  const buttons: { props: { onClick?: () => void } }[] = []
+  const walk = (node: unknown): void => {
+    if (Array.isArray(node)) return node.forEach(walk)
+    const el = node as { type?: unknown; props?: { children?: unknown; 'aria-pressed'?: boolean } }
+    if (!el?.props) return
+    if (el.type === 'button' && el.props['aria-pressed'] !== undefined) buttons.push(el as never)
+    walk(el.props.children)
+  }
+  walk(tree)
+  buttons[1].props.onClick?.()
+  expect(onChoose).toHaveBeenCalledWith('2번', { card_id: 'c9', choice: 1 })
+})
+
+describe('루티 답변 가독성(1단계)', () => {
+  const INDOOR = ['애월 해안 산책 · 10:30 대안',
+    '1. [예제] 해안 전시실 · 10:35~11:15 · 0원 · 선택',
+    '   가는 길 차 1분 · 대중교통 약 23분(시간표 기준)(오는 길은 다를 수 있어요)',
+    '2. 12:00로 늦추기 · 보류',
+    '‘1번 대중교통으로’처럼 말하면 그 출발 시각 기준 탈 노선과 시각을 다시 확인해요.',
+    '갈 때 5분 · 올 때 5분 · 원래 일정 끝에 늦지 않게 최대 50분 머물 수 있어요(기본 관람 40분).',
+    '번호로 다른 대안을 고르거나 보류할 수 있어요. 외부 예약은 변경되지 않아요.'].join('\n')
+  const card = (index: number | null, choices = ['[예제] 해안 전시실 · 10:35~11:15 · 0원', '12:00로 늦추기']) => ({
+    card_id: 'c1', text: INDOOR, buttons: ['앱 일정에 반영', '보류'], action: { type: 'weather_choice', index }, choices })
+  const draw = (chat: ChatMessage[], onChoose?: () => void) => renderToStaticMarkup(
+    <ChatLog chat={chat} tz="Asia/Seoul" heldAt={null} busy={false} onChoose={onChoose} onConfirm={() => {}} />)
+  const say = (text: string, c?: unknown) => ({ role: 'assistant', text, card: c } as unknown as ChatMessage)
+
+  it('열린 카드는 버튼과 같은 번호 줄을 빼고, 비교 설명은 그 버튼에 붙인다', () => {
+    const html = draw([say(INDOOR, card(0))], () => {})
+    expect(html).not.toContain('· 선택')
+    expect(html).toMatch(/<button[^>]*>✓ 1\. \[예제\] 해안 전시실 · 10:35~11:15 · 0원<span[^>]*>가는 길 차 1분/)
+    expect(html).toMatch(/<button[^>]*>2\. 12:00로 늦추기<\/button>/)
+    expect(html).toMatch(/<p class="font-semibold">애월 해안 산책 · 10:30 대안<\/p>/)
+    expect(html).toContain('최대 50분 머물 수 있어요')  // 본문
+    expect(html).toMatch(/text-xs[^>]*><p>‘1번 대중교통으로’처럼/)  // 안내는 아래 작은 글씨
+    const none = draw([say(INDOOR, card(null))], () => {})
+    expect(none).not.toContain('✓')
+    expect(none).toMatch(/<button[^>]*disabled=""[^>]*>앱 일정에 반영/)
+  })
+
+  it('지난 카드·라벨이 다르거나 선택지가 없으면 번호 줄을 그대로 둔다', () => {
+    const past = draw([say(INDOOR, card(0)), say('다른 말')], () => {})
+    expect(past).toContain('1. [예제] 해안 전시실 · 10:35~11:15 · 0원 · 선택')
+    expect(past).toContain('가는 길 차 1분')
+    const other = draw([say(INDOOR, card(0, ['다른 라벨', '12:00로 늦추기']))], () => {})
+    expect(other).toContain('1. [예제] 해안 전시실 · 10:35~11:15 · 0원 · 선택')
+    expect(draw([say(INDOOR, card(0, []))], () => {})).toContain('2. 12:00로 늦추기 · 보류')
+  })
+
+  it('구글 지도 주소만 링크로 바꾸고 긴 경로 줄은 항목 앞에서 나눈다', () => {
+    const near = ['애월도서관 09:20~10:00 일정을 추가할까요? 총 미확인',
+      '지역 중심(추정) → 택시 4분 → 애월도서관 → 3분 → 제주 애월 중심(추정) · 운임 10,400원(출발 시각 예측) · 갈 때 4분 · 올 때 3분 · 다음 일정에 늦지 않게 최대 67분 머물 수 있어요(기본 관람 40분). 영업시간은 같은 요일 기준(추정). 가는 길 차 4분 · 대중교통 약 13분(시간표 기준)(오는 길은 다를 수 있어요) · ‘대중교통으로’라고 하면 탈 노선과 시각을 확인해요.',
+      '출처 https://maps.google.com/?cid=1&g_mp=abc · 외부 예약은 하지 않아요.',
+      '비슷한 주소 https://maps.google.com.evil.test/x 와 https://example.com/maps'].join('\n')
+    const html = draw([say(near, { card_id: 'n', text: near, buttons: ['일정에 추가', '취소'], action: { type: 'add_item' } })])
+    expect(html).toContain('<a href="https://maps.google.com/?cid=1&amp;g_mp=abc" target="_blank" rel="noopener noreferrer"')
+    expect(html.match(/<a /g)).toHaveLength(1)
+    expect(html).toContain('https://maps.google.com.evil.test/x')
+    for (const line of ['<p>지역 중심(추정) → 택시 4분 → 애월도서관 → 3분 → 제주 애월 중심(추정)</p>', '<p>운임 10,400원(출발 시각 예측)</p>',
+      '<p>영업시간은 같은 요일 기준(추정).</p>', '<p>가는 길 차 4분 · 대중교통 약 13분(시간표 기준)(오는 길은 다를 수 있어요)</p>', '<p>외부 예약은 하지 않아요.</p>'])
+      expect(html).toContain(line)
+    expect(html).toContain('<p>‘대중교통으로’라고 하면 탈 노선과 시각을 확인해요.</p>')
+  })
+
+  it('선택 상태가 버튼과 다르거나 안내에 다른 정보가 섞이면 본문에 둔다', () => {
+    const wrong = draw([say(INDOOR, card(null))], () => {})  // 본문은 1번 '선택', 버튼은 미선택
+    expect(wrong).toContain('1. [예제] 해안 전시실 · 10:35~11:15 · 0원 · 선택')
+    expect(wrong).toContain('2. 12:00로 늦추기 · 보류')
+    expect(splitReply('가는 길\n‘취소’라고 하면 비용이 발생해요.\n출처 · 외부 예약은 하지 않아요. · 취소 수수료 5,000원').notes).toEqual([])
+    const twice = splitReply('a\n외부 예약은 하지 않아요.\n외부 예약은 하지 않아요.')
+    expect(twice.notes).toHaveLength(2)
+    expect(draw([say('a\n외부 예약은 하지 않아요.\n외부 예약은 하지 않아요.')])).toContain('외부 예약은 하지 않아요.</p><p>외부 예약은')
+  })
+
+  it('지도 주소는 도메인·경로 경계를 지켜 링크로 만든다', () => {
+    const hrefs = (t: string) => splitReply(t).lines.flat().filter((x) => typeof x !== 'string').map((x) => (x as { href: string }).href)
+    expect(hrefs('https://google.com/maps/place/x https://www.google.com/maps?q=1 https://maps.google.com')).toEqual(
+      ['https://google.com/maps/place/x', 'https://www.google.com/maps?q=1', 'https://maps.google.com'])
+    expect(hrefs('https://www.google.com/mapsXYZ https://maps.google.com.evil.test/ https://maps.google.comx/')).toEqual([])
+  })
+
+  it('카드 없는 짧은 답과 내 말은 전처럼 그대로 보인다', () => {
+    const html = draw([{ role: 'user', text: '안녕\n둘째 줄' } as ChatMessage, say('바른렌터카: 예약대로, 19:00 픽업이에요.')])
+    expect(html).toContain('<p>바른렌터카: 예약대로, 19:00 픽업이에요.</p>')
+    expect(html).not.toContain('font-semibold')
+    expect(html).toContain('안녕\n둘째 줄')
   })
 })

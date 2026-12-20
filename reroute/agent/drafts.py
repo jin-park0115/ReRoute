@@ -37,7 +37,7 @@ def build_drafts(event: Event, state: TripState, impact: Impact,
             return []
         route = f"{a.flight} {hm(a.depart)} 출발 → {hm(a.airport_arrive)} 공항 도착"
         price = f"예상 항공편 변경 비용 {a.cost:,}원 · 도착 후 이동비 별도"
-        names = {i.id: getattr(i, "name", i.id) for i in state.items}
+        names = {i.id: i.display_name for i in state.items}
         required = set(state.traveler.get("must_keep", []))
         lines = [f"[변경 일정안] {event.flight} 대신 {route}", price,
                  f"공항에서 택시로 직행 시 {hm(a.arrive)} 숙소 도착 예상"]

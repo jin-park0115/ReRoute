@@ -6,7 +6,7 @@ import pytest
 
 from reroute import api
 from reroute.gates.prefilter import gate_in
-from reroute.gates.recheck import pending_for_cancel
+from reroute.gates.recheck import pending_for_flight
 from reroute.pipeline import gmail
 from reroute.tools.loader import load_scenario_inputs
 from reroute.types import Proposal
@@ -48,4 +48,4 @@ def test_other_trip_withdraws_nothing():
     state, _, _ = _trip()
     _, (notice, _) = load_scenario_inputs("S4")
     event = notice.model_copy(update={"type": "flight_cancelled", "trip_id": "other"})
-    assert pending_for_cancel(event, state) == []
+    assert pending_for_flight(event, state) == []

@@ -72,7 +72,7 @@ class Memory(BaseModel):
             cleared=getattr(state, "cleared_preference_ids", []),
         )
 
-    def restore(self, state: TripState) -> None:
+    def restore(self, state: TripState, *, prior_choices=()) -> None:
         # 일정 저장 이전 버전에서 사라진 직접 추가 항목만 제외한다.
         if isinstance(self.options.get("must_keep"), list):
             self.options["must_keep"] = [i for i in self.options["must_keep"]
@@ -87,7 +87,7 @@ class Memory(BaseModel):
             state.cleared_preference_ids = self.cleared.copy()
         seen = set(self.cleared)
         counts: dict[str, int] = {}
-        valid = {a["id"] for a in state.alternatives}
+        valid = {a["id"] for a in state.alternatives}.union(prior_choices)
         for row in self.rejections:
             if row.proposal_id in seen:
                 continue
@@ -282,6 +282,7 @@ def _close_other_cards(store: Store, selected: UUID) -> None:
         old["cards"].clear()
         old["chat_options"].clear()
         old.pop("slack_pending", None)
+        old.pop("pending_taxi", None)
         for message in old["chat"]:
             if message.pop("card", None):
                 message["historical_card"] = True
@@ -309,6 +310,7 @@ def release_custom_watch(store: Store, trip_id: UUID) -> None:
         slack_watch.release(session)
         session.pop("slack_watch", None)
         session.pop("slack_pending", None)
+        session.pop("pending_taxi", None)
 
 
 def start_custom(store: Store, session: dict, previous: str | None, reviews: list[dict] | None) -> None:
@@ -404,6 +406,12 @@ def journey(store: Store, request: Request, reset_id: str | None = None, initial
                         row = store.save(row, {"chat_log": []})
                     else:
                         row = store.save(row, after)
+                elif request.method == "GET" and not row.finished_at and row.itinerary and row.itinerary.airport_taxi:
+                    # 여행 조회 중 감지한 운항 변경만 보존한다. 대기 중인 제안이나 메일은 저장하지 않는다.
+                    arrival = history.capture_arrival(session)
+                    if arrival and arrival != row.itinerary.taxi_arrival:
+                        itinerary = row.itinerary.model_copy(update={"taxi_arrival": arrival})
+                        row = store.save(row, {"itinerary": itinerary.model_dump(mode="json")})
                 if not was_done and session["onboarded"]:
                     store.finish_onboarding()
             request.state.trip_revision = row.revision

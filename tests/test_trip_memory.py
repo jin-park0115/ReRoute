@@ -994,12 +994,18 @@ def test_switch_invalidates_open_cards_only_for_owner(db):
 
 def test_approved_request_accepts_matching_reply_after_restore(db):
     c = start()
+    assert "approved_ride" not in trip(c)
     pid = trip(c)["proposals"][0]["proposal_id"]
     assert c.post("/approve", json={"proposal_id": pid}).is_success
     before = trip(c)
     trip_memory._active.clear()
     restored = trip(c)
     assert restored["proposals"] == before["proposals"]
+    assert restored["approved_ride"] == before["approved_ride"]
+    ride = restored["approved_ride"]
+    assert ride["proposal_id"] == pid and ride["alternative_id"] == restored["proposals"][0]["alternative_id"]
+    assert "20:50" in ride["depart"] and "09:00" in ride["pickup"]["CAR-1"]
+    assert not restored["steps"] and not restored.get("cards")
     assert restored["items"] == before["items"]
     car = next(i for i in restored["items"] if i["type"] == "rental")
     assert car["vendor_proposal_id"] == pid
@@ -1012,6 +1018,84 @@ def test_approved_request_accepts_matching_reply_after_restore(db):
     assert user_events.handle(reply, state).decision in ("intervene", "resume_resolved")
     assert next(i for i in state.items if i.id == car["id"]).vendor_status == "confirmed"
     assert user_events.handle(reply, state).decision == "silent_duplicate"
+
+
+@pytest.mark.parametrize("choice", ["두 번째 걸로", "시간만 늦춰줘"])
+def test_weather_edit_survives_reopen_without_replaying_card(db, choice):
+    c = start(scenario="S25")
+    original = trip(c)
+    old = c.post("/chat", json={"text": "실내 대안 보여줘"}).json()["card"]
+    card = c.post("/chat", json={"text": choice}).json()["card"]
+    assert c.post("/chat/confirm", json={"card_id": old["card_id"], "ok": True}).status_code == 404
+    assert trip(c)["items"] == original["items"]
+    action = {"card_id": card["card_id"], "ok": True}
+    assert c.post("/chat/confirm", json=action).is_success
+    before = trip(c)
+    assert c.post("/chat/confirm", json=action).status_code == 404
+    trip_memory._active.clear()
+    restored = trip(c)
+    assert restored["schedule_log"] == before["schedule_log"]
+    items = {i["id"]: i for i in restored["items"]}
+    assert "14:00" in items["TKT-1"]["at"]
+    for item in original["items"]:
+        if item["id"] != "APT-1":
+            assert items[item["id"]].get("name") == item.get("name")
+            assert items[item["id"]].get("at") == item.get("at")
+    apt = items["APT-1"]
+    if choice.startswith("두"):
+        assert "10:30" in apt["at"] and "공예 체험관" in apt["name"] and not apt["outdoor"]
+        assert not apt.get("place_coords")
+    else:
+        assert "12:00" in apt["at"] and "애월 해안 산책" in apt["name"]
+    assert c.post("/chat/confirm", json=action).status_code == 404
+
+
+@pytest.mark.parametrize("coords,valid", [
+    ({"latitude": 33.41, "longitude": 126.35}, True),
+    ({"latitude": 34, "longitude": 135}, True),
+    ({"latitude": 33.41}, False), ({"latitude": True, "longitude": 126}, False),
+    ({"latitude": "33.41", "longitude": 126.35}, False), ({"latitude": 33, "longitude": 181}, False),
+    ({"latitude": 33, "longitude": 126, "unexpected": "extra"}, False),
+    ({"latitude": 0, "longitude": 0}, False), ({"latitude": 33.46, "longitude": 126.32}, False),
+    ([33, 126], False), (None, False),
+])
+def test_reopen_checks_place_coords_for_map_and_route(db, coords, valid):
+    rows, _ = db
+    c = start(scenario="S25")
+    saved = rows[c.headers["X-Trip-Id"]]["itinerary"]
+    row = next(i for i in saved["items"] if i["id"] == "APT-1")
+    row["place_coords"] = coords
+    trip_memory._active.clear()
+    apt = next(i for i in trip(c)["items"] if i["id"] == "APT-1")
+    expected = coords if valid else None
+    assert apt["name"] == row["name"] and apt["at"] == row["at"]
+    assert apt.get("place_coords") == apt.get("coords") == expected
+
+
+@pytest.mark.parametrize("invalid_coords", [False, True])
+def test_last_place_can_be_undone_after_reopen(db, invalid_coords):
+    c = start(scenario="S25")
+    original = trip(c)
+    c.post("/chat", json={"text": "실내 대안 보여줘"})
+    card = c.post("/chat", json={"text": "두 번째 걸로"}).json()["card"]
+    assert c.post("/chat/confirm", json={"card_id": card["card_id"], "ok": True}).is_success
+    if invalid_coords:
+        saved = db[0][c.headers["X-Trip-Id"]]["itinerary"]
+        saved["schedule_log"][-1]["before_place"]["place_coords"] = {"latitude": 33.41}
+    trip_memory._active.clear()
+    changed = trip(c)
+    assert "before_place" not in changed["schedule_log"][-1]
+    preview = c.post("/chat", json={"text": "되돌려줘"}).json()
+    assert preview["card"] and preview["trip"]["items"] == changed["items"]
+    assert c.post("/chat/confirm", json={"card_id": preview["card"]["card_id"], "ok": True}).is_success
+    trip_memory._active.clear()
+    restored = trip(c)
+    assert restored["schedule_log"][-1]["undo"]
+    for old in original["items"]:
+        current = next(i for i in restored["items"] if i["id"] == old["id"])
+        for field in ("name", "at", "location", "outdoor", "weather_area", "place_coords"):
+            assert current.get(field) == old.get(field)
+    assert not c.post("/chat", json={"text": "되돌려줘"}).json()["card"]
 
 
 def test_user_trip_uses_current_local_day_after_restore(db):
@@ -1099,6 +1183,97 @@ def test_gmail_booking_trip_reconnects_without_reopening_settled_news(db, monkey
     assert trip(c)["proposals"][0]["status"] == "rejected"
     restored = next(s for s in trip_memory._active.values() if s["instance_id"] == uid)
     assert restored["gmail_seen"] == {"mail-old"}
+
+
+@pytest.mark.parametrize("delayed", [False, True])
+def test_airport_taxi_only_restores_approved_receipt_in_its_trip(db, monkeypatch, delayed):
+    from reroute.pipeline import routes
+
+    rows, _ = db
+    c = start()
+    cards = c.get("/bookings").json()["cards"]
+    flight, hotel = (next(card for card in cards if card["kind"] == kind) for kind in ("flight", "hotel"))
+
+    def booking(mails, state):
+        next(i for i in state.items if i.type == "flight").arrival_airport = "CJU"
+
+    monkeypatch.setattr(gmail_api, "trip_enabled", lambda: True)
+    monkeypatch.setattr(gmail_api, "booking_cards", lambda mode: (cards, []))
+    monkeypatch.setattr(gmail_api, "trip_booking", booking)
+    monkeypatch.setattr(gmail_api, "received", list)
+    monkeypatch.setattr(gmail_api, "news", lambda s: [])
+    monkeypatch.setattr(api, "_now", lambda s: datetime.fromisoformat("2027-05-24T17:50:00+09:00"))
+    monkeypatch.setenv("REROUTE_KAKAO_REST_KEY", "fake-key")
+    monkeypatch.setattr(routes, "taxi_summary", lambda *a, **kw: {"duration": 1200, "fare": {"taxi": 7000, "toll": 0}})
+    selected = {flight["id"]: {}, hotel["id"]: {"deadline": "23:59"}}
+    data = c.post("/trip", json={"selected": selected}).json()
+    c.headers["X-Trip-Id"] = data["instance_id"]
+    row = rows[data["instance_id"]]
+    assert c.post("/options", json={"checked_bag": True}).is_success
+    assert c.post("/preferences", json={"revision": -1, "options": {"max_extra_cost": 10000}}).is_success
+    body = {"trip_id": data["trip_id"], "flight_id": next(iter(data["taxi_airports"])), "airport": "CJU",
+            "destination_id": next(i["id"] for i in data["items"] if i["type"] == "hotel"),
+            "destination": {"latitude": 33.48765, "longitude": 126.54321}, "confirmed": True}
+    ref = c.post("/airport-taxi", json=body).json()["quote_id"]
+    assert "airport_taxi" not in row["itinerary"] and ref not in str(row)
+    other = start(scenario="S5")
+    assert c.post("/airport-taxi", json={"quote_id": ref}).status_code == 409
+    trip(c)
+    ref = c.post("/airport-taxi", json=body).json()["quote_id"]
+    # 다른 탭에서 공통 예산을 줄였으면 예전 견적을 그대로 저장할 수 없다.
+    assert other.post("/preferences", json={"revision": 0, "options": {"max_extra_cost": 5000}}).is_success
+    held = c.post("/airport-taxi", json={"quote_id": ref})
+    assert held.status_code == 409 and held.json()["status"] == "excluded"
+    assert c.post("/options", json={"max_extra_cost": 10000}).is_success
+
+    def active():
+        return next(s for s in trip_memory._active.values() if s["instance_id"] == data["instance_id"])
+
+    def delay(minutes):
+        state = active()["state"]
+        item = next(i for i in state.items if i.id == body["flight_id"])
+        arrival = datetime.fromisoformat(item.arrive)
+        state.notified.append({"event_id": "delay", "revision": 1,
+                               "occurred_at": (arrival + timedelta(minutes=minutes)).isoformat(), "key": {
+            "trip_id": state.trip_id, "flight": item.flight, "flight_date": arrival.date().isoformat(),
+            "after": (arrival + timedelta(minutes=minutes)).isoformat()}})
+
+    if delayed:
+        delay(60)
+    ref = c.post("/airport-taxi", json=body).json()["quote_id"]
+    done = c.post("/airport-taxi", json={"quote_id": ref}).json()
+    assert done["status"] == "approved" and done["estimate"]["cost"] == 7000
+    assert all(value not in str(row) for value in (ref, "33.48765", "126.54321", "fake-key"))
+    trip_memory._active.clear()
+    assert trip(c)["airport_taxi"] == done["estimate"]
+    if delayed:
+        assert not active()["state"].notified
+        assert "notified" not in row["itinerary"]
+        revision = row["revision"]
+        delay(30)
+        assert trip(c)["airport_taxi"] == done["estimate"] and row["revision"] == revision
+        assert c.post("/airport-taxi", json=body).json()["estimate"]["depart"] == done["estimate"]["depart"]
+        delay(90)
+        assert "바뀌었어요" in trip(c)["airport_taxi_notice"]
+        trip_memory._active.clear()
+        assert "바뀌었어요" in trip(c)["airport_taxi_notice"]
+        active()["cancelled_arrivals"] = {body["flight_id"]}
+        assert "결항" in trip(c)["airport_taxi_notice"]
+        trip_memory._active.clear()
+        assert "결항" in trip(c)["airport_taxi_notice"]
+        assert c.post("/airport-taxi", json=body).status_code == 409
+        row["itinerary"].pop("taxi_arrival")
+        trip_memory._active.clear()
+        assert "확인할 수 없어요" in trip(c)["airport_taxi_notice"]
+        trip_memory._active.clear()
+        assert "바뀌었어요" not in trip(c)["airport_taxi_notice"]
+    assert "airport_taxi" not in trip(other)
+    # 이전 버전의 Gmail 여행에서 직접 고른 교통편 기록은 유지하고, 예제 운임은 복원하지 않는다.
+    row["memory"]["rejections"] = [{"proposal_id": f"PRP-{uuid4().hex}", "reason": "cost_over",
+                                    "chosen": "ALT-LIMO", "at": "2027-05-24T17:45:00+09:00"}]
+    trip_memory._active.clear()
+    assert trip(c)["preferences_log"][0]["chosen"] == "ALT-LIMO"
+    assert not next(s for s in trip_memory._active.values() if s["instance_id"] == data["instance_id"])["state"].alternatives
 
 
 def test_authenticated_trip_weather_panel_follows_watch_and_correction(db, monkeypatch):

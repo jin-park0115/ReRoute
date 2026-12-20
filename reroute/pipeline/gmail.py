@@ -148,9 +148,7 @@ def to_event(mail: Mail, state: TripState, *, read=None) -> tuple[Event | None, 
     for line in lines:
         for pattern in _CANCEL:
             if m := pattern.search(line):
-                day = cancellation_day(mail, m[1], state.tz)
                 return Event.model_validate({**base, "type": "flight_cancelled", "flight": m[1],
-                                             **({"flight_date": day.isoformat()} if day else {}),
                                              "body": line[:BODY_MAX]}), "항공편 결항(보류)"
     if mail.item:
         return Event.model_validate({**base, "type": "vendor_reply", "item": mail.item, "body": reply_text(mail.text)}), "업체 회신"

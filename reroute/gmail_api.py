@@ -4,7 +4,6 @@ import os
 import threading
 from datetime import UTC, datetime, timedelta
 from time import monotonic
-from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 from google.auth.exceptions import GoogleAuthError
@@ -176,6 +175,7 @@ def trip_booking(mails: list[gmail.Mail], state: TripState) -> dict | None:
             continue
         item.depart = row["depart"]
         item.departure_airport = row["departure_airport"]
+        item.arrival_airport = row["location"]  # 예제에서 빌린 지역 대신 일치하는 예약 원문 기준
         booking = booking or row
     if booking:
         monitor.track(booking)
@@ -201,8 +201,7 @@ def _airport(s: dict) -> list[Event]:
     common = {"event_id": "EVT-" + rid, "source": "kac", "source_record_id": rid, "sender_verified": True,
               "trip_id": s["state"].trip_id, "flight": f.number, "occurred_at": r.checked}
     if cancelled:
-        day = f.arrive.astimezone(ZoneInfo(s["state"].tz)).date().isoformat()
-        return [Event(**common, type="flight_cancelled", before=f.arrive, flight_date=day, body=f"{f.number}편 공항 운항정보: 결항")]
+        return [Event(**common, type="flight_cancelled", before=f.arrive, body=f"{f.number}편 공항 운항정보: 결항")]
     return [Event(**common, type="flight_arrival_changed", before=f.arrive, after=r.arrival,
                   body=f"{f.number}편 공항 도착 시각 {f.arrive:%H:%M}에서 {r.arrival:%H:%M}로 변경")]
 

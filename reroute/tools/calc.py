@@ -269,7 +269,7 @@ def person_delay(state: TripState, now: datetime, minutes: int, *, arrival: date
     ready = arrival.astimezone(zone) if arrival is not None else add_minutes(base, minutes)
     result.new_times["delay_arrival"] = ready
     if arrival is None:
-        result.calc_steps.append(f"{getattr(first, 'name', first.id)} {base:%H:%M} + 지연 {minutes}분 = {ready:%H:%M} 도착")
+        result.calc_steps.append(f"{first.display_name} {base:%H:%M} + 지연 {minutes}분 = {ready:%H:%M} 도착")
     else:
         result.calc_steps.append(f"신고한 도착 예정 시각 {ready:%H:%M} 기준으로 다시 계산했어요.")
     prev, unknown = None, False
@@ -287,7 +287,8 @@ def person_delay(state: TripState, now: datetime, minutes: int, *, arrival: date
         if unknown:
             result.unconfirmed.append(item.id)
         maybe = f" → {UNKNOWN_TRAVEL}" if unknown else ""
-        name = getattr(item, "name", item.id)
+        name = item.display_name
+        result.new_times[f"arrive.{item.id}"] = ready  # 그 일정에 도착하는 시각(해결 후보가 이보다 이르면 안 된다, #178)
         if item.type == "rental":
             start = max(ready, parse_aware(item.pickup_at).astimezone(zone), key=as_utc)
             done = add_minutes(start, item.duration_min)

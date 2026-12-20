@@ -6,7 +6,10 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { AlternativesPage } from '../pages/AlternativesPage'
 import { HomePage } from '../pages/HomePage'
-import { ItineraryPage } from '../pages/ItineraryPage'
+import { ItineraryPage, selectDay } from '../pages/ItineraryPage'
+import { DayMap } from '../components/itinerary/DayMap'
+import { TimeGrid } from '../components/itinerary/TimeGrid'
+import { MapPin } from 'lucide-react'
 import type { Replay } from '../hooks/useReplay'
 import { WeatherNotice } from '../components/common/WeatherNotice'
 import { describe, expect, it } from 'vitest'
@@ -22,6 +25,151 @@ const runs: Record<string, Run> = Object.fromEntries(index.scenarios.map((e) => 
   entry: e, record: JSON.parse(read(e.state)) as StateRecord, log: parseLog(read(e.log)),
 }]))
 const view = (id: string, pos: number) => deriveView(runs[id], pos, index.trip)
+
+it('전체 시간표에서도 업체 확인 대기와 장소 변경이 구별된다', () => {
+  const rows = ['업체 확인 대기', '장소 변경'].map((text, i) => ({
+    key: String(i), at: '2027-05-25T10:30:00+09:00', icon: MapPin, title: '일정', category: '약속',
+    badge: { text, tone: 'neutral' as const },
+  }))
+  const html = renderToStaticMarkup(createElement(TimeGrid, { tz: 'Asia/Seoul', open: () => {},
+    days: [{ key: '2027-05-25', date: '5.25', label: '', rows }] }))
+  expect(html).toContain('업체 확인 대기')
+  expect(html).toContain('장소 변경')
+  expect(html).not.toContain('업체 확인 완료')
+})
+
+function itinerary(state: ReturnType<typeof view>, now: string) {
+  const replay = { view: state, weather: { linked: true, data: { now } } } as Replay
+  return renderToStaticMarkup(createElement(ItineraryPage, { r: replay, trip: index.trip, demo: false, go: () => {}, toast: () => {} }))
+}
+
+describe('내 일정의 공항 이동 경로 비교', () => {
+  const draw = (state: ReturnType<typeof view>) => itinerary(state, '2027-05-24T11:30:00Z')
+  const located = (pos = 1) => {
+    const state = structuredClone(view('S1', pos))
+    state.items.find(i => i.type === 'rental')!.place_coords = { latitude: 33.498, longitude: 126.522 }
+    state.items.find(i => i.type === 'hotel')!.place_coords = { latitude: 33.4822, longitude: 126.467 }
+    return state
+  }
+  const line = (html: string, stroke: string) =>
+    html.match(new RegExp(`<polyline points="([^"]+)" stroke="${stroke}"`))?.[1].split(' ')
+
+  it('기존 경유와 추천 이동을 함께 그리며, 도착 지연으로 픽업 행이 앞서도 공항부터 출발한다', () => {
+    const state = located()
+    const before = structuredClone(state)
+    const html = draw(state)
+    const via = line(html, '#475569')!
+    expect(via).toHaveLength(3)
+    expect(html).toContain('<iframe')
+    expect(html).toContain('목록 올리기')
+    expect(html).not.toContain('위치 미확인')
+    expect(line(html, '#1765d9')).toEqual([via[0], via[2]])
+    expect(html).toContain('stroke-dasharray="6 6"')
+    expect(html).toContain('1번 바른렌터카 제주공항점 일정 보기')
+    expect(html).toContain('21:40 도착 예상 · 42,000원')
+    expect(html).not.toContain('id="row-move"')
+    expect(state).toEqual(before)
+  })
+
+  it('실제 장소 위치가 없거나 겹치면 지도 위에 추정 경로를 만들지 않는다', () => {
+    const raw = draw(view('S1', 1))
+    expect(raw).toContain('위치 미확인')
+    expect(raw).toContain('id="row-CAR-1-old"')
+    expect(raw).not.toContain('<iframe')
+    expect(raw).not.toContain('목록 올리기')
+    expect(raw).not.toContain('좌표를 입력')
+    expect(raw).not.toContain('<polyline')
+    const state = located()
+    const hotel = state.items.find(i => i.type === 'hotel')!
+    hotel.place_coords = state.items.find(i => i.type === 'rental')!.place_coords
+    expect(draw(state)).toContain('같은 위치')
+    expect(draw(state)).not.toContain('<iframe')
+    expect(draw(state)).not.toContain('<polyline')
+    hotel.place_coords = { latitude: 89, longitude: 0 }
+    expect(draw(state)).toContain('위치 미확인')
+    expect(draw(state)).not.toContain('<iframe')
+    expect(draw(state)).not.toContain('<polyline')
+  })
+
+  it('승인 후에는 숙소까지 반영된 경로만 그린다', () => {
+    for (const pos of [2, 3]) {
+      const html = draw(located(pos))
+      expect(html).toContain('승인한 경로')
+      expect(line(html, '#1765d9')).toHaveLength(2)
+      expect(line(html, '#475569')).toBeUndefined()
+      expect(html).toContain('id="row-move"')
+    }
+  })
+
+  it('제안 전·거절·정정·만료·대체 항공편에는 지상 추천 경로가 없다', () => {
+    const expired = located()
+    expired.offer!.proposal!.status = 'expired'
+    for (const state of [view('S1', 0), view('S5', 2), view('S4', 2), expired, view('S8', 1)]) {
+      const html = draw(state)
+      expect(html).not.toContain('공항에서 숙소까지 이동 경로')
+      expect(line(html, '#1765d9')).toBeUndefined()
+    }
+  })
+
+  it('다른 날짜, 취소한 숙소, 목적지가 모호한 이동을 섞지 않는다', () => {
+    const later = located()
+    later.chosen!.arrive = '2027-05-25T00:15:00+09:00'
+    const cancelled = located()
+    cancelled.items.find(i => i.type === 'hotel')!.status = 'cancelled'
+    const multiple = located()
+    multiple.items.push({ ...multiple.items.find(i => i.type === 'hotel')!, id: 'another' })
+    for (const state of [later, cancelled, multiple]) {
+      expect(draw(state)).not.toContain('공항에서 숙소까지 이동 경로')
+    }
+  })
+})
+
+it('23:30 도착이 다음 날 00:30으로 밀리면 00:15 약속 뒤에 놓인다', () => {
+  const state = view('S1', 0)
+  const flight = { ...state.flight!, arrive: '2027-05-24T23:30:00+09:00' }
+  state.items = [flight, { ...flight, type: 'appointment', id: 'early', at: '2027-05-25T00:15:00+09:00' }]
+  state.arrival = '2027-05-25T00:30:00+09:00'
+  const html = itinerary(state, '2027-05-24T16:00:00Z')
+  expect(html).not.toContain('value="2027-05-24"')
+  expect(html).toContain('5.25/화 · 오늘')
+  expect(html).toContain(`id="row-${flight.id}"`)
+  expect(html.indexOf('id="row-early"')).toBeLessThan(html.indexOf(`id="row-${flight.id}"`))
+  expect(html).toContain('23:30</s> 00:30')
+  expect(itinerary(state, '2027-05-24T14:59:00Z')).toContain('5.25/화 · 내일')
+  expect(itinerary(state, '2027-05-01T00:00:00Z')).not.toMatch(/ · (오늘|내일)/)
+})
+
+it('승인된 KE9002의 두 공항을 모두 포함하고 미등록 출발 공항은 핀을 생략한다', () => {
+  const state = structuredClone(view('S8', 2))
+  state.items = [state.flight!]
+  const html = itinerary(state, state.arrival!)
+  expect(html).toContain('1번 KE9002 출발 일정 보기')
+  expect(html).toContain('2번 KE9002')
+  expect(html).toContain('126.641000')
+  state.chosen!.booking_card!.origin = 'XXX'
+  const unknown = itinerary(state, state.arrival!)
+  expect(unknown).not.toContain('1번 KE9002 출발 일정 보기')
+  expect(unknown).toContain('33.510400,126.491400')
+})
+
+it('핀 없는 지도는 여행지 중심을 쓰고 좌표도 없으면 지도 없이 안내한다', () => {
+  const props = { pins: [], title: '인천 일정 지도' }
+  for (const height of [200, 260, 640]) {
+    const html = renderToStaticMarkup(createElement(DayMap, { ...props, height, center: [37.4602, 126.4407] }))
+    expect(html).toContain('37.460200,126.440700')
+    expect(html).not.toContain('지도 데이터 © Google')
+  }
+  const empty = renderToStaticMarkup(createElement(DayMap, props))
+  expect(empty).toContain('이 일정은 지도에 위치를 표시할 수 없어요')
+  expect(empty).not.toContain('<iframe')
+})
+
+it('선택일 앞에 날짜가 추가돼도 선택을 유지하고 마지막 날이 사라지면 남은 날짜를 고른다', () => {
+  const days = ['2027-05-24', '2027-05-25'].map((key) => ({ key, date: key, rows: [], label: '' }))
+  expect(selectDay(days, days[1].key)).toBe(days[1])
+  expect(selectDay(days.slice(0, 1), days[1].key)).toBe(days[0])
+  expect(selectDay([], days[1].key)).toBeUndefined()
+})
 
 it('S25 야외 일정 예보와 대안을 지각 위험이나 교통 제안과 구분한다', () => {
   expect(view('S25', 0).weather).toEqual([])
