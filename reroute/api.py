@@ -180,7 +180,8 @@ def _news(state: TripState, event: Event, d: Decision) -> dict | None:
     common = set.intersection(*(set(i.at_risk) for i in impacts))  # 수하물을 모르면 두 갈래 모두 위험한 것만
     unknown = (len({frozenset(i.at_risk) for i in impacts}) > 1
                or any(i.transfer_time_unknown or i.unconfirmed for i in impacts))
-    return {"flight": event.flight, "before": event.before.isoformat(), "after": event.after.isoformat(),
+    return {"flight": event.flight, "flight_id": resolve_flight(state, event).id,
+            "before": event.before.isoformat(), "after": event.after.isoformat(),
             "at_risk": [i for i in impacts[0].at_risk if i in common], "unknown": unknown}
 
 
