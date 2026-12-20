@@ -41,6 +41,18 @@ def test_rank_and_budget_without_changes(trip):
     assert trip.model_dump() == before
 
 
+@pytest.mark.parametrize("lat,lng,example,keep", [
+    (33.41, 126.35, False, True), (33.41, 126.35, True, False),
+    (33.46, 126.32, False, False), (95, 181, False, False), (0, 0, False, False),
+    (None, 126, False, False),
+])
+def test_map_only_uses_search_result_coordinates(trip, lat, lng, example, keep):
+    coords = {"latitude": lat, "longitude": lng}
+    row = {**ROWS[0], "coords": coords, "example": example}
+    place, = choices(trip, [row])
+    assert place["place_coords"] == (coords if keep else None)
+
+
 def test_area_and_closure(trip):
     trip.items[0].weather_area = "서울 종로"
     assert [o["id"] for o in choices(trip)] == ["demo-3"]

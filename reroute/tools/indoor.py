@@ -5,9 +5,22 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from reroute.pipeline.open_meteo import AREAS
 from reroute.tools import schedule
 from reroute.tools.timeutil import add_minutes, as_utc, local_time, parse_aware
 from reroute.types import TripState
+
+
+def place_coords(coords: object) -> dict[str, float] | None:
+    """검색과 여행 복원에 같은 기준을 적용하고 지역 중심점은 제외한다."""
+    if not isinstance(coords, dict) or coords.keys() != {"latitude", "longitude"}:
+        return None
+    lat, lng = coords["latitude"], coords["longitude"]
+    if type(lat) not in (float, int) or type(lng) not in (float, int):
+        return None
+    if not (-85 <= lat <= 85 and -180 <= lng <= 180) or (lat, lng) == (0, 0) or (lat, lng) in AREAS.values():
+        return None
+    return {"latitude": lat, "longitude": lng}
 
 
 class Place(BaseModel):
@@ -114,6 +127,7 @@ def recommend_indoor(
         if matched:
             reason += f" 관심사({', '.join(matched)})와 맞아요."
         options[place.id] = {
+            "place_coords": None if place.example else place_coords(row.get("coords")),
             "id": place.id,
             "name": place.name,
             "price_krw": place.price_krw,

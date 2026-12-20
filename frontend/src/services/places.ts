@@ -1,13 +1,15 @@
-// 지도 핀 자리. 예약 데이터에는 좌표가 없어서 시연 여행(제주) 장소만 대략 좌표를 둔다.
-// 실제 여행에서 좌표를 받게 되면 이 표 대신 그 값을 쓴다. 표에 없는 장소는 지도에 핀을 찍지 않는다
+import type { Item } from '../types/records'
+
+// 공항 코드가 일치하거나 실제 장소 검색 결과가 있는 지점만 표시한다.
 export const AIRPORTS: Record<string, [number, number]> = {
   GMP: [37.5583, 126.7906],
   ICN: [37.4602, 126.4407],
   CJU: [33.5104, 126.4914], // 제주국제공항
 }
 
-export const PLACES: Record<string, [number, number]> = {
-  '바른렌터카 제주공항점': [33.4978, 126.4826], // 공항 남쪽 렌터카 하우스 부근(대략)
-  '해솔 스테이': [33.4887, 126.5003], // 제주시 연동 부근(시연용 가상 숙소)
-  '제주 박물관 입장권': [33.5131, 126.5492], // 국립제주박물관
+export function placePoint(item?: Item): [number, number] | undefined {
+  if (!item || item.status === 'cancelled' || !item.place_coords) return
+  const { latitude, longitude } = item.place_coords
+  if (Number.isFinite(latitude) && Number.isFinite(longitude) && Math.abs(latitude) <= 85
+    && Math.abs(longitude) <= 180 && (latitude || longitude)) return [latitude, longitude]
 }

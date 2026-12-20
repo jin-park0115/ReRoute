@@ -57,13 +57,14 @@ export function TimeGrid({ days, tz, open }: { days: TimelineDay[]; tz: string; 
                   const changed = !r.muted && (r.delayed || r.badge?.tone === 'warn')
                   const look = r.muted ? MUTED : `text-ink ${changed ? CHANGED : BAR[r.category] ?? 'bg-chip before:bg-primary'}`
                   return (
-                    <button key={r.key} type="button" onClick={() => open(r)} aria-label={`${hhmm(r.at, tz)} ${r.title}`}
+                    <button key={r.key} type="button" onClick={() => open(r)} aria-label={`${hhmm(r.at, tz)} ${r.title}${r.badge ? ' · ' + r.badge.text : ''}`}
                       className={`relative overflow-hidden rounded-xl py-2 pr-2 pl-3 text-left before:absolute before:inset-y-2 before:left-1 before:w-[3px] before:rounded-full ${look}`}>
                       <small className={`flex items-center gap-1 text-[11px] font-semibold tabular-nums ${r.muted ? 'line-through' : ''}`}>
                         <span className="text-sub">{hhmm(r.at, tz)}</span>
-                        {changed && <span className="text-[10px] font-bold text-warn">· 변경</span>}
+                        {r.delayed && <span className="text-[10px] font-bold text-warn">· 변경</span>}
                       </small>
                       <b className="line-clamp-2 text-[13px] leading-snug break-keep">{r.title}</b>
+                      {r.badge && <span className={`block text-[11px] font-semibold ${r.badge.tone === 'warn' ? 'text-warn' : 'text-sub'}`}>{r.badge.text}</span>}
                     </button>
                   )
                 })}

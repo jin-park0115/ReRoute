@@ -295,6 +295,80 @@ def test_w9_repeated_event(client):
     assert len(api._S["chat"]) == count
 
 
+def _switch_place(client):
+    ask(client)
+    result = confirm(client, ask(client, "두 번째 걸로"), ok=True)
+    assert result.is_success
+    return result.json()["trip"]
+
+
+def test_undo_place_is_explicit_and_restores_coordinates(client):
+    item = next(i for i in api._S["state"].items if i.id == "APT-1")
+    item.place_coords = {"latitude": 33.45, "longitude": 126.31}
+    item.lat, item.lng = 33.45, 126.31
+    changed = _switch_place(client)
+    assert "before_place" not in changed["schedule_log"][-1]
+    _, read_state, _ = api.tools_read.make_read_tools(api._S["state"])
+    assert "before_place" not in read_state()["schedule_log"][-1]
+    current = next(i for i in api._S["state"].items if i.id == item.id)
+    assert routes.point(current) is None and not current.place_coords
+    card = ask(client, "되돌려줘")
+    assert "공예 체험관" in card["text"] and item.name in card["text"]
+    assert confirm(client, card, ok=False).is_success
+    assert client.get("/trip").json()["items"] == changed["items"]
+    card = ask(client, "되돌려줘")
+    done = confirm(client, card, ok=True)
+    assert done.is_success
+    restored = next(i for i in api._S["state"].items if i.id == item.id)
+    assert (restored.name, restored.at, restored.location) == (item.name, item.at, item.location)
+    assert restored.outdoor and not hasattr(restored, "indoor_visit")
+    assert routes.point(restored) == restored.place_coords == item.place_coords
+    assert confirm(client, card, ok=True).status_code == 404
+    assert ask(client, "되돌려줘") is None
+
+
+@pytest.mark.parametrize("change", ["revision", "protected", "weather", "name"])
+def test_undo_place_revalidates_before_commit(client, change):
+    _switch_place(client)
+    card = ask(client, "되돌려줘")
+    state = api._S["state"]
+    item = next(i for i in state.items if i.id == "APT-1")
+    if change == "revision":
+        item.revision += 1
+    elif change == "protected":
+        state.traveler["must_keep"] = [item.id]
+    elif change == "weather":
+        old = state.schedule_log[-1]["before_place"]
+        state.weather_pending = {old["location"]: {"items": [item.id]}}
+    else:
+        item.name = "다른 장소"
+    before = client.get("/trip").json()["items"]
+    stale = confirm(client, card, ok=True)
+    assert stale.status_code == 409
+    assert stale.json()["trip"]["items"] == before
+
+
+def test_changed_location_is_shared_by_map_and_next_route(client, monkeypatch):
+    import json
+
+    from reroute.agent import indoor_chat
+
+    rows = json.loads(indoor_chat.SAMPLE.read_text(encoding="utf8"))
+    coords = {"latitude": 33.413, "longitude": 126.389}
+    for row in rows:
+        row.update(coords=coords, example=False)
+    monkeypatch.setattr(indoor_chat, "_records", lambda *args: rows)
+    _switch_place(client)
+    item = next(i for i in api._S["state"].items if i.id == "APT-1")
+    assert item.place_coords == routes.point(item) == coords
+
+
+def test_legacy_place_log_does_not_guess_location(client):
+    _switch_place(client)
+    api._S["state"].schedule_log[-1].pop("before_place")
+    assert ask(client, "되돌려줘") is None
+
+
 def test_w10_booking_revision(client):
     card = ask(client)
     next(i for i in api._S["state"].items if i.type == "ticket").revision += 1

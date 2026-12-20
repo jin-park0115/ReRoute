@@ -895,10 +895,21 @@ def apply(s, card, now):
             False,
         )
         target.indoor_visit = place
-        if place.get("coords"):
-            target.coords = place["coords"]
+        # 지도와 경로 계산이 같은 지점을 쓰도록 하고, 이전 좌표로 돌아가는 경로를 없앤다.
+        target.coords = target.place_coords = place.get("place_coords")
+        for key in ("lat", "lng"):
+            if hasattr(target, key):
+                delattr(target, key)
+        target.weather_area = None
         result.state.schedule_log[-1].update(
-            before_name=getattr(item, "name", item.id), after_name=place["name"]
+            before_name=getattr(item, "name", item.id), after_name=place["name"],
+            before_place={
+                "location": getattr(item, "location", None),
+                "outdoor": getattr(item, "outdoor", False),
+                "weather_area": getattr(item, "weather_area", None),
+                "coords": routes.point(item),
+                "place_coords": getattr(item, "place_coords", None),
+            },
         )
         result.message = f"{getattr(item, 'name', item.id)} → {place['name']} (왕복 이동 포함, 기존 시간 유지)"
         result.message += note
