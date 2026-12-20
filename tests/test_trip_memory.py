@@ -1050,12 +1050,38 @@ def test_weather_edit_survives_reopen_without_replaying_card(db, choice):
     assert c.post("/chat/confirm", json=action).status_code == 404
 
 
-def test_last_place_can_be_undone_after_reopen(db):
+@pytest.mark.parametrize("coords,valid", [
+    ({"latitude": 33.41, "longitude": 126.35}, True),
+    ({"latitude": 34, "longitude": 135}, True),
+    ({"latitude": 33.41}, False), ({"latitude": True, "longitude": 126}, False),
+    ({"latitude": "33.41", "longitude": 126.35}, False), ({"latitude": 33, "longitude": 181}, False),
+    ({"latitude": 33, "longitude": 126, "unexpected": "extra"}, False),
+    ({"latitude": 0, "longitude": 0}, False), ({"latitude": 33.46, "longitude": 126.32}, False),
+    ([33, 126], False), (None, False),
+])
+def test_reopen_checks_place_coords_for_map_and_route(db, coords, valid):
+    rows, _ = db
+    c = start(scenario="S25")
+    saved = rows[c.headers["X-Trip-Id"]]["itinerary"]
+    row = next(i for i in saved["items"] if i["id"] == "APT-1")
+    row["place_coords"] = coords
+    trip_memory._active.clear()
+    apt = next(i for i in trip(c)["items"] if i["id"] == "APT-1")
+    expected = coords if valid else None
+    assert apt["name"] == row["name"] and apt["at"] == row["at"]
+    assert apt.get("place_coords") == apt.get("coords") == expected
+
+
+@pytest.mark.parametrize("invalid_coords", [False, True])
+def test_last_place_can_be_undone_after_reopen(db, invalid_coords):
     c = start(scenario="S25")
     original = trip(c)
     c.post("/chat", json={"text": "실내 대안 보여줘"})
     card = c.post("/chat", json={"text": "두 번째 걸로"}).json()["card"]
     assert c.post("/chat/confirm", json={"card_id": card["card_id"], "ok": True}).is_success
+    if invalid_coords:
+        saved = db[0][c.headers["X-Trip-Id"]]["itinerary"]
+        saved["schedule_log"][-1]["before_place"]["place_coords"] = {"latitude": 33.41}
     trip_memory._active.clear()
     changed = trip(c)
     assert "before_place" not in changed["schedule_log"][-1]

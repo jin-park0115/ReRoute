@@ -6,9 +6,10 @@ from typing import Literal
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
-from pydantic import AwareDatetime, BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field, field_validator
 
 from reroute.agent.chat import mask
+from reroute.tools.indoor import place_coords as checked_place_coords
 from reroute.tools.timeutil import parse_aware
 from reroute.types import Item, Proposal, TripState
 
@@ -117,6 +118,11 @@ class PlaceBefore(BaseModel, extra="forbid"):
     weather_area: str | None
     coords: dict[Literal["latitude", "longitude"], float] | None
     place_coords: dict[Literal["latitude", "longitude"], float] | None
+
+    @field_validator("place_coords", mode="before")
+    @classmethod
+    def validate_place_coords(cls, value):
+        return checked_place_coords(value)
 
 
 class Change(BaseModel, extra="forbid"):
@@ -274,8 +280,9 @@ class Itinerary(BaseModel, extra="forbid"):
             for row in self.items
         ]
         for item in state.items:
-            if getattr(item, "place_coords", None):
-                item.coords = item.place_coords
+            if getattr(item, "place_coords", None) is not None:
+                # 좌표가 깨져도 나머지 일정은 열 수 있게 한다.
+                item.coords = item.place_coords = checked_place_coords(item.place_coords)
         if self.schedule_log:
             state.schedule_log = [change.model_dump(mode="json") for change in self.schedule_log]
         if self.vendor_requests:
