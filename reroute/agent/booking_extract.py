@@ -108,8 +108,9 @@ def _period(state: TripState) -> tuple[date, date]:
     return min(days), max(days)
 
 
-def _hhmm(value: Value | None) -> str | None:
-    m = re.search(r"\b(\d{1,2}):(\d{2})\b", value.value) if value else None
+def hhmm(text: str | None) -> str | None:
+    """읽어낸 시각 글("2027년 1월 17일 17:40" 등)에서 HH:MM만 뽑는다."""
+    m = re.search(r"\b(\d{1,2}):(\d{2})\b", text) if text else None
     return f"{int(m[1]):02d}:{m[2]}" if m else None
 
 
@@ -117,7 +118,7 @@ def classify(mail: Mail, reading: Reading, state: TripState) -> Card:
     values, dropped = _checked(reading, mail)
     received = mail.received_at.astimezone(ZoneInfo(state.tz))
     day = mail_date(values["date"].value, received) if "date" in values else None
-    start, end = _hhmm(values.get("time")), _hhmm(values.get("deadline"))
+    start, end = (hhmm(values[k].value) if k in values else None for k in ("time", "deadline"))
     at = local_time(day, start, state.tz) if day and start else None
     deadline = local_time(day, end, state.tz) if day and end else None
 
