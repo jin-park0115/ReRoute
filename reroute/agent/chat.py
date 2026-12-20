@@ -558,12 +558,13 @@ def status_text(state: TripState, item_id: str | None, news: dict | None = None)
     risk = [live[i] for i in news["at_risk"] if i in live]
     pickup = rental_status(state, item, news) if item and item.type == "rental" and item.id in live else None
     if pickup:
-        base = pickup
+        base = pickup.text
     if not news["at_risk"]:
         if news.get("unknown"):
             return f"{head} 일부 일정은 영향을 아직 확인하지 못했어요.\n{base}"
         if pickup:
-            return f"{head} 렌터카 외에 놓치거나 취소되는 일정은 없어요.\n{base}"
+            scope = "렌터카를 포함해" if pickup.on_time else "렌터카 외에"
+            return f"{head} {scope} 놓치거나 취소되는 일정은 없어요.\n{base}"
         return f"{head} 다시 계산해 보니 놓치거나 취소되는 일정은 없어요.\n{base}"
     if not risk:  # 위험했던 일정은 이미 바꾸거나 취소했다
         return f"{head}\n{base}"

@@ -143,7 +143,8 @@ def test_counter_time_and_rental_deadline_are_separate(gmail_trip, arrival, coun
         assert f"카운터 도착 예상은 {counter}" in reply and "11:40" in reply
         assert expected in reply and f"인수 완료 예상은 {done}" in reply
         assert ("마감(21:00)까지" in reply) is (done <= "21:00")
-        assert ("렌터카 외에 놓치거나 취소되는 일정은 없어요" in reply) is (done <= "21:00")
+        assert ("렌터카를 포함해 놓치거나 취소되는 일정은 없어요" in reply) is (counter <= "11:40")
+        assert ("렌터카 외에 놓치거나 취소되는 일정은 없어요" in reply) is (counter > "11:40" and done <= "21:00")
         assert "예약대로" not in reply
     assert car.model_dump() == before
 
@@ -157,20 +158,23 @@ def test_counter_time_and_rental_deadline_are_separate(gmail_trip, arrival, coun
     ("20:16", "예약 시각보다 늦어요", "마감을 넘겨"),
 ])
 def test_unknown_bag_separates_booking_and_closing(after, timing, closing):
-    from reroute.agent.chat_impact import rental_status
+    from reroute.agent.chat import status_text
 
     state = build_trip(load_trip_state(), cards(), {c.id: {} for c in cards()})
     state.traveler["checked_bag"] = None
     car = next(i for i in state.items if i.type == "rental")
-    news = {"flight_id": "FLT-1", "flight": "RR901", "after": f"2027-01-15T{after}:00+09:00"}
-    reply = rental_status(state, car, news)
+    news = {"flight_id": "FLT-1", "flight": "RR901", "before": "2027-01-15T10:40:00+09:00",
+            "after": f"2027-01-15T{after}:00+09:00", "at_risk": [car.id] if after == "20:16" else []}
+    reply = status_text(state, car.id, news)
+    assert ("렌터카를 포함해" in reply) is (after == "11:05")
     assert timing in reply and closing in reply
     assert ("수하물 여부" in reply) == (after in ("11:06", "20:06"))
     assert state.traveler["checked_bag"] is None
 
 
+@pytest.mark.parametrize("arrival", ["11:05", "11:35"])
 @pytest.mark.parametrize("missing", ["bag", "shuttle", "deadline", "no_leg"])
-def test_counter_time_unknown_is_not_a_promise(missing):
+def test_counter_time_unknown_is_not_a_promise(missing, arrival):
     from reroute.agent import chat
 
     state = build_trip(load_trip_state(), cards(), {c.id: {} for c in cards()})
@@ -185,8 +189,9 @@ def test_counter_time_unknown_is_not_a_promise(missing):
     if missing == "deadline":
         car.closes = None
     news = {"flight_id": "FLT-1", "flight": "RR901", "before": "2027-01-15T10:40:00+09:00",
-            "after": "2027-01-15T11:35:00+09:00", "at_risk": []}
+            "after": f"2027-01-15T{arrival}:00+09:00", "at_risk": []}
     reply = chat.status_text(state, car.id, news)
+    assert "렌터카를 포함해" not in reply
     assert "확인" in reply and "예약대로" not in reply and "인수할 수" not in reply
     if missing == "no_leg":
         news["after"] = "2027-01-15T12:40:00+09:00"
@@ -195,6 +200,21 @@ def test_counter_time_unknown_is_not_a_promise(missing):
     car.vendor_status = "waiting"
     car.reply_deadline = "2027-01-15T12:00:00+09:00"
     assert "업체 확인 대기" in chat.status_text(state, car.id, news)
+
+
+@pytest.mark.parametrize("open_24h,closes,on_time", [(True, None, True), (False, "12:00", True), (False, "11:59", False)])
+def test_on_time_summary_requires_pickup_before_closing(open_24h, closes, on_time):
+    from reroute.agent import chat
+
+    state = build_trip(load_trip_state(), cards(), {c.id: {} for c in cards()})
+    state.traveler["checked_bag"] = None
+    car = next(i for i in state.items if i.type == "rental")
+    car.open_24h, car.closes = open_24h, closes
+    news = {"flight_id": "FLT-1", "flight": "RR901", "before": "2027-01-15T10:40:00+09:00",
+            "after": "2027-01-15T11:05:00+09:00", "at_risk": []}
+    reply = chat.status_text(state, car.id, news)
+    assert "예약 시각에 맞출 수 있어요" in reply
+    assert ("렌터카를 포함해" in reply) is on_time
 
 
 def test_cancellation_after_delay_replaces_delay_news(gmail_trip):
