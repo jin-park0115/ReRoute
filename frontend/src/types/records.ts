@@ -89,6 +89,8 @@ export interface Item {
   home_card?: string
   added_by?: string // 사용자가 넣은 일정
   chat_edited?: boolean // 화면에서만 붙인다: 시각을 바꾸거나 추가하거나 지운 일정(ServerTrip.schedule_log)
+  schedule_change?: '장소 변경' | '시간 변경' | '장소·시간 변경'
+  place_coords?: { latitude: number; longitude: number } | null
 }
 
 export interface Proposal { source_event_id?: string; proposal_id: string; alternative_id: string; status: ProposalStatus }
@@ -159,6 +161,11 @@ export interface Draft { kind: DraftKind; text: string; citations: Citation[]; n
 export interface DelayImpact { at_risk: string[]; unconfirmed: string[] }
 
 export interface Snapshot {
+  approved_ride?: {
+    proposal_id: string; alternative_id: string; flight_id: string; hotel_id: string
+    airport_arrive: IsoTime; depart: IsoTime; arrive: IsoTime; cost: number; transfers: number
+    pickup: Record<string, IsoTime>; meeting_ids: string[]
+  }
   delay_impact?: DelayImpact
   proposals: Proposal[]
   items: Item[]
@@ -177,7 +184,8 @@ export interface ChatCard {
   travel_options?: { name: string; cost: number; arrive: IsoTime; reason: string; recommended: boolean }[]
   text: string
   buttons: string[]
-  action: { type: string }
+  choices?: string[]
+  action: { type: string; index?: number | null; over_budget?: boolean }
   travel?: {
     cost: number
     arrive: IsoTime
@@ -227,7 +235,7 @@ export interface ServerTrip extends Snapshot {
   steps: ServerStep[]
   preferences_log: { proposal_id: string; reason: string; chosen: string | null }[]
   chat: ChatMessage[]
-  schedule_log: { item_id: string; before: IsoTime | null; after: IsoTime | null; undo?: boolean }[]
+  schedule_log: { item_id: string; before: IsoTime | null; after: IsoTime | null; before_name?: string; after_name?: string; undo?: boolean }[]
   vendor_requests: { item_id: string; text: string; simulated: boolean; at: IsoTime }[]
 }
 

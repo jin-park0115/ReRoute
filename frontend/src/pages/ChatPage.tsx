@@ -31,7 +31,7 @@ export function ChatPage({ r, go, askBooking, onReselect, onConnect, onAdd, onRe
   const [text, setText] = useState('')
   const [suggestion, setSuggestion] = useState('')
   const [labels, setLabels] = useState<string[]>([])
-  const request = useRef<{ id: string; trip?: string; text: string } | null>(null)
+  const request = useRef<{ id: string; trip?: string; text: string; pick?: { card_id: string; choice: number } } | null>(null)
   const [sending, setSending] = useState<string | null>(null) // 보내는 중이거나 보내지 못한 말
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -73,13 +73,13 @@ export function ChatPage({ r, go, askBooking, onReselect, onConnect, onAdd, onRe
     }
   }
 
-  async function deliver(t: string, destination: OnboardingTrip, retry = false) {
-    if (!retry) request.current = { id: crypto.randomUUID(), trip: destination.instance_id, text: t }
+  async function deliver(t: string, destination: OnboardingTrip, retry = false, pick?: { card_id: string; choice: number }) {
+    if (!retry) request.current = { id: crypto.randomUUID(), trip: destination.instance_id, text: t, pick }
     const pending = request.current
     if (!pending || pending.trip !== destination.instance_id || pending.text !== t) return
     setSending(t)
     setText('')
-    if (await run(() => sendChat(t, pending.id, pending.trip))) setSending(null)
+    if (await run(() => sendChat(t, pending.id, pending.trip, pending.pick))) setSending(null)
   }
 
   async function say(t: string) {
@@ -182,7 +182,7 @@ export function ChatPage({ r, go, askBooking, onReselect, onConnect, onAdd, onRe
             </a>
             : <WeatherNotice key={w.item_id} advice={w} tz={trip.tz} />)}
           {missing.length > 0 && <p className="box">{missing.join(', ')} 일정은 예보가 부족해 이동 추천을 보류해요.</p>}
-          {trip && <ChatLog chat={trip.chat} tz={trip.tz} heldAt={heldAt} busy={busy} onConfirm={confirm} />}
+          {trip && <ChatLog chat={trip.chat} tz={trip.tz} heldAt={heldAt} busy={busy} onConfirm={confirm} onChoose={(choice, pick) => deliver(choice, trip, false, pick)} />}
           {sending && <UserBubble text={sending} />}
           {(busy || (API_URL && !trip && !error)) && (
             <p className="sub mt-4 flex items-center gap-2"><LoaderCircle size={16} className="animate-spin" aria-hidden />

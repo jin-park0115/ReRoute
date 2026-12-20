@@ -14,7 +14,12 @@ EVAL = ROOT / "eval" / "scenarios_eval.json"
 # 기존 파일(S1~S7, E01~E17)은 그대로 두고, 새 시나리오는 트랙 폴더의 자기 파일에만 넣는다(#105)
 BASE = {"dev": DATA / "events.json", "eval": EVAL}
 TRACKS = {"dev": DATA / "scenarios", "eval": ROOT / "eval" / "scenarios"}
-WEATHER_SAMPLES = {"jeju", "heavy-rain", "wind", "mock-typhoon", "below", "below-repeat", "combined"}
+WEATHER_SAMPLES = {
+    "jeju", "heavy-rain", "wind", "mock-typhoon", "below", "below-repeat", "combined",
+    "eval-seongsan-rain", "eval-hallim-gust", "eval-pyoseon-marginal",
+    "eval-gujwa-downpour", "eval-daejeong-downpour", "eval-jocheon-wind",
+    "eval-jocheon-wind-update", "eval-andeok-rain", "eval-andeok-clearing",
+}
 
 
 def scenario_files(kind: str) -> list[Path]:
@@ -109,9 +114,10 @@ def apply_overrides(state_dict: dict, overrides: dict) -> dict:
                 items[item_id]["reservation_id"] = value
             case ["items", item_id, "depart"] if item_id in items and items[item_id]["type"] == "flight":
                 items[item_id]["depart"] = parse_aware(value).isoformat()
-            case ["items", item_id, "location"] if item_id in items and items[item_id]["type"] == "ticket":
+            # 숙소 주소는 숙소까지 이동시간 조회용(예약 메일의 주소와 같은 값)
+            case ["items", item_id, "location"] if item_id in items and items[item_id]["type"] in ("ticket", "hotel"):
                 if not isinstance(value, str) or not value.strip():
-                    raise ValueError("입장권의 장소가 필요합니다")
+                    raise ValueError("장소가 필요합니다")
                 items[item_id]["location"] = value
             case ["items", item_id, "outdoor"] if item_id in items:
                 if type(value) is not bool:

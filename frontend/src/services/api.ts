@@ -164,21 +164,40 @@ const USER_TYPE: Partial<Record<ServerStep['decision'], string>> = { apply_appro
 /** 챗봇이 바꾼 서버 상태를 다른 화면도 보게 기록에 합친다(#111). run은 원래 기록.
  *  서버가 다른 여행이거나 화면(pos)보다 뒤처져 있으면 null: 그때는 다른 화면에 반영하지 않는다. */
 export function mergeTrip(run: Run, pos: number, trip: ServerTrip, serverSchedule = false): { run: Run; pos: number } | null {
-  const edited = new Set(trip.schedule_log.map((l) => l.item_id))
-  const now: ServerTrip = { ...trip, items: trip.items.map((i) => (edited.has(i.id) ? { ...i, chat_edited: true } : i)) }
+  // 되돌린 작업은 짝으로 지우고, 항목별로 남은 장소와 시각 변경을 각각 비교한다.
+  const edited = new Map<string, ServerTrip['schedule_log']>()
+  for (const entry of trip.schedule_log) {
+    const entries = edited.get(entry.item_id) ?? []
+    if (entry.undo) entries.pop()
+    else entries.push(entry)
+    edited.set(entry.item_id, entries)
+  }
+  const now: ServerTrip = { ...trip, items: trip.items.map((i) => {
+    const edits = edited.get(i.id)
+    if (!edits?.length) return i
+    const places = edits.filter(e => e.before_name && e.after_name)
+    const moved = places.length > 0 && places.at(-1)?.after_name === i.name && places[0].before_name !== i.name
+    const first = edits.find(e => e.before && e.after)
+    const shifted = first?.before && i.at && Date.parse(first.before) !== Date.parse(i.at)
+    const schedule_change = moved && shifted ? '장소·시간 변경' : moved ? '장소 변경' : shifted ? '시간 변경' : undefined
+    return { ...i, chat_edited: true, schedule_change }
+  }) }
   // 복원한 여행과 녹화 파일 없는 Slack·날씨 여행에 이전 예제의 이벤트를 섞지 않는다.
   const replayed = now.items.some((i) => i.demo_request_id && i.vendor_status !== 'waiting')
   const restored = trip.instance_id && !trip.steps.length && trip.scenario_id === run.entry.id
   if (restored || trip.scenario_id === 'custom' || trip.scenario_id === 'weather-live'
-    || (serverSchedule && (trip.instance_id || trip.weather || ('slack' in trip && trip.slack)))) {
+    || (serverSchedule && (trip.instance_id || trip.weather || trip.steps.some(s => s.shown.weather_area)
+      || ('slack' in trip && trip.slack)))) {
     // Gmail로 만든 여행: 서버가 처리한 소식(이벤트 요약이 붙은 단계)과 그 뒤 사용자 행동을 그대로 보여 준다.
     // 예약으로 만든 여행은 제안 없이 시작하므로, 처음 상태에는 제안·알림을 비워 둬야 어느 소식이 제안을 냈는지 찾는다
     const served = trip.steps.some((s) => s.event) ? trip.steps : []
-    const initial = { items: now.items, proposals: served.length ? [] : trip.proposals, notified: served.length ? [] : trip.notified, delay_impact: trip.delay_impact }
+    const initial = { items: now.items, proposals: served.length ? [] : trip.proposals, notified: served.length ? [] : trip.notified,
+      delay_impact: trip.delay_impact, approved_ride: trip.approved_ride }
     const steps = served.map((s) => toStep(now, s, s.event ?? {
       event_id: s.after_event, source: 'user', source_record_id: s.after_event, type: USER_TYPE[s.decision] ?? 'user_answer',
       trip_id: served.find((x) => x.event)?.event?.trip_id ?? '', tz: trip.tz, occurred_at: new Date().toISOString(),
     }))
+    if (steps.length) steps[steps.length - 1].approved_ride = trip.approved_ride
     const record = { scenario_id: trip.scenario_id, budget: trip.options?.max_extra_cost ?? null, initial, steps }
     return { run: { ...run, record, log: served.map((s) => toLog(run, trip, s)) }, pos: steps.length }
   }
@@ -223,7 +242,8 @@ export function mergeTrip(run: Run, pos: number, trip: ServerTrip, serverSchedul
     }))
     log.push(toLog(run, trip, s, same ? rec.after_event : undefined))
   }
-  steps.push({ ...steps.pop()!, proposals: now.proposals, items: now.items, notified: now.notified, delay_impact: now.delay_impact })
+  steps.push({ ...steps.pop()!, proposals: now.proposals, items: now.items, notified: now.notified,
+    delay_impact: now.delay_impact, approved_ride: now.approved_ride })
   // 뒤 소식의 기록에는 챗봇이 바꾼 일정이 없어 그 일정만 덮어쓴다
   const mine = now.items.filter((i) => i.chat_edited)
   const rest = follows && !replayed ? run.record.steps.slice(served.length) : []
@@ -384,9 +404,9 @@ async function chat(path: string, body: object): Promise<ChatResult> {
   const res = await send<Omit<ChatResult, 'held'>>(path, postBody(body))
   return { ...res.body, held: res.held }
 }
-export const sendChat = (text: string, request_id?: string, tripId?: string) => {
+export const sendChat = (text: string, request_id?: string, tripId?: string, pick?: { card_id: string; choice: number }) => {
   if (personal && tripId !== active?.id) throw new ApiError(412, '여행을 다시 확인해 주세요.')
-  return chat('/chat', { text, request_id })
+  return chat('/chat', { text, request_id, ...pick })
 }
 export type DemoOutcome = 'confirmed' | 'declined' | 'timeout'
 export const replayReply = (request_id: string, outcome: DemoOutcome) => chat('/chat/demo-reply', { request_id, outcome })

@@ -1,0 +1,86 @@
+[
+  {
+    "id": "demo-0",
+    "name": "[예제] 해안 전시실",
+    "area": "제주 애월",
+    "indoor": true,
+    "hours": {
+      "2027-05-25": [
+        "10:00",
+        "17:00"
+      ],
+      "2027-05-26": null
+    },
+    "one_way_min": 5,
+    "visit_min": 40,
+    "price_krw": 0,
+    "tags": [
+      "미술"
+    ],
+    "source": "sample-data/indoor.json#demo-0",
+    "example": true
+  },
+  {
+    "id": "demo-1",
+    "name": "[예제] 공예 체험관",
+    "area": "제주 애월",
+    "indoor": true,
+    "hours": {
+      "2027-05-25": [
+        "10:00",
+        "17:00"
+      ],
+      "2027-05-26": null
+    },
+    "one_way_min": 6,
+    "visit_min": 40,
+    "price_krw": 3000,
+    "tags": [
+      "공예"
+    ],
+    "source": "sample-data/indoor.json#demo-1",
+    "example": true
+  },
+  {
+    "id": "demo-2",
+    "name": "[예제] 역사 자료관",
+    "area": "제주 애월",
+    "indoor": true,
+    "hours": {
+      "2027-05-25": [
+        "10:00",
+        "17:00"
+      ],
+      "2027-05-26": null
+    },
+    "one_way_min": 7,
+    "visit_min": 40,
+    "price_krw": 6000,
+    "tags": [
+      "역사"
+    ],
+    "source": "sample-data/indoor.json#demo-2",
+    "example": true
+  },
+  {
+    "id": "demo-3",
+    "name": "[예제] 도심 전시실",
+    "area": "서울 종로",
+    "indoor": true,
+    "hours": {
+      "2027-05-25": [
+        "10:00",
+        "17:00"
+      ],
+      "2027-05-26": null
+    },
+    "one_way_min": 8,
+    "visit_min": 40,
+    "price_krw": 9000,
+    "tags": [
+      "미술"
+    ],
+    "source": "sample-data/indoor.json#demo-3",
+    "example": true
+  }
+]

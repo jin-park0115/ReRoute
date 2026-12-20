@@ -6,9 +6,10 @@ from typing import Literal
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
-from pydantic import AwareDatetime, BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field, field_validator
 
 from reroute.agent.chat import mask
+from reroute.tools.indoor import place_coords as checked_place_coords
 from reroute.tools.timeutil import parse_aware
 from reroute.types import Item, Proposal, TripState
 
@@ -23,6 +24,8 @@ ITEM_FIELDS = {
     "at",
     "duration_min",
     "weather_area",
+    "outdoor",
+    "place_coords",
     "opens",
     "closes",
     "open_24h",
@@ -108,11 +111,77 @@ class Delay(BaseModel, extra="forbid"):
     arrival: AwareDatetime
 
 
+class PlaceBefore(BaseModel, extra="forbid"):
+    """장소 복원에 필요한 값만 남긴다. 검색 응답과 이동 경로는 저장하지 않는다."""
+    location: str | None
+    outdoor: bool
+    weather_area: str | None
+    coords: dict[Literal["latitude", "longitude"], float] | None
+    place_coords: dict[Literal["latitude", "longitude"], float] | None
+
+    @field_validator("place_coords", mode="before")
+    @classmethod
+    def validate_place_coords(cls, value):
+        return checked_place_coords(value)
+
+
 class Change(BaseModel, extra="forbid"):
     undo: bool = Field(default=False, exclude_if=lambda v: not v)
     item_id: str
     before: AwareDatetime | None
     after: AwareDatetime | None
+    before_name: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    after_name: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    before_place: PlaceBefore | None = Field(default=None, exclude_if=lambda v: v is None)
+
+
+class ApprovedRide(BaseModel, extra="forbid"):
+    """재진입 화면용 승인 결과. 명령·원문·후보 목록은 저장하지 않는다."""
+
+    proposal_id: str
+    alternative_id: str
+    hotel_id: str
+    flight_id: str
+    airport_arrive: AwareDatetime
+    depart: AwareDatetime
+    arrive: AwareDatetime
+    cost: int
+    transfers: int
+    meeting_ids: list[str] = []
+    pickup: dict[str, AwareDatetime] = {}
+
+
+def approved_ride(session) -> ApprovedRide | None:
+    state = session["state"]
+    hotels = [i for i in state.items if i.type == "hotel" and i.status != "cancelled"]
+    if len(hotels) != 1:
+        return None
+    for p in reversed(state.proposals):
+        if p.status != "approved":
+            continue
+        saved = session.get("saved_ride")
+        if saved and (saved.proposal_id, saved.alternative_id, saved.hotel_id) == (
+            p.proposal_id, p.alternative_id, hotels[0].id
+        ) and any(i.id == saved.flight_id and i.type == "flight" and i.status != "cancelled" for i in state.items):
+            return saved
+        shown = next((s["shown"] for s in reversed(session.get("steps", []))
+                      if s["shown"].get("proposal_id") == p.proposal_id), None)
+        if not shown:
+            continue
+        ride = next((a for a in shown["alternatives"] if a["id"] == p.alternative_id
+                     and a["pass"] and a.get("kind") != "flight"), None)
+        times = (shown.get("impact") or {}).get("new_times", {})
+        flights = [i for i in state.items if i.type == "flight" and i.status != "cancelled" and i.id in times]
+        if ride and len(flights) == 1 and times.get("airport_exit"):
+            return ApprovedRide(
+                proposal_id=p.proposal_id, alternative_id=p.alternative_id, hotel_id=hotels[0].id,
+                flight_id=flights[0].id, airport_arrive=times[flights[0].id], depart=times["airport_exit"],
+                arrive=ride["arrive"], cost=ride["cost"], transfers=ride["transfers"],
+                meeting_ids=ride.get("kept") or [],
+                pickup={i.id: times[i.id] for i in state.items if i.type == "rental" and i.id in times
+                        and getattr(i, "vendor_proposal_id", None) == p.proposal_id},
+            )
+    return None
 
 
 class RequestRecord(BaseModel, extra="forbid"):
@@ -129,6 +198,7 @@ class Itinerary(BaseModel, extra="forbid"):
     scenario_time: AwareDatetime
     label: str
     approved: bool = False  # 초기 버전은 승인 여부만 저장했다.
+    ride: ApprovedRide | None = Field(default=None, exclude_if=lambda v: v is None)
     schedule_log: list[Change] = []
     vendor_requests: list[RequestRecord] = []
     delay: Delay | None = None
@@ -156,8 +226,23 @@ class Itinerary(BaseModel, extra="forbid"):
         ):
             name = f"제주 {name}"
         day = session.get("scenario_time") or session["created_at"]
+        changes = []
+        log = getattr(state, "schedule_log", [])
+        for entry in log:
+            row = {k: clean(v) if k in ("before_name", "after_name") and v else v
+                   for k, v in entry.items() if k != "before_place"}
+            # 마지막 변경만 복원 가능하다. 종료한 여행에는 이전 위치를 남기지 않는다.
+            if (entry is log[-1] and entry.get("before_place")
+                    and not session.get("finish") and not session.get("finished_at")):
+                place = dict(entry["before_place"])
+                for key in ("location", "weather_area"):
+                    if place.get(key):
+                        place[key] = clean(place[key])
+                row["before_place"] = place
+            changes.append(row)
         return cls(
-            schedule_log=getattr(state, "schedule_log", []),
+            schedule_log=changes,
+            ride=approved_ride(session),
             vendor_requests=[{"item_id": r["item_id"], "at": r["at"]} for r in getattr(state, "vendor_requests", [])],
             delay=session.get("active_delay"),
             trip_id=state.trip_id,
@@ -194,6 +279,10 @@ class Itinerary(BaseModel, extra="forbid"):
             Item.model_validate({k: v for k, v in row.items() if k in ITEM_FIELDS})
             for row in self.items
         ]
+        for item in state.items:
+            if getattr(item, "place_coords", None) is not None:
+                # 좌표가 깨져도 나머지 일정은 열 수 있게 한다.
+                item.coords = item.place_coords = checked_place_coords(item.place_coords)
         if self.schedule_log:
             state.schedule_log = [change.model_dump(mode="json") for change in self.schedule_log]
         if self.vendor_requests:

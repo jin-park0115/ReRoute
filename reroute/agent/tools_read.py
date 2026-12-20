@@ -41,7 +41,8 @@ def make_read_tools(state: TripState, current_event_id: str | None = None) -> li
 
     def get_trip_state() -> dict:
         """현재 여행 상태: 일정 항목·리비전·이동 구간·이전 제안·이미 받은 소식(notified). 이번 이벤트는 notified에 없다."""
-        data = state.model_dump(mode="json")
+        # 장소 되돌리기에 쓰는 이전 주소·좌표는 모델이 읽을 필요가 없다.
+        data = state.model_dump(mode="json", exclude={"schedule_log": {"__all__": {"before_place"}}})
         # 관문(#17)이 이번 이벤트를 먼저 notified에 적어 둔다. 보여 주면 모델이 자기 자신을 중복으로 오해한다
         # 실시간 날씨의 시간별 원자료는 코드가 대안별로 비교한다. 모델 입력에는 넣지 않는다.
         data["notified"] = [n for n in data["notified"]
