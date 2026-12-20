@@ -39,6 +39,10 @@ class Receipt(BaseModel, extra="forbid"):
     source: Literal["kakao_mobility"] = "kakao_mobility"
     airport: Literal["CJU", "GMP", "ICN"]
     flight_id: str
+    # 이전에 저장한 견적도 복원하되, 항공편을 대조할 수 없으면 재조회를 안내한다.
+    flight_number: str | None = None
+    flight_arrival: AwareDatetime | None = None
+    traffic_basis: Literal["current", "forecast"] = "current"
     destination_id: str
     destination_revision: int
     checked_at: AwareDatetime
@@ -52,6 +56,21 @@ class Receipt(BaseModel, extra="forbid"):
 
 class Unavailable(ValueError):
     pass
+
+
+def saved_notice(session: dict, receipt: Receipt) -> str | None:
+    """승인 기록은 보존하고 현재 항공편에 맞는지 외부 호출 없이 확인한다."""
+    state = session["state"]
+    flight = next((i for i in state.items if i.id == receipt.flight_id and i.type == "flight"), None)
+    if receipt.flight_id in session.get("cancelled_arrivals", set()):
+        return "결항 안내가 있어요. 새 항공편을 확인한 뒤 택시 견적을 다시 조회해 주세요."
+    if (not flight or flight.status == "cancelled" or not receipt.flight_arrival or not receipt.flight_number
+            or receipt.flight_number != getattr(flight, "flight", None)
+            or receipt.airport != getattr(flight, "arrival_airport", None) or not getattr(flight, "arrive", None)):
+        return "승인 당시의 항공편을 확인할 수 없어요. 항공편을 확인한 뒤 택시 견적을 다시 조회해 주세요."
+    if as_utc(schedule._latest_after(state, flight)) != as_utc(receipt.flight_arrival):
+        return "항공편 도착 시각이 바뀌었어요. 택시 견적을 다시 조회해 주세요."
+    return None
 
 
 def _context(state: TripState, route: Route, now: datetime):
@@ -85,16 +104,17 @@ def _context(state: TripState, route: Route, now: datetime):
     depart = impact.new_times.get("airport_exit")
     if not depart or as_utc(depart) < as_utc(now):
         raise Unavailable("공항 출발 예정 시각을 다시 확인해 주세요.")
-    return target, segment, impact
+    return flight, target, segment, impact
 
 
-def _fare(route: Route) -> tuple[int, int, int]:
+def _fare(route: Route, forecast: datetime | None) -> tuple[int, int, int]:
     if not os.getenv("REROUTE_KAKAO_REST_KEY", "").strip():
         raise Unavailable("경로 조회가 설정되지 않아 택시 시간과 요금 확인이 필요해요.")
     lat, lon = AIRPORTS[route.airport]
     if external.limited():
         raise Unavailable("오늘의 경로 조회 한도에 도달했어요. 요금을 다시 확인해 주세요.")
-    summary = routes.taxi_summary({"latitude": lat, "longitude": lon}, route.destination.model_dump())
+    summary = routes.taxi_summary({"latitude": lat, "longitude": lon}, route.destination.model_dump(),
+                                  forecast=forecast)
     try:
         seconds, taxi, toll = summary["duration"], summary["fare"]["taxi"], summary["fare"]["toll"]
     except (KeyError, TypeError):
@@ -139,8 +159,10 @@ def _onward(state: TripState, meeting: Item) -> tuple[bool, str]:
 
 
 def quote(state: TripState, route: Route, now: datetime) -> dict:
-    target, segment, impact = _context(state, route, now)
-    minutes, taxi, toll = _fare(route)
+    flight, target, segment, impact = _context(state, route, now)
+    depart = impact.new_times["airport_exit"]
+    forecast = depart if routes.future(depart) else None
+    minutes, taxi, toll = _fare(route, forecast)
     segment.alternatives = [{"id": "ALT-TAXI", "mode": "taxi", "travel_min": minutes,
                              "cost": taxi + toll, "transfers": 0}]
     direct = target.type == "appointment"
@@ -148,8 +170,10 @@ def quote(state: TripState, route: Route, now: datetime) -> dict:
     choice, = find_alternatives(segment, impact, {}, direct_meeting=target if direct else None, recommend=False)
     receipt = Receipt(
         airport=route.airport, flight_id=route.flight_id, destination_id=target.id,
+        flight_number=flight.flight, flight_arrival=impact.new_times[flight.id],
+        traffic_basis="forecast" if forecast else "current",
         destination_revision=target.revision, checked_at=now,
-        depart=impact.new_times["airport_exit"], arrive=choice.arrive, minutes=minutes,
+        depart=depart, arrive=choice.arrive, minutes=minutes,
         taxi=taxi, toll=toll, cost=choice.cost,
     )
     onward, note = _onward(state, target) if direct else (True, "")

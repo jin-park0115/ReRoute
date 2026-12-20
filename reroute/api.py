@@ -479,8 +479,11 @@ def _trip(s: dict) -> dict:
                      label=trip_history.Itinerary.capture(s).label,
                      expires_at=(end + trip_history.RETENTION).isoformat() if end else None,
                      shared=s["shared"], shared_revision=s["shared_revision"], overrides=sorted(s["overrides"]))
-    if s.get("airport_taxi"):
-        extra["airport_taxi"] = s["airport_taxi"].model_dump(mode="json")
+    if receipt := s.get("airport_taxi"):
+        if notice := airport_taxi.saved_notice(s, receipt):
+            extra["airport_taxi_notice"] = notice
+        else:
+            extra["airport_taxi"] = receipt.model_dump(mode="json")
     if s.get("gmail") and not s.get("finished_at"):
         extra["taxi_airports"] = {i.id: i.arrival_airport for i in state.items
                                   if i.type == "flight" and i.status != "cancelled"

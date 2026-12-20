@@ -20,7 +20,9 @@ function Estimate({ value: e, trip }: { value: TaxiEstimate; trip: ServerTrip })
     <h3 className="mt-1 text-lg font-bold tabular-nums">약 {e.minutes}분 · {won(e.cost)}</h3>
     <p className="sub">{dayLabel(e.depart, tz)} {hhmm(e.depart, tz)} 출발 → {when(e.arrive, tz, e.depart)} 도착 예상</p>
     <p className="sub">택시비 {won(e.taxi)} + 통행료 {won(e.toll)} · 환승 0회</p>
-    <small className="text-sub">카카오모빌리티 · {dayLabel(e.checked_at, tz)} {hhmm(e.checked_at, tz)} 조회 당시 교통 기준</small>
+    <small className="block text-sub">카카오모빌리티 · {dayLabel(e.checked_at, tz)} {hhmm(e.checked_at, tz)} 조회
+      <span className="block">{e.traffic_basis === 'forecast' ? '공항 출발 예정 시각의 교통 예측' : '조회 당시 교통 기준'}</span>
+    </small>
   </>
 }
 
@@ -38,8 +40,9 @@ export function AirportTaxi({ trip, sync }: { trip: ServerTrip; sync: (trip: Ser
   const deadline = target?.type === 'hotel' ? target.checkin_until : target?.at
   const stored = target?.place_coords
   const point = stored ? pointFrom([stored.latitude, stored.longitude].join(',')) : pointFrom(coords)
-  const saved = trip.airport_taxi
-  if ((!trip.taxi_airports && !saved) || trip.scenario_id !== 'custom') return null
+  const notice = trip.airport_taxi_notice
+  const saved = notice ? undefined : trip.airport_taxi
+  if ((!trip.taxi_airports && !saved && !notice) || trip.scenario_id !== 'custom') return null
 
   const clear = () => { setResult(undefined); setError('') }
   const submit = async (quoteId?: string) => {
@@ -64,12 +67,13 @@ export function AirportTaxi({ trip, sync }: { trip: ServerTrip; sync: (trip: Ser
 
   return <section className="box" aria-label="공항 편도 택시">
     <h2 className="mt-0">공항에서 택시로 이동</h2>
+    {notice && <p role="status" className="mt-2 font-semibold">{notice}</p>}
     {saved && <div className="my-3 rounded-xl bg-white p-3">
       <b>승인 당시의 편도 예상치</b>
       <Estimate value={saved} trip={trip} />
     </div>}
     {trip.taxi_airports && (!flights.length || !targets.length
-      ? <p className="sub">도착 공항과 숙소 또는 약속 장소를 확인해 주세요.</p>
+      ? !notice && <p className="sub">도착 공항과 숙소 또는 약속 장소를 확인해 주세요.</p>
       : <fieldset disabled={busy} className="mt-3 grid gap-3">
         <label>도착 항공편
           <select className="mt-1 w-full rounded-xl border border-field bg-white p-3" value={flightId}
@@ -98,7 +102,7 @@ export function AirportTaxi({ trip, sync }: { trip: ServerTrip; sync: (trip: Ser
               autoComplete="off" placeholder="위도, 경도" onChange={e => { setCoords(e.target.value); clear() }} />
             {!point && <span className="sub"> 정확한 위치를 확인해야 조회할 수 있어요.</span>}
           </label>)}
-        <p className="sub">조회와 승인 시 출발·도착 좌표만 카카오모빌리티에 보내요. 실제 탑승 시 시간과 요금은 달라질 수 있어요.</p>
+        <p className="sub">조회와 승인 시 출발·도착 좌표를 카카오모빌리티에 보내요. 출발까지 10분 넘게 남으면 출발 예정 시각도 보내 예측해요. 실제 시간과 요금은 달라질 수 있어요.</p>
         <button type="button" className="link" disabled={!target || !airports[flightId] || !point} onClick={() => submit()}>
           위치 확인 후 편도 예상 요금 조회
         </button>
@@ -107,7 +111,7 @@ export function AirportTaxi({ trip, sync }: { trip: ServerTrip; sync: (trip: Ser
       {busy && <p>현재 교통 상황을 확인하고 있어요.</p>}
       {error && <p>{error}</p>}
       {result?.message && <p className="mt-2 font-semibold">{result.message}</p>}
-      {result?.status === 'approved' ? <p>앱에 저장했어요. 택시 호출과 결제는 직접 해 주세요.</p>
+      {result?.status === 'approved' ? saved && <p>앱에 저장했어요. 택시 호출과 결제는 직접 해 주세요.</p>
         : result?.estimate && <>
           <Estimate value={result.estimate} trip={trip} />
           <p className="mt-2">{result.reason}</p>

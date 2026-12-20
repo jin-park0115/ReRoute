@@ -27,6 +27,7 @@ def room(monkeypatch):
     monkeypatch.setattr(api, "_S", session)
     monkeypatch.setattr(api, "_gmail_news", lambda *_: None)
     monkeypatch.setattr(api, "_now", lambda _: NOW)
+    monkeypatch.setattr(routes, "clock", lambda: NOW)
     monkeypatch.setenv("REROUTE_KAKAO_REST_KEY", "fake-key-for-test")
     monkeypatch.setattr(routes, "allowed", lambda: True)
     monkeypatch.setenv("REROUTE_DAILY_MAP_CALLS", "200")
@@ -51,11 +52,13 @@ def test_one_way_quote_and_approval(room):
     assert quote["status"] == "pending"
     assert len(requests) == 1
     url, args = requests[0]
-    assert url == routes.KAKAO
-    assert args["params"] == {"origin": "126.4914,33.5104", "destination": "126.53,33.48", "summary": "true"}
+    assert url == routes.KAKAO_FUTURE
+    assert args["params"] == {"origin": "126.4914,33.5104", "destination": "126.53,33.48", "summary": "true",
+                              "departure_time": "202705241820"}
     assert "airport_taxi" not in quote["trip"]
     assert state.alternatives == [] and not state.proposals
     estimate = quote["estimate"]
+    assert estimate["traffic_basis"] == "forecast"
     assert estimate["minutes"] == 31 and estimate["cost"] == 10000 and estimate["toll"] == 1000
     assert "18:51" in estimate["arrive"] and "정각" in quote["reason"]
     assert "추천(" not in quote["reason"]
@@ -73,6 +76,51 @@ def test_one_way_quote_and_approval(room):
     assert not original.alternatives
     for secret in ("fake-key-for-test", "126.53", "33.48", "quote_id"):
         assert secret not in saved + done.text
+
+
+def test_traffic_basis_change_even_with_same_cost_requires_approval(room, monkeypatch):
+    c, body, requests, _, _ = room
+    now = NOW + timedelta(minutes=19)
+    monkeypatch.setattr(api, "_now", lambda _: now)
+    monkeypatch.setattr(routes, "clock", lambda: now)
+    quote = c.post("/airport-taxi", json=body).json()
+    assert quote["estimate"]["traffic_basis"] == "forecast"
+    now += timedelta(minutes=1)
+    response = c.post("/airport-taxi", json={"quote_id": quote["quote_id"]})
+    assert response.status_code == 409
+    assert response.json()["estimate"]["traffic_basis"] == "current"
+    assert [url for url, _ in requests] == [routes.KAKAO_FUTURE, routes.KAKAO]
+    assert "departure_time" not in requests[1][1]["params"]
+    assert "airport_taxi" not in response.json()["trip"]
+
+
+@pytest.mark.parametrize("change", ["delay", "cancelled", "removed", "airport", "number", "legacy"])
+def test_saved_estimate_requires_recheck_after_flight_change(room, change):
+    c, body, requests, _, state = room
+    ref = c.post("/airport-taxi", json=body).json()["quote_id"]
+    assert c.post("/airport-taxi", json={"quote_id": ref}).json()["status"] == "approved"
+    flight = state.items[0]
+    if change == "delay":
+        state.notified.append({"event_id": "delay", "revision": 1, "key": {
+            "trip_id": state.trip_id, "flight": flight.flight, "flight_date": "2027-05-24",
+            "after": "2027-05-24T21:00:00+09:00"}})
+    elif change == "cancelled":
+        api._S["cancelled_arrivals"] = {flight.id}
+    elif change == "removed":
+        flight.status = "cancelled"
+    elif change == "airport":
+        flight.arrival_airport = "GMP"
+    elif change == "number":
+        flight.flight = "RR123"
+    else:
+        api._S["airport_taxi"].flight_arrival = None
+    current = c.get("/trip").json()
+    assert "airport_taxi" not in current and "다시 조회" in current["airport_taxi_notice"]
+    if change == "cancelled":
+        assert "결항" in current["airport_taxi_notice"]
+    if change == "delay":
+        assert "도착 시각" in current["airport_taxi_notice"]
+    assert api._S["airport_taxi"].cost == 10000 and len(requests) == 2
 
 
 @pytest.mark.parametrize("change, reason", [

@@ -54,6 +54,21 @@ it('재진입 시 승인 당시의 출처, 조회 시각, 통행료와 날짜를
   }
 })
 
+it('승인 후 결항이나 지연이 오면 예전 금액과 도착 시각 대신 재조회 안내를 표시한다', () => {
+  const notice = '결항 안내가 있어요. 새 항공편을 확인한 뒤 택시 견적을 다시 조회해 주세요.'
+  const html = render({ ...trip, airport_taxi: receipt, airport_taxi_notice: notice, taxi_airports: {} })
+  expect(html).toContain(notice)
+  expect(html).not.toContain('10,000원')
+  expect(html).not.toContain('00:21')
+})
+
+it('공항 출발 예측과 조회 당시 교통을 구분한다', () => {
+  const html = render({ ...trip, airport_taxi: { ...receipt, traffic_basis: 'forecast' } })
+  expect(html).toContain('공항 출발 예정 시각의 교통 예측')
+  expect(html).not.toContain('조회 당시 교통 기준')
+  expect(render({ ...trip, airport_taxi: receipt })).toContain('조회 당시 교통 기준')
+})
+
 it('이전 견적을 변경된 목적지의 요금으로 표시하지 않는다', () => {
   const changed = { ...trip, items: trip.items.map(i => ({ ...i, revision: 2 })), airport_taxi: receipt }
   expect(render(changed)).toContain('목적지 재확인 필요')

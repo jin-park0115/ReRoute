@@ -1203,7 +1203,7 @@ def test_airport_taxi_only_restores_approved_receipt_in_its_trip(db, monkeypatch
     monkeypatch.setattr(gmail_api, "news", lambda s: [])
     monkeypatch.setattr(api, "_now", lambda s: datetime.fromisoformat("2027-05-24T17:50:00+09:00"))
     monkeypatch.setenv("REROUTE_KAKAO_REST_KEY", "fake-key")
-    monkeypatch.setattr(routes, "taxi_summary", lambda *a: {"duration": 1200, "fare": {"taxi": 7000, "toll": 0}})
+    monkeypatch.setattr(routes, "taxi_summary", lambda *a, **kw: {"duration": 1200, "fare": {"taxi": 7000, "toll": 0}})
     selected = {flight["id"]: {}, hotel["id"]: {"deadline": "23:59"}}
     data = c.post("/trip", json={"selected": selected}).json()
     c.headers["X-Trip-Id"] = data["instance_id"]
