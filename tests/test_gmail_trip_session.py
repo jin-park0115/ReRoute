@@ -113,7 +113,55 @@ def test_mail_news_enters_the_same_trip_once(gmail_trip):
     assert len(client.get("/trip").json()["steps"]) == 1  # 같은 메일은 한 번만
     # 루티 상태 답도 도착 변경을 알린다(예약 상태는 그대로라 예전엔 "예약대로"만 답했다)
     reply = client.post("/chat", json={"text": "렌터카 어떻게 됐어?"}).json()["reply"]
-    assert reply.startswith("RR901 도착이 10:40에서 12:40(으)로 바뀌었어요. 다시 계산해 보니 다른 일정은 그대로 지킬 수 있어요.")
+    assert reply.startswith("RR901 도착이 10:40에서 12:40(으)로 바뀌었어요.")
+    assert "예약대로" not in reply and "11:40" in reply
+
+
+@pytest.mark.parametrize("arrival,counter,done,expected", [
+    ("11:05", "11:40", "12:00", "예약 시각에 맞출 수"),
+    ("11:06", "11:41", "12:01", "예약 시각보다 늦"),
+    ("11:35", "12:10", "12:30", "예약 시각보다 늦"),
+    ("20:05", "20:40", "21:00", "예약 시각보다 늦"),
+    ("20:06", "20:41", "21:01", "마감을 넘겨"),
+])
+def test_counter_time_and_rental_deadline_are_separate(gmail_trip, arrival, counter, done, expected):
+    client, inbox = gmail_trip
+    data = client.get("/bookings").json()
+    assert client.post("/trip", json={"selected": {c["id"]: {} for c in data["cards"]}}).is_success
+    state = api._S["state"]
+    state.traveler["checked_bag"] = True
+    car = next(i for i in state.items if i.type == "rental")
+    before = car.model_dump()
+    inbox.append(mail("mail-delay", "RR901편 제주 도착 예정 시각 변경 안내",
+                      f"[ReRoute 연동 테스트]\n2027년 1월 15일 RR901편 제주 도착 예정 시각이 10:40에서 {arrival}으로 변경되었습니다.", 2))
+    client.get("/trip")
+    for question in ("렌터카 어떻게 됐어?", "오늘 일정에 변동 있어?"):
+        reply = client.post("/chat", json={"text": question}).json()["reply"]
+        assert f"카운터 도착 예상은 {counter}" in reply and "11:40" in reply
+        assert expected in reply and f"인수 완료 예상은 {done}" in reply
+        assert ("마감(21:00)까지" in reply) is (done <= "21:00")
+        assert "예약대로" not in reply
+    assert car.model_dump() == before
+
+
+@pytest.mark.parametrize("missing", ["bag", "shuttle", "deadline"])
+def test_counter_time_unknown_is_not_a_promise(missing):
+    from reroute.agent import chat
+
+    state = build_trip(load_trip_state(), cards(), {c.id: {} for c in cards()})
+    state.traveler["checked_bag"] = None if missing == "bag" else True
+    car = next(i for i in state.items if i.type == "rental")
+    if missing == "shuttle":
+        state.legs[0]["travel_min"] = None
+    if missing == "deadline":
+        car.closes = None
+    news = {"flight_id": "FLT-1", "flight": "RR901", "before": "2027-01-15T10:40:00+09:00",
+            "after": "2027-01-15T11:35:00+09:00", "at_risk": []}
+    reply = chat.status_text(state, car.id, news)
+    assert "확인" in reply and "예약대로" not in reply and "인수할 수" not in reply
+    car.vendor_status = "waiting"
+    car.reply_deadline = "2027-01-15T12:00:00+09:00"
+    assert "업체 확인 대기" in chat.status_text(state, car.id, news)
 
 
 def test_cancellation_after_delay_replaces_delay_news(gmail_trip):

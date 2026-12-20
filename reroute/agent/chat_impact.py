@@ -4,8 +4,43 @@ import re
 from datetime import datetime
 
 from ..tools import calc, schedule
-from ..tools.timeutil import add_minutes
-from ..types import Impact, TripState
+from ..tools.timeutil import add_minutes, as_utc
+from ..types import Impact, Item, TripState
+
+
+def rental_status(state: TripState, car: Item, news: dict) -> str | None:
+    """도착 변경과 연결된 예약만, 현재 수하물 설정으로 카운터 도착과 인수 완료를 구분한다."""
+    flight = next((i for i in state.items if i.type == "flight" and i.id == news.get("flight_id")
+                   and i.status != "cancelled" and getattr(i, "flight", None) == news["flight"]), None)
+    if (not flight or getattr(car, "vendor_status", "not_requested") != "not_requested"
+            or not getattr(car, "pickup_at", None)):
+        return None
+    origins = [leg["from"] for leg in state.legs if leg["to"] == car.id]
+    if origins and flight.id not in origins:
+        return None
+    pickup = schedule._local(car.pickup_at, state)
+    name = f"{car.display_name}의 예약 시각은 {pickup:%H:%M}이에요."
+    bag = state.traveler.get("checked_bag")
+    if bag is None:
+        return f"{name} 위탁 수하물 여부를 확인해야 픽업 가능 시각을 알 수 있어요."
+    if len(origins) != 1 or getattr(flight, "baggage_min_checked" if bag else "baggage_min_none", None) is None:
+        return f"{name} 수하물과 이동 시간을 확인해야 픽업 가능 시각을 알 수 있어요."
+    impact = calc.impact_for_flight(state, flight, news["after"])
+    suffix = f".{car.id}" if sum(i.type == "rental" for i in state.items) > 1 else ""
+    counter = impact.new_times.get("rental_counter" + suffix)
+    done = impact.new_times.get("pickup_done" + suffix)
+    if counter is None or done is None:
+        return f"{name} 셔틀과 인수 소요 시간을 확인해야 픽업 가능 시각을 알 수 있어요."
+    fmt = "%H:%M" if pickup.date() == counter.date() == done.date() else "%m/%d %H:%M"
+    timing = "예약 시각보다 늦어요." if as_utc(counter) > as_utc(pickup) else "예약 시각에 맞출 수 있어요."
+    result = f"{name} 카운터 도착 예상은 {counter:{fmt}}여서 {timing} 인수 완료 예상은 {done:{fmt}}예요."
+    if getattr(car, "open_24h", False):
+        return result + " 24시간 영업하는 지점이에요."
+    if not getattr(car, "closes", None):
+        return result + " 영업 마감 시각은 업체에 확인해 주세요."
+    if car.id in impact.at_risk:
+        return result + f" {car.closes} 마감을 넘겨 당일 인수가 어려워요."
+    return result + f" 영업 마감({car.closes})까지 인수할 수 있을 것으로 보여요."
 
 
 def hotel_slack(state: TripState, item_id: str, shift: int) -> str:

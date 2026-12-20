@@ -18,7 +18,7 @@ from pydantic import BaseModel, create_model
 from reroute.agent import agent, tools_read
 from reroute.agent.cache import CacheMiss
 from reroute.agent.chat_extract_fix import checked_bag, delay_minutes
-from reroute.agent.chat_impact import baggage_pickup, hotel_slack
+from reroute.agent.chat_impact import baggage_pickup, hotel_slack, rental_status
 from reroute.gates.citations import verify_citations
 from reroute.knowledge.search import is_knowledge_question, search_failure_knowledge
 from reroute.tools import calc, policy, resolve, schedule, weather
@@ -124,6 +124,8 @@ def _read_intent(t: str, state: TripState) -> Intent | None:
     request = re.search(r"추천|알려|방법|어떻게|만드는 법|써\s*줄|써\s*줘|지어\s*줘|골라\s*줘|주의할|궁금", t)
     if request and not travel and not re.search(r"추가|승인|거절|바꿔|옮겨", t):
         return Intent(kind="out_of_scope")
+    if re.fullmatch(r"(?:오늘\s*)?일정에?\s*변동\s*(?:있어|있나요|있어요)[?？]?", t):
+        return Intent(kind="status")
     if is_knowledge_question(t) or (
         re.search(r"렌터카|차량\s*인수|대한항공|국내선|숙박업|호텔|숙소|수하물|셔틀|항공", t)
         and re.search(r"규정|기준|근거|위약금|환급|노쇼|영업시간|마감|배차|연결\s*보호", t)
@@ -547,15 +549,20 @@ def status_text(state: TripState, item_id: str | None, news: dict | None = None)
     head = f"{news['flight']} 도착이 {before}에서 {after}(으)로 바뀌었어요."
     live = {i.id: i for i in state.items if i.status in ("booked", "at_risk") and not getattr(i, "chat_edited", False)}
     risk = [live[i] for i in news["at_risk"] if i in live]
+    item = next((i for i in state.items if i.id == item_id), None) or next((i for i in state.items if i.type == "rental"), None)
+    pickup = rental_status(state, item, news) if item and item.type == "rental" and item.id in live else None
+    if pickup:
+        base = pickup
     if not news["at_risk"]:
         if news.get("unknown"):
             return f"{head} 일부 일정은 영향을 아직 확인하지 못했어요.\n{base}"
+        if pickup:
+            return f"{head}\n{base}"
         return f"{head} 다시 계산해 보니 다른 일정은 그대로 지킬 수 있어요.\n{base}"
     if not risk:  # 위험했던 일정은 이미 바꾸거나 취소했다
         return f"{head}\n{base}"
-    item = next((i for i in state.items if i.id == item_id), None) or next((i for i in state.items if i.type == "rental"), None)
     pending = any(p.status == "pending_approval" for p in state.proposals)
-    if item in risk and not pending and getattr(item, "vendor_status", "not_requested") == "not_requested":
+    if not pickup and item in risk and not pending and getattr(item, "vendor_status", "not_requested") == "not_requested":
         base = f"{item.display_name}: 예약은 그대로지만 바뀐 도착 시각으로는 지키기 어려워요."
     tail = "" if pending else " 추천할 이동편은 아직 정하지 못했어요. 이동 대안을 물어봐 주세요."
     return f"{head} 영향 있는 일정: {', '.join(i.display_name for i in risk)}.{tail}\n{base}"
