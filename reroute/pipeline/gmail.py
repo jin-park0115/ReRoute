@@ -107,6 +107,7 @@ def to_event(mail: Mail, state: TripState, *, read=None) -> tuple[Event | None, 
     """이벤트(관문으로 보낼 것) 또는 None과 사유.
 
     read: 규칙이 못 읽은 확인된 발신자 메일을 모델로 읽는 함수(`mail_read.Reader`, #157). 없으면 규칙만."""
+    mail = mail.model_copy(update={"text": new_text(mail.text)})  # 모델 읽기·예약 판별도 새 본문만 (#265)
     tz = ZoneInfo(state.tz)
     received = mail.received_at.astimezone(tz)
     base = {
@@ -143,7 +144,8 @@ def to_event(mail: Mail, state: TripState, *, read=None) -> tuple[Event | None, 
     if flight and before and after:
         body = " / ".join(x for x in lines if _TABLE_BEFORE.search(x) or _TABLE_AFTER.search(x))
         return changed(next(g for g in flight.groups() if g), before, after, "", body)
-    if _BOOKING.search(mail.subject) or _BOOKING.search(mail.text):  # 예약 메일의 "결항 시 환불" 안내는 결항이 아니다
+    # 예약 메일의 "결항 시 환불" 안내는 결항이 아니다. 회신 제목(Re: 예약 확정)은 예전 메일의 제목이라 보지 않는다
+    if (_BOOKING.search(mail.subject) and not _REPLY_SUBJECT.match(mail.subject)) or _BOOKING.search(mail.text):
         return None, "예약 메일(#113 예약 카드에서 읽음)"
     for line in lines:
         for pattern in _CANCEL:
@@ -317,6 +319,24 @@ def _date(line: str, received: datetime):
         return date(int(year), month, day)
     found = date(received.year, month, day)
     return found.replace(year=received.year + 1) if found < received.date() - timedelta(days=7) else found
+
+
+_REPLY_SUBJECT = re.compile(r"\s*(?:re|답장|회신)\s*:", re.IGNORECASE)
+_REPLY_HEAD = re.compile(r"(?:작성|wrote):$|^-+\s*(?:original message|원본 메일)", re.IGNORECASE)
+_FORWARD_HEAD = re.compile(r"^-+\s*(?:forwarded message|전달된 메일)", re.IGNORECASE)
+
+
+def new_text(text: str) -> str:
+    """이번 메일에 새로 쓴 본문: 회신에 붙은 예전 메일(> 인용, '…작성:' 아래)은 뺀다 (#265).
+    전달 메일은 전달한 내용이 곧 소식이라 그대로 둔다(발신자 확인은 관문이 한다)."""
+    kept = []
+    for line in text.splitlines():
+        if _FORWARD_HEAD.match(line):
+            return text
+        if line.startswith(">") or _REPLY_HEAD.search(line):
+            break
+        kept.append(line)
+    return "\n".join(kept)
 
 
 def reply_text(text: str) -> str:

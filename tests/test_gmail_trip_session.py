@@ -217,6 +217,12 @@ def pending_trip(overnight_offset=None):
     ("Flight RR901 on January 15, 2027 was cancelled.", "P0"),
     ("2027년 1월 15일 및 1월 16일 RR901편이 결항되었습니다.", None),
     ("2027년 2월 30일 RR901편이 결항되었습니다.", None),
+    # #265: 회신에 인용된 예전 지연·예약 문구는 새 결항을 가리지 않고, 인용에만 있는 결항은 결항이 아니다
+    (f"2027년 1월 15일 RR901편이 결항되었습니다.\n> {DELAY.text.splitlines()[1]}", "P0"),
+    ("2027년 1월 15일 RR901편이 결항되었습니다.\n> 예약이 확정되었습니다.", "P0"),
+    ("2027년 1월 15일 RR901편이 결항되었습니다.\n1월 14일 (목) 오후 2:15, 고객님 작성:\n" + DELAY.text.splitlines()[1], "P0"),
+    ("문의 감사합니다.\n> 2027년 1월 15일 RR901편이 결항되었습니다.", "unrelated"),
+    ("2027년 1월 15일 RR901편 결항 시 전액 환불됩니다.", "unrelated"),
 ])
 def test_cancellation_only_withdraws_the_matching_days_proposal(monkeypatch, text, expected):
     s = pending_trip()
@@ -229,10 +235,21 @@ def test_cancellation_only_withdraws_the_matching_days_proposal(monkeypatch, tex
             assert p.status == "approved"
         else:
             assert p.status == ("withdrawn" if p.proposal_id == expected else "pending_approval")
+    # 결항이 확정된 도착편은 택시 승인도 막힌다(#265)
+    assert bool(s.get("cancelled_arrivals")) == (expected in ("P0", "P1"))
     if expected == "unrelated":
         assert not s["steps"]  # 다른 운항일
     else:
         assert [(step["decision"], step["llm_calls"]) for step in s["steps"]] == [("hold", 0)]
+
+
+def test_reply_subject_and_forward_are_read_as_new_mail():
+    state = build_trip(load_trip_state(), cards(), {c.id: {} for c in cards()})
+    reply = mail("re", "", "2027년 1월 15일 RR901편이 결항되었습니다.\n> 예약이 확정되었습니다.").model_copy(
+        update={"subject": "Re: [ReRoute 테스트] 항공권 예약 확정"})
+    assert gmail.to_event(reply, state)[0].type == "flight_cancelled"  # 회신 제목의 "예약 확정"은 예전 메일 제목
+    forward = mail("fwd", "Fwd: 지연", "이거 봐\n---------- Forwarded message ---------\n> " + DELAY.text.splitlines()[1])
+    assert gmail.to_event(forward, state)[0].type == "flight_arrival_changed"  # 전달 메일은 전달한 내용이 소식
 
 
 def test_cancellation_with_ambiguous_booking_keeps_proposals(monkeypatch):
