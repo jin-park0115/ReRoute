@@ -291,6 +291,9 @@ def test_enrich_budget_retries_one_by_transit(monkeypatch):
     assert pricey["mode"] == "택시" and cheap["mode"] == "대중교통"
     assert cheap["fare"] == 3000 and cheap["price_krw"] == 5000 and cheap["one_way_min"] == 25
     assert indoor_routes.compare_text(cheap).startswith("가는 길 차 10분 · 대중교통 약 25분")  # 택시 시간 보존
+    slow = {"coords": B, "one_way_min": None, "visit_min": 30, "price_krw": 2000}
+    indoor_routes.enrich([slow], A, NOW, NOW, C, budget=10000, deadline=NOW + timedelta(minutes=60))
+    assert slow["mode"] == "택시" and slow["fare"] == 40000  # 대중교통 25+30+25분은 늦어서 택시 값을 남긴다
     calls.clear()
     row = {"coords": B, "one_way_min": None, "visit_min": 30, "price_krw": 2000}
     indoor_routes.enrich([row], A, NOW, NOW, C, budget=50000)  # 택시로 예산 안이면 다시 보지 않는다

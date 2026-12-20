@@ -78,9 +78,66 @@ def test_route_failure_and_missing_fare(setup):
     card = ask(c)["card"]  # 운임을 모르면 예산 안이라고 단정하지 않고 확인 필요로 보여 준다
     assert card["buttons"] == ["일정에 추가", "취소"] and card["card_id"]  # 화면이 그릴 수 있는 카드
     assert "가격 미확인(예산 10,000원 안인지 확인 필요)" in card["text"]
-    found["fare"] = 20000  # 가격이 확인됐고 예산을 넘으면 뺀다
+    found["fare"] = 20000  # 가격이 확인됐고 예산을 넘으면: 예산 안 후보가 없으니 참고로 보여 주고 직접 고르게
+    before = len(api._S["state"].items)
+    card = ask(c)["card"]
+    assert card["buttons"] == ["예산 넘어도 추가", "취소"] and card["action"]["over_budget"] is True
+    assert "예산(10,000원) 안에서 다녀올 수 있는 곳은 없어요" in card["text"]
+    assert "총 40,000원 · 예산보다 30,000원 이상 더 들어요" in card["text"]
+    assert len(api._S["state"].items) == before  # 고르기 전에는 바꾸지 않는다
+    assert confirm(c, card).is_success  # 예산 초과를 알고 고른 카드는 재확인에서 막지 않는다
+    assert api._S["state"].items[-1].name == "해안 박물관"
+
+
+def test_normal_card_turning_over_budget_is_blocked(setup):
+    c, found = setup
+    api._S["state"].traveler["max_extra_cost"] = 10000
+    card = ask(c)["card"]  # 왕복 6,000원: 예산 안
+    assert card["buttons"][0] == "일정에 추가"
+    before = len(api._S["state"].items)
+    found["fare"] = 20000  # 승인 직전 다시 보니 예산 초과: 동의 없이 넣지 않는다
+    assert confirm(c, card).status_code == 409
+    assert len(api._S["state"].items) == before
+
+
+def test_over_budget_unknown_total_and_floor_change(setup):
+    c, found = setup
+    for row in found["rows"]:
+        row["price_krw"] = None
+    found["fare"] = 6000
+    api._S["state"].traveler["max_extra_cost"] = 10000
+    card = ask(c)["card"]
+    assert "총 미확인 · 확인된 비용만 최소 12,000원" in card["text"] and "총 총" not in card["text"] and "안인지 확인 필요" not in card["text"]
+    found["fare"] = 8000
+    out = confirm(c, card).json()["reply"]
+    assert "운임 16,000원" in out and "안인지 확인 필요" not in out
+
+
+def test_over_budget_floor_change_when_total_unknown(setup, monkeypatch):
+    c, found = setup
+    for row in found["rows"]:
+        row["price_krw"] = None
+    fare = {"out": 12000}  # 오는 길 운임은 미확인: 운임 합계도 미확인이라 하한만 비교할 수 있다
+    monkeypatch.setattr(routes, "leg", lambda o, d, t, n: {"mode": "택시", "minutes": 10, "basis": "b", "provider": "p",
+                                                           "fare": None if d == NEXT else fare["out"]})
+    api._S["state"].traveler["max_extra_cost"] = 10000
+    card = ask(c)["card"]
+    assert card["action"]["over_budget"]
+    fare["out"] = 15000
+    out = confirm(c, card).json()["reply"]
+    assert "최소 12,000원 → 15,000원" in out
+
+
+def test_within_budget_hides_over_budget(setup, monkeypatch):
+    c, found = setup
+    api._S["state"].traveler["max_extra_cost"] = 10000
+    # 해안 박물관은 왕복 40,000원, 작은 미술관은 6,000원: 예산 안 후보가 있으면 초과 후보는 보이지 않는다
+    monkeypatch.setattr(routes, "leg", lambda o, d, t, n: {
+        "mode": "택시", "minutes": 10, "basis": "b", "provider": "p",
+        "fare": 20000 if o == found["rows"][0]["coords"] or d == found["rows"][0]["coords"] else 3000})
     out = ask(c)
-    assert out["card"] is None and "예산(10,000원)을 넘어요" in out["reply"]
+    assert "작은 미술관" in out["card"]["text"] and "해안 박물관" not in out["card"]["text"]
+    assert out["card"]["buttons"][0] == "일정에 추가" and "over_budget" not in out["card"]["action"]
 
 
 def test_changed_schedule_or_price_blocks_approval(setup):
@@ -284,8 +341,8 @@ def test_known_fare_over_budget_and_estimated_hours(setup):
         row["price_krw"] = None  # 입장료 미확인
     found["fare"] = 6000  # 왕복 12,000원: 운임만으로 예산 초과
     api._S["state"].traveler["max_extra_cost"] = 10000
-    out = ask(c)
-    assert out["card"] is None and "예산(10,000원)을 넘어요" in out["reply"]
+    card = ask(c)["card"]
+    assert card["action"]["over_budget"] and "예산보다 2,000원 이상 더 들어요" in card["text"]  # 확인된 운임만으로 계산
     found["fare"] = 1000
     for row in found["rows"]:
         row["hours_note"] = "영업시간은 같은 요일 기준(추정)"
@@ -302,8 +359,8 @@ def test_one_known_leg_fare_over_budget(setup, monkeypatch):
     for row in found["rows"]:
         row["price_krw"] = None
     api._S["state"].traveler["max_extra_cost"] = 10000
-    out = ask(c)
-    assert out["card"] is None and "예산(10,000원)을 넘어요" in out["reply"]
+    card = ask(c)["card"]
+    assert card["action"]["over_budget"] and "예산보다 2,000원 이상 더 들어요" in card["text"]
 
 
 STEP = {"line": "201", "from": "가 정류장", "to": "나 정류장",

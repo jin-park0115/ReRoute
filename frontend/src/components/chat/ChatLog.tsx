@@ -85,6 +85,7 @@ export function ChatLog({ chat, tz, heldAt, busy, onConfirm, onChoose }: Props) 
 
 function confirmLabel(card: NonNullable<ChatMessage['card']>, label: string) {
   if (card.action.type === 'user_rejected') return card.travel ? '추천 거절하고 선호 대안 저장' : '거절하기'
+  if (card.action.over_budget) return label  // '예산 넘어도 추가': 예산 초과를 알고 고르게
   return card.travel || ['edit_item', 'add_item'].includes(card.action.type) ? '앱 일정에 반영' : label
 }
 

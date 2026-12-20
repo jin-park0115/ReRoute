@@ -17,13 +17,14 @@ def _km(a, b) -> float:
     return 12742 * math.asin(math.sqrt(h))
 
 
-def enrich(rows, origin, start, now, destination=None, mode=None, budget=None):
+def enrich(rows, origin, start, now, destination=None, mode=None, budget=None, deadline=None):
     """destination이 없으면 출발지로 돌아온다. 한 구간이라도 실패하면 그 후보는 건드리지 않는다.
     mode=None: 택시 우선(실패하면 대중교통)으로 계산하고, 비교용으로 대중교통 편도 시간(transit_min)을 붙인다.
     mode='transit': 사용자가 대중교통을 고른 경우. 두 구간 모두 대중교통 상세(노선·시각)로 다시 조회하고,
     실패하면 그 후보의 이동 시간을 지워 추천에서 빠지게 한다(택시로 대신하지 않는다).
     rows는 출발지에서 가까운 순으로 다시 정렬한다(구글 기본 순서는 인기순이라 옆 건물이 조회에서 빠졌다).
-    budget: 택시로는 예산 안인 후보가 하나도 없으면, 가장 가까운 초과 후보 1곳만 대중교통 왕복으로 다시 본다."""
+    budget: 택시로는 예산 안인 후보가 하나도 없으면, 가장 가까운 초과 후보 1곳만 대중교통 왕복으로 다시 본다.
+    deadline: 그 대중교통 왕복이 이 시각 안에 돌아와야 바꾼다."""
     destination = destination or origin
     rows.sort(key=lambda r: _km(origin, r["coords"]) if r.get("coords") else math.inf)
 
@@ -82,10 +83,15 @@ def enrich(rows, origin, start, now, destination=None, mode=None, budget=None):
         ordered = sorted(routed, key=lambda r: r.get("admission") is None)
         retry = next((r for r in ordered if (r.get("admission") or 0) <= budget), None)
         if retry:
-            car = retry["one_way_min"]
+            keys = ("one_way_min", "return_min", "mode", "basis", "fare", "known_fare", "price_krw")
+            taxi = {k: retry.get(k) for k in keys}
             lookup(retry, "transit")  # 왕복이 모두 조회될 때만 row를 바꾼다
-            if retry.get("mode") == "대중교통":
-                retry["car_min"] = car  # 비교 문구에 택시 시간을 남긴다
+            back = (start + timedelta(minutes=retry["one_way_min"] + retry["visit_min"] + retry["return_min"])
+                    if retry.get("mode") == "대중교통" else None)
+            if back is not None and deadline is not None and back > deadline:
+                retry.update(taxi)  # 대중교통으론 늦으면 택시 값을 남긴다(예산 초과 참고로라도 보여 줄 수 있게)
+            elif retry.get("mode") == "대중교통":
+                retry["car_min"] = taxi["one_way_min"]  # 비교 문구에 택시 시간을 남긴다
     if mode is None:
         _each(compare, candidates)
 
