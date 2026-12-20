@@ -1020,6 +1020,91 @@ def test_approved_request_accepts_matching_reply_after_restore(db):
     assert user_events.handle(reply, state).decision == "silent_duplicate"
 
 
+@pytest.mark.parametrize("scenario", ["S28", "S31", "S32"])
+def test_restored_weather_blocks_search_without_replaying_alerts(db, monkeypatch, scenario):
+    from reroute.agent import indoor_chat
+
+    c = start(scenario=scenario)
+    assert c.post("/chat", json={"text": "오늘 일정 알려줘"}).is_success
+    before = trip(c)
+    trip_memory._active.clear()
+    restored = trip(c)
+    assert not restored["steps"] and [m["id"] for m in restored["chat"]] == [m["id"] for m in before["chat"]]
+    session, = trip_memory._active.values()
+    state = session["state"]
+    if scenario != "S31":
+        notice = state.notified[-1]
+        assert notice["restricted_items"] == ["APT-1"]
+        assert notice["issued_at"] == "2027-05-25T09:00:00+09:00"
+    if scenario != "S28":
+        assert state.weather_pending["제주 애월"]["items"] == ["APT-1" if scenario == "S31" else "TKT-1"]
+    monkeypatch.setattr(indoor_chat, "_records", lambda *a, **kw: pytest.fail("이동 보류 중 장소 검색"))
+    out = c.post("/chat", json={"text": "애월 해안 산책 실내 대안 보여줘"}).json()
+    assert out["card"]["choices"] == ["앱 일정에서 제외"]
+    assert "보류" in out["reply"] and trip(c)["items"] == before["items"]
+
+
+@pytest.mark.parametrize("minute, issued", [(5, "09:00"), (35, "09:30")])
+def test_restored_weather_uses_only_observed_forecasts(db, minute, issued):
+    rows, _ = db
+    c = start(scenario="S30")
+    itinerary = rows[c.headers["X-Trip-Id"]]["itinerary"]
+    itinerary["scenario_time"] = datetime.fromisoformat(itinerary["scenario_time"]).replace(minute=minute).isoformat()
+    trip_memory._active.clear()
+    assert not trip(c)["steps"]
+    session, = trip_memory._active.values()
+    assert session["state"].notified[-1]["issued_at"][11:16] == issued
+
+
+def test_restored_weather_is_scoped_to_user_and_trip(db):
+    storm = start(scenario="S28")
+    other_trip = start(scenario="S25")
+    other_user = start("B", scenario="S25")
+    trip_memory._active.clear()
+    for c in (other_trip, storm, other_user):
+        trip(c)
+        choices = c.post("/chat", json={"text": "애월 해안 산책 실내 대안 보여줘"}).json()["card"]["choices"]
+        if c is storm:
+            assert choices == ["앱 일정에서 제외"]
+        else:
+            assert any("공예 체험관" in label for label in choices)
+            assert any("늦추기" in label for label in choices)
+
+
+def test_restored_weather_recheck_allows_search_then_blocks_stale_approval(db, monkeypatch):
+    import json
+
+    from reroute.agent import indoor_chat
+    from reroute.tools import weather
+
+    c = start(scenario="S28")
+    trip_memory._active.clear()
+    before = trip(c)
+    places = json.loads(indoor_chat.SAMPLE.read_text(encoding="utf8"))
+    monkeypatch.setattr(indoor_chat, "_records", lambda *a, **kw: places)
+
+    def update(scenario, minute, *, missing=False):
+        session, = trip_memory._active.values()
+        _, (event,) = api.load_scenario_inputs(scenario)
+        event.forecast["issued_at"] = event.occurred_at.replace(minute=minute).isoformat()
+        if missing:
+            event.forecast["hourly"]["metrics"][0] = None
+            event.body = weather.Forecast.parse(event.forecast).text(event.tz)
+        return weather.handle(event, session["state"]).decision
+
+    assert update("S29", 2, missing=True) == "hold"
+    assert update("S29", 1) == "silent_duplicate"
+    ask = {"text": "애월 해안 산책 실내 대안 보여줘"}
+    assert c.post("/chat", json=ask).json()["card"]["choices"] == ["앱 일정에서 제외"]
+    assert update("S29", 3) == "silent_no_impact"
+    card = c.post("/chat", json=ask).json()["card"]
+    assert "공예 체험관" in card["choices"][1]
+    selected = c.post("/chat", json={"text": "두 번째 걸로"}).json()["card"]
+    assert update("S28", 4) == "intervene"
+    assert c.post("/chat/confirm", json={"card_id": selected["card_id"], "ok": True}).status_code == 409
+    assert trip(c)["items"] == before["items"]
+
+
 @pytest.mark.parametrize("choice", ["두 번째 걸로", "시간만 늦춰줘"])
 def test_weather_edit_survives_reopen_without_replaying_card(db, choice):
     c = start(scenario="S25")
@@ -1281,7 +1366,7 @@ def test_authenticated_trip_weather_panel_follows_watch_and_correction(db, monke
 
     from reroute import weather_monitor as wm
     from reroute.pipeline import open_meteo as meteo
-    from reroute.tools.weather import Forecast
+    from reroute.tools.weather import Forecast, option_check
 
     monkeypatch.setenv("REROUTE_WEATHER_LIVE", "1")
     for key in ("CI", "REROUTE_PUBLIC", "RENDER_EXTERNAL_URL"):
@@ -1327,10 +1412,18 @@ def test_authenticated_trip_weather_panel_follows_watch_and_correction(db, monke
     row, = restored["watches"]
     assert (row["item_id"], row["area"], row["status"]) == (item["id"], "제주 애월", "checking")
     assert not restored["history"] and row["advice"] is None and row["checked"] is None
+
+    def travel_blocked():
+        state = next(s["state"] for s in trip_memory._active.values() if s["instance_id"] == watch["trip_key"])
+        watched = next(i for i in state.items if i.id == item["id"])
+        return option_check(state, watched, datetime.fromisoformat(watched.at), now)[1]
+
+    assert travel_blocked()
     assert not trip(b)["weather"]["watches"]
     pct = 10
     api._weather.tick()
     assert trip(a)["weather"]["watches"][0]["peak_pct"] == 10
+    assert not travel_blocked()
     assert a.post("/weather/watch", json={**watch, "action": "stop"}).is_success
     assert not trip(a)["weather"]["watches"] and len(trip(a)["weather"]["history"]) == 1
     trip_memory._active.clear()
