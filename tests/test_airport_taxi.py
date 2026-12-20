@@ -109,6 +109,17 @@ def test_return_to_schedule_keeps_receipt_but_invalidates_old_price(airport_repo
     assert "18:20" in client.post("/airport-taxi", json=body).json()["estimate"]["depart"]
 
 
+def test_return_to_schedule_with_delayed_remark(airport_report):
+    client, body, report = airport_report
+    report(-2, 120)
+    assert len(client.get("/trip").json()["steps"]) == 1
+    report(-1, 0, "delayed")
+    assert len(client.get("/trip").json()["steps"]) == 2
+    assert "18:20" in client.post("/airport-taxi", json=body).json()["estimate"]["depart"]
+    report(0, 0, "delayed")
+    assert len(client.get("/trip").json()["steps"]) == 2
+
+
 def test_airport_ignores_repeats_and_older_reports(airport_report):
     client, body, report = airport_report
     report(-4, 0)
@@ -143,20 +154,28 @@ def test_return_to_schedule_after_restoring_approved_taxi(airport_report):
     assert len(restored["steps"]) == 1
 
 
-def test_report_changed_during_fare_lookup(airport_report, monkeypatch):
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_report_changed_during_fare_lookup(airport_report, monkeypatch, cancelled):
     client, body, report = airport_report
     report(-1, 30)
     quote = client.post("/airport-taxi", json=body).json()
     original = routes.taxi_summary
 
     def update(*args, **kwargs):
-        report(0, 120)
+        if cancelled:
+            report(0, None, "cancelled")
+        else:
+            report(0, 120)
         return original(*args, **kwargs)
 
     monkeypatch.setattr(routes, "taxi_summary", update)
     result = client.post("/airport-taxi", json={"quote_id": quote["quote_id"]})
     assert result.status_code == 409 and "airport_taxi" not in result.json()["trip"]
-    assert client.post("/airport-taxi", json=body).json()["status"] == "excluded"
+    if cancelled:
+        assert "결항" in result.json()["message"]
+        assert "결항" in client.post("/airport-taxi", json=body).json()["message"]
+    else:
+        assert client.post("/airport-taxi", json=body).json()["status"] == "excluded"
 
 
 def test_one_way_quote_and_approval(room):

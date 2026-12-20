@@ -193,7 +193,8 @@ def _airport(s: dict) -> list[Event]:
     if not r or f.depart.date() != monitor.clock().date():
         return []
     cancelled = r.status == "cancelled"
-    if not cancelled and (not r.arrival or (r.status == "delayed" and r.arrival == f.arrive)):
+    # 비고에 지연이 남아도 도착 시각이 원래대로 정정될 수 있다. 빈 시각만 건너뛴다.
+    if not cancelled and r.arrival is None:
         return []
     rid = f"kac-{f.key}-" + ("cancelled" if cancelled else f"{r.checked.astimezone(UTC):%Y%m%dT%H%M%S%f}")
     if rid in s.get("gmail_seen", ()):
@@ -230,9 +231,13 @@ def _airport(s: dict) -> list[Event]:
     return [event]
 
 
-def airport_change_pending(s: dict, flight_id: str) -> bool:
+def pending_airport_change(s: dict, flight_id: str) -> Event | None:
     """택시 요금 조회 중 감시 결과가 바뀌었는지 확인한다. 새 보고 처리는 다음 세션 요청에 맡긴다."""
-    return any((item := resolve_flight(s["state"], event)) and item.id == flight_id for event in _airport(s))
+    for event in _airport(s):
+        item = resolve_flight(s["state"], event)
+        if item and item.id == flight_id:
+            return event
+    return None
 
 
 def _timeouts(state: TripState, seen: set) -> list[Event]:

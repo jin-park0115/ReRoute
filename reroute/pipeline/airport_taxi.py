@@ -240,6 +240,10 @@ def review(s: dict, now: datetime, *, route: Route | None = None, ref: str | Non
         current = quote(state, route, now, capture_arrival(s))
     except Unavailable as error:
         return {"status": "hold", "message": str(error)}
+    if change := gmail_api.pending_airport_change(s, route.flight_id):
+        if change.type == "flight_cancelled":
+            return {"status": "hold", "message": "조회 중 결항 안내가 도착했어요. 새 항공편을 확인해 주세요."}
+        return {"status": "hold", "message": "조회 중 항공편 운항정보가 바뀌었어요. 택시 견적을 다시 조회해 주세요."}
     if not current["passed"]:
         return {"status": "excluded", "message": "현재 조건에서는 이 이동 계획을 저장할 수 없어요.", **current}
     terms = _terms(state, route)
@@ -248,8 +252,6 @@ def review(s: dict, now: datetime, *, route: Route | None = None, ref: str | Non
         age = as_utc(now) - as_utc(old["checked_at"])
         if (timedelta() <= age < VALID_FOR and previous["terms"] == terms
                 and {**old, "checked_at": current["estimate"]["checked_at"]} == current["estimate"]):
-            if gmail_api.airport_change_pending(s, route.flight_id):
-                return {"status": "hold", "message": "조회 중 항공편 운항정보가 바뀌었어요. 택시 견적을 다시 조회해 주세요."}
             s["airport_taxi"] = Receipt.model_validate(current["estimate"])
             s["taxi_arrival"] = capture_arrival(s)
             return {"status": "approved", **current}
