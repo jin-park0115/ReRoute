@@ -167,8 +167,13 @@ def _news(state: TripState, event: Event, d: Decision) -> dict | None:
         ok = event.sender_verified and d.decision != "silent_duplicate" and resolve_flight(state, event)
         return {"flight": event.flight, "cancelled": True} if ok else None
     if (event.type != "flight_arrival_changed" or not (event.before and event.after) or d.decision == "silent_duplicate"
-            or (d.decision == "hold" and not d.impact) or not resolve_flight(state, event)):
+            or not resolve_flight(state, event)):
         return None
+    if d.decision == "hold" and not d.impact:
+        # 확인된 최신 변경인데 영향 판단을 못 했으면 '확인 중'으로 남긴다: 이전 소식의 '다 지킬 수 있어요'로 안심시키지 않게.
+        # 확인 안 된 발신자는 관문에서 막힌 소식이라 남기지 않는다
+        return ({"flight": event.flight, "before": event.before.isoformat(), "after": event.after.isoformat(),
+                 "at_risk": [], "unknown": True} if event.sender_verified else None)
     impacts = [d.impact] if d.impact else _impacts(event, state)
     common = set.intersection(*(set(i.at_risk) for i in impacts))  # 수하물을 모르면 두 갈래 모두 위험한 것만
     unknown = (len({frozenset(i.at_risk) for i in impacts}) > 1

@@ -113,7 +113,9 @@ def test_mail_news_enters_the_same_trip_once(gmail_trip):
     assert len(client.get("/trip").json()["steps"]) == 1  # 같은 메일은 한 번만
     # 루티 상태 답도 도착 변경을 알린다(예약 상태는 그대로라 예전엔 "예약대로"만 답했다)
     reply = client.post("/chat", json={"text": "렌터카 어떻게 됐어?"}).json()["reply"]
-    assert reply.startswith("RR901 도착이 10:40에서 12:40(으)로 바뀌었어요. 다시 계산해 보니 다른 일정은 그대로 지킬 수 있어요.")
+    # 영업 마감 전 인수는 되지만 11:40 예약 시각은 못 지킨다: 둘을 구분해서 답한다
+    assert reply == ("RR901 도착이 10:40에서 12:40(으)로 바뀌었어요. 다시 계산해 보니 놓치거나 취소되는 일정은 없어요.\n"
+                     "제주공항점: 예약은 그대로지만 12:40 도착이라 11:40 픽업 시각에는 맞출 수 없어요. 영업 마감(21:00) 전에는 인수할 수 있어요.")
 
 
 def test_cancellation_after_delay_replaces_delay_news(gmail_trip):
@@ -126,6 +128,29 @@ def test_cancellation_after_delay_replaces_delay_news(gmail_trip):
     assert [s["after_event"] for s in steps] == ["EVT-MAIL-DELAY", "EVT-MAIL-CANCEL"]
     reply = client.post("/chat", json={"text": "렌터카 어떻게 됐어?"}).json()["reply"]
     assert reply.startswith("RR901편 결항 소식을 받았어요.") and "바뀌었어요" not in reply
+    # 결항된 항공편을 직접 물으면 '예약대로'를 덧붙이지 않는다
+    flight = client.post("/chat", json={"text": "항공편 어떻게 됐어?"}).json()["reply"]
+    assert flight == "RR901편 결항 소식을 받았어요. 대체 항공편과 이후 일정을 확인해 주세요."
+
+
+def test_later_delay_without_judgement_is_not_reassured_by_older_news(gmail_trip, monkeypatch):
+    # 10:40→12:40 뒤 12:40→20:40이 영향 판단 없이 보류되면, 이전 12:40의 '놓치는 일정 없어요'로 답하지 않는다
+    from reroute.types import Decision
+
+    client, inbox = gmail_trip
+    data = client.get("/bookings").json()
+    assert client.post("/trip", json={"selected": {c["id"]: {} for c in data["cards"]}}).status_code == 200
+    inbox.append(DELAY)
+    client.get("/trip")
+    monkeypatch.setattr(api, "decide", lambda *a, **k: Decision(decision="hold", reason="근거 확인 필요"))
+    inbox.append(mail("mail-later", "RR901편 제주 도착 예정 시각 변경 안내",
+                      "[ReRoute 연동 테스트]\n2027년 1월 15일 RR901편 제주 도착 예정 시각이 12:40에서 20:40으로 변경되었습니다.", 3))
+    assert client.get("/trip").json()["steps"][-1]["decision"] == "hold"
+    reply = client.post("/chat", json={"text": "렌터카 어떻게 됐어?"}).json()["reply"]
+    assert reply.startswith("RR901 도착이 12:40에서 20:40(으)로 바뀌었어요. 일부 일정은 영향을 아직 확인하지 못했어요.")
+    assert "놓치거나" not in reply and "인수할 수 있어요" not in reply
+    # '오늘 일정에 변동 있어?'도 자료 검색이 아니라 같은 상태 답
+    assert client.post("/chat", json={"text": "오늘 일정에 변동 있어?"}).json()["reply"].startswith("RR901 도착이 12:40에서 20:40")
 
 
 def test_status_reply_names_risk_from_latest_delay():
