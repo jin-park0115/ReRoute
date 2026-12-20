@@ -80,10 +80,33 @@ def test_optional_skip_is_reported_separately(out, monkeypatch, capsys):
     assert not (out / "S3.jsonl").exists()
 
 
-def test_drop_allows_removing_a_shipped_scenario(out, monkeypatch, capsys):
-    monkeypatch.setattr(export, "replay_cached", fake_replay(missing={"S2"}))
+@pytest.mark.parametrize("missing", [{"S2"}, set()])  # 저장된 응답이 있어도 뺀다(리뷰 P2)
+def test_drop_removes_a_shipped_scenario(out, monkeypatch, capsys, missing):
+    monkeypatch.setattr(export, "replay_cached", fake_replay(missing=missing))
     assert export.main(["--drop", "S2"]) == 0
-    assert not (out / "S2.jsonl").exists() and "뺌: ['S2']" in capsys.readouterr().out
+    assert not (out / "S2.jsonl").exists() and not (out / "S2.state.json").exists()
+    assert "S2" not in [s["id"] for s in json.loads((out / "index.json").read_text(encoding="utf-8"))["scenarios"]]
+    assert "뺌: ['S2']" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("fail_at", [1, 2])  # 1: 기존 폴더 비키기, 2: 완성본 들이기(리뷰 P2: 예전엔 파일 4개가 이미 바뀜)
+def test_swap_failure_restores_previous(out, monkeypatch, capsys, fail_at):
+    monkeypatch.setattr(export, "replay_cached", fake_replay())
+    real, calls = export.os.replace, []
+
+    def replace(src, dst):
+        if str(src) in (str(out), str(out) + ".next"):  # 폴더 교체만 센다(기록 파일 이동은 그대로)
+            calls.append(src)
+            if len(calls) == fail_at:
+                raise PermissionError("잠김")
+        return real(src, dst)
+
+    monkeypatch.setattr(export.os, "replace", replace)
+    before = snapshot(out)
+    assert export.main([]) == 1
+    assert snapshot(out) == before  # 기존 기록 그대로, 섞이지 않음
+    assert sorted(p.name for p in out.parent.iterdir()) == ["records"]  # .next·.old 남기지 않음
+    assert "교체 실패" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("bookings", [None, '{"cards": []}', "{"])

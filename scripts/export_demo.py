@@ -1,7 +1,7 @@
 """시연 화면(#32)용 기록을 frontend/public/records/에 만든다. 저장된 응답(cached)만 써서 유료 호출이 없다.
 
 python scripts/export_demo.py              # 지금 배포본의 장면이 하나라도 빠지면 아무것도 바꾸지 않고 실패
-python scripts/export_demo.py --drop S8    # 배포본에서 일부러 뺄 장면
+python scripts/export_demo.py --drop S8    # S8을 만들지 않고 배포본에서 뺀다(저장된 응답이 있어도)
 
 임시 폴더에 다 만든 뒤 검사를 통과해야 교체한다(#270). 필수 = 지금 index.json에 있는 장면(--drop 제외)과
 정적 예약 목록 bookings.json(booking_extract가 만든다, 여기서는 지우지 않고 검사만).
@@ -11,6 +11,7 @@ python scripts/export_demo.py --drop S8    # 배포본에서 일부러 뺄 장�
 import argparse
 import contextlib
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -72,17 +73,32 @@ def bookings_problem() -> str | None:
 
 
 def swap(stage: Path) -> None:
-    """검사를 통과한 새 기록으로 바꾼다. 목록(index.json)은 마지막에, 만들지 않는 파일(bookings.json)은 그대로."""
-    for old in OUT.glob("*.json*"):
-        if old.name != KEEP and not (stage / old.name).exists():
-            old.unlink()
-    for new in sorted(stage.iterdir(), key=lambda p: p.name == "index.json"):
-        shutil.move(new, OUT / new.name)
+    """검사를 통과한 새 기록으로 폴더째 바꾼다(#270 리뷰). 같은 상위 폴더에 완성본(.next)을 만든 뒤
+    기존 폴더를 .old로 비키고 완성본을 들인다. 들이다 실패하면 .old를 되돌려 섞인 상태를 남기지 않는다.
+    이 스크립트가 만들지 않는 파일(bookings.json, *.json* 아닌 파일)은 완성본에 그대로 옮겨 둔다."""
+    nxt, old = OUT.with_name(OUT.name + ".next"), OUT.with_name(OUT.name + ".old")
+    for leftover in (nxt, old):
+        shutil.rmtree(leftover, ignore_errors=True)
+    try:
+        shutil.copytree(OUT, nxt, ignore=lambda _, names: [n for n in names if ".json" in n and n != KEEP])
+        for new in stage.iterdir():
+            shutil.copy2(new, nxt / new.name)
+        os.replace(OUT, old)  # 여기까지 실패하면 기존 폴더는 손대지 않은 그대로
+    except OSError:
+        shutil.rmtree(nxt, ignore_errors=True)
+        raise
+    try:
+        os.replace(nxt, OUT)
+    except OSError:
+        os.replace(old, OUT)
+        shutil.rmtree(nxt, ignore_errors=True)
+        raise
+    shutil.rmtree(old, ignore_errors=True)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="시연 화면용 기록 내보내기 (저장된 응답만)")
-    parser.add_argument("--drop", action="append", default=[], metavar="ID", help="지금 배포본에서 일부러 뺄 장면 ID")
+    parser.add_argument("--drop", action="append", default=[], metavar="ID", help="일부러 뺄 장면 ID: 만들지 않고, 배포본에 있어도 필수에서 뺀다")
     args = parser.parse_args(argv)
     # python -m reroute와 같이 .env의 LangSmith 설정을 읽어 기록을 만들 때도 추적이 남게 한다.
     # 모드는 아래에서 cached로 고정이라 모델 키가 있어도 유료 호출은 없다
@@ -93,6 +109,7 @@ def main(argv: list[str] | None = None) -> int:
     trip = json.loads((DATA / "trip_state.json").read_text(encoding="utf-8"))
     names = titles()
     jobs = [(sid, sid, None) for sid in runner.dev_scenarios() if sid not in runner.OPTIONAL] + EXTRA
+    jobs = [job for job in jobs if job[0] not in args.drop]  # 뺀 장면은 저장된 응답이 있어도 만들지 않는다
     scenarios, failed = [], {}
     with tempfile.TemporaryDirectory() as tmp:
         raw, stage = Path(tmp) / "raw", Path(tmp) / "stage"
@@ -131,7 +148,11 @@ def main(argv: list[str] | None = None) -> int:
             "scenarios": scenarios,
         }
         (stage / "index.json").write_text(json.dumps(index, ensure_ascii=False, indent=1), encoding="utf-8")
-        swap(stage)
+        try:
+            swap(stage)
+        except OSError as exc:
+            print(f"교체 실패({type(exc).__name__}). 기존 기록을 그대로 둡니다: {exc}", file=sys.stderr)
+            return 1
     print(f"{len(scenarios)}건 → {OUT}  (추가: {sorted(made - before) or '없음'}, 뺌: {sorted(before - made) or '없음'})")
     return 0
 
