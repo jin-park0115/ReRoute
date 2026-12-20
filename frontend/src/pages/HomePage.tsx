@@ -7,7 +7,9 @@ import type { Item } from '../types/records'
 import { WeatherNotice } from '../components/common/WeatherNotice'
 
 const HEAD: Record<TripView['stage'], (v: TripView, trip: Trip) => [string, string]> = {
-  normal: (v) => ['오늘 일정은\n예정대로예요', v.impact ? '다시 계산해 보니 오늘 일정을 모두 지킬 수 있어요.' : '변경 소식이 오면 영향을 바로 확인해 드릴게요.'],
+  normal: (v) => v.impact?.at_risk.length  // 위험이 남았는데 제안 없이 보류된 경우: "예정대로"라고 하지 않는다
+    ? ['확인이 필요한\n일정이 있어요', '변경 소식을 반영했지만 추천할 이동편을 정하지 못했어요. 루티에게 물어보세요.']
+    : ['오늘 일정은\n예정대로예요', v.impact ? '다시 계산해 보니 오늘 일정을 모두 지킬 수 있어요.' : '변경 소식이 오면 영향을 바로 확인해 드릴게요.'],
   question: () => ['확인할 정보가\n하나 있어요', '답에 따라 오늘 일정에 미치는 영향이 달라져요.'],
   intervene: (v) => [
     v.openRisks.length ? `오늘 일정 ${v.openRisks.length}건을\n조정해야 해요` : '이동 방법을\n확인해 주세요',
@@ -77,6 +79,12 @@ export function HomePage({ r, trip, go }: PageProps) {
       ? ['약속에 맞는 이동편을\n찾지 못했어요', '이동 방법별 도착 시각과 제외 이유를 확인해 주세요.']
     : weatherOnly
       ? ['야외 일정에\n기상 변수가 있어요', '일정별 예보와 이동 시 주의할 점을 확인해 주세요.']
+    : v.stage === 'normal' && v.impact?.at_risk.length && Object.keys(r.personalTrip?.taxi_airports ?? {}).length
+      // Gmail 여행은 예제 운임을 쓰지 않아 추천 이동편이 없다. 실제 견적은 내 일정의 공항 택시에서 받는다
+      ? ['확인이 필요한\n일정이 있어요', v.items.some((i) => ['hotel', 'appointment'].includes(i.type) && i.status !== 'cancelled')
+        ? '추천할 이동편을 정하지 못했어요. 내 일정에서 공항 택시 견적을 확인하거나 루티에게 물어보세요.'
+        // 견적에는 목적지(숙소·약속)와 수하물 여부가 필요하다: 없으면 그것부터 안내
+        : '추천할 이동편을 정하지 못했어요. 공항 택시 견적을 보려면 먼저 숙소나 약속 장소와 위탁 수하물 여부를 확인해 주세요.']
     : HEAD[v.stage](v, trip)
   const run = r.run!
   const alerts = openAlerts(deriveAlerts(run, r.pos, v.tz))

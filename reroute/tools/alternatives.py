@@ -207,7 +207,10 @@ def find_alternatives(
     priority는 fastest 또는 cheapest. 예산·환승 한도의 명시적인 None은 제한 해제다.
     대안에 mode(taxi·limousine·public)가 있을 때만 짐 무거움(대중교통 제외)과 선호 이동 수단(#109)을 적용한다.
     """
-    depart = impact.new_times.get("airport_exit")
+    # 위탁 수하물을 모르면 계산이 두 갈래로 나뉜다. 두 갈래 모두 위험이면(질문 없이 개입이 확실할 때)
+    # 더 늦게 나오는 쪽(수하물 있음)으로 찾는다: 그 시각에 통과한 대안은 수하물이 없어도 통과한다.
+    # 갈래마다 위험이 다르면 질문이 먼저라 비워 둔다(S3)
+    depart = impact.new_times.get("airport_exit") or (impact.new_times.get("if_bag.airport_exit") if impact.at_risk else None)
     if depart is None:
         return []
     hotel = next((i for i in state.items if i.type == "hotel" and i.status != "cancelled"), None)

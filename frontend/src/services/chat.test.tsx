@@ -185,6 +185,25 @@ describe('mergeTrip: 챗봇이 바꾼 것을 다른 화면에', () => {
     expect(viewOf(offered).stage).toBe('intervene')
     expect(viewOf(server({ ...base, proposals: decided('approved'), steps: [{ ...server().steps[0], event: news }, step('apply_approved')] })).stage)
       .toBe('approved')
+    // 위험이 남은 채 보류되면 홈 제목이 "예정대로"가 아니라 "확인이 필요해요"가 되도록 위험 목록이 남는다
+    const held = { ...asked, reason: '검증 실패: 대안 ALT-TAXI는 통과 후보가 아님', shown: { ...server().steps[0].shown, alternatives: [], drafts: [] } }
+    const v = viewOf(server({ ...base, proposals: [], steps: [held] }))
+    expect(v.stage).toBe('normal')
+    expect(v.impact?.at_risk.length).toBeGreaterThan(0)
+    // Gmail 여행은 예제 운임이 없어 추천 이동편 대신 공항 택시 견적으로 안내한다
+    const home = (trip: ServerTrip) => {
+      const m = mergeTrip(s1, 1, trip)!
+      const r = { view: deriveView(m.run, m.pos, index.trip), run: m.run, pos: m.pos, actions: [] as Replay['actions'],
+        weather: { linked: false }, personalTrip: trip } as unknown as Replay
+      return renderToStaticMarkup(<HomePage r={r} go={() => {}} trip={index.trip} demo={false} />)
+    }
+    const gmailHeld = server({ ...base, proposals: [], steps: [held], taxi_airports: { 'FLT-1': 'CJU' } })
+    expect(home(gmailHeld)).toContain('확인이 필요한')
+    expect(home(gmailHeld)).toContain('공항 택시 견적')
+    expect(home({ ...gmailHeld, taxi_airports: {} })).not.toContain('공항 택시 견적')
+    // 목적지(숙소·약속)가 없으면 견적보다 필요한 정보부터 안내한다
+    const noTarget = { ...gmailHeld, items: gmailHeld.items.filter((i) => !['hotel', 'appointment'].includes(i.type)) }
+    expect(home(noTarget)).toContain('먼저 숙소나 약속 장소와 위탁 수하물 여부')
   })
 
   it('녹화 파일 없는 Slack 여행의 내 일정에는 서버가 승인한 시각만 보인다', () => {
