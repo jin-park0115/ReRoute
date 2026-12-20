@@ -60,6 +60,9 @@ describe('내 일정의 공항 이동 경로 비교', () => {
     const html = draw(state)
     const via = line(html, '#475569')!
     expect(via).toHaveLength(3)
+    expect(html).toContain('<iframe')
+    expect(html).toContain('목록 올리기')
+    expect(html).not.toContain('위치 미확인')
     expect(line(html, '#1765d9')).toEqual([via[0], via[2]])
     expect(html).toContain('stroke-dasharray="6 6"')
     expect(html).toContain('1번 바른렌터카 제주공항점 일정 보기')
@@ -71,14 +74,20 @@ describe('내 일정의 공항 이동 경로 비교', () => {
   it('실제 장소 위치가 없거나 겹치면 지도 위에 추정 경로를 만들지 않는다', () => {
     const raw = draw(view('S1', 1))
     expect(raw).toContain('위치 미확인')
+    expect(raw).toContain('id="row-CAR-1-old"')
+    expect(raw).not.toContain('<iframe')
+    expect(raw).not.toContain('목록 올리기')
+    expect(raw).not.toContain('좌표를 입력')
     expect(raw).not.toContain('<polyline')
     const state = located()
     const hotel = state.items.find(i => i.type === 'hotel')!
     hotel.place_coords = state.items.find(i => i.type === 'rental')!.place_coords
     expect(draw(state)).toContain('같은 위치')
+    expect(draw(state)).not.toContain('<iframe')
     expect(draw(state)).not.toContain('<polyline')
     hotel.place_coords = { latitude: 89, longitude: 0 }
-    expect(draw(state)).toContain('좌표를 입력해 지도에서 보기')
+    expect(draw(state)).toContain('위치 미확인')
+    expect(draw(state)).not.toContain('<iframe')
     expect(draw(state)).not.toContain('<polyline')
   })
 

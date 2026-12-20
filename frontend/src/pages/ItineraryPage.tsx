@@ -219,6 +219,7 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
   })
   const plan = status === 'approved' ? '변경한 이동 계획' : status === 'pending_approval' ? '이동편 승인 전' : '내 일정'
   const route = day && !grid ? groundRoute(v, day, trip) : undefined
+  const showMap = !grid && (route ? route.display === 'map' : pins.length > 0)
   const map = {
     pins, title: `day ${dayNumber} 일정 지도`, still: dragging, height: 260 - lift,
     onPin: (p: Pin) => { if (lift < 0) setLift(0); goRow(p.key, lift < 0 ? 340 : 0) },
@@ -277,16 +278,16 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
 
         {route ? <RouteMap {...map} route={route} onOptions={() => go('alternatives')}
           key={JSON.stringify([trip.trip_id, r.personalTrip?.trip_id, r.personalTrip?.instance_id, r.run?.entry.id, day?.key, route])} />
-          : !!pins.length && !grid && <DayMap {...map} key={day?.key} />}
+          : showMap && <DayMap {...map} key={day?.key} />}
         <div ref={sheet} className={`relative -mx-[21px] rounded-t-3xl bg-white px-[21px] pb-2 ${dragging ? 'select-none' : ''}`}>
-          {!!pins.length && !grid && <button type="button" aria-label={lift > 0 ? '지도 펼치기' : '목록 올리기'} aria-expanded={lift <= 0}
+          {showMap && <button type="button" aria-label={lift > 0 ? '지도 펼치기' : '목록 올리기'} aria-expanded={lift <= 0}
             onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
             onClick={(e) => { if (e.detail === 0) setLift((l) => (l !== 0 ? 0 : measure().up)) }}
             className="-mx-[21px] flex h-7 w-[calc(100%+42px)] cursor-grab touch-none items-end justify-center active:cursor-grabbing">
             <span className="block h-1 w-10 rounded-full bg-field" aria-hidden />
           </button>}
           {!grid && day && !route && <p className="pt-2 text-xs text-sub">{pins.length ? '위치가 확인된 장소만 지도에 표시해요.' : '위치가 확인된 장소가 없어 목록만 표시해요.'}</p>}
-          <div className="mt-2 flex min-h-11 items-center justify-between">
+          <div className={`flex min-h-11 items-center justify-between ${route && !showMap ? '' : 'mt-2'}`}>
             {grid ? <b className="text-[17px]">전체 시간표</b> : day && <label className="relative flex items-center gap-1 text-[17px] font-bold">
                 day {dayNumber} <span className="font-normal text-sub">{day?.date}</span>
                 <ChevronDown size={18} aria-hidden />

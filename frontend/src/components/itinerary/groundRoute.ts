@@ -5,9 +5,10 @@ import { airport } from '../common/labels'
 import type { Pin } from './DayMap'
 import type { TimelineDay } from './Timeline'
 
-export type Point = [number, number]
+type Point = [number, number]
 type Stop = Pick<Pin, 'key' | 'label' | 'n'> & { point?: Point }
 export interface GroundRoute {
+  display: 'map' | 'missing' | 'overlap'
   id: string
   approved: boolean
   origin: Stop
@@ -53,11 +54,15 @@ export function groundRoute(v: TripView, day: TimelineDay, trip: Trip): GroundRo
   if (!approved && cars.length > 1) return
   const car = !approved && cars[0]
   const pickup = car ? stop(car, car.name || '렌터카', placePoint(car)) : undefined
+  // 경로 전체를 표시할 수 있을 때만 지도와 목록 손잡이를 함께 연다.
+  const points = pickup ? [origin.point, pickup.point, destination.point] : [origin.point, destination.point]
+  const display = points.some(p => !p) ? 'missing'
+    : new Set(points.map(p => p?.join(','))).size < points.length ? 'overlap' : 'map'
   const transport = 'alternative_id' in travel
     ? trip.alternatives.find(a => a.id === travel.alternative_id)?.name ?? '승인한 이동편'
     : altName(trip, travel)
   return {
-    id, approved, origin, destination, pickup, transport,
+    id, approved, origin, destination, pickup, transport, display,
     budget: v.budget != null ? `추가 예산 ${won(v.budget)}` : '',
     detail: `${hhmm(travel.arrive, v.tz)} 도착 예상 · ${won(travel.cost)}`,
   }
