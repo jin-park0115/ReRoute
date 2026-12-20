@@ -4,6 +4,8 @@ import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from reroute.gates import local_slack
+
 LABELS = {
     "confirmed": "명시적 합의", "proposed": "제안", "clue": "확인 전 단서",
     "inferred": "동의 미확인", "withdrawn": "제안 철회", "conflict": "의견 충돌",
@@ -162,6 +164,8 @@ def notices(session, rows, proofs, channel, targets=None):
         label = LABELS[phase]
         if row["change"] == "cancelled" and phase in ("confirmed", "proposed", "clue", "inferred"):
             label = "취소 · " + label
+        if shown := local_slack.note(row):  # 로컬 모델이 바꾸거나 새로 읽은 판단은 그렇다고 알린다
+            label += f" · {shown}"
         latest.pop(key, None)
         notice = {"title": title, "phase": phase, "change": row["change"], "label": label,
                   "summary": summary, "evidence": citation, "place": place}
