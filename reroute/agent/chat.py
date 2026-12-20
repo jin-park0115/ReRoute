@@ -535,7 +535,28 @@ def _alt_name(state: TripState, alt_id: str | None) -> str:
     return next((a["name"] for a in state.alternatives if a["id"] == alt_id), alt_id or "?")
 
 
-def status_text(state: TripState, item_id: str | None) -> str:
+def status_text(state: TripState, item_id: str | None, news: dict | None = None) -> str:
+    """news: 최근 도착 시각 변경 요약({flight, before, after, at_risk}). 예약 상태는 지연이 와도 그대로라 함께 알린다."""
+    base = _item_status(state, item_id)
+    if not news:
+        return base
+    before, after = (_hm(news[k], state) for k in ("before", "after"))
+    head = f"{news['flight']} 도착이 {before}에서 {after}(으)로 바뀌었어요."
+    live = {i.id: i for i in state.items if i.status in ("booked", "at_risk") and not getattr(i, "chat_edited", False)}
+    risk = [live[i] for i in news["at_risk"] if i in live]
+    if not news["at_risk"]:
+        return f"{head} 다시 계산해 보니 다른 일정은 그대로 지킬 수 있어요.\n{base}"
+    if not risk:  # 위험했던 일정은 이미 바꾸거나 취소했다
+        return f"{head}\n{base}"
+    item = next((i for i in state.items if i.id == item_id), None) or next((i for i in state.items if i.type == "rental"), None)
+    pending = any(p.status == "pending_approval" for p in state.proposals)
+    if item in risk and not pending and getattr(item, "vendor_status", "not_requested") == "not_requested":
+        base = f"{item.display_name}: 예약은 그대로지만 바뀐 도착 시각으로는 지키기 어려워요."
+    tail = "" if pending else " 추천할 이동편은 아직 정하지 못했어요. 이동 대안을 물어봐 주세요."
+    return f"{head} 영향 있는 일정: {', '.join(i.display_name for i in risk)}.{tail}\n{base}"
+
+
+def _item_status(state: TripState, item_id: str | None) -> str:
     item = next((i for i in state.items if i.id == item_id), None) or next((i for i in state.items if i.type == "rental"), None)
     if item is None:
         return "어떤 일정을 물어보신 건지 모르겠어요. 일정 이름으로 다시 말씀해 주세요."
@@ -773,7 +794,8 @@ def delay_followup(state: TripState, reported_at: datetime, minutes: int, out: d
 
 def respond(intent: Intent, state: TripState, now: datetime | None = None,
             booking_cards: list[dict] | None = None, bookings: dict | None = None, *,
-            offer_options: bool = True, text: str | None = None, arrive: datetime | None = None) -> dict[str, Any]:
+            offer_options: bool = True, text: str | None = None, arrive: datetime | None = None,
+            news: dict | None = None) -> dict[str, Any]:
     """{reply, card, action}. bookings: 챗봇이 인용해도 되는 예약 메일(가린 글, booking_sources). booking_cards: 지금 유효한 예약 준비 카드(서버가 기록에서 읽어 넘김). card가 있으면 [바꾸기] 뒤에, action만 있으면 바로 실행할 사용자 이벤트."""
     out: dict[str, Any] = {"reply": HELP, "card": None, "action": None}
     pending = [p for p in state.proposals if p.status == "pending_approval"]
@@ -786,7 +808,7 @@ def respond(intent: Intent, state: TripState, now: datetime | None = None,
             return out
     match intent.kind:
         case "status":
-            out["reply"] = status_text(state, intent.item_id)
+            out["reply"] = status_text(state, intent.item_id, news)
         case "out_of_scope":
             out["reply"] = OUT_OF_SCOPE
         case "self_delay":
@@ -937,7 +959,8 @@ def preview_followup(text: str, previous: tuple | dict | None, state: TripState)
 
 def reply(text: str, state: TripState, mode: str | None, now: datetime | None = None,
           booking_cards: list[dict] | None = None, bookings: dict | None = None,
-          options: list[dict] | None = None, reserve: Callable[[], bool] | None = None) -> dict[str, Any]:
+          options: list[dict] | None = None, reserve: Callable[[], bool] | None = None,
+          news: dict | None = None) -> dict[str, Any]:
     """now: 여행 시나리오의 지금(지난 시각 검사·'내일' 계산). 없으면 실제 현재 시각.
     options: 직전에 보여 준 충돌 해결 후보(#170). '첫 번째 걸로'면 AI 없이 그 카드를 띄운다."""
     if (revision := _edit_revision(text, state)) and revision[1]:
@@ -974,4 +997,4 @@ def reply(text: str, state: TripState, mode: str | None, now: datetime | None = 
     if (picked := pick_option(text, options or [])) is not None:
         return {**picked, "intent": {"kind": "pick"}, "by": "rules", "llm_calls": 0}
     intent, by, calls = interpret(text, state, mode, now, reserve)
-    return {**respond(intent, state, now, booking_cards, bookings, text=text), "intent": intent.model_dump(exclude_none=True), "by": by, "llm_calls": calls}
+    return {**respond(intent, state, now, booking_cards, bookings, text=text, news=news), "intent": intent.model_dump(exclude_none=True), "by": by, "llm_calls": calls}

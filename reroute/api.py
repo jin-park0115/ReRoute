@@ -247,6 +247,10 @@ def _process(s: dict, event: Event) -> Decision:
         "after_event": event.event_id, "decision": d.decision, "reason": d.reason,
         "proposal_status": d.proposal.status if d.proposal else None, "llm_calls": d.llm_calls,
         "shown": shown(state, event, d),
+        # 챗봇 상태 답용 도착 변경 요약: 지연이 와도 예약 상태는 그대로라 이것으로 알린다
+        **({"news": {"flight": event.flight, "before": event.before.isoformat(), "after": event.after.isoformat(),
+                     "at_risk": list(d.impact.at_risk) if d.impact else []}}
+           if event.type == "flight_arrival_changed" and event.before and event.after and d.decision != "silent_duplicate" else {}),
         # Gmail로 만든 여행은 녹화 기록이 없어, 화면이 이 소식을 그릴 수 있게 이벤트 요약을 함께 둔다(원문 제외)
         **({"event": event.model_dump(mode="json", include={"event_id", "source", "source_record_id", "trip_id", "type",
                                                              "flight", "before", "after", "tz", "occurred_at", "item"})}
@@ -1066,7 +1070,8 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
             context = previous[1] if previous and previous[0] == last_id else None
             query = chat.preview_followup(body.text, context, s["state"])
             out = chat.reply(query, s["state"], mode, _now(s), active_booking_cards(s["state"], s["steps"]),
-                             s.get("bookings"), s.get("chat_options"), reserve)
+                             s.get("bookings"), s.get("chat_options"), reserve,
+                             news=next((step["news"] for step in reversed(s["steps"]) if "news" in step), None))
         s["cards"] = {k: v for k, v in s["cards"].items() if v.get("action", {}).get("type") != indoor_chat.ACTION}
         _say(s, "user", body.text, request_id=request_id)
         if not out.pop("_retry_schedule", False):

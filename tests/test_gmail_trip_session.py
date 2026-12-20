@@ -111,6 +111,22 @@ def test_mail_news_enters_the_same_trip_once(gmail_trip):
     assert (steps[0]["decision"], steps[0]["llm_calls"]) == ("silent_no_impact", 0)  # 21:00 마감 전에 인수할 수 있다
     assert steps[0]["event"]["type"] == "flight_arrival_changed" and "body" not in steps[0]["event"]  # 화면용 요약, 원문 제외
     assert len(client.get("/trip").json()["steps"]) == 1  # 같은 메일은 한 번만
+    # 루티 상태 답도 도착 변경을 알린다(예약 상태는 그대로라 예전엔 "예약대로"만 답했다)
+    reply = client.post("/chat", json={"text": "렌터카 어떻게 됐어?"}).json()["reply"]
+    assert reply.startswith("RR901 도착이 10:40에서 12:40(으)로 바뀌었어요. 다시 계산해 보니 다른 일정은 그대로 지킬 수 있어요.")
+
+
+def test_status_reply_names_risk_from_latest_delay():
+    from reroute.agent import chat
+
+    state = build_trip(load_trip_state(), cards(), {c.id: {} for c in cards()})
+    news = {"flight": "RR901", "before": "2027-01-15T10:40:00+09:00", "after": "2027-01-15T20:40:00+09:00", "at_risk": ["CAR-1"]}
+    assert chat.status_text(state, None).endswith("예약대로, 11:40 픽업이에요.")  # 소식이 없으면 예전 답 그대로
+    reply = chat.status_text(state, None, news)
+    assert reply.startswith("RR901 도착이 10:40에서 20:40(으)로 바뀌었어요. 영향 있는 일정: ")
+    assert "추천할 이동편은 아직 정하지 못했어요" in reply and "예약은 그대로지만 바뀐 도착 시각으로는 지키기 어려워요" in reply
+    next(i for i in state.items if i.id == "CAR-1").status = "rescheduled"  # 이미 바꾼 일정은 위험으로 다시 말하지 않는다
+    assert "영향 있는 일정" not in chat.status_text(state, None, news)
 
 
 def pending_trip(overnight_offset=None):
