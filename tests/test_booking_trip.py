@@ -39,6 +39,14 @@ def test_edits_and_exclusions():
             build_trip(load_trip_state(), source, selection)
 
 
+def test_time_read_with_date_still_builds():
+    # 모델이 시각 칸을 "2027년 1월 17일 17:40"처럼 날짜째 읽어도 여행 만들기가 막히지 않는다
+    source = cards()
+    hotel = next(c for c in source if c.kind == "hotel")
+    trip = build_trip(load_trip_state(), source, {hotel.id: {"deadline": "2027년 5월 24일 22:00"}})
+    assert trip.items[0].checkin_until == "2027-05-24T22:00:00+09:00"
+
+
 def test_create_trip_api_validates_selection():
     client = TestClient(app)
     assert client.get("/bookings").status_code == 200
