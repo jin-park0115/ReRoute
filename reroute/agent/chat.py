@@ -136,6 +136,10 @@ def _read_intent(t: str, state: TripState) -> Intent | None:
         item = _item_by_words(t, state)
         if item:
             return Intent(kind="status", item_id=item)
+    # '오늘 일정에 변동 있어?'처럼 전체 변화를 묻는 말: 자료 검색(ask)이 아니라 상태 답(최근 소식 포함)
+    if (re.search(r"변동|바뀐\s*(?:거|것|게|일정)|달라진\s*(?:거|것|게|일정)|변경\s*사항", t) and re.search(r"있|없", t)
+            and not re.search(r"해\s*줘|바꿔|취소해|옮겨|미뤄|추가|승인해|거절해", t)):
+        return Intent(kind="status", item_id=_item_by_words(t, state))
     return None
 
 
@@ -540,21 +544,33 @@ def status_text(state: TripState, item_id: str | None, news: dict | None = None)
     base = _item_status(state, item_id)
     if not news:
         return base
+    item = next((i for i in state.items if i.id == item_id), None) or next((i for i in state.items if i.type == "rental"), None)
     if news.get("cancelled"):
-        return f"{news['flight']}편 결항 소식을 받았어요. 대체 항공편과 이후 일정을 확인해 주세요.\n{base}"
+        head = f"{news['flight']}편 결항 소식을 받았어요. 대체 항공편과 이후 일정을 확인해 주세요."
+        # 결항된 항공편을 물었으면 예약 상태('예약대로')를 덧붙이지 않는다
+        return head if item is not None and getattr(item, "flight", None) == news["flight"] else f"{head}\n{base}"
+    if news.get("unclear"):
+        return f"{news['flight']} 변경 안내를 받았지만 바뀐 시각을 확인하지 못했어요. 일정 영향은 아직 확인 중이에요.\n{base}"
     fmt ="%H:%M" if _hm(news["before"], state, "%d") == _hm(news["after"], state, "%d") else "%m/%d %H:%M"  # 날을 넘기면 날짜도
     before, after = (_hm(news[k], state, fmt) for k in ("before", "after"))
     head = f"{news['flight']} 도착이 {before}에서 {after}(으)로 바뀌었어요."
     live = {i.id: i for i in state.items if i.status in ("booked", "at_risk") and not getattr(i, "chat_edited", False)}
     risk = [live[i] for i in news["at_risk"] if i in live]
+    pending = any(p.status == "pending_approval" for p in state.proposals)
+    # 예약 픽업 시각보다 늦게 도착하면 '예약대로 11:40 픽업'이라고 하지 않는다: 마감 전 인수와 예약 시각 준수는 다르다
+    if (item is not None and item.type == "rental" and item not in risk and not pending
+            and getattr(item, "vendor_status", "not_requested") == "not_requested"
+            and getattr(item, "pickup_at", None) and parse_aware(item.pickup_at) < parse_aware(news["after"])):
+        pickup = _hm(item.pickup_at, state)
+        late = f"{item.display_name}: 예약은 그대로지만 {after} 도착이라 {pickup} 픽업 시각에는 맞출 수 없어요."
+        base = late if news.get("unknown") or not getattr(item, "closes", None) else (
+            f"{late} 영업 마감({item.closes}) 전에는 인수할 수 있어요.")
     if not news["at_risk"]:
         if news.get("unknown"):
             return f"{head} 일부 일정은 영향을 아직 확인하지 못했어요.\n{base}"
-        return f"{head} 다시 계산해 보니 다른 일정은 그대로 지킬 수 있어요.\n{base}"
+        return f"{head} 다시 계산해 보니 놓치거나 취소되는 일정은 없어요.\n{base}"
     if not risk:  # 위험했던 일정은 이미 바꾸거나 취소했다
         return f"{head}\n{base}"
-    item = next((i for i in state.items if i.id == item_id), None) or next((i for i in state.items if i.type == "rental"), None)
-    pending = any(p.status == "pending_approval" for p in state.proposals)
     if item in risk and not pending and getattr(item, "vendor_status", "not_requested") == "not_requested":
         base = f"{item.display_name}: 예약은 그대로지만 바뀐 도착 시각으로는 지키기 어려워요."
     tail = "" if pending else " 추천할 이동편은 아직 정하지 못했어요. 이동 대안을 물어봐 주세요."
