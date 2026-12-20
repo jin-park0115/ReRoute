@@ -477,9 +477,12 @@ def _reply(event: Event, state: TripState) -> Decision | None:
     who = getattr(event, "author", None)
 
     def agree(agreement_quote: str) -> Decision:
-        if holdouts := _holdouts(state, rec, who):
+        holdouts = _holdouts(state, rec, who)
+        untimed = rec.get("tier") == "local" and rec.get("after") is None and rec.get("change") != "cancelled"
+        if holdouts or untimed:
             # A 제안 → B 반대 → C 동의: B의 반대가 풀리지 않았으니 확정하지 않고 사람에게 다시 묻는다
-            label = f"{', '.join(holdouts)}{_HOLDOUT}"
+            # 로컬 모델이 읽은 시각 없는 제안에 대한 동의: 언제로 바꾸는지 모르니 확정하지 않는다
+            label = f"{', '.join(holdouts)}{_HOLDOUT}" if holdouts else UNTIMED_AGREEMENT
             changes(state).append({"event_id": event.event_id, **base | {"before": rec.get("before"), "after": rec.get("after")},
                                    "status": "clue", "who": who, "why": label, "at": str(event.occurred_at), **_talk(event)})
             shown = ScheduleChange(**base, status="clue", who=who, why=label, quote=agreement_quote)
@@ -594,6 +597,7 @@ UNKNOWN_AUTHOR = "동행자"  # 슬랙 어댑터가 사용자를 모를 때 쓰�
 
 
 SCHEDULE_DUPLICATE = "이미 감지한 일정 변화"
+UNTIMED_AGREEMENT = "시각 없는 제안에 동의 · 언제로 바꾸는지 확인 필요"
 _DROPPED: dict[int, weakref.ref] = {}  # 원문을 지울 결정(인용 문구로 표시하지 않고 결정 객체 자체로 기억)
 
 

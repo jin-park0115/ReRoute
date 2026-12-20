@@ -57,16 +57,54 @@ def test_rule_missed_proposal_becomes_proposal_with_evening_time(gemma):
     assert d.schedule_change.after.strftime("%H:%M") == "19:30"  # 지금(14시)보다 이른 오전 시각은 저녁으로
 
 
-@pytest.mark.parametrize(("label", "item"), [
-    (Label(decision="confirmed", item="APT-1", after="05-24 20:00", quote="8시 어떰"), "APT-1"),  # 혼자서는 확정 안 함
-    (Label(decision="proposed", item="APT-1", after=None, quote="8시 어떰"), "APT-1"),  # 시각 모르는 제안
-    (Label(decision="proposed", item="FLT-1", after="05-24 20:00", quote="8시 어떰"), "FLT-1"),  # 항공편은 공지로만
-])
-def test_model_alone_only_raises_a_clue(gemma, label, item):
-    gemma["label"] = label
+def test_model_alone_never_confirms(gemma):
+    gemma["label"] = Label(decision="confirmed", item="APT-1", after="05-24 20:00", quote="8시 어떰")
     d, _ = _run("그건 그쪽이랑 얘기해봄 ㅋㅋ 8시 어떰")
     assert d.decision == "clue_only_unverified"
-    assert (d.schedule_change.item_id, d.schedule_change.after) == (item, None)
+    assert (d.schedule_change.item_id, d.schedule_change.after) == ("APT-1", None)
+
+
+@pytest.mark.parametrize(("label", "after"), [
+    (Label(decision="proposed", item="APT-1", after=None, quote="8시 어떰"), None),  # 시각 모르는 제안도 제안(알림만)
+    (Label(decision="proposed", item="FLT-1", after="05-24 20:00", quote="8시 어떰"), "20:00"),  # 대화로 바꾸자는 항공편도
+])
+def test_model_alone_raises_a_proposal_at_most(gemma, label, after):
+    gemma["label"] = label
+    d, _ = _run("그건 그쪽이랑 얘기해봄 ㅋㅋ 8시 어떰")
+    assert d.decision == "change_proposed"
+    assert (d.schedule_change.item_id, d.schedule_change.after and f"{d.schedule_change.after:%H:%M}") == (label.item, after)
+
+
+def test_untimed_local_proposal_is_not_confirmed_by_one_ok(gemma):
+    gemma["label"] = Label(decision="proposed", item="APT-1", after=None, quote="밥약 내일로 하면 어때")
+    d, state = _run("밥약 내일로 하면 어때")
+    assert d.decision == "change_proposed" and d.schedule_change.after is None
+    gemma["label"] = None
+    reply = channel_filter.handle(_msg("ㅇㅋ", 1).model_copy(update={"author": "동행자B"}), state)
+    assert reply.decision != "change_confirmed"  # 시각 없는 확정을 만들지 않는다
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("체크인 30분만 늦춰달라고 하자", "05-24 19:30"), ("1시간 당기는 거 어때", "05-24 18:00"),
+    ("하루 미루자", None),  # 날짜 단위 이동은 읽지 않는다
+    ("8시로 하자", None),
+])
+def test_shift_is_computed_from_the_item_time(text, expected):
+    from zoneinfo import ZoneInfo
+    item = next(i for i in _state().items if i.id == "APT-1")
+    got = local_slack.shifted(item, text, ZoneInfo("Asia/Seoul"))
+    assert (got.strftime("%m-%d %H:%M") if got else None) == expected
+
+
+def test_relative_time_beats_the_model_time(gemma):
+    gemma["label"] = Label(decision="proposed", item="APT-1", after="05-24 21:00", quote="30분만 늦추자")
+    d, _ = _run("그건 그렇고 밥약 30분만 늦추자")
+    assert d.decision == "change_proposed" and f"{d.schedule_change.after:%H:%M}" == "19:30"
+
+
+def test_prompt_lists_chat_nicknames_for_items():
+    prompt = local_slack.system(_state(), NOW)
+    assert "밥약" in prompt and "렌카" in prompt and "비행기" in prompt
 
 
 def test_quote_must_be_in_message_and_sensitive_is_never_sent(monkeypatch, gemma):
