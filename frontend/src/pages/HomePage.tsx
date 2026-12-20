@@ -81,7 +81,10 @@ export function HomePage({ r, trip, go }: PageProps) {
       ? ['야외 일정에\n기상 변수가 있어요', '일정별 예보와 이동 시 주의할 점을 확인해 주세요.']
     : v.stage === 'normal' && v.impact?.at_risk.length && Object.keys(r.personalTrip?.taxi_airports ?? {}).length
       // Gmail 여행은 예제 운임을 쓰지 않아 추천 이동편이 없다. 실제 견적은 내 일정의 공항 택시에서 받는다
-      ? ['확인이 필요한\n일정이 있어요', '추천할 이동편을 정하지 못했어요. 내 일정에서 공항 택시 견적을 확인하거나 루티에게 물어보세요.']
+      ? ['확인이 필요한\n일정이 있어요', v.items.some((i) => ['hotel', 'appointment'].includes(i.type) && i.status !== 'cancelled')
+        ? '추천할 이동편을 정하지 못했어요. 내 일정에서 공항 택시 견적을 확인하거나 루티에게 물어보세요.'
+        // 견적에는 목적지(숙소·약속)와 수하물 여부가 필요하다: 없으면 그것부터 안내
+        : '추천할 이동편을 정하지 못했어요. 공항 택시 견적을 보려면 먼저 숙소나 약속 장소와 위탁 수하물 여부를 확인해 주세요.']
     : HEAD[v.stage](v, trip)
   const run = r.run!
   const alerts = openAlerts(deriveAlerts(run, r.pos, v.tz))

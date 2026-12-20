@@ -156,9 +156,15 @@ def test_rejected_news_is_not_told_as_a_change(monkeypatch):
     assert "news" not in s["steps"][-1]  # 확인 안 된 결항 소식도 남기지 않는다
 
 
-def test_unknown_bag_delay_keeps_risk_without_example_fares(gmail_trip):
+@pytest.mark.parametrize("recorded", [True, False])
+def test_unknown_bag_delay_keeps_risk_without_example_fares(gmail_trip, monkeypatch, recorded):
     # 온보딩을 건너뛴 Gmail 여행(수하물 미정)에 큰 지연: 위험은 남기고, 예제 택시·리무진 운임은 후보로 쓰지 않는다.
-    # 실제 이동 비용은 내 일정의 공항 택시 견적(#253)에서 받는다
+    # 실제 이동 비용은 내 일정의 공항 택시 견적(#253)에서 받는다. 녹화 응답이 없어도(CacheMiss) 영향은 남는다
+    from reroute.agent.cache import CacheMiss
+    from reroute.pipeline import gmail_flow
+
+    if not recorded:
+        monkeypatch.setattr(gmail_flow.agent, "run", lambda *a, **k: (_ for _ in ()).throw(CacheMiss("녹화 없음")))
     client, inbox = gmail_trip
     data = client.get("/bookings").json()
     assert client.post("/trip", json={"selected": {c["id"]: {} for c in data["cards"]}}).status_code == 200

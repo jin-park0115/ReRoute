@@ -37,11 +37,13 @@ def _unrecorded(event: Event, state: TripState) -> Decision:
     sources = {event.source_record_id: event.body}
     drafts, checks = filter_drafts(build_drafts(event, state, impact, best, sources), sources,
                                    context=rental_context(state, impact), event_source_id=event.source_record_id)
+    # 근거가 모자라 보류해도 계산한 영향은 남긴다(제안·초안은 막음): 화면이 "예정대로"라고 하지 않게
+    held = Decision(decision="hold", reason="위험 일정과 대안 또는 초안 근거 확인 필요", impact=impact, at_risk=impact.at_risk)
     if not impact.at_risk or not drafts or not all(c["ok"] for c in checks):
-        return Decision(decision="hold", reason="위험 일정과 대안 또는 초안 근거 확인 필요")
+        return held
     if not best:
         if impact.transfer_time_unknown or not alternatives.no_meeting_route(options):
-            return Decision(decision="hold", reason="위험 일정과 대안 또는 초안 근거 확인 필요")
+            return held
         return remember(state, event, Decision(
             decision="intervene", reason="약속과 이동 조건을 모두 충족하는 이동편이 없어요.",
             impact=impact, alternatives=options, at_risk=impact.at_risk, drafts=drafts,
