@@ -26,6 +26,7 @@ class Option:
     vendor: bool = False  # 업체 확인이 필요한 후보
     card: dict[str, Any] | None = field(default=None)  # {"text", "action"}: 통과한 후보만
     at: datetime | None = None  # 이 후보가 일정을 놓는 시각(없으면 시각과 무관한 문의). 도착 전 후보를 거를 때 쓴다
+    no_car: bool = False  # 렌터카를 쓰지 않는 후보(택시·대중교통). 렌터카를 쓰는 후보 뒤에 둔다(#170, 동현 님 제안)
 
     def as_dict(self) -> dict[str, Any]:
         return {"id": self.id, "label": self.label, "passed": self.passed, "reason": self.reason, "card": self.card}
@@ -108,6 +109,15 @@ def _rental_request(old: datetime, car: Item, new: datetime) -> str:
             "변경 가능할까요? 가능 여부 회신 부탁드립니다.")
 
 
+def _no_car(car: Item, old: datetime) -> Option:
+    """렌터카 없이 택시·대중교통으로 다니는 후보. 렌터카 예약이 있어도 술자리·주차 등으로 안 쓸 수 있어 빼지 않고 맨 뒤에 둔다."""
+    draft = (f"[{_name(car)}] 예약 취소 문의드립니다. {old:%m/%d %H:%M} 픽업 예약을 취소할 수 있을까요? "
+             "취소 가능 여부와 수수료 회신 부탁드립니다.")
+    opt = _vendor_option("C", car, "렌터카 취소 문의하고 택시·대중교통으로 이동", draft, 0)
+    opt.no_car = True
+    return opt
+
+
 def _rental_hours(orig: TripState, moved: TripState, car: Item, c: schedule.Conflict, now: datetime) -> list[Option]:
     old = _local(_item(orig, car.id).pickup_at, orig)
     wanted = _local(car.pickup_at, moved)
@@ -130,6 +140,7 @@ def _rental_hours(orig: TripState, moved: TripState, car: Item, c: schedule.Conf
         first = local_time(wanted.date(), car.opens, moved.tz)
         out.append(_vendor_option("A", car, f"픽업 {first:%H:%M}(영업 시작)(으)로 문의", _rental_request(old, car, first),
                                   abs(_mins(first, wanted)), first))
+    out.append(_no_car(car, old))
     return out
 
 
@@ -165,8 +176,8 @@ def for_change(state: TripState, item_id: str, new_at: datetime, now: datetime,
             if o.passed and o.at is not None and as_utc(o.at) < as_utc(arrive):
                 o.passed, o.card = False, None
                 o.reason = f"도착({_hm(arrive, _local(o.at, state))})보다 이른 시각이에요."
-    # 통과한 것 → 업체 확인이 없는 것(내가 바꿀 수 있는 것) → 덜 옮기는 것 → id
-    return conflict, sorted(found, key=lambda o: (not o.passed, o.vendor, o.shift_min, o.id))
+    # 통과한 것 → 렌터카를 쓰는 것(택시·대중교통 후보는 빼지 않고 뒤로) → 업체 확인이 없는 것 → 덜 옮기는 것 → id
+    return conflict, sorted(found, key=lambda o: (not o.passed, o.no_car, o.vendor, o.shift_min, o.id))
 
 
 def vendor_inquiry(state: TripState, item: Item, wanted: datetime, now: datetime) -> dict | None:
