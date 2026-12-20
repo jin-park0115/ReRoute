@@ -39,12 +39,13 @@ def _clear(alert: dict, at: datetime, by: str) -> None:
     alert.update(status="cleared", cleared_at=at.isoformat(), cleared_by=by)
 
 
-def update(alerts: list[dict], state: TripState, event: Event, d: Decision) -> None:
-    """이벤트 한 건을 처리한 직후 부른다. 열린 알림을 닫고, 새로 알릴 일이 있으면 연다."""
-    at = event.occurred_at
+def update(alerts: list[dict], state: TripState, event: Event, d: Decision, *,
+           recalculated_at: datetime | None = None) -> None:
+    """일정 수정으로 다시 계산할 때는 그 운항 소식의 알림만 교체한다."""
+    at = recalculated_at or event.occurred_at
     proposals = {p.proposal_id: p for p in state.proposals}
     for alert in alerts:
-        if alert["status"] != "open":
+        if alert["status"] != "open" or (recalculated_at and alert["event_id"] != event.event_id):
             continue
         pid = alert.get("proposal_id")
         if pid and pid in proposals and proposals[pid].status != "pending_approval":

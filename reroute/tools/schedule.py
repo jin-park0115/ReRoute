@@ -26,6 +26,7 @@ class Result:
     vendor: bool = False  # 업체 예약이라 직접 못 바꿈 → 업체 변경 요청 대상
     at_risk: list[str] = field(default_factory=list)
     conflicts: list["Conflict"] = field(default_factory=list)  # 바꿀 수는 있지만 알릴 충돌(blocking=False)
+    risk_note: str = ""  # Slack 확인 카드에도 같은 도착 근거를 보여 준다.
 
 
 def _local(at: str | datetime, state: TripState) -> datetime:
@@ -149,15 +150,20 @@ def _plan_flights(state: TripState) -> list[Item]:
     return linked if len(linked) == 1 else flights
 
 
-def _latest_after(state: TripState, flight: Item) -> str:
-    """같은 여행·편명·운항일의 가장 최근 도착 변경 알림 시각, 없으면 원래 도착 시각."""
+def _latest_arrival_notice(state: TripState, flight: Item) -> dict | None:
+    """같은 여행·편명·운항일의 가장 최근 도착 변경 알림."""
     day = _local(flight.arrive, state).date().isoformat()
     for n in reversed(state.notified):
         key = n.get("key") or {}
         if (key.get("trip_id"), key.get("flight"), key.get("flight_date")) == (state.trip_id, flight.flight, day) \
                 and key.get("after"):
-            return key["after"]
-    return flight.arrive
+            return n
+    return None
+
+
+def _latest_after(state: TripState, flight: Item) -> str:
+    notice = _latest_arrival_notice(state, flight)
+    return notice["key"]["after"] if notice else flight.arrive
 
 
 def _impact(state: TripState):
@@ -188,9 +194,19 @@ def _risk_note(before: TripState, after: TripState, item_id: str) -> tuple[str, 
         at = _local(item.at, after)
         if depart.date() == at.date() and at >= depart:
             gap = _mins(at, depart)
-            reason = "약속 장소가 정해지지 않아" if not getattr(item, "location", None) else "약속 장소까지 이동 시간이 반영되지 않아"
-            return (f" 공항 출발 예상 {depart:%H:%M}부터 약속까지 {gap}분이에요."
-                    f" {reason} 제시간에 도착할지는 확인이 필요해요."), new.at_risk
+            note = f" 공항 출발 예상 {depart:%H:%M}부터 약속까지 {gap}분이에요."
+            if not getattr(item, "location", None):
+                return note + " 약속 장소가 정해지지 않아 제시간에 도착할지는 확인이 필요해요.", new.at_risk
+            # 여러 편의 출발 시각을 합쳤거나 운항 통지가 정정됐으면 이전 승인을 연결하지 않는다.
+            flights = _plan_flights(after)
+            if len(flights) == 1 and (notice := _latest_arrival_notice(after, flights[0])) and notice.get("event_id"):
+                # alternatives → loader → weather → schedule 순환 참조 방지
+                from reroute.tools.alternatives import approved_meeting_note
+
+                detail, risks = approved_meeting_note(after, item_id, depart, notice["event_id"])
+                if detail:
+                    return detail, [*new.at_risk, *risks]
+            return note + " 약속 장소까지 제시간에 도착할 수 있는지 확인해 주세요.", new.at_risk
     if old and item_id in old.at_risk:
         return " 지각 위험이 사라져요.", new.at_risk
     return "", new.at_risk
@@ -231,7 +247,7 @@ def edit_item(state: TripState, item_id: str, changes: dict[str, Any], now: date
     note, risks = _risk_note(state, copy, item_id)
     day = "%m/%d " if old.date() != new_at.date() else ""
     return Result(True, f"{name}: {old:{day}%H:%M} → {new_at:{day}%H:%M}.{note}{warning_text(found)}", copy,
-                  at_risk=risks, conflicts=found)
+                  at_risk=risks, conflicts=found, risk_note=note)
 
 
 def remove_item(state: TripState, item_id: str) -> Result:
@@ -267,4 +283,4 @@ def add_item(state: TripState, fields: dict[str, Any], now: datetime) -> Result:
     copy.schedule_log = [*getattr(copy, "schedule_log", []), {"item_id": item.id, "before": None, "after": item.at}]
     note, risks = _risk_note(state, copy, item.id)
     return Result(True, f"{item.name}: {_local(item.at, state):%m/%d %H:%M} 추가.{note}{warning_text(found)}", copy,
-                  at_risk=risks, conflicts=found)
+                  at_risk=risks, conflicts=found, risk_note=note)
