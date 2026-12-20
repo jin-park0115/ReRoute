@@ -4,6 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from reroute.agent import tools_read
+from reroute.agent.agent import make_model as real_make_model
 from reroute.api import app
 
 
@@ -98,6 +99,37 @@ def test_failed_reset_keeps_previous_trip(client, monkeypatch):
     monkeypatch.setattr(agent, "run", boom)
     with pytest.raises(RuntimeError):
         client.post("/reset", json={"scenario_id": "S6"})
+    assert client.get("/trip").json() == before and tools_read._RECORDS == records
+
+
+@pytest.mark.parametrize("scenario_id", ["S6", "S8"])
+def test_reset_without_recording_keeps_previous_trip(client, monkeypatch, tmp_path, scenario_id):
+    """#269: 녹화가 없는 장면은 409와 안내로 끝나고, 직전 여행을 지키며, 실제 모델을 부르지 않는다."""
+    from functools import partial
+
+    from langchain_anthropic import ChatAnthropic
+    from langchain_openai import ChatOpenAI
+
+    from reroute.agent import agent
+    from reroute.agent.cache import FileLLMCache
+
+    before, records = client.get("/trip").json(), dict(tools_read._RECORDS)
+    empty = tmp_path / "no-cache"
+    empty.mkdir()
+    # 로컬 녹화(runs/cache)·배포 녹화(sample-data/cache) 모두 빈 폴더로
+    monkeypatch.setattr(agent, "FileLLMCache", partial(FileLLMCache, cache_dir=empty, shipped_dir=empty))
+    monkeypatch.setattr(agent, "make_model", real_make_model)  # 모듈을 불러올 때 잡아 둔 실제 모델(conftest가 가짜로 바꾸기 전)
+    monkeypatch.setenv("REROUTE_MODE", "cached")  # 키 없는 새 클론과 같게: 로컬 .env의 키가 있어도 재생만
+
+    def no_network(*a, **k):
+        raise AssertionError("녹화 누락에서 실제 모델 호출 시도")
+    for model in (ChatOpenAI, ChatAnthropic):
+        monkeypatch.setattr(model, "_generate", no_network)
+        monkeypatch.setattr(model, "_agenerate", no_network)
+
+    r = client.post("/reset", json={"scenario_id": scenario_id})
+    assert r.status_code == 409
+    assert r.json()["detail"] == f"{scenario_id}의 녹화된 응답이 없어 이 장면을 열 수 없어요. 기존 여행은 그대로예요."
     assert client.get("/trip").json() == before and tools_read._RECORDS == records
 
 

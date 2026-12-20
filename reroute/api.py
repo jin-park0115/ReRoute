@@ -45,6 +45,7 @@ from reroute.agent import (
     travel_choices,
     user_events,
 )
+from reroute.agent.cache import CacheMiss
 from reroute.config import resolve_mode
 from reroute.gates import channel_filter
 from reroute.gates.prefilter import _impacts, gate_in, no_impact
@@ -721,6 +722,9 @@ def post_reset(request: Request, body: ResetIn | None = None, demo_key: str | No
             return _trip(s)
     except ValueError as e:
         raise HTTPException(404, "시나리오를 찾을 수 없어요.") from e
+    except CacheMiss as e:  # 녹화 누락은 서버 장애가 아니다: 유료 호출 없이 멈추고 직전 여행은 그대로 둔다
+        raise HTTPException(409, f"{reset_input.scenario_id}의 녹화된 응답이 없어 이 장면을 열 수 없어요. "
+                                 "기존 여행은 그대로예요.") from e
 
 
 class OptionIn(BaseModel, extra="forbid"):
