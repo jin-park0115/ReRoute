@@ -75,14 +75,79 @@ def test_route_failure_and_missing_fare(setup):
     card = ask(c)["card"]
     assert "운임 미확인" in card["text"] and "가격 미확인" in card["text"]
     api._S["state"].traveler["max_extra_cost"] = 10000
-    assert ask(c)["card"] is None  # 운임을 모르면 예산 안이라고 단정하지 않는다
+    card = ask(c)["card"]  # 운임을 모르면 예산 안이라고 단정하지 않고 확인 필요로 보여 준다
+    assert card["buttons"] == ["일정에 추가", "취소"] and card["card_id"]  # 화면이 그릴 수 있는 카드
+    assert "가격 미확인(예산 10,000원 안인지 확인 필요)" in card["text"]
+    found["fare"] = 20000  # 가격이 확인됐고 예산을 넘으면: 예산 안 후보가 없으니 참고로 보여 주고 직접 고르게
+    before = len(api._S["state"].items)
+    card = ask(c)["card"]
+    assert card["buttons"] == ["예산 넘어도 추가", "취소"] and card["action"]["over_budget"] is True
+    assert "예산(10,000원) 안에서 다녀올 수 있는 곳은 없어요" in card["text"]
+    assert "총 40,000원 · 예산보다 30,000원 이상 더 들어요" in card["text"]
+    assert len(api._S["state"].items) == before  # 고르기 전에는 바꾸지 않는다
+    assert confirm(c, card).is_success  # 예산 초과를 알고 고른 카드는 재확인에서 막지 않는다
+    assert api._S["state"].items[-1].name == "해안 박물관"
+
+
+def test_normal_card_turning_over_budget_is_blocked(setup):
+    c, found = setup
+    api._S["state"].traveler["max_extra_cost"] = 10000
+    card = ask(c)["card"]  # 왕복 6,000원: 예산 안
+    assert card["buttons"][0] == "일정에 추가"
+    before = len(api._S["state"].items)
+    found["fare"] = 20000  # 승인 직전 다시 보니 예산 초과: 동의 없이 넣지 않는다
+    assert confirm(c, card).status_code == 409
+    assert len(api._S["state"].items) == before
+
+
+def test_over_budget_unknown_total_and_floor_change(setup):
+    c, found = setup
+    for row in found["rows"]:
+        row["price_krw"] = None
+    found["fare"] = 6000
+    api._S["state"].traveler["max_extra_cost"] = 10000
+    card = ask(c)["card"]
+    assert "총 미확인 · 확인된 비용만 최소 12,000원" in card["text"] and "총 총" not in card["text"] and "안인지 확인 필요" not in card["text"]
+    found["fare"] = 8000
+    out = confirm(c, card).json()["reply"]
+    assert "운임 16,000원" in out and "안인지 확인 필요" not in out
+
+
+def test_over_budget_floor_change_when_total_unknown(setup, monkeypatch):
+    c, found = setup
+    for row in found["rows"]:
+        row["price_krw"] = None
+    fare = {"out": 12000}  # 오는 길 운임은 미확인: 운임 합계도 미확인이라 하한만 비교할 수 있다
+    monkeypatch.setattr(routes, "leg", lambda o, d, t, n: {"mode": "택시", "minutes": 10, "basis": "b", "provider": "p",
+                                                           "fare": None if d == NEXT else fare["out"]})
+    api._S["state"].traveler["max_extra_cost"] = 10000
+    card = ask(c)["card"]
+    assert card["action"]["over_budget"]
+    fare["out"] = 15000
+    out = confirm(c, card).json()["reply"]
+    assert "최소 12,000원 → 15,000원" in out
+
+
+def test_within_budget_hides_over_budget(setup, monkeypatch):
+    c, found = setup
+    api._S["state"].traveler["max_extra_cost"] = 10000
+    # 해안 박물관은 왕복 40,000원, 작은 미술관은 6,000원: 예산 안 후보가 있으면 초과 후보는 보이지 않는다
+    monkeypatch.setattr(routes, "leg", lambda o, d, t, n: {
+        "mode": "택시", "minutes": 10, "basis": "b", "provider": "p",
+        "fare": 20000 if o == found["rows"][0]["coords"] or d == found["rows"][0]["coords"] else 3000})
+    out = ask(c)
+    assert "작은 미술관" in out["card"]["text"] and "해안 박물관" not in out["card"]["text"]
+    assert out["card"]["buttons"][0] == "일정에 추가" and "over_budget" not in out["card"]["action"]
 
 
 def test_changed_schedule_or_price_blocks_approval(setup):
     c, found = setup
     card = ask(c)["card"]
-    found["fare"] = 5000
-    assert confirm(c, card).status_code == 409
+    found["fare"] = 5000  # 같은 장소·시각이면 운임만 바뀌어도 승인하고, 바뀐 비용을 알린다
+    out = confirm(c, card)
+    assert out.is_success and "총 10,000원 · 운임 10,000원 · 입장료 0원" in out.json()["reply"]
+    assert c.post("/reset", json={"scenario_id": "S25"}).is_success  # 빈 시간이 채워졌으니 처음 상태로
+    next(i for i in api._S["state"].items if i.id == "APT-1").coords = NEXT
     card = ask(c)["card"]
     next(i for i in api._S["state"].items if i.id == "APT-1").at = "2027-05-25T10:00:00+09:00"
     count = len(api._S["state"].items)
@@ -183,14 +248,15 @@ def test_typhoon_blocks_nearby(monkeypatch):
     assert out["card"] is None and "근처 장소 추천은 보류해요" in out["reply"]
 
 
-def test_unknown_admission_fare_change_blocks_approval(setup):
+def test_unknown_admission_fare_change_is_reported(setup):
     c, found = setup
     for row in found["rows"]:
         row["price_krw"] = None  # 입장료 미확인이면 총비용도 미확인
     api._S["state"].traveler.pop("max_extra_cost", None)
     card = ask(c)["card"]
-    found["fare"] = 9000  # 운임만 바뀜
-    assert confirm(c, card).status_code == 409
+    found["fare"] = 9000  # 운임만 바뀜: 막지 않고 바뀐 운임을 알린다
+    out = confirm(c, card)
+    assert out.is_success and "총 미확인 · 운임 18,000원 · 입장료 미확인" in out.json()["reply"]
 
 
 def test_split_hours_use_matching_row_and_estimated_return(setup):
@@ -258,6 +324,45 @@ def test_airport_spends_per_real_request(monkeypatch, limit, calls):
     assert len(sent) == calls  # 남은 한도만큼 실제로 요청한다(한도만 깎이고 요청은 안 하는 일 없음)
 
 
+def test_airport_before_first_item_uses_next_area(monkeypatch):
+    c = TestClient(api.app)
+    assert c.post("/reset", json={"scenario_id": "S25"}).is_success  # 시연 시작은 첫 일정(10:30) 전
+    monkeypatch.setattr(routes, "allowed", lambda: True)
+    found = {"minutes": 30, "fare": 1500, "basis": "b", "provider": "p"}
+    monkeypatch.setattr(routes, "transit", lambda o, d, t: {**found, "mode": "대중교통"})
+    monkeypatch.setattr(routes, "taxi", lambda o, d, t, n: {**found, "mode": "택시"})
+    text = ask(c, "공항까지 버스랑 택시 비교해줘")["reply"]
+    assert "제주 애월 중심(추정)" in text and "조회 실패" not in text
+
+
+def test_known_fare_over_budget_and_estimated_hours(setup):
+    c, found = setup
+    for row in found["rows"]:
+        row["price_krw"] = None  # 입장료 미확인
+    found["fare"] = 6000  # 왕복 12,000원: 운임만으로 예산 초과
+    api._S["state"].traveler["max_extra_cost"] = 10000
+    card = ask(c)["card"]
+    assert card["action"]["over_budget"] and "예산보다 2,000원 이상 더 들어요" in card["text"]  # 확인된 운임만으로 계산
+    found["fare"] = 1000
+    for row in found["rows"]:
+        row["hours_note"] = "영업시간은 같은 요일 기준(추정)"
+    card = ask(c)["card"]
+    assert "같은 요일 기준(추정)" in card["text"]
+    assert "opens" not in card["action"]["item"]  # 추정 영업시간은 확정 제약으로 저장하지 않는다
+
+
+def test_one_known_leg_fare_over_budget(setup, monkeypatch):
+    c, found = setup
+    # 가는 길만 운임 확인, 오는 길(다음 일정 좌표로) 미확인. 스레드 순서와 무관하게 목적지로 정한다
+    monkeypatch.setattr(routes, "leg", lambda o, d, t, n: {"mode": "택시", "minutes": 10, "fare": None if d == NEXT else 12000,
+                                                           "basis": "b", "provider": "p"})
+    for row in found["rows"]:
+        row["price_krw"] = None
+    api._S["state"].traveler["max_extra_cost"] = 10000
+    card = ask(c)["card"]
+    assert card["action"]["over_budget"] and "예산보다 2,000원 이상 더 들어요" in card["text"]
+
+
 STEP = {"line": "201", "from": "가 정류장", "to": "나 정류장",
         "depart": "2027-05-25T01:08:00Z", "arrive": "2027-05-25T01:20:00Z"}
 
@@ -271,6 +376,9 @@ def transit(setup, monkeypatch):
         found["modes"].append((mode, detail))
         if found.get("transit") == "fail" and detail:
             return None
+        if found.get("transit") == "slow" and detail:  # 노선은 있지만 오래 걸림
+            return {"mode": "대중교통", "minutes": 300, "fare": 1500, "basis": "출발 시각 예측",
+                    "provider": "Google Routes", "steps": [STEP]}
         return {"mode": "대중교통", "minutes": 12, "fare": 1500, "basis": "출발 시각 예측", "provider": "Google Routes",
                 **({"steps": [STEP]} if detail else {})}
 
@@ -282,7 +390,7 @@ def test_compare_then_transit_card_then_approve(transit):
     c, found = transit
     before = len(api._S["state"].items)
     first = ask(c)["card"]
-    assert "편도 차 10분 · 대중교통 약 12분(시간표 기준)" in first["text"] and "대중교통으로" in first["text"]
+    assert "가는 길 차 10분 · 대중교통 약 12분(시간표 기준)" in first["text"] and "대중교통으로" in first["text"]
     picked = ask(c, "대중교통으로")["card"]
     assert "201 승차" in picked["text"] and "배차·지연은 반영하지 않았어요" in picked["text"]
     assert "대중교통 12분" in picked["text"] and "3,000원" in picked["text"]  # 왕복 운임 1500×2
@@ -301,11 +409,34 @@ def test_pick_second_then_transit(transit):
     assert "작은 미술관" in ask(c, "대중교통으로")["card"]["text"]
 
 
+def test_transit_late_says_when(transit):
+    c, found = transit
+    found["transit"] = "slow"
+    ask(c)
+    out = ask(c, "1번 대중교통으로")
+    assert out["card"] is None and "300분" in out["reply"] and "늦어요" in out["reply"] and "그대로" in out["reply"]
+
+
 def test_transit_failure_keeps_schedule(transit):
     c, found = transit
     found["transit"] = "fail"
     before = len(api._S["state"].items)
     ask(c)
     out = ask(c, "1번 대중교통으로")
-    assert out["card"] is None and "노선을 확인하지 못했어요" in out["reply"] and "그대로" in out["reply"]
+    assert out["card"] is None and "경로를 확인하지 못했어요" in out["reply"] and "그대로" in out["reply"]
     assert len(api._S["state"].items) == before
+
+
+def test_changed_mode_or_admission(setup, monkeypatch):
+    c, found = setup
+    card = ask(c)["card"]
+    found["rows"][0]["price_krw"] = 500  # 입장료만 바뀜: 승인하고 알린다
+    out = confirm(c, card)
+    assert out.is_success and "입장료 500원" in out.json()["reply"]
+    assert c.post("/reset", json={"scenario_id": "S25"}).is_success
+    next(i for i in api._S["state"].items if i.id == "APT-1").coords = NEXT
+    found["rows"][0]["price_krw"] = 0
+    card = ask(c)["card"]
+    # 택시가 실패해 대중교통으로 바뀌면 같은 제안이 아니다
+    monkeypatch.setattr(routes, "leg", lambda *a: {"mode": "대중교통", "minutes": 10, "fare": 3000, "basis": "b", "provider": "p"})
+    assert confirm(c, card).status_code == 409

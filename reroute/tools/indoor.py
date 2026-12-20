@@ -124,6 +124,8 @@ def recommend_indoor(
             reason += " 대중교통 시간표 기준 추정이에요."
         if row.get("route_text"):
             reason += " " + row["route_text"]
+        if row.get("hours_note"):
+            reason += f" {row['hours_note']}."
         if matched:
             reason += f" 관심사({', '.join(matched)})와 맞아요."
         options[place.id] = {
@@ -140,6 +142,8 @@ def recommend_indoor(
             "matched": matched,
             "one_way_min": place.one_way_min,
             "max_stay_min": stay,
+            # 승인 직전 재확인에서 수단·비용 항목별로 비교한다
+            "mode": row.get("mode"), "fare": row.get("fare"), "admission": row.get("admission"),
             **({"coords": row["coords"]} if row.get("coords") else {}),
         }
     if not options:

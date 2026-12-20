@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import date, timedelta
 
 import httpx
 import pytest
@@ -149,8 +149,11 @@ def test_search_again(client, monkeypatch, missing):
     if missing == "museum":
         assert "3,600원" in card["choices"][0]
         assert "2027-05-01" in card["text"]
-        record["ADULT_CHRGE"] = "2000"
-        assert confirm(client, card, ok=True).status_code == 409
+        record["ADULT_CHRGE"] = "2000"  # 같은 장소면 막지 않고 다시 조회한 비용을 넣고 알린다
+        out = confirm(client, card, ok=True)
+        assert out.status_code == 200 and "총 4,600원 · 운임 2,600원 · 입장료 2,000원" in out.json()["reply"]
+        visit = next(i for i in api._S["state"].items if getattr(i, "indoor_visit", None)).indoor_visit
+        assert (visit["price_krw"], visit["fare"], visit["admission"]) == (4600, 2600, 2000)
         return
     if missing:
         assert card is None
@@ -688,6 +691,31 @@ def test_s28_hotel_has_mail_address():
     assert hotel.location == "제주특별자치도 제주시 탑동로 15"  # 예약 메일(03-haesol-stay.eml)과 같은 주소
 
 
+def test_far_date_uses_same_weekday_hours(monkeypatch):
+    """Google 영업시간은 이번 주 날짜만 준다: 먼 날짜는 같은 요일 영업시간을 쓰고 추정이라 밝힌다."""
+    monkeypatch.setattr(indoor_search, "enabled", lambda: True)
+    monkeypatch.setenv("REROUTE_GOOGLE_PLACES_KEY", "fake")
+    now = date(2026, 12, 19)  # 기준 날짜를 고정한다
+    monkeypatch.setattr(indoor_search, "today", lambda: now)
+    target = date(2027, 5, 25)  # 화요일
+    week = [now + timedelta(days=n) for n in range(7)]
+    same = next(d for d in week if d.weekday() == target.weekday())
+    other = next(d for d in week if d.weekday() != target.weekday())
+
+    def period(d, hour):
+        v = {"year": d.year, "month": d.month, "day": d.day}
+        return {"open": {"date": v, "hour": hour}, "close": {"date": v, "hour": hour + 8}}
+
+    place = {"id": "g1", "primaryType": "library", "businessStatus": "OPERATIONAL", "location": {"latitude": 33.4, "longitude": 126.3},
+             "googleMapsUri": "u", "displayName": {"text": "도서관"},
+             "currentOpeningHours": {"periods": [period(same, 9), period(other, 13)]}}
+    monkeypatch.setattr(httpx, "post", lambda url, **kw: httpx.Response(
+        200, request=httpx.Request("POST", url), json={"places": [place], "routingSummaries": []}))
+    rows = indoor_search.search("제주 애월", target)
+    assert [r["hours"] for r in rows] == [{"2027-05-25": ["09:00", "17:00"]}]
+    assert rows[0]["hours_note"] == "영업시간은 같은 요일 기준(추정)"
+
+
 def test_transit_switch_on_weather_card(client, monkeypatch):
     """'1번 대중교통으로': 그 장소만 대중교통으로 다시 계산한 새 카드. 일정은 승인 전까지 그대로."""
     from reroute.agent import indoor_chat
@@ -699,7 +727,7 @@ def test_transit_switch_on_weather_card(client, monkeypatch):
     real = indoor_chat._places
     seen = []
 
-    def places(s, item, now, details=None, mode=None, place_id=None):
+    def places(s, item, now, details=None, mode=None, place_id=None, allow_over=False):
         out = real(s, item, now, details)
         seen.append(mode)
         if mode == "transit":
@@ -719,3 +747,137 @@ def test_transit_switch_on_weather_card(client, monkeypatch):
     assert confirm(client, old, ok=True).status_code == 404  # 새 카드가 나오면 이전 카드는 정리된다
     assert confirm(client, new, ok=True).is_success
     assert seen[-1] == "transit"  # 승인 직전에도 같은 수단으로 다시 확인
+
+
+def test_same_visit_requires_times_and_mode():
+    from reroute.agent.indoor_chat import cost_note, same_visit
+    old = {"id": "p", "arrival": "10:00", "leave": "11:00", "mode": "택시", "price_krw": None, "fare": 1000, "admission": None}
+    assert same_visit(old, {**old, "fare": 1100})
+    assert not same_visit(old, {**old, "arrival": "10:30"}) and not same_visit(old, {**old, "mode": "대중교통"})
+    assert "운임 1,100원" in cost_note(old, {**old, "fare": 1100}, 50000)  # 총액이 둘 다 미확인이어도 알린다
+    assert "예산 50,000원 안인지 확인 필요" in cost_note(old, {**old, "fare": 1100}, 50000)
+    assert cost_note(old, dict(old)) == ""
+    assert "비용 정보가 달라졌어요" in cost_note(old, {**old, "fare": None})  # 알던 값이 미확인으로
+    assert "비용 정보가 달라졌어요" in cost_note(old, {**old, "admission": 500})  # 미확인이던 값이 확인됨
+
+
+@pytest.fixture
+def pricey(client, monkeypatch):
+    """S25 예제 장소 값을 올려 예산(3,000원) 안 후보가 없게 한다."""
+    import json
+    from pathlib import Path
+
+    from reroute.agent import indoor_chat
+
+    rows = json.loads((Path(__file__).parents[1] / "sample-data/indoor.json").read_text(encoding="utf8"))
+    prices = {"demo-0": 5000, "demo-1": 8000, "demo-2": 6000}
+    for row in rows:
+        row["price_krw"] = prices.get(row["id"], row["price_krw"])
+    monkeypatch.setattr(indoor_chat, "_records", lambda *a, **k: [dict(r) for r in rows])
+    api._S["state"].traveler["max_extra_cost"] = 3000
+    return client, rows
+
+
+def test_over_budget_shown_as_reference_not_selected(pricey):
+    c, _ = pricey
+    card = ask(c)
+    assert card["action"]["index"] is None and card["buttons"][0] == "앱 일정에 반영"  # 미리 고르지 않는다
+    assert "예산(3,000원) 안에서 다녀올 수 있는 실내 장소는 없어요" in card["text"]
+    assert "[예제] 해안 전시실 · 10:35~11:15 · 5,000원 · 예산 초과(2,000원 이상)" in card["text"]
+    other = ask(c, "다른 대안")  # 자동으로 초과 장소를 고르지 않는다
+    assert other is None or other["action"]["index"] not in (0, 1, 2)
+    card = ask(c)
+    assert confirm(c, card, ok=True).status_code == 409  # 고르지 않으면 반영할 수 없다
+    assert "애월 해안 산책" in c.get("/trip").text
+    ask(c)
+    picked = ask(c, "1번")
+    assert picked["buttons"][0] == "예산 넘어도 반영" and picked["action"]["over_budget"] is True
+    skip = ask(c, "일정에서 제외해줘")
+    assert skip["buttons"][0] == "앱 일정에 반영" and "over_budget" not in skip["action"]
+    picked = ask(c, "1번")
+    response = confirm(c, picked, ok=True)
+    assert response.is_success, response.text[:200]
+    item = next(i for i in api._S["state"].items if i.id == "APT-1")
+    assert item.name == "[예제] 해안 전시실"
+
+
+def test_within_budget_hides_over_budget(pricey):
+    c, rows = pricey
+    rows[1]["price_krw"] = 2000  # 공예 체험관만 예산 안
+    card = ask(c)
+    assert "공예 체험관" in card["text"] and "해안 전시실" not in card["text"] and "예산 초과" not in card["text"]
+    assert card["action"]["index"] == 0 and card["buttons"][0] == "앱 일정에 반영"
+
+
+def test_normal_option_turning_over_budget_is_blocked(pricey):
+    c, rows = pricey
+    rows[1]["price_krw"] = 2000
+    card = ask(c)
+    rows[1]["price_krw"] = 9000  # 승인 직전 다시 보니 예산 초과: 동의 없이 넣지 않는다
+    assert confirm(c, card, ok=True).status_code == 409
+    assert "애월 해안 산책" in c.get("/trip").text
+
+
+def test_over_budget_option_cost_change_is_reported(pricey):
+    c, rows = pricey
+    ask(c)
+    picked = ask(c, "1번")
+    rows[0]["price_krw"] = 7000
+    out = confirm(c, picked, ok=True)
+    assert out.is_success and "총 7,000원" in out.json()["reply"] and "안인지 확인 필요" not in out.json()["reply"]
+
+
+def test_user_entered_cost_over_budget_is_reference(client, monkeypatch):
+    monkeypatch.setitem(api._S, "scenario_id", "custom")
+    monkeypatch.setattr(indoor_search, "enabled", lambda: True)
+    monkeypatch.setenv("REROUTE_GOOGLE_PLACES_KEY", "fake")
+    monkeypatch.delenv("REROUTE_KAKAO_REST_KEY", raising=False)
+    day = {"year": 2027, "month": 5, "day": 25}
+    place = {"id": "g1", "primaryType": "library", "businessStatus": "OPERATIONAL",
+             "googleMapsUri": "https://maps.google.com/?cid=1", "displayName": {"text": "도서관"},
+             "currentOpeningHours": {"periods": [{"open": {"date": day, "hour": 9},
+                                                  "close": {"date": day, "hour": 18}}]}}
+    monkeypatch.setattr(httpx, "post", lambda url, **kw: httpx.Response(
+        200, request=httpx.Request("POST", url),
+        json={"places": [place], "routingSummaries": [{"legs": [{"duration": "300s"}]}]}))
+    api._S["state"].traveler["max_extra_cost"] = 10000
+    ask(client)
+    card = ask(client, "장소 1 비용 15000원")  # 사용자가 확인한 비용이 예산을 넘으면 참고로만 보여 준다
+    assert card["action"]["index"] is None and "예산 초과(5,000원 이상)" in card["text"]
+
+
+@pytest.mark.parametrize("single", [False, True])
+def test_transit_making_option_affordable_drops_reference_ones(pricey, monkeypatch, single):
+    from reroute.agent import indoor_chat
+
+    c, rows = pricey
+    if single:  # 초과 장소가 하나뿐일 때도 머리말을 걷어 낸다
+        for row in rows[1:]:
+            row["area"] = "다른 지역"
+    old = ask(c)
+    assert "예산(3,000원) 안에서" in old["text"]
+    real = indoor_chat._places
+
+    def places(s, item, now, details=None, mode=None, place_id=None, allow_over=False):
+        out = real(s, item, now, details, allow_over=allow_over)
+        if mode == "transit":  # 대중교통으로 가니 예산 안: 초과 표시 없이 돌려준다
+            out["options"] = [{**{k: v for k, v in p.items() if k not in ("over_budget", "known_cost")},
+                               "example": False, "price_krw": 2000} for p in out["options"] if p["id"] == place_id]
+        return out
+
+    monkeypatch.setattr(indoor_chat, "_places", places)
+    ctx = api._S["cards"][old["card_id"]]["_context"]
+    for o in ctx["options"]:
+        if o["kind"] == "place":
+            o["place"]["example"] = False
+    new = ask(c, "1번 대중교통으로")
+    assert new["action"]["index"] == 0 and new["buttons"][0] == "앱 일정에 반영"
+    assert "예산 초과" not in new["text"] and "예산(3,000원) 안에서" not in new["text"]
+    assert len([x for x in new["choices"] if "예제" in x]) == 1  # 다른 참고(초과) 장소는 걷어 냈다
+
+
+def test_known_cost_floor():
+    from reroute.agent.indoor_chat import _known_cost
+    assert _known_cost({"price_krw": None, "fare": None, "known_fare": 5000, "admission": None}) == 5000
+    assert _known_cost({"price_krw": 7000, "fare": 3000, "admission": 4000}) == 7000
+    assert _known_cost({"price_krw": None, "fare": 3000, "admission": 2000}) == 5000
