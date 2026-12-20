@@ -1185,7 +1185,8 @@ def test_gmail_booking_trip_reconnects_without_reopening_settled_news(db, monkey
     assert restored["gmail_seen"] == {"mail-old"}
 
 
-def test_airport_taxi_only_restores_approved_receipt_in_its_trip(db, monkeypatch):
+@pytest.mark.parametrize("delayed", [False, True])
+def test_airport_taxi_only_restores_approved_receipt_in_its_trip(db, monkeypatch, delayed):
     from reroute.pipeline import routes
 
     rows, _ = db
@@ -1224,12 +1225,48 @@ def test_airport_taxi_only_restores_approved_receipt_in_its_trip(db, monkeypatch
     held = c.post("/airport-taxi", json={"quote_id": ref})
     assert held.status_code == 409 and held.json()["status"] == "excluded"
     assert c.post("/options", json={"max_extra_cost": 10000}).is_success
+
+    def active():
+        return next(s for s in trip_memory._active.values() if s["instance_id"] == data["instance_id"])
+
+    def delay(minutes):
+        state = active()["state"]
+        item = next(i for i in state.items if i.id == body["flight_id"])
+        arrival = datetime.fromisoformat(item.arrive)
+        state.notified.append({"event_id": "delay", "revision": 1,
+                               "occurred_at": (arrival + timedelta(minutes=minutes)).isoformat(), "key": {
+            "trip_id": state.trip_id, "flight": item.flight, "flight_date": arrival.date().isoformat(),
+            "after": (arrival + timedelta(minutes=minutes)).isoformat()}})
+
+    if delayed:
+        delay(60)
     ref = c.post("/airport-taxi", json=body).json()["quote_id"]
     done = c.post("/airport-taxi", json={"quote_id": ref}).json()
     assert done["status"] == "approved" and done["estimate"]["cost"] == 7000
     assert all(value not in str(row) for value in (ref, "33.48765", "126.54321", "fake-key"))
     trip_memory._active.clear()
     assert trip(c)["airport_taxi"] == done["estimate"]
+    if delayed:
+        assert not active()["state"].notified
+        assert "notified" not in row["itinerary"]
+        revision = row["revision"]
+        delay(30)
+        assert trip(c)["airport_taxi"] == done["estimate"] and row["revision"] == revision
+        assert c.post("/airport-taxi", json=body).json()["estimate"]["depart"] == done["estimate"]["depart"]
+        delay(90)
+        assert "바뀌었어요" in trip(c)["airport_taxi_notice"]
+        trip_memory._active.clear()
+        assert "바뀌었어요" in trip(c)["airport_taxi_notice"]
+        active()["cancelled_arrivals"] = {body["flight_id"]}
+        assert "결항" in trip(c)["airport_taxi_notice"]
+        trip_memory._active.clear()
+        assert "결항" in trip(c)["airport_taxi_notice"]
+        assert c.post("/airport-taxi", json=body).status_code == 409
+        row["itinerary"].pop("taxi_arrival")
+        trip_memory._active.clear()
+        assert "확인할 수 없어요" in trip(c)["airport_taxi_notice"]
+        trip_memory._active.clear()
+        assert "바뀌었어요" not in trip(c)["airport_taxi_notice"]
     assert "airport_taxi" not in trip(other)
     # 이전 버전의 Gmail 여행에서 직접 고른 교통편 기록은 유지하고, 예제 운임은 복원하지 않는다.
     row["memory"]["rejections"] = [{"proposal_id": f"PRP-{uuid4().hex}", "reason": "cost_over",

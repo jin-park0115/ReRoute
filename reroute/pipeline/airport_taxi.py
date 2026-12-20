@@ -58,22 +58,55 @@ class Unavailable(ValueError):
     pass
 
 
+class TaxiArrival(BaseModel, extra="forbid"):
+    """승인한 편의 운항 정보만 보존한다. 메일 원문과 알림 이력은 저장하지 않는다."""
+
+    flight_id: str
+    scheduled: AwareDatetime
+    latest: AwareDatetime
+    cancelled: bool
+    observed_at: AwareDatetime | None = None
+
+
+def capture_arrival(session: dict) -> TaxiArrival | None:
+    receipt = session.get("airport_taxi")
+    if not receipt:
+        return None
+    state = session["state"]
+    flight = next((i for i in state.items if i.type == "flight" and i.id == receipt.flight_id), None)
+    if (not flight or not getattr(flight, "arrive", None) or not receipt.flight_number
+            or receipt.flight_number != getattr(flight, "flight", None)
+            or receipt.airport != getattr(flight, "arrival_airport", None)):
+        return None
+    cancelled = flight.id in session.get("cancelled_arrivals", set()) or flight.status == "cancelled"
+    saved = session.get("taxi_arrival")
+    notice = schedule._latest_arrival_notice(state, flight)
+    observed = notice.get("occurred_at") if notice else None
+    if saved and saved.flight_id == flight.id and as_utc(flight.arrive) == as_utc(saved.scheduled):
+        # 재진입 때 과거 메일만 다시 읽혀도 저장한 최신 시각을 되돌리지 않는다.
+        if not notice or (observed and saved.observed_at and as_utc(observed) < as_utc(saved.observed_at)):
+            return saved.model_copy(update={"cancelled": cancelled})
+    elif (not saved and not notice and not cancelled and receipt.flight_arrival
+          and as_utc(receipt.flight_arrival) != as_utc(flight.arrive)):
+        # 이전 형식에는 지연 근거가 없다. 원래 예약 시각만으로 새 정정이 왔다고 단정하지 않는다.
+        return None
+    return TaxiArrival(flight_id=flight.id, scheduled=flight.arrive, cancelled=cancelled,
+                       latest=notice["key"]["after"] if notice else flight.arrive, observed_at=observed)
+
+
 def saved_notice(session: dict, receipt: Receipt) -> str | None:
     """승인 기록은 보존하고 현재 항공편에 맞는지 외부 호출 없이 확인한다."""
-    state = session["state"]
-    flight = next((i for i in state.items if i.id == receipt.flight_id and i.type == "flight"), None)
-    if receipt.flight_id in session.get("cancelled_arrivals", set()):
+    arrival = capture_arrival(session)
+    if arrival and arrival.cancelled:
         return "결항 안내가 있어요. 새 항공편을 확인한 뒤 택시 견적을 다시 조회해 주세요."
-    if (not flight or flight.status == "cancelled" or not receipt.flight_arrival or not receipt.flight_number
-            or receipt.flight_number != getattr(flight, "flight", None)
-            or receipt.airport != getattr(flight, "arrival_airport", None) or not getattr(flight, "arrive", None)):
+    if not arrival or not receipt.flight_arrival:
         return "승인 당시의 항공편을 확인할 수 없어요. 항공편을 확인한 뒤 택시 견적을 다시 조회해 주세요."
-    if as_utc(schedule._latest_after(state, flight)) != as_utc(receipt.flight_arrival):
+    if as_utc(arrival.latest) != as_utc(receipt.flight_arrival):
         return "항공편 도착 시각이 바뀌었어요. 택시 견적을 다시 조회해 주세요."
     return None
 
 
-def _context(state: TripState, route: Route, now: datetime):
+def _context(state: TripState, route: Route, now: datetime, restored: TaxiArrival | None):
     active = {i.id: i for i in state.items if i.status != "cancelled"}
     flight = active.get(route.flight_id)
     target = active.get(route.destination_id)
@@ -100,7 +133,8 @@ def _context(state: TripState, route: Route, now: datetime):
         "alternatives": [],
         "items": [i for i in active.values() if i.type in ("flight", "appointment") or i.id == target.id],
     })
-    impact = calc.impact_for_flight(segment, flight, schedule._latest_after(state, flight))
+    arrival = restored.latest if restored and restored.flight_id == flight.id else schedule._latest_after(state, flight)
+    impact = calc.impact_for_flight(segment, flight, arrival)
     depart = impact.new_times.get("airport_exit")
     if not depart or as_utc(depart) < as_utc(now):
         raise Unavailable("공항 출발 예정 시각을 다시 확인해 주세요.")
@@ -158,8 +192,8 @@ def _onward(state: TripState, meeting: Item) -> tuple[bool, str]:
     return True, "약속 장소까지의 편도예요. 이후 숙소 이동 비용은 별도 확인이 필요해요."
 
 
-def quote(state: TripState, route: Route, now: datetime) -> dict:
-    flight, target, segment, impact = _context(state, route, now)
+def quote(state: TripState, route: Route, now: datetime, restored: TaxiArrival | None = None) -> dict:
+    flight, target, segment, impact = _context(state, route, now, restored)
     depart = impact.new_times["airport_exit"]
     forecast = depart if routes.future(depart) else None
     minutes, taxi, toll = _fare(route, forecast)
@@ -203,7 +237,7 @@ def review(s: dict, now: datetime, *, route: Route | None = None, ref: str | Non
     if ref is not None and previous["location"] != location:
         return {"status": "hold", "message": "일정의 장소가 바뀌었어요. 목적지를 다시 확인해 주세요."}
     try:
-        current = quote(state, route, now)
+        current = quote(state, route, now, capture_arrival(s))
     except Unavailable as error:
         return {"status": "hold", "message": str(error)}
     if not current["passed"]:
@@ -215,6 +249,7 @@ def review(s: dict, now: datetime, *, route: Route | None = None, ref: str | Non
         if (timedelta() <= age < VALID_FOR and previous["terms"] == terms
                 and {**old, "checked_at": current["estimate"]["checked_at"]} == current["estimate"]):
             s["airport_taxi"] = Receipt.model_validate(current["estimate"])
+            s["taxi_arrival"] = capture_arrival(s)
             return {"status": "approved", **current}
         current["message"] = "시간이 지났거나 조건이 달라졌어요. 새 견적을 확인해 주세요."
     key = uuid4().hex

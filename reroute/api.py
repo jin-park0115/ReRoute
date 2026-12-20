@@ -308,6 +308,10 @@ def _initialize(s: dict, scenario_id: str, demo_key: str | None, memory: trip_me
             raise HTTPException(503, "저장된 일정 형식을 확인해 주세요.") from None
         if archive.airport_taxi:
             s["airport_taxi"] = archive.airport_taxi
+            if archive.taxi_arrival and archive.taxi_arrival.flight_id == archive.airport_taxi.flight_id:
+                s["taxi_arrival"] = archive.taxi_arrival
+                if archive.taxi_arrival.cancelled:
+                    s.setdefault("cancelled_arrivals", set()).add(archive.taxi_arrival.flight_id)
         clock = archive.clock or ("live" if scenario_id == "custom" else "demo")
         s.update(label=archive.label, scenario_time=archive.scenario_time, approved=archive.approved, clock=clock,
                  saved_ride=archive.ride)

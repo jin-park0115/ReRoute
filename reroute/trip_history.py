@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 from pydantic import AwareDatetime, BaseModel, Field, field_validator
 
 from reroute.agent.chat import mask
-from reroute.pipeline.airport_taxi import Receipt
+from reroute.pipeline.airport_taxi import Receipt, TaxiArrival, capture_arrival
 from reroute.tools.indoor import place_coords as checked_place_coords
 from reroute.tools.timeutil import parse_aware
 from reroute.types import Item, Proposal, TripState
@@ -204,6 +204,7 @@ class Itinerary(BaseModel, extra="forbid"):
     vendor_requests: list[RequestRecord] = []
     delay: Delay | None = None
     airport_taxi: Receipt | None = Field(default=None, exclude_if=lambda v: v is None)
+    taxi_arrival: TaxiArrival | None = Field(default=None, exclude_if=lambda v: v is None)
     settled: list[Proposal] | None = None
     clock: Literal["live", "demo", "gmail"] | None = None
 
@@ -248,6 +249,7 @@ class Itinerary(BaseModel, extra="forbid"):
             vendor_requests=[{"item_id": r["item_id"], "at": r["at"]} for r in getattr(state, "vendor_requests", [])],
             delay=session.get("active_delay"),
             airport_taxi=session.get("airport_taxi"),
+            taxi_arrival=capture_arrival(session),
             trip_id=state.trip_id,
             tz=state.tz,
             items=items,
