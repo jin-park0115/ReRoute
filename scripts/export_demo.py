@@ -2,6 +2,8 @@
 
 python scripts/export_demo.py
 저장된 응답이 없는 장면은 건너뛰고, 캐시가 생기면 다시 돌리면 화면에 나타난다.
+S3 수하물 '있어요' 갈래(S3-bag-yes, #272)는 답만 바꿔 따로 녹화한다(키 필요, 비용 발생):
+python -c "from reroute.pipeline import runner; from scripts.export_demo import BAG_YES; runner.replay('S3', 'replay', answers=BAG_YES)"
 """
 
 import contextlib
