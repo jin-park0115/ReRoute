@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useEffectEvent, useState } from 'react'
 import { DemoPanel } from './components/common/DemoPanel'
 import { airport, decisionToast } from './components/common/labels'
 import { BottomBar, Busy, EmptyState, ErrorState, Header, useToast, type Page } from './components/common/ui'
@@ -103,13 +103,17 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
 
   // 이벤트를 처리하면 결과를 알리고 해당 화면으로
   const arrival = r.arrival
+  // 후속 일정이 바뀌어도 이미 처리한 알림을 다시 띄우지 않는다.
+  const notify = useEffectEvent(() => {
+    if (arrival) toast(decisionToast(arrival.log, arrival.event, r.view?.openRisks.length ?? 0))
+  })
   useEffect(() => {
     if (!arrival) return
-    toast(decisionToast(arrival.log, arrival.event))
+    notify()
     const t = arrival.event.type
     setPage(t === 'user_approved' || t === 'user_rejected' ? 'itinerary' : 'home')
     window.scrollTo(0, 0)
-  }, [arrival, toast])
+  }, [arrival])
 
   const v = r.view
   const trip = r.load.status === 'ready' ? r.load.index.trip : null
