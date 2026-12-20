@@ -190,6 +190,17 @@ describe('mergeTrip: 챗봇이 바꾼 것을 다른 화면에', () => {
     const v = viewOf(server({ ...base, proposals: [], steps: [held] }))
     expect(v.stage).toBe('normal')
     expect(v.impact?.at_risk.length).toBeGreaterThan(0)
+    // Gmail 여행은 예제 운임이 없어 추천 이동편 대신 공항 택시 견적으로 안내한다
+    const home = (trip: ServerTrip) => {
+      const m = mergeTrip(s1, 1, trip)!
+      const r = { view: deriveView(m.run, m.pos, index.trip), run: m.run, pos: m.pos, actions: [] as Replay['actions'],
+        weather: { linked: false }, personalTrip: trip } as unknown as Replay
+      return renderToStaticMarkup(<HomePage r={r} go={() => {}} trip={index.trip} demo={false} />)
+    }
+    const gmailHeld = server({ ...base, proposals: [], steps: [held], taxi_airports: { 'FLT-1': 'CJU' } })
+    expect(home(gmailHeld)).toContain('확인이 필요한')
+    expect(home(gmailHeld)).toContain('공항 택시 견적')
+    expect(home({ ...gmailHeld, taxi_airports: {} })).not.toContain('공항 택시 견적')
   })
 
   it('녹화 파일 없는 Slack 여행의 내 일정에는 서버가 승인한 시각만 보인다', () => {

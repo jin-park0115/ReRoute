@@ -72,19 +72,6 @@ def event(**kw):
         "after": datetime(2027, 1, 15, 3, 40, tzinfo=UTC), **kw})
 
 
-def test_unknown_checked_bag_still_finds_alternatives():
-    # 온보딩을 건너뛴 Gmail 여행은 위탁 수하물을 모른다. 두 갈래 모두 위험하면 질문 없이 대안을 찾아야 한다
-    from reroute.tools import alternatives, calc
-
-    state = build_trip(load_trip_state(), cards(), {c.id: {} for c in cards()})
-    state.traveler["checked_bag"] = None
-    late = event(trip_id=state.trip_id, sender_verified=True, after=datetime(2027, 1, 15, 11, 40, tzinfo=UTC))
-    impact = calc.propagate_delay(state, late)
-    assert impact.at_risk == ["CAR-1"] and "airport_exit" not in impact.new_times
-    taxi = next(a for a in alternatives.find_alternatives(state, impact, state.traveler, event=late) if a.id == "ALT-TAXI")
-    assert taxi.passed and taxi.arrive == datetime.fromisoformat("2027-01-15T21:50:00+09:00")  # 수하물 있음 기준 21:00 출발
-
-
 def test_only_this_trips_news_passes():
     state = build_trip(load_trip_state(), cards(), {c.id: {} for c in cards()})
     assert gmail_api.accept(event(), state)
@@ -124,6 +111,25 @@ def test_mail_news_enters_the_same_trip_once(gmail_trip):
     assert (steps[0]["decision"], steps[0]["llm_calls"]) == ("silent_no_impact", 0)  # 21:00 마감 전에 인수할 수 있다
     assert steps[0]["event"]["type"] == "flight_arrival_changed" and "body" not in steps[0]["event"]  # 화면용 요약, 원문 제외
     assert len(client.get("/trip").json()["steps"]) == 1  # 같은 메일은 한 번만
+
+
+def test_unknown_bag_delay_keeps_risk_without_example_fares(gmail_trip):
+    # 온보딩을 건너뛴 Gmail 여행(수하물 미정)에 큰 지연: 위험은 남기고, 예제 택시·리무진 운임은 후보로 쓰지 않는다.
+    # 실제 이동 비용은 내 일정의 공항 택시 견적(#253)에서 받는다
+    client, inbox = gmail_trip
+    data = client.get("/bookings").json()
+    assert client.post("/trip", json={"selected": {c["id"]: {} for c in data["cards"]}}).status_code == 200
+    api._S["state"].traveler["checked_bag"] = None
+    inbox.append(mail("mail-late", "RR901편 제주 도착 예정 시각 변경 안내",
+                      "[ReRoute 연동 테스트]\n2027년 1월 15일 RR901편 제주 도착 예정 시각이 10:40에서 20:40으로 변경되었습니다.", 2))
+    trip = client.get("/trip").json()
+    step = trip["steps"][-1]
+    impact = step["shown"]["impact"]
+    assert step["decision"] == "hold" and not trip["proposals"]
+    assert impact["at_risk"] == ["CAR-1"] and impact["new_times"]["if_bag.airport_exit"] == "2027-01-15T21:00:00+09:00"
+    # 예제 택시·리무진 운임을 후보로 쓰지 않는다(모델이 예제 ID를 골라도 검증에서 막혀 보류)
+    assert step["shown"]["alternatives"] == [] and not api._S["state"].alternatives
+    assert trip["taxi_airports"] == {"FLT-1": "CJU"}  # 홈이 공항 택시 견적으로 안내할 근거
 
 
 def pending_trip(overnight_offset=None):
