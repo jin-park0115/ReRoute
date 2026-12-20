@@ -24,10 +24,12 @@ def dev_scenarios() -> list[str]:
 
 
 def replay(scenario_id: str, mode: Mode = "replay", runs_dir: Path | None = None,
-           budget: int | None = None) -> dict[str, Any]:
-    """budget을 주면 개인 기준의 추가 비용 한도만 바꿔서 돈다(#32 예산 비교 시연용)."""
+           budget: int | None = None, answers: dict[str, dict] | None = None) -> dict[str, Any]:
+    """budget을 주면 개인 기준의 추가 비용 한도만 바꿔서 돈다(#32 예산 비교 시연용).
+    answers({이벤트 ID: 바꿀 필드})를 주면 사용자 답만 바꿔 다른 갈래를 돈다(#272 S3 수하물 있음·없음)."""
     runs_dir = runs_dir or RUNS  # 기본값을 정의 시점에 묶지 않음: 테스트가 RUNS를 바꾸면 그대로 따름
     state, events = load_scenario_inputs(scenario_id)
+    events = [e.model_copy(update=(answers or {}).get(e.event_id, {})) for e in events]
     if budget is not None:
         state.traveler["max_extra_cost"] = budget
     tools_read._RECORDS.clear()  # ponytail: 원문 저장소가 프로세스 전역이라 시나리오마다 비움. 동현 쪽 초기화 함수가 생기면 교체
@@ -67,7 +69,8 @@ def replay(scenario_id: str, mode: Mode = "replay", runs_dir: Path | None = None
         })
 
     runs_dir.mkdir(parents=True, exist_ok=True)
-    tag = f"-b{budget}" if budget is not None else ""  # 예산만 바꾼 두 기록이 같은 초에 나와도 서로 덮어쓰지 않게
+    # 예산·답만 바꾼 기록이 같은 초에 나와도 서로 덮어쓰지 않게
+    tag = (f"-b{budget}" if budget is not None else "") + ("-alt" if answers else "")
     out = runs_dir / f"{scenario_id}{tag}-{datetime.now():%Y%m%d-%H%M%S}.jsonl"
     out.write_text("".join(l.model_dump_json() + "\n" for l in lines), encoding="utf-8")
     # 채점기는 *.jsonl만 읽으므로 화면(#32)용 상태는 .state.json으로 따로 둔다: 시작 상태 + 이벤트마다 처리 직후 상태

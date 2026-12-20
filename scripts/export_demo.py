@@ -21,8 +21,11 @@ from reroute.tools.loader import DATA, load_all_scenarios
 from reroute.tools.policy import OPTION_NAMES, get_option
 
 OUT = ROOT / "frontend" / "public" / "records"
-# (화면용 키, 시나리오, 예산). 예산 비교와 회신 장면은 저장된 응답이 있을 때만 들어간다
-EXTRA = [("S1-b10000", "S1", 10000), ("E14", "E14", None), ("E15", "E15", None)]
+# 수하물 '있어요' 갈래(#272): 같은 첫 소식이라 화면이 S3의 답 버튼으로 이어 준다
+BAG_YES = {"EVT-302": {"value": True, "body": "네, 위탁 수하물이 있어요."}}
+# (화면용 키, 시나리오, 예산, 바꾼 답). 예산 비교·회신·다른 답 장면은 저장된 응답이 있을 때만 들어간다
+EXTRA = [("S1-b10000", "S1", 10000, None), ("E14", "E14", None, None), ("E15", "E15", None, None),
+         ("S3-bag-yes", "S3", None, BAG_YES)]
 
 
 def titles() -> dict[str, str]:
@@ -31,15 +34,15 @@ def titles() -> dict[str, str]:
     return {r["scenario_id"]: r.get("title", r["scenario_id"]) for r in rows}
 
 
-def replay_cached(sid: str, budget: int | None) -> dict:
+def replay_cached(sid: str, budget: int | None, answers: dict | None = None) -> dict:
     try:
-        return runner.replay(sid, "cached", OUT, budget)
+        return runner.replay(sid, "cached", OUT, budget, answers)
     except CacheMiss:
         # 로컬 녹화(runs/cache)가 저장소 예제(sample-data/cache)와 첫 질문이 같으면 로컬 답이 먼저 읽혀
         # 예제 흐름이 끊긴다(예: S1 1만 원 녹화가 S1을 가림). 로컬 캐시가 없는 빈 폴더에서 예제만으로 한 번 더.
         # ponytail: runs/cache가 상대 경로라 cwd로 비켜 간다. 캐시 폴더를 인자로 받게 되면 그걸로 바꾼다
         with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
-            return runner.replay(sid, "cached", OUT, budget)
+            return runner.replay(sid, "cached", OUT, budget, answers)
 
 
 def main() -> int:
@@ -51,11 +54,11 @@ def main() -> int:
         old.unlink()
     trip = json.loads((DATA / "trip_state.json").read_text(encoding="utf-8"))
     names = titles()
-    jobs = [(sid, sid, None) for sid in runner.dev_scenarios() if sid not in runner.OPTIONAL] + EXTRA
+    jobs = [(sid, sid, None, None) for sid in runner.dev_scenarios() if sid not in runner.OPTIONAL] + EXTRA
     scenarios = []
-    for key, sid, budget in jobs:
+    for key, sid, budget, answers in jobs:
         try:
-            out = replay_cached(sid, budget)
+            out = replay_cached(sid, budget, answers)
         except Exception as exc:  # noqa: BLE001 — 저장된 응답 없음은 건너뛰고 알린다
             print(f"{key}\t건너뜀\t{type(exc).__name__}")
             continue
