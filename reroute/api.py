@@ -161,7 +161,11 @@ def _gmail_mode(demo_key: str | None) -> str:
 
 def _news(state: TripState, event: Event, d: Decision) -> dict | None:
     """챗봇 상태 답용 도착 변경 요약. 관문에서 막힌 소식·질문 대기(계산 없는 보류)·다른 여행 소식은 남기지 않는다.
-    '영향 없음'은 관문이 계산만 하고 impact를 넘기지 않아 같은 계산(_impacts)으로 다시 센다(AI 호출 0회)."""
+    '영향 없음'은 관문이 계산만 하고 impact를 넘기지 않아 같은 계산(_impacts)으로 다시 센다(AI 호출 0회).
+    확인된 결항 소식은 앞선 지연 소식을 덮는다(결항 뒤에 "도착이 바뀌었어요"라고 하지 않게)."""
+    if event.type == "flight_cancelled":
+        ok = event.sender_verified and d.decision != "silent_duplicate" and resolve_flight(state, event)
+        return {"flight": event.flight, "cancelled": True} if ok else None
     if (event.type != "flight_arrival_changed" or not (event.before and event.after) or d.decision == "silent_duplicate"
             or (d.decision == "hold" and not d.impact) or not resolve_flight(state, event)):
         return None

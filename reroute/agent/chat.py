@@ -540,7 +540,9 @@ def status_text(state: TripState, item_id: str | None, news: dict | None = None)
     base = _item_status(state, item_id)
     if not news:
         return base
-    fmt = "%H:%M" if _hm(news["before"], state, "%d") == _hm(news["after"], state, "%d") else "%m/%d %H:%M"  # 날을 넘기면 날짜도
+    if news.get("cancelled"):
+        return f"{news['flight']}편 결항 소식을 받았어요. 대체 항공편과 이후 일정을 확인해 주세요.\n{base}"
+    fmt ="%H:%M" if _hm(news["before"], state, "%d") == _hm(news["after"], state, "%d") else "%m/%d %H:%M"  # 날을 넘기면 날짜도
     before, after = (_hm(news[k], state, fmt) for k in ("before", "after"))
     head = f"{news['flight']} 도착이 {before}에서 {after}(으)로 바뀌었어요."
     live = {i.id: i for i in state.items if i.status in ("booked", "at_risk") and not getattr(i, "chat_edited", False)}

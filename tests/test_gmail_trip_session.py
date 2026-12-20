@@ -116,6 +116,18 @@ def test_mail_news_enters_the_same_trip_once(gmail_trip):
     assert reply.startswith("RR901 도착이 10:40에서 12:40(으)로 바뀌었어요. 다시 계산해 보니 다른 일정은 그대로 지킬 수 있어요.")
 
 
+def test_cancellation_after_delay_replaces_delay_news(gmail_trip):
+    # 지연 뒤에 결항 메일이 오면 상태 답이 "도착이 바뀌었어요"가 아니라 결항으로 시작한다
+    client, inbox = gmail_trip
+    data = client.get("/bookings").json()
+    assert client.post("/trip", json={"selected": {c["id"]: {} for c in data["cards"]}}).status_code == 200
+    inbox += [DELAY, mail("mail-cancel", "RR901편 결항 안내", "[ReRoute 연동 테스트]\n2027년 1월 15일 RR901편이 결항되었습니다.", 3)]
+    steps = client.get("/trip").json()["steps"]
+    assert [s["after_event"] for s in steps] == ["EVT-MAIL-DELAY", "EVT-MAIL-CANCEL"]
+    reply = client.post("/chat", json={"text": "렌터카 어떻게 됐어?"}).json()["reply"]
+    assert reply.startswith("RR901편 결항 소식을 받았어요.") and "바뀌었어요" not in reply
+
+
 def test_status_reply_names_risk_from_latest_delay():
     from reroute.agent import chat
 
@@ -140,6 +152,8 @@ def test_rejected_news_is_not_told_as_a_change(monkeypatch):
     s = {"gmail": True, "state": state, "steps": [], "events": {}, "mode": "cached"}
     api._process(s, event(trip_id=state.trip_id, sender_verified=False))
     assert s["steps"] and "news" not in s["steps"][-1]
+    api._process(s, event(trip_id=state.trip_id, event_id="C", type="flight_cancelled", after=None, sender_verified=False))
+    assert "news" not in s["steps"][-1]  # 확인 안 된 결항 소식도 남기지 않는다
 
 
 def pending_trip(overnight_offset=None):
