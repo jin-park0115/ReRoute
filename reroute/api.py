@@ -184,6 +184,15 @@ def _news(state: TripState, event: Event, d: Decision) -> dict | None:
             "at_risk": [i for i in impacts[0].at_risk if i in common], "unknown": unknown}
 
 
+def _assess_weather(s: dict, event: Event) -> Decision:
+    """알림·실행 기록과 별개로 이동 제한과 시간 대안의 근거를 갱신한다."""
+    decision = weather.handle(event, s["state"])
+    if decision.decision in ("intervene", "silent_duplicate") and decision.weather:
+        for advice in decision.weather:
+            s.setdefault("rain_advice", {})[advice.item_id] = advice.model_dump(mode="json")
+    return decision
+
+
 def _process(s: dict, event: Event) -> Decision:
     """runner.replay의 이벤트 한 건 처리와 같은 순서: 동행 채널 필터 / 관문 → 에이전트."""
     # shortcut: runner.replay 루프 안의 분기를 옮겨 둠, runner에 '이벤트 한 건 처리' 함수가 생기면 그걸 부른다
@@ -192,11 +201,7 @@ def _process(s: dict, event: Event) -> Decision:
     if paid and _used_today() >= DAILY_LLM_CALLS:  # 이벤트마다 호출 전에 본다: 넘쳐도 이벤트 하나(최대 12회)까지
         raise HTTPException(429, f"오늘 실제 모델 호출 상한({DAILY_LLM_CALLS}회)에 닿았습니다. 시연 암호 없이 부르면 녹화 재생으로 동작합니다.")
     if event.source == "weather":
-        d = weather.handle(event, state)
-        if d.decision in ("intervene", "silent_duplicate") and d.weather:
-            # 새 알림을 보내지 않아도 최신 근거와 시간 대안은 갱신한다(원문 ID를 알림과 맞춘다).
-            for advice in d.weather:
-                s.setdefault("rain_advice", {})[advice.item_id] = advice.model_dump(mode="json")
+        d = _assess_weather(s, event)
         if getattr(event, "weather_item", None):
             # 실시간 예보는 시연 녹화의 단계 번호와 승인 순서를 바꾸지 않는다.
             if d.decision == "silent_duplicate":
@@ -348,11 +353,19 @@ def _initialize(s: dict, scenario_id: str, demo_key: str | None, memory: trip_me
         if not s.get("restoring") and scenario_id != "custom" and not archive.approved:
             # 사용자가 명시적으로 시연을 다시 시작한 경우에만 새 요청으로 본다.
             state.proposals.clear()
+    forecasts = []
     if archive or s.get("restoring"):
         reopening = s.get("restoring")
         s["restoring"] = True
         if not archive and events:
             s["scenario_time"] = events[0].occurred_at
+        # 예제 여행은 저장 시점까지 본 예보만 다시 판정한다. 실시간 감시는 재조회 전까지 보류한다.
+        if not s["finished_at"] and s.get("clock", "demo") == "demo":
+            for event in events:
+                if event.source == "user" or event.occurred_at > s["scenario_time"]:
+                    break
+                if event.source == "weather" and not getattr(event, "weather_item", None):
+                    forecasts.append(event)
         # 과거 승인·명령을 실행하지 않는다. 예제의 첫 지연에 한해서만 지상 이동을 새로 계산한다.
         if s.get("approved") or s["finished_at"] or not events or events[0].type != "flight_arrival_changed":
             events = []
@@ -377,6 +390,8 @@ def _initialize(s: dict, scenario_id: str, demo_key: str | None, memory: trip_me
     s.update(scenario_id=scenario_id, mode="cached" if s.get("restoring") else _mode(demo_key), state=state, steps=[], seq=0,
              events={e.event_id: e for e in events}, onboarded=False, chat_options=[],
              chat=[], cards={}, bookings=chat.booking_sources(cards, mails, trip_id, state.trip_id))
+    for forecast in forecasts:
+        _assess_weather(s, forecast)
     for event in events:
         # 화면에서 응답할 차례가 된 시각까지만 진행한다. 예제의 승인·거절 내용은 쓰지 않는다.
         if not archive:
