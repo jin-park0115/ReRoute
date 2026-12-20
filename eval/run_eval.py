@@ -47,7 +47,7 @@ class CallMeter(BaseCallbackHandler):
 
     def __init__(self, scenario_cap: int = SCENARIO_CAP, run_cap: int = RUN_CAP):
         self.scenario_cap, self.run_cap = scenario_cap, run_cap
-        self.total = self.scenario = 0
+        self.total = self.scenario = self.ended = 0
         self.tokens: dict[str, Counter] = {}
 
     def start(self) -> None:
@@ -69,6 +69,7 @@ class CallMeter(BaseCallbackHandler):
 
     def on_llm_end(self, response, **kwargs) -> None:
         """토큰 수(모델별). 녹화 재생이면 녹화 당시 값이라 비용은 상한 추정이다."""
+        self.ended += 1  # 응답까지 온 호출. cached에서 녹화가 없어(CacheMiss) 멈춘 호출은 빠진다
         for gens in response.generations:
             for g in gens:
                 message = getattr(g, "message", None)
@@ -155,7 +156,7 @@ def manifest(rows, meter: CallMeter, mode: str, out: Path, started: datetime, pr
         "mode": mode, "models": {"small": small, "large": large},
         "caps": {"scenario": meter.scenario_cap, "run": meter.run_cap},
         "llm_calls": meter.total,  # 상한 기준(모델 호출 시작 수). cached면 녹화 재생 단계 수
-        "paid_llm_calls": 0 if cached else meter.total, "replayed_calls": meter.total if cached else 0,
+        "paid_llm_calls": 0 if cached else meter.total, "replayed_calls": meter.ended if cached else 0,
         "cap_exceeded": [r["scenario_id"] for r in rows if r["status"] == "cap_exceeded"],
         "tokens": {m: dict(c) for m, c in meter.tokens.items()},
         "cost_estimate": cost,

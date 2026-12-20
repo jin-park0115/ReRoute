@@ -89,3 +89,12 @@ def test_cap_stops_before_the_extra_real_request(provider, tmp_path):
     meter = run_eval.CallMeter(scenario_cap=2)
     (row,) = run_eval.run(["S1"], "replay", tmp_path / "out", meter)
     assert row["status"] == "cap_exceeded" and row["llm_calls"] == meter.total == len(provider) == 2
+
+
+def test_cache_miss_is_not_counted_as_replayed(provider, tmp_path, monkeypatch):
+    monkeypatch.setattr(agent, "FileLLMCache", lambda read_only=False: FileLLMCache(
+        tmp_path / "빈", read_only=read_only, shipped_dir=tmp_path / "빈"))
+    meter = run_eval.CallMeter()
+    (row,) = run_eval.run(["S1"], "cached", tmp_path / "out", meter)
+    m = run_eval.manifest([row], meter, "cached", tmp_path / "out", run_eval.datetime.now(run_eval.UTC), {})
+    assert row["status"] == "failed" and meter.total >= 1 and m["replayed_calls"] == 0
