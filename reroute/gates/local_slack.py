@@ -8,8 +8,9 @@
 
 규칙과 Gemma를 합치는 방식(새 80문장 실측, 이 경로 그대로: 정답 36 → 37, 잘못된 확정 2 → 0, 놓친 변화 9 → 6):
 - 규칙이 확정·제안을 읽었고 Gemma도 같으면 그대로, 규칙 확정 + Gemma 제안이면 제안, 그 밖에 엇갈리면 사람이 확인(clue).
-- 규칙이 못 읽었거나 단서로 둔 말을 Gemma가 시각이 있는 제안이라 하면 제안, 확정·단서라 하면 사람이 확인(clue).
-  Gemma 혼자서는 확정하지 않는다. 항공편은 항공사 공지로만 정하므로 늘 사람이 확인한다.
+- 규칙이 못 읽었거나 단서로 둔 말을 Gemma가 제안이라 하면 제안(시각을 모르면 시각 없이), 확정·단서라 하면 사람이 확인(clue).
+  Gemma 혼자서는 확정하지 않는다. 시각 없는 로컬 제안에는 "ㅇㅋ" 한 번으로 확정하지 않는다(channel_filter).
+  시각은 규칙 값 → "30분 늦춰" 같은 이동을 코드로 계산한 값 → Gemma 값 순으로 쓴다.
 
 Gemma가 TIMEOUT초 안에 답하지 않으면 규칙 결과를 그대로 쓴다(메시지마다 기다려 슬랙 처리가 밀리지 않게).
 모델은 처음 올린 뒤 메모리에 남겨 둔다(keep_alive -1): 쉬었다 온 메시지가 모델을 다시 올리느라 시간을 넘기지 않게.
@@ -134,6 +135,11 @@ def _connect(timeout: float) -> tuple[HTTPConnection, str] | None:
     return (HTTPSConnection if secure else HTTPConnection)(host, port, timeout=timeout), base
 
 
+# 단톡방에서는 일정 이름 대신 줄임말·오타로 부른다("밥약", "렌카"). 항목 종류별로 흔한 말을 알려 준다
+ALIASES = {"appointment": "약속, 밥약, 저녁, 밥", "rental": "렌터카, 렌트카, 렌카, 차 반납", "flight": "비행기, 항공권, 항공편",
+           "hotel": "숙소, 체크인", "ticket": "입장권, 표, 예약"}
+
+
 def system(state: TripState, now: datetime) -> str:
     zone = ZoneInfo(state.tz)
     now = now.astimezone(zone)
@@ -142,7 +148,8 @@ def system(state: TripState, now: datetime) -> str:
         if item.status == "cancelled":
             continue
         at = schedule_change._at(item, zone)
-        lines.append(f"- {item.id}: {schedule_change._name(item)}" + (f", {at:%Y-%m-%d %H:%M}" if at else ", 시각 미정"))
+        alias = f" (단톡방에서 부르는 말: {ALIASES[item.type]})" if item.type in ALIASES else ""
+        lines.append(f"- {item.id}: {schedule_change._name(item)}" + (f", {at:%Y-%m-%d %H:%M}" if at else ", 시각 미정") + alias)
     return ("너는 여행 단톡방 메시지 하나를 읽고, 우리 일행의 여행 일정이 바뀌었는지 판정한다.\n"
             f"메시지를 보낸 시각: {now:%Y-%m-%d %H:%M}, 여행지 현지 시각.\n우리 여행 일정:\n" + "\n".join(lines) + "\n\n" + RULES)
 
@@ -242,12 +249,24 @@ def review(event: Event, state: TripState, change: ScheduleChange | None) -> Sch
     item = next(i for i in state.items if i.id == label.item)
     zone = ZoneInfo(state.tz)
     cancel = label.after == "취소"
-    new = None if cancel else (change.after if change is not None and change.after else after(label, state, now))
-    status = "proposed" if (label.decision == "proposed" and item.type != "flight" and (cancel or new)) else "clue"
+    new = None if cancel else (change.after if change is not None and change.after
+                               else shifted(item, text, zone) or after(label, state, now))
+    # 제안은 알림일 뿐 일정을 바꾸지 않으므로, 시각을 모르는 제안·항공편 제안도 제안으로 알린다(동행자 대화로 바꾼 예약도 잡는다)
+    status = "proposed" if label.decision == "proposed" else "clue"
     return ScheduleChange(change="cancelled" if cancel else "changed", status=status, item_id=item.id,
                           item=schedule_change._name(item), before=schedule_change._at(item, zone),
                           after=new if status == "proposed" else None, who=getattr(event, "author", None),
                           why=None if status == "proposed" else LOCAL, quote=label.quote)
+
+
+def shifted(item, text: str, zone: ZoneInfo) -> datetime | None:
+    """"30분 늦춰", "1시간 당기자"처럼 원래 시각에서 옮기는 말 → 새 시각(코드로 계산). 날짜 단위 이동은 읽지 않는다."""
+    at = schedule_change._at(item, zone)
+    m = schedule_change.SHIFT.search(schedule_change._digits(text))
+    if at is None or m is None or m.group(5) or m.group(7):
+        return None
+    minutes = schedule_change._shift_minutes(m)
+    return at + timedelta(minutes=minutes) if schedule_change._shift_ok(m, minutes) else None
 
 
 def tier(rule: ScheduleChange | None, change: ScheduleChange) -> dict:
