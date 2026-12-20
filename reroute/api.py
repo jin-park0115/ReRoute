@@ -166,6 +166,8 @@ def _news(state: TripState, event: Event, d: Decision) -> dict | None:
     if event.type == "flight_cancelled":
         ok = event.sender_verified and d.decision != "silent_duplicate" and resolve_flight(state, event)
         return {"flight": event.flight, "cancelled": True} if ok else None
+    if event.type == "flight_change_unclear":  # 확인된 같은 편의 새 변경인데 시각을 못 읽음: 이전 소식으로 안심시키지 않는다
+        return {"flight": event.flight, "unclear": True} if event.sender_verified and resolve_flight(state, event) else None
     if (event.type != "flight_arrival_changed" or not (event.before and event.after) or d.decision == "silent_duplicate"
             or not resolve_flight(state, event)):
         return None

@@ -153,6 +153,26 @@ def test_later_delay_without_judgement_is_not_reassured_by_older_news(gmail_trip
     assert client.post("/chat", json={"text": "오늘 일정에 변동 있어?"}).json()["reply"].startswith("RR901 도착이 12:40에서 20:40")
 
 
+def test_two_delay_mails_in_one_poll_read_as_consecutive(gmail_trip):
+    # 두 지연 메일이 한 번에 들어와도 앞 메일을 처리한 뒤 다음 메일을 읽는다(12:40→20:40을 '출발 변경일 수 있음'으로 보류하지 않게)
+    client, inbox = gmail_trip
+    data = client.get("/bookings").json()
+    assert client.post("/trip", json={"selected": {c["id"]: {} for c in data["cards"]}}).status_code == 200
+    inbox += [DELAY, mail("mail-later", "RR901편 제주 도착 예정 시각 변경 안내",
+                          "[ReRoute 연동 테스트]\n2027년 1월 15일 RR901편 제주 도착 예정 시각이 12:40에서 20:40으로 변경되었습니다.", 3)]
+    steps = client.get("/trip").json()["steps"]
+    assert [s["event"]["type"] for s in steps] == ["flight_arrival_changed", "flight_arrival_changed"]
+    assert steps[-1]["event"]["after"] == "2027-01-15T20:40:00+09:00"
+
+
+def test_unclear_change_is_not_reassured_by_older_news():
+    from reroute.agent import chat
+
+    state = build_trip(load_trip_state(), cards(), {c.id: {} for c in cards()})
+    reply = chat.status_text(state, None, {"flight": "RR901", "unclear": True})
+    assert reply.startswith("RR901 변경 안내를 받았지만 바뀐 시각을 확인하지 못했어요. 일정 영향은 아직 확인 중이에요.")
+
+
 def test_status_reply_names_risk_from_latest_delay():
     from reroute.agent import chat
 

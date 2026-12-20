@@ -549,6 +549,8 @@ def status_text(state: TripState, item_id: str | None, news: dict | None = None)
         head = f"{news['flight']}편 결항 소식을 받았어요. 대체 항공편과 이후 일정을 확인해 주세요."
         # 결항된 항공편을 물었으면 예약 상태('예약대로')를 덧붙이지 않는다
         return head if item is not None and getattr(item, "flight", None) == news["flight"] else f"{head}\n{base}"
+    if news.get("unclear"):
+        return f"{news['flight']} 변경 안내를 받았지만 바뀐 시각을 확인하지 못했어요. 일정 영향은 아직 확인 중이에요.\n{base}"
     fmt ="%H:%M" if _hm(news["before"], state, "%d") == _hm(news["after"], state, "%d") else "%m/%d %H:%M"  # 날을 넘기면 날짜도
     before, after = (_hm(news[k], state, fmt) for k in ("before", "after"))
     head = f"{news['flight']} 도착이 {before}에서 {after}(으)로 바뀌었어요."
