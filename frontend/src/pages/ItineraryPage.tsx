@@ -1,10 +1,13 @@
 import { MapPin, Trash2 } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { FlightBooking } from '../components/flight/FlightBooking'
+import { AirportTaxi } from '../components/alternatives/AirportTaxi'
 import { airport, iconFor, VENDOR } from '../components/common/labels'
 import { BottomBar, type LineProps, type PageProps } from '../components/common/ui'
 import { ChevronDown } from 'lucide-react'
 import { DayMap, MAP_MAX, type Pin } from '../components/itinerary/DayMap'
+import { groundRoute } from '../components/itinerary/groundRoute'
+import { RouteMap } from '../components/itinerary/RouteMap'
 import { TimeGrid } from '../components/itinerary/TimeGrid'
 import { AIRPORTS, placePoint } from '../services/places'
 import { Timeline, type TimelineDay, type TimelineRow } from '../components/itinerary/Timeline'
@@ -91,7 +94,7 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
   }
   const v = r.view!
   const tz = v.tz
-  const offer = v.offer
+  const offer = v.offer?.proposal?.status === 'expired' ? null : v.offer
   const ride = !offer || offer.proposal?.proposal_id === v.ride?.proposal_id ? v.ride : undefined
   const t: Record<string, string> = { ...v.impact?.new_times, ...ride?.pickup, ...(ride && { airport_exit: ride.depart }) }
   const c = v.chosen ?? (ride && !v.offer ? {
@@ -216,16 +219,25 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
     return [{ n: k + 1, key: x.key, label: typeof x.title === 'string' ? x.title : '', lat: ll[0], lng: ll[1], tone: x.delayed || x.badge?.tone === 'warn' ? 'warn' as const : undefined }]
   })
   const plan = status === 'approved' ? '변경한 이동 계획' : status === 'pending_approval' ? '이동편 승인 전' : '내 일정'
+  const route = day && !grid ? groundRoute(v, day, trip) : undefined
+  const showMap = !grid && (route ? route.display === 'map' : pins.length > 0)
+  const map = {
+    pins, title: `day ${dayNumber} 일정 지도`, still: dragging, height: 260 - lift,
+    onPin: (p: Pin) => { if (lift < 0) setLift(0); goRow(p.key, lift < 0 ? 340 : 0) },
+  }
 
   return (
     <>
-      <div className="fade-in">
+      <div className="fade-in max-[370px]:-mx-3.5 max-[370px]:overflow-x-clip max-[370px]:px-3.5">
         <h1>{r.personalTrip?.scenario_id === 'custom' && r.personalTrip.label
           ? r.personalTrip.label : airport(v.flight?.location) + ' 여행 일정'}</h1>
         <p className="sub">{base && dayLabel(base, tz) + ' · '}{plan}</p>
+        {!demo && r.personalTrip?.scenario_id === 'custom' && (
+          <AirportTaxi key={r.personalTrip.trip_id} trip={r.personalTrip} sync={r.sync} />
+        )}
         {!days.length && <p className="box">아직 일정이 없어요. 루티에게 “내일 오후 3시 카페 약속 추가해 줘”처럼 말해 보세요.</p>}
 
-        {(offer || ride) && hotel && (
+        {(offer || ride) && hotel && (!route || route.approved) && (
           <div className="box">
             <small className="text-[13px] text-sub">{c?.kind === 'flight' ? '대체 항공편' : `${airport(v.flight?.location)}공항　→　${hotel.name}`}</small>
             {c ? (
@@ -268,16 +280,18 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
           <FlightBooking card={c.booking_card} tz={tz} />
         )}
 
-        {!!pins.length && !grid && <DayMap onPin={(p) => { if (lift < 0) setLift(0); goRow(p.key, lift < 0 ? 340 : 0) }} still={dragging} height={260 - lift} pins={pins} title={`day ${dayNumber} 일정 지도`} />}
+        {route ? <RouteMap {...map} route={route} onOptions={() => go('alternatives')}
+          key={JSON.stringify([trip.trip_id, r.personalTrip?.trip_id, r.personalTrip?.instance_id, r.run?.entry.id, day?.key, route])} />
+          : showMap && <DayMap {...map} key={day?.key} />}
         <div ref={sheet} className={`relative -mx-[21px] rounded-t-3xl bg-white px-[21px] pb-2 ${dragging ? 'select-none' : ''}`}>
-          {!!pins.length && !grid && <button type="button" aria-label={lift > 0 ? '지도 펼치기' : '목록 올리기'} aria-expanded={lift <= 0}
+          {showMap && <button type="button" aria-label={lift > 0 ? '지도 펼치기' : '목록 올리기'} aria-expanded={lift <= 0}
             onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
             onClick={(e) => { if (e.detail === 0) setLift((l) => (l !== 0 ? 0 : measure().up)) }}
             className="-mx-[21px] flex h-7 w-[calc(100%+42px)] cursor-grab touch-none items-end justify-center active:cursor-grabbing">
             <span className="block h-1 w-10 rounded-full bg-field" aria-hidden />
           </button>}
-          {!grid && day && <p className="pt-2 text-xs text-sub">{pins.length ? '위치가 확인된 장소만 지도에 표시해요.' : '위치가 확인된 장소가 없어 목록만 표시해요.'}</p>}
-          <div className="mt-2 flex min-h-11 items-center justify-between">
+          {!grid && day && !route && <p className="pt-2 text-xs text-sub">{pins.length ? '위치가 확인된 장소만 지도에 표시해요.' : '위치가 확인된 장소가 없어 목록만 표시해요.'}</p>}
+          <div className={`flex min-h-11 items-center justify-between ${route && !showMap ? '' : 'mt-2'}`}>
             {grid ? <b className="text-[17px]">전체 시간표</b> : day && <label className="relative flex items-center gap-1 text-[17px] font-bold">
                 day {dayNumber} <span className="font-normal text-sub">{day?.date}</span>
                 <ChevronDown size={18} aria-hidden />

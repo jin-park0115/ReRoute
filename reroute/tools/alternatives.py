@@ -148,7 +148,7 @@ def _meetings(state: TripState, hotel: Item, depart: datetime) -> Iterator[tuple
         yield item, at, minutes
 
 
-def _meeting_check(meetings: list[tuple[Item, datetime, int | None]], arrival: datetime, buffer: int):
+def _meeting_check(meetings: list[tuple[Item, datetime, int | None]], arrival: datetime, buffer: int, *, direct=False):
     """숙소 도착과 약속 도착을 구분해 후보별 근거와 항목 ID를 남긴다."""
     kept, risks, unknown, details = [], [], [], []
     for item, at, minutes in meetings:
@@ -169,6 +169,8 @@ def _meeting_check(meetings: list[tuple[Item, datetime, int | None]], arrival: d
         # 일정 편집과 같이 여유가 빠듯하면 경고하고 실제 지각만 제외한다.
         (risks if gap < timedelta() else kept).append(item.id)
         route = f"숙소에서 {minutes}분 이동 → {reach:%m/%d %H:%M} 도착" if minutes else "숙소와 같은 장소"
+        if direct:
+            route = f"공항에서 직행 → {reach:%m/%d %H:%M} 도착"
         details.append(f"{label} · {route}, {note}")
     return kept, risks, unknown, details
 
@@ -197,6 +199,7 @@ def no_meeting_route(options: list[Alternative]) -> bool:
 
 def find_alternatives(
     state: TripState, impact: Impact, policy: dict[str, Any], *, event: Event | None = None,
+    direct_meeting: Item | None = None, recommend: bool = True,
 ) -> list[Alternative]:
     """첫 통과 후보가 추천이다. 출발이 미정이면 수하물 등 선행 정보를 먼저 확인한다.
 
@@ -222,6 +225,10 @@ def find_alternatives(
         raise ValueError(f"지원하지 않는 이동 기준: {priority}")
 
     meetings = list(_meetings(state, hotel, depart)) if hotel else []
+    if direct_meeting is not None:
+        # 약속 직행 견적의 도착은 숙소 도착이 아니다. 이후 구간은 별도로 판단한다.
+        deadline = None
+        meetings = [(direct_meeting, parse_aware(direct_meeting.at).astimezone(ZoneInfo(state.tz)), 0)]
     candidates = []
     for option in state.alternatives:
         arrival = add_minutes(depart, option["travel_min"])
@@ -237,12 +244,15 @@ def find_alternatives(
         missed_checkin = deadline is not None and as_utc(arrival) > as_utc(deadline)
         if missed_checkin:
             reasons.append(f"체크인 마감 초과({arrival:%m/%d %H:%M} 도착, {deadline:%m/%d %H:%M} 마감)")
-        kept, risks, unknown, details = _meeting_check(meetings, arrival, rules.get("buffer_min") or 0)
+        kept, risks, unknown, details = _meeting_check(
+            meetings, arrival, rules.get("buffer_min") or 0, direct=direct_meeting is not None,
+        )
         passed = not (reasons or risks or unknown)
         if passed:
             reasons.append(f"조건 충족 · {cost:,}원 · 환승 {changes}회 · {arrival:%H:%M} 도착")
         elif meetings and not missed_checkin:
-            reasons.append(f"숙소 {arrival:%m/%d %H:%M} 도착")
+            target = "약속 장소" if direct_meeting else "숙소"
+            reasons.append(f"{target} {arrival:%m/%d %H:%M} 도착")
         candidates.append(Alternative(
             id=option["id"], cost=cost, transfers=changes, arrive=arrival, passed=passed,
             reason=", ".join(reasons + details),
@@ -262,7 +272,7 @@ def find_alternatives(
         return not candidate.passed, not wanted, candidate.id != preferred, order, candidate.transfers, candidate.id
 
     candidates.sort(key=rank)
-    if candidates and candidates[0].passed:
+    if recommend and candidates and candidates[0].passed:
         label = "가장 빠른 도착" if priority == "fastest" else "최저 비용"
         if want != "any" and modes.get(candidates[0].id) == want:
             label = f"선호 이동 수단({MODE_LABEL[want]})"

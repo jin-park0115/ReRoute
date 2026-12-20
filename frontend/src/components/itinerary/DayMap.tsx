@@ -21,9 +21,10 @@ const latOf = (y: number, z: number) => {
 }
 
 
-interface MapProps {
+export interface MapProps {
   pins: Pin[]; title: string; height?: number; still?: boolean; center?: [number, number]
   onPin?: (pin: Pin) => void
+  routes?: { original: string[]; suggested: string[]; focusOriginal: boolean }
 }
 
 export function DayMap(props: MapProps) {
@@ -32,7 +33,7 @@ export function DayMap(props: MapProps) {
   return <LocatedMap {...props} center={center} />
 }
 
-function LocatedMap({ pins, title, height = H, still, onPin, center }: MapProps & { center: [number, number] }) {
+function LocatedMap({ pins, title, height = H, still, onPin, center, routes }: MapProps & { center: [number, number] }) {
   const box = useRef<HTMLDivElement>(null)
   const [w, setW] = useState(375)
   const [dz, setDz] = useState(0) // 손가락으로 바꾼 확대 단계
@@ -104,18 +105,34 @@ function LocatedMap({ pins, title, height = H, still, onPin, center }: MapProps 
   const cyBox = pins.length ? (Math.min(...ys) + Math.max(...ys)) / 2 : wy(center[0], z)
   const src = `https://maps.google.com/maps?hl=ko&output=embed&t=m&z=${z}&ll=${latOf(cyBox, z).toFixed(6)},${lngOf(cx, z).toFixed(6)}`
   const pts = pins.map((pin) => ({ x: w / 2 + wx(pin.lng, z) - cx, y: height / 2 - 48 + wy(pin.lat, z) - cyBox }))
+  const byKey = new Map(pins.map((pin, k) => [pin.key, pts[k]]))
+  const line = (keys: string[], original: boolean, focused: boolean) => {
+    const points = keys.map(key => byKey.get(key))
+    if (points.length < 2 || points.some(p => !p)) return null
+    const coords = points.map(p => `${p!.x},${p!.y}`).join(' ')
+    const width = focused ? 4 : 2.5
+    const dash = original ? '6 6' : undefined
+    return <g fill="none" strokeLinecap="round" strokeLinejoin="round" opacity={focused ? 1 : 0.8}>
+      <polyline points={coords} stroke="white" strokeWidth={width + 2} strokeDasharray={dash} />
+      <polyline points={coords} stroke={original ? '#475569' : '#1765d9'} strokeWidth={width}
+        strokeDasharray={dash} />
+    </g>
+  }
 
   return (
     <div ref={box} className={`relative mt-4 touch-pan-y bg-[#e9eef0] ring-1 ring-line ${still ? '' : 'transition-[height] duration-300 ease-out'}`} style={{ height }}>
       <iframe key={src} title={title} src={src} className="absolute inset-0 h-full w-full border-0" />
       <div className="absolute inset-x-0 inset-y-12 overflow-hidden">
         <svg className="pointer-events-none absolute inset-0 h-full w-full" aria-hidden>
-          <polyline points={pts.map((point) => `${point.x},${point.y}`).join(' ')} fill="none" stroke="#4a5560" strokeWidth={2.5} strokeDasharray="5 5" strokeLinecap="round" />
+          {routes ? <>
+            {line(routes.suggested, false, !routes.focusOriginal)}
+            {line(routes.original, true, routes.focusOriginal)}
+          </> : <polyline points={pts.map(point => `${point.x},${point.y}`).join(' ')} fill="none" stroke="#4a5560" strokeWidth={2.5} strokeDasharray="5 5" strokeLinecap="round" />}
         </svg>
         {pins.map((p, k) => (
           <button key={p.n} type="button" onClick={() => onPin?.(p)} aria-label={`${p.n}번 ${p.label} 일정 보기`}
             className={`absolute grid size-7 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border-2 border-white text-[13px] font-bold text-white shadow-[0_2px_6px_rgb(0_0_0/0.3)] transition-transform active:scale-90 before:absolute before:-inset-2 before:content-[''] ${
-            p.tone === 'warn' ? 'bg-[#ef7b6b]' : p.tone === 'muted' ? 'bg-[#a9b4b9]' : 'bg-[#8b7fd6]'}`}
+            p.tone === 'warn' ? 'bg-[#cc433c]' : routes?.suggested.includes(p.key) ? 'bg-[#1765d9]' : p.tone === 'muted' ? 'bg-[#a9b4b9]' : 'bg-[#8b7fd6]'}`}
             style={{ left: pts[k].x, top: pts[k].y }}>{p.n}</button>
         ))}
       </div>

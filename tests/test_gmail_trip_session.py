@@ -116,6 +116,8 @@ def test_mail_news_enters_the_same_trip_once(gmail_trip):
     assert api._S["gmail"] and "scenario_time" not in api._S  # 실제 시각으로 돈다
     booked = next(i for i in api._S["state"].items if i.type == "flight")
     assert booked.depart == "2027-01-15T09:30:00+09:00"
+    assert not api._S["state"].alternatives  # 실제 메일에 예제 택시·리무진 운임을 빌리지 않는다.
+    assert client.get("/trip").json()["taxi_airports"] == {booked.id: "CJU"}
     inbox += [DELAY, OTHER]
     steps = client.get("/trip").json()["steps"]
     assert [s["after_event"] for s in steps] == ["EVT-MAIL-DELAY"]  # 다른 편명 소식은 넣지 않는다
@@ -188,6 +190,7 @@ def test_cancellation_with_ambiguous_booking_keeps_proposals(monkeypatch):
     api._gmail_news(s, None)
     assert s["steps"][0]["decision"] == "hold"
     assert all(p.status != "withdrawn" for p in s["state"].proposals)
+    assert not s.get("cancelled_arrivals")
 
 
 @pytest.mark.parametrize(("verified", "expected"), [(True, ["P0"]), (False, [])])
@@ -199,6 +202,8 @@ def test_airport_cancellation_checks_source_and_local_flight_day(monkeypatch, ve
     monkeypatch.setenv("REROUTE_MODE", "cached")
     api._gmail_news(s, None)
     assert [p.proposal_id for p in s["state"].proposals if p.status == "withdrawn"] == expected
+    flight = next(i for i in s["state"].items if i.type == "flight")
+    assert s.get("cancelled_arrivals", set()) == ({flight.id} if verified else set())
 
 
 @pytest.mark.parametrize("offset", ["+09:00", "-08:00"])
@@ -211,6 +216,7 @@ def test_cancellation_matches_local_departure_then_withdraws_arrival_proposal(mo
     monkeypatch.setenv("REROUTE_MODE", "cached")
     api._gmail_news(s, None)
     assert [p.proposal_id for p in state.proposals if p.status == "withdrawn"] == ["P1"]
+    assert s["cancelled_arrivals"] == {"NEXT"}
 
 
 def test_cancellation_without_booked_departure_is_held(monkeypatch):
