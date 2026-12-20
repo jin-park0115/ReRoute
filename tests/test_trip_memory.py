@@ -243,7 +243,7 @@ def test_same_record_id_different_trips(db, monkeypatch):
     original = tools_read._RECORDS
     a, b = start(), start("B")
 
-    def probe(text, *args):
+    def probe(text, *args, **kwargs):
         before = tools_read._RECORDS.get("same", {}).get("body", "-")
         tools_read._RECORDS["same"] = {"body": text}
         return {"reply": before, "action": None, "card": None, "llm_calls": 0}
