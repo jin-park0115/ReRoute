@@ -359,11 +359,15 @@ def new_text(text: str) -> str:
             base = min(map(_depth, body), default=0)
             sent = [re.sub(rf"^(?:>\s?){{{base}}}", "", x) for x in sent]
             return "\n".join(x for x in (new_text("\n".join(lines[:i])), new_text("\n".join(sent))) if x)
-    kept = []
+    kept, old = [], False
     for line in lines:
         if _ORIGINAL_HEAD.match(line):
             break
-        if not (line.startswith(">") or _REPLY_HEAD.search(line)):
+        if _REPLY_HEAD.search(line):  # '…작성:' 다음 줄부터는 예전 메일. 기호 없이 이어져도 새 글이 아니다
+            old = True
+        elif line.startswith(">"):  # 인용 기호가 끝난 뒤에 쓴 줄은 새 글이다(아래에 답장)
+            old = False
+        elif not old:
             kept.append(line)
     return "\n".join(kept)
 

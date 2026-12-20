@@ -222,6 +222,13 @@ def pending_trip(overnight_offset=None):
     (f"2027년 1월 15일 RR901편이 결항되었습니다.\n> {DELAY.text.splitlines()[1]}", "P0"),
     ("2027년 1월 15일 RR901편이 결항되었습니다.\n> 예약이 확정되었습니다.", "P0"),
     ("2027년 1월 15일 RR901편이 결항되었습니다.\n1월 14일 (목) 오후 2:15, 고객님 작성:\n> " + DELAY.text.splitlines()[1], "P0"),
+    # '…작성:'/'wrote:' 아래에 기호 없이 예전 메일이 이어지는 형식(재리뷰 P1): 예전 지연이 새 결항을 가리지 않고,
+    # 예전 결항이 지금 제안을 철회하지 않는다
+    ("2027년 1월 15일 RR901편이 결항되었습니다.\n1월 14일 (목) 오후 2:15, 고객님 작성:\n" + DELAY.text.splitlines()[1], "P0"),
+    ("2027년 1월 15일 RR901편이 결항되었습니다.\nOn Thu, Jan 14, 2027 at 2:15 PM Customer wrote:\n" + DELAY.text.splitlines()[1],
+     "P0"),
+    ("문의 감사합니다.\n1월 14일 (목) 오후 2:15, 고객님 작성:\n2027년 1월 15일 RR901편이 결항되었습니다.", "unrelated"),
+    ("Thanks.\nOn Thu, Jan 14, 2027 at 2:15 PM Customer wrote:\n2027년 1월 15일 RR901편이 결항되었습니다.", "unrelated"),
     (f"> {DELAY.text.splitlines()[1]}\n2027년 1월 15일 RR901편이 결항되었습니다.", "P0"),  # 인용 뒤에 새로 쓴 결항
     ("2027년 1월 15일 RR901편이 결항되었습니다.\n-----Original Message-----\n" + DELAY.text.splitlines()[1], "P0"),
     # 전달 메일: 전달한 새 결항은 읽고 그 안에 인용된 예전 지연은 뺀다(리뷰 P2)
