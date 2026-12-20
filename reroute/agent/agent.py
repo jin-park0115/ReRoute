@@ -76,7 +76,7 @@ def make_model(mode: Mode = "replay", ambiguous: bool = False, **limits) -> Base
     if mode == "cached":
         # 기록만 재생: 키가 없어도 되고, 기록이 없으면 CacheMiss로 멈춘다(유료 호출 안 함)
         return _chat_model(name, api_key="cached-mode", cache=FileLLMCache(read_only=True))
-    # temperature는 지정하지 않음: 추론형 모델은 기본값(1) 외에는 400 에러
+    # replay·live: 캐시는 쓰기 전용(#267) → 호출 수 = 실제 요청 수. temperature는 지정하지 않음: 추론형 모델은 기본값(1) 외에는 400 에러
     return _chat_model(name, cache=FileLLMCache(), **limits)
 
 

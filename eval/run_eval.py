@@ -5,6 +5,7 @@
 
 상한(12/15 결정): 시나리오 하나 30회, 전체 1회 150회. 상한에 닿으면 그 호출을 하기 전에 멈추고
 "상한 초과"로 기록한다(상한을 넘는 호출은 0회). 호출 수는 실행 기록의 llm_calls와 같은 기준(모델 호출 시작 수)이다.
+replay·live는 캐시를 읽지 않아 호출 수 = 실제 요청 수(#267). cached는 녹화 재생 단계 수라 유료 호출·비용은 0으로 따로 적는다.
 실행 폴더에 manifest.json(실행 ID·커밋·모드·모델·호출 수·토큰·추정 비용)과 report.md(채점표)를 쓴다.
 """
 
@@ -143,16 +144,21 @@ def estimate_cost(tokens: dict[str, Counter], prices: dict[str, Any]) -> dict[st
 
 def manifest(rows, meter: CallMeter, mode: str, out: Path, started: datetime, prices: dict) -> dict[str, Any]:
     small, large = config.models()
-    if mode == "cached" and not small:  # 키 없는 재생: 녹화한 모델 이름
+    cached = mode == "cached"
+    cost = ({"amount": 0.0, "currency": prices.get("currency"), "missing_prices": []} if cached
+            else estimate_cost(meter.tokens, prices))
+    if cached and not small:  # 키 없는 재생: 녹화한 모델 이름
         small = large = agent_config.RECORDED_MODEL
     return {
         "run_id": out.name, "started_at": started.isoformat(), "finished_at": datetime.now(UTC).isoformat(),
         "commit": _git("rev-parse", "HEAD"), "dirty": bool(_git("status", "--porcelain", "--untracked-files=no")),
         "mode": mode, "models": {"small": small, "large": large},
         "caps": {"scenario": meter.scenario_cap, "run": meter.run_cap},
-        "llm_calls": meter.total, "cap_exceeded": [r["scenario_id"] for r in rows if r["status"] == "cap_exceeded"],
+        "llm_calls": meter.total,  # 상한 기준(모델 호출 시작 수). cached면 녹화 재생 단계 수
+        "paid_llm_calls": 0 if cached else meter.total, "replayed_calls": meter.total if cached else 0,
+        "cap_exceeded": [r["scenario_id"] for r in rows if r["status"] == "cap_exceeded"],
         "tokens": {m: dict(c) for m, c in meter.tokens.items()},
-        "cost_estimate": estimate_cost(meter.tokens, prices),
+        "cost_estimate": cost,
         "scenarios": rows,
     }
 
@@ -160,12 +166,18 @@ def manifest(rows, meter: CallMeter, mode: str, out: Path, started: datetime, pr
 STATUS_KO = {"ok": "완료", "failed": "실패", "skipped": "건너뜀", "cap_exceeded": "상한 초과", "not_run": "실행 안 함"}
 
 
+def _calls(m: dict[str, Any]) -> str:
+    if m["mode"] == "cached":
+        return f"유료 0회 · 녹화 재생 {m['llm_calls']}단계"
+    return f"{m['llm_calls']}회"
+
+
 def report_md(m: dict[str, Any], report: dict[str, Any]) -> str:
     cost = m["cost_estimate"]
     lines = [f"# 평가 실행 {m['run_id']}", "",
              f"- 커밋 `{m['commit'][:7]}`" + (" (커밋 안 된 변경 있음)" if m["dirty"] else ""),
              f"- 모드 `{m['mode']}` · 모델 `{m['models']['small']}` / 애매한 판단 `{m['models']['large']}`",
-             f"- AI 호출 {m['llm_calls']}회 (상한: 시나리오 {m['caps']['scenario']} · 전체 {m['caps']['run']})",
+             f"- AI 호출 {_calls(m)} (상한: 시나리오 {m['caps']['scenario']} · 전체 {m['caps']['run']})",
              "- 상한 초과: " + (", ".join(m["cap_exceeded"]) or "없음"),
              "- 추정 비용: " + (f"{cost['amount']} {cost['currency']}" if cost["amount"] is not None
                             else f"가격 미입력({', '.join(cost['missing_prices'])}), eval/prices.json에 넣으면 계산"),
@@ -183,7 +195,7 @@ def _rate(report, group, key):
 def log_row(m: dict[str, Any], report: dict[str, Any]) -> str:
     cost = m["cost_estimate"]
     cells = [m["run_id"], m["started_at"][:16].replace("T", " "), f"`{m['commit'][:7]}`" + ("*" if m["dirty"] else ""),
-             m["mode"], str(m["llm_calls"]), ", ".join(m["cap_exceeded"]) or "0",
+             m["mode"], _calls(m), ", ".join(m["cap_exceeded"]) or "0",
              _rate(report, "dev", "accuracy"), _rate(report, "eval", "accuracy"),
              f"{cost['amount']} {cost['currency']}" if cost["amount"] is not None else "가격 미입력"]
     return "| " + " | ".join(cells) + " |"
