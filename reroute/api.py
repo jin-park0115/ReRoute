@@ -238,10 +238,12 @@ def _process(s: dict, event: Event) -> Decision:
         elif event.type == "user_answer" and s["mode"] == "cached":
             d = agent.run(event, state, "cached", fallback_ground=True)
         elif s.get("restoring"):
-            tools_read.register_event(event)
-            d = agent.personalized_ground(event, state) or Decision(decision="hold", reason="최신 항공편 확인 필요")
-            if not d.proposal:
-                s.setdefault("unavailable", set()).add(event.event_id)
+            d = agent.ask_if_needed(event, state) if isinstance(s.get("saved_question"), trip_history.BaggageQuestion) else None
+            if not d:
+                tools_read.register_event(event)
+                d = agent.personalized_ground(event, state) or Decision(decision="hold", reason="최신 항공편 확인 필요")
+                if not d.proposal:
+                    s.setdefault("unavailable", set()).add(event.event_id)
         elif s.get("gmail") and event.type == "flight_arrival_changed" and event.source in ("email", "kac"):
             d = decide(event, state, s["mode"])
         elif s.get("personalized") and s["mode"] == "cached" and event.type == "flight_arrival_changed":
@@ -335,6 +337,14 @@ def _initialize(s: dict, scenario_id: str, demo_key: str | None, memory: trip_me
         clock = archive.clock or ("live" if scenario_id == "custom" else "demo")
         s.update(label=archive.label, scenario_time=archive.scenario_time, approved=archive.approved, clock=clock,
                  saved_ride=archive.ride)
+        if clock == "demo" and archive.baggage_question:
+            question = archive.baggage_question
+            if (question == "expired" or not events or events[0].occurred_at > archive.scenario_time
+                    or trip_history.BaggageQuestion.reference(state, events[0]) != question):
+                # 정정·결항·예약 교체 후에는 첫 지연을 다시 계산해 제안을 되살리지 않는다.
+                s["saved_question"], events = "expired", []
+            else:
+                s["saved_question"] = question
         if clock == "gmail" and not s["finished_at"] and gmail_api.trip_enabled():
             s["gmail"] = True
             s["gmail_booking"] = gmail_api.trip_booking(gmail_api.received(), state)
@@ -480,7 +490,11 @@ def _user_event(s: dict, type_: str, **fields) -> Decision:
     now = _now(s)
     event = Event(event_id=f"API-{s['seq']}", source="user", source_record_id=rid, type=type_,
                   trip_id=s["state"].trip_id, tz=s["state"].tz, occurred_at=now, **fields)
+    previous_bag = s["state"].traveler.get("checked_bag")
     decision = _process(s, event)
+    if (type_ == "user_answer" and fields.get("field") == "traveler.checked_bag" and "instance_id" in s
+            and previous_bag is None and s["state"].traveler.get("checked_bag") is not None):
+        s["overrides"].add("checked_bag")
     if decision.decision == "apply_approved" and s["scenario_id"] in ("S1", "S5"):
         for item in s["state"].items:
             if (item.id == "CAR-1" and getattr(item, "vendor_status", None) == "waiting"

@@ -36,10 +36,24 @@ def pending_for_flight(event: Event, state: TripState) -> list[Proposal]:
             and _flight(base) == flight]
 
 
+def expire_cancelled_questions(event: Event, state: TripState) -> None:
+    """결항은 변경 키가 없으므로 확인된 같은 예약의 질문만 별도로 만료한다."""
+    if event.source not in ("email", "kac") or not event.sender_verified or not event.before:
+        return
+    flight = resolve_flight(state, event)
+    if not flight:
+        return
+    for row in state.notified:
+        if row.get("question") and row.get("event") and not row.get("answered"):
+            original = Event.model_validate(row["event"])
+            if event.occurred_at >= original.occurred_at and resolve_flight(state, original) is flight:
+                row["expired"] = True
+
+
 def superseded_question(original: Event, question: dict, state: TripState) -> bool:
     """질문 이후에 같은 편·현지 운항일의 새 통지가 접수됐으면 과거 입력을 재실행하지 않는다."""
     key = normalize(original, state).key
-    if not key:
+    if not key or question.get("expired"):
         return True
     flight = (key.trip_id, key.flight, key.flight_date.isoformat())
     for record in reversed(state.notified):
