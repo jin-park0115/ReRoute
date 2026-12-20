@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from pydantic import AwareDatetime, BaseModel, Field
 
-from reroute import external
+from reroute import external, gmail_api
 from reroute.pipeline import routes
 from reroute.tools import calc, schedule
 from reroute.tools.alternatives import find_alternatives
@@ -248,6 +248,8 @@ def review(s: dict, now: datetime, *, route: Route | None = None, ref: str | Non
         age = as_utc(now) - as_utc(old["checked_at"])
         if (timedelta() <= age < VALID_FOR and previous["terms"] == terms
                 and {**old, "checked_at": current["estimate"]["checked_at"]} == current["estimate"]):
+            if gmail_api.airport_change_pending(s, route.flight_id):
+                return {"status": "hold", "message": "조회 중 항공편 운항정보가 바뀌었어요. 택시 견적을 다시 조회해 주세요."}
             s["airport_taxi"] = Receipt.model_validate(current["estimate"])
             s["taxi_arrival"] = capture_arrival(s)
             return {"status": "approved", **current}

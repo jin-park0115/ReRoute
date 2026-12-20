@@ -1,12 +1,13 @@
 """실제 키·메일 없이 카카오 편도 비교와 승인 경계를 검증한다."""
 
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from reroute import api, trip_history
+from reroute import api, flight_monitor, gmail_api, kac, trip_history
 from reroute.pipeline import routes
 from reroute.tools.loader import load_trip_state
 
@@ -25,7 +26,7 @@ def room(monkeypatch):
     session = {"state": state, "scenario_id": "custom", "gmail": True, "clock": "gmail", "mode": "cached",
                "onboarded": True, "seq": 0, "steps": [], "chat": [], "cards": {}, "created_at": NOW}
     monkeypatch.setattr(api, "_S", session)
-    monkeypatch.setattr(api, "_gmail_news", lambda *_: None)
+    monkeypatch.setattr(gmail_api, "received", list)
     monkeypatch.setattr(api, "_now", lambda _: NOW)
     monkeypatch.setattr(routes, "clock", lambda: NOW)
     monkeypatch.setenv("REROUTE_KAKAO_REST_KEY", "fake-key-for-test")
@@ -44,6 +45,118 @@ def room(monkeypatch):
     body = {"trip_id": state.trip_id, "flight_id": "FLT-1", "airport": "CJU", "destination_id": "HTL-1",
             "destination": {"latitude": 33.48, "longitude": 126.53}, "confirmed": True}
     return TestClient(api.app), body, requests, summary, state
+
+
+@pytest.fixture
+def airport_report(room, monkeypatch):
+    """공항 감시 결과만 바꾼다. 여행 조회와 승인 모두 실제 운항정보 처리 경로를 거친다."""
+    client, body, _, _, state = room
+    flight = state.items[0]
+    state.items[2].at = state.items[3].checkin_until = "2027-05-24T20:30:00+09:00"
+    booking = {"flight": flight.flight, "depart": "2027-05-24T16:55:00+09:00", "arrive": flight.arrive,
+               "departure_airport": "GMP", "location": "CJU"}
+    api._S.update(gmail_booking=booking, events={})
+    job = kac.Watch(flight=kac.Flight.booking(booking))
+    monkeypatch.setenv("REROUTE_MODE", "cached")
+    monkeypatch.setattr(flight_monitor, "active", SimpleNamespace(read=lambda f: job if f == job.flight else None))
+    monkeypatch.setattr(flight_monitor, "clock", lambda: NOW)
+
+    def report(minute, delay, status=None):
+        arrival = job.flight.arrive + timedelta(minutes=delay) if delay is not None else None
+        job.report = kac.Report(checked=NOW + timedelta(minutes=minute), arrival=arrival,
+                                status=status or ("delayed" if delay else "scheduled"))
+
+    return client, body, report
+
+
+@pytest.mark.parametrize(("delay", "expected", "arrive"), [(120, "excluded", "20:51"), (60, "pending", "19:51")])
+def test_renewed_delay_before_taxi_approval(airport_report, delay, expected, arrive):
+    client, body, report = airport_report
+    report(-2, delay)
+    client.get("/trip")
+    report(-1, 30)
+    quote = client.post("/airport-taxi", json=body).json()
+    assert quote["status"] == "pending" and "19:21" in quote["estimate"]["arrive"]
+    report(0, delay)  # 이전과 같은 도착 시각이지만 다시 늦어진 새 소식
+    ref = {"quote_id": quote["quote_id"]}
+    response = client.post("/airport-taxi", json=ref)
+    assert response.status_code == 409
+    result = response.json()
+    assert result["status"] == expected and arrive in result["estimate"]["arrive"]
+    assert "airport_taxi" not in result["trip"]
+    assert len({step["after_event"] for step in result["trip"]["steps"]}) == 3
+    assert client.post("/airport-taxi", json=ref).status_code == 409
+    if expected == "pending":
+        assert result["quote_id"] != quote["quote_id"]
+        approved = client.post("/airport-taxi", json={"quote_id": result["quote_id"]})
+        assert approved.json()["status"] == "approved"
+    else:
+        assert "체크인 마감 초과" in result["reason"] and "quote_id" not in result
+
+
+def test_return_to_schedule_keeps_receipt_but_invalidates_old_price(airport_report):
+    client, body, report = airport_report
+    report(-2, 30)
+    quote = client.post("/airport-taxi", json=body).json()
+    assert client.post("/airport-taxi", json={"quote_id": quote["quote_id"]}).json()["status"] == "approved"
+    report(-1, None)  # 도착 시각이 비어 있으면 정시 복귀로 추정하지 않는다
+    assert "airport_taxi" in client.get("/trip").json()
+    report(0, 0)
+    trip = client.get("/trip").json()
+    assert "airport_taxi" not in trip and "다시 조회" in trip["airport_taxi_notice"]
+    assert api._S["airport_taxi"].cost == 10000
+    assert len(trip["steps"]) == 2
+    assert "18:20" in client.post("/airport-taxi", json=body).json()["estimate"]["depart"]
+
+
+def test_airport_ignores_repeats_and_older_reports(airport_report):
+    client, body, report = airport_report
+    report(-4, 0)
+    assert not client.get("/trip").json()["steps"]
+    report(-3, 30)
+    client.get("/trip")
+    report(-1, 30)
+    assert len(client.get("/trip").json()["steps"]) == 1
+    report(-2, 90)
+    quote = client.post("/airport-taxi", json=body).json()
+    assert len(quote["trip"]["steps"]) == 1 and "18:50" in quote["estimate"]["depart"]
+    report(0, None, "cancelled")
+    result = client.post("/airport-taxi", json={"quote_id": quote["quote_id"]})
+    assert result.status_code == 409 and "결항" in result.json()["message"]
+
+
+def test_return_to_schedule_after_restoring_approved_taxi(airport_report):
+    client, body, report = airport_report
+    report(-2, 30)
+    quote = client.post("/airport-taxi", json=body).json()
+    client.post("/airport-taxi", json={"quote_id": quote["quote_id"]})
+    archive = trip_history.Itinerary.capture(api._S)
+    assert archive.taxi_arrival.latest == datetime.fromisoformat("2027-05-24T18:30:00+09:00")
+    api._S.update(taxi_arrival=archive.taxi_arrival, gmail_seen=set(), steps=[], events={})
+    api._S["state"].notified.clear()
+    api._S.pop("kac_checked", None)
+    report(-3, 0)  # 저장된 정정보다 오래된 조회
+    assert "airport_taxi" in client.get("/trip").json()
+    report(0, 0)
+    restored = client.get("/trip").json()
+    assert "airport_taxi" not in restored and "다시 조회" in restored["airport_taxi_notice"]
+    assert len(restored["steps"]) == 1
+
+
+def test_report_changed_during_fare_lookup(airport_report, monkeypatch):
+    client, body, report = airport_report
+    report(-1, 30)
+    quote = client.post("/airport-taxi", json=body).json()
+    original = routes.taxi_summary
+
+    def update(*args, **kwargs):
+        report(0, 120)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(routes, "taxi_summary", update)
+    result = client.post("/airport-taxi", json={"quote_id": quote["quote_id"]})
+    assert result.status_code == 409 and "airport_taxi" not in result.json()["trip"]
+    assert client.post("/airport-taxi", json=body).json()["status"] == "excluded"
 
 
 def test_one_way_quote_and_approval(room):

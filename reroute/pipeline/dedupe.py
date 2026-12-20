@@ -30,6 +30,9 @@ def dedupe(n: Normalized, state: TripState) -> str | None:
         (flight,) = matching_flights(state, e)  # normalize가 한 건으로 확인한 예약
         current = (ChangeKey.model_validate(prev[-1]["key"]).after if prev
                    else datetime.fromisoformat(flight.arrive).astimezone(UTC))
+        if not prev and e.source == "kac":
+            # 복원한 택시 견적에는 직전 도착 시각만 남아 정시 복귀가 첫 정정일 수 있다.
+            current = k.before
         if k.after == current:
             return f"{prev[-1]['event_id']}로 이미 받은 같은 변경" if prev else "예약에 이미 반영된 시각"
         revision = flight.revision + len(prev) + 1
