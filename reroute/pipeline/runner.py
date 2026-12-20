@@ -12,7 +12,7 @@ from reroute.gates.prefilter import gate_in
 from reroute.tools import weather
 from reroute.tools.loader import load_all_scenarios, load_scenario_inputs
 from reroute.tools.presentation import shown
-from reroute.types import Decision, Mode, RunLogLine, TripState
+from reroute.types import Decision, Event, Mode, RunLogLine, TripState
 
 RUNS = Path(__file__).resolve().parents[2] / "runs"
 # 미구현 선택 기능은 건너뛰고 성공 건수에서 뺀다. 구현되면 여기서 지운다 (S7은 #28로 구현됨)
@@ -29,7 +29,7 @@ def replay(scenario_id: str, mode: Mode = "replay", runs_dir: Path | None = None
     answers({이벤트 ID: 바꿀 필드})를 주면 사용자 답만 바꿔 다른 갈래를 돈다(#272 S3 수하물 있음·없음)."""
     runs_dir = runs_dir or RUNS  # 기본값을 정의 시점에 묶지 않음: 테스트가 RUNS를 바꾸면 그대로 따름
     state, events = load_scenario_inputs(scenario_id)
-    events = [e.model_copy(update=(answers or {}).get(e.event_id, {})) for e in events]
+    events = [_answered(e, (answers or {}).get(e.event_id)) for e in events]
     if budget is not None:
         state.traveler["max_extra_cost"] = budget
     tools_read._RECORDS.clear()  # ponytail: 원문 저장소가 프로세스 전역이라 시나리오마다 비움. 동현 쪽 초기화 함수가 생기면 교체
@@ -78,6 +78,15 @@ def replay(scenario_id: str, mode: Mode = "replay", runs_dir: Path | None = None
               "initial": initial, "steps": timeline}
     out.with_suffix(".state.json").write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
     return {"log": [l.model_dump(mode="json") for l in lines], "final_state": state, "path": out}
+
+
+def _answered(event: Event, change: dict | None) -> Event:
+    """사용자 답만 바꾸고 다시 검증한다(값 형식이 틀리면 여기서 멈춘다)."""
+    if not change:
+        return event
+    if event.type != "user_answer":
+        raise ValueError(f"{event.event_id}: 사용자 답이 아닌 소식은 바꾸지 않는다")
+    return type(event).model_validate({**event.model_dump(), **change})
 
 
 def snapshot(state: TripState) -> dict:

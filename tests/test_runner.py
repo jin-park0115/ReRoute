@@ -181,3 +181,8 @@ def test_answer_override_runs_the_other_branch_without_touching_the_scenario(run
     seen.clear()
     runner.replay("S3", "cached", runs)
     assert seen[-1][:2] == ("EVT-302", False)  # 바꾼 답이 다음 실행에 남지 않는다
+
+
+def test_answer_override_only_changes_user_answers_with_valid_values(runs):
+    with pytest.raises(ValueError, match="사용자 답이 아닌"):
+        runner.replay("S3", "cached", runs, answers={"EVT-301": {"body": "다른 소식"}})
