@@ -43,6 +43,87 @@ function itinerary(state: ReturnType<typeof view>, now: string) {
   return renderToStaticMarkup(createElement(ItineraryPage, { r: replay, trip: index.trip, demo: false, go: () => {}, toast: () => {} }))
 }
 
+describe('내 일정의 공항 이동 경로 비교', () => {
+  const draw = (state: ReturnType<typeof view>) => itinerary(state, '2027-05-24T11:30:00Z')
+  const located = (pos = 1) => {
+    const state = structuredClone(view('S1', pos))
+    state.items.find(i => i.type === 'rental')!.place_coords = { latitude: 33.498, longitude: 126.522 }
+    state.items.find(i => i.type === 'hotel')!.place_coords = { latitude: 33.4822, longitude: 126.467 }
+    return state
+  }
+  const line = (html: string, stroke: string) =>
+    html.match(new RegExp(`<polyline points="([^"]+)" stroke="${stroke}"`))?.[1].split(' ')
+
+  it('기존 경유와 추천 이동을 함께 그리며, 도착 지연으로 픽업 행이 앞서도 공항부터 출발한다', () => {
+    const state = located()
+    const before = structuredClone(state)
+    const html = draw(state)
+    const via = line(html, '#475569')!
+    expect(via).toHaveLength(3)
+    expect(html).toContain('<iframe')
+    expect(html).toContain('목록 올리기')
+    expect(html).not.toContain('위치 미확인')
+    expect(line(html, '#1765d9')).toEqual([via[0], via[2]])
+    expect(html).toContain('stroke-dasharray="6 6"')
+    expect(html).toContain('1번 바른렌터카 제주공항점 일정 보기')
+    expect(html).toContain('21:40 도착 예상 · 42,000원')
+    expect(html).not.toContain('id="row-move"')
+    expect(state).toEqual(before)
+  })
+
+  it('실제 장소 위치가 없거나 겹치면 지도 위에 추정 경로를 만들지 않는다', () => {
+    const raw = draw(view('S1', 1))
+    expect(raw).toContain('위치 미확인')
+    expect(raw).toContain('id="row-CAR-1-old"')
+    expect(raw).not.toContain('<iframe')
+    expect(raw).not.toContain('목록 올리기')
+    expect(raw).not.toContain('좌표를 입력')
+    expect(raw).not.toContain('<polyline')
+    const state = located()
+    const hotel = state.items.find(i => i.type === 'hotel')!
+    hotel.place_coords = state.items.find(i => i.type === 'rental')!.place_coords
+    expect(draw(state)).toContain('같은 위치')
+    expect(draw(state)).not.toContain('<iframe')
+    expect(draw(state)).not.toContain('<polyline')
+    hotel.place_coords = { latitude: 89, longitude: 0 }
+    expect(draw(state)).toContain('위치 미확인')
+    expect(draw(state)).not.toContain('<iframe')
+    expect(draw(state)).not.toContain('<polyline')
+  })
+
+  it('승인 후에는 숙소까지 반영된 경로만 그린다', () => {
+    for (const pos of [2, 3]) {
+      const html = draw(located(pos))
+      expect(html).toContain('승인한 경로')
+      expect(line(html, '#1765d9')).toHaveLength(2)
+      expect(line(html, '#475569')).toBeUndefined()
+      expect(html).toContain('id="row-move"')
+    }
+  })
+
+  it('제안 전·거절·정정·만료·대체 항공편에는 지상 추천 경로가 없다', () => {
+    const expired = located()
+    expired.offer!.proposal!.status = 'expired'
+    for (const state of [view('S1', 0), view('S5', 2), view('S4', 2), expired, view('S8', 1)]) {
+      const html = draw(state)
+      expect(html).not.toContain('공항에서 숙소까지 이동 경로')
+      expect(line(html, '#1765d9')).toBeUndefined()
+    }
+  })
+
+  it('다른 날짜, 취소한 숙소, 목적지가 모호한 이동을 섞지 않는다', () => {
+    const later = located()
+    later.chosen!.arrive = '2027-05-25T00:15:00+09:00'
+    const cancelled = located()
+    cancelled.items.find(i => i.type === 'hotel')!.status = 'cancelled'
+    const multiple = located()
+    multiple.items.push({ ...multiple.items.find(i => i.type === 'hotel')!, id: 'another' })
+    for (const state of [later, cancelled, multiple]) {
+      expect(draw(state)).not.toContain('공항에서 숙소까지 이동 경로')
+    }
+  })
+})
+
 it('23:30 도착이 다음 날 00:30으로 밀리면 00:15 약속 뒤에 놓인다', () => {
   const state = view('S1', 0)
   const flight = { ...state.flight!, arrive: '2027-05-24T23:30:00+09:00' }
