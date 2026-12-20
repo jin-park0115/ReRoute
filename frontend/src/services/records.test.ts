@@ -7,11 +7,11 @@ import { firstRun, loadAll, loadRun } from './records'
 
 const DIR = fileURLToPath(new URL('../../public/records', import.meta.url))
 
-function serve(down: string[]) {
+function serve(down: string[], replace: Record<string, string> = {}) {
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     const name = url.split('/records/')[1]
     if (down.includes(name)) return new Response('', { status: 503 })
-    return new Response(readFileSync(join(DIR, name), 'utf-8'))
+    return new Response(replace[name] ?? readFileSync(join(DIR, name), 'utf-8'))
   }))
 }
 
@@ -35,6 +35,19 @@ describe('예제 기록 일부 실패', () => {
     expect(Object.keys(failed)).toEqual(['S1'])
     expect(firstRun(index, runs, false)).toBeUndefined() // 오류 화면과 다시 시도
     expect(firstRun(index, runs, true)).toBe('S2')
+  })
+
+  it.each([
+    ['S33.state.json', '{}'], // 200인 빈 객체(리뷰 P2)
+    ['S33.state.json', '{"initial": {"items": [], "proposals": []}, "steps": [{}]}'], // 단계 안이 비었음
+    ['S33.jsonl', '{"no_event_id": 1}\n'],
+  ])('200이어도 필수 구조가 없는 장면(%s=%s)은 형식 오류로 빠지고 나머지는 열린다', async (name, body) => {
+    serve([], { [name]: body })
+    const { index, runs, failed } = await loadAll()
+    expect(failed).toEqual({ S33: 'S33: 기록 형식 오류' })
+    expect(firstRun(index, runs, false)).toBe('S1')
+    serve([]) // 고쳐진 뒤 다시 시도
+    expect((await loadRun(index.scenarios.find((s) => s.id === 'S33')!)).record.steps.length).toBeGreaterThan(0)
   })
 
   it('목록(index.json)을 못 읽으면 전체 실패', async () => {
