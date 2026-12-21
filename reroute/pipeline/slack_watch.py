@@ -9,6 +9,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from reroute.gates import channel_filter
+from reroute.pipeline import slack_events
 from reroute.pipeline import slack_evidence as evidence
 from reroute.pipeline import slack_source as source
 from reroute.pipeline.slack_oauth import Account
@@ -73,6 +74,11 @@ class Watch:
         self.range_label = None
         self.changes = []
         self.proofs = {}
+        self.push = False
+        self.checkpoint = None
+        self.pending = {}
+        self.deleted = {}
+        self.last_push = None
 
     def __deepcopy__(self, memo):
         # trip_memory.journey가 같은 여행의 요청마다 상태를 복사해도 작업은 한 개다.
@@ -89,6 +95,7 @@ class Watch:
                 "channel": self.channel.name if self.channel else None,
                 "channel_id": self.channel.id if self.channel else None,
                 "connected": self.account.connected,
+                "events_enabled": self.push if active else slack_events.enabled(), "last_push": self.last_push,
                 "live": self.channel.live if self.channel else source.live_enabled(),
                 "last_ok": self.last_ok, "received": self.count,
                 "history_count": self.history_count, "range_label": self.range_label,
@@ -113,6 +120,7 @@ class Watch:
 
     def stop(self):
         with self.lock:
+            self._unsubscribe()
             if self.signal:
                 self.signal.set()
             self.signal = self.ticket = self.error = None
@@ -120,6 +128,13 @@ class Watch:
             self.retry_at = 0.0
             self.changes = []
             self.proofs = {}
+
+    def _unsubscribe(self):
+        slack_events.unsubscribe(self)
+        self.push = False
+        self.checkpoint = self.last_push = None
+        self.pending.clear()
+        self.deleted.clear()
 
     def start(self, ticket, state, scenario_time=None, lookback="now"):
         with self.lock:
@@ -135,6 +150,7 @@ class Watch:
             self.ticket = None
             self.started_at, self.since = start, since
             self.update(state)
+            self.push = slack_events.subscribe(self)
             args = (signal, self.channel, self.latest, start, since)
             Thread(target=self._run, args=args, name="slack-watch", daemon=True).start()
 
@@ -144,6 +160,79 @@ class Watch:
             if self.signal:
                 self.latest = state.model_copy(deep=True)
 
+    def _apply(self, state, events, start, checkpoint=None):
+        """원문 대신 제한된 근거와 판정만 남긴다. 조회로 복구할 때도 같은 필터를 쓴다."""
+        rows, proofs = checkpoint or (self.changes, self.proofs)
+        batch = state.model_copy(deep=True)
+        changes = channel_filter.changes(batch)
+        changes[:] = deepcopy(rows)
+        incoming = proofs.copy()
+        added = history = 0
+        for event in events:
+            if (event.event_id in incoming or event.trip_id != batch.trip_id or event.channel != self.channel.id
+                    or event.source_record_id in self.deleted):
+                continue
+            evidence.invalidate_edit(changes, incoming, event)
+            decision = channel_filter.handle(event, batch)
+            incoming[event.event_id] = evidence.evidence(event, decision, changes)
+            if event.event_id not in self.pending:
+                added += 1
+                history += event.occurred_at <= start
+        records = changes[-100:]
+        retained = {r[key] for r in records for key in ("event_id", "settled_by") if key in r}
+        recent = set(list(incoming)[-200:])
+        self.proofs = {k: v for k, v in incoming.items() if k in retained or k in recent}
+        self.changes = records
+        self.count += added
+        self.history_count += history
+
+    def receive(self, signal, msg):
+        """서명 확인 후의 작업. 이벤트는 복구 조회의 커서를 앞당기지 않는다."""
+        with self.lock:
+            if signal is not self.signal or signal.is_set() or not self.push:
+                return
+            channel = self.channel
+            try:
+                self.account.token_for(channel.id)
+                source_id = f"{channel.id}/{msg['ts']}"
+                if msg.get("deleted"):
+                    self._delete(source_id)
+                    return
+                events = source._adapter().to_events([msg], channel.id, self.latest)
+            except (source.ReadError, ValueError, TypeError, OverflowError, OSError, AttributeError):
+                return
+            if not events or source_id in self.deleted:
+                return
+            event = events[0]
+            if (event.occurred_at <= self.started_at or event.event_id in self.pending
+                    or event.event_id in self.proofs or len(self.pending) >= 500):
+                return
+            # 이미 조회한 버전과 뒤늦게 배달된 수정 전 원문은 반영하지 않는다.
+            cursor = self.cursor or {}
+            seen = (cursor.get("threads", {}).get(msg["thread_ts"]) if getattr(event, "thread", None)
+                    else cursor.get("ts"))
+            if seen and event.occurred_at.timestamp() <= float(seen):
+                return
+            if any(p["source"] == source_id and p["at"] >= event.occurred_at for p in self.proofs.values()):
+                return
+            if self.checkpoint is None:
+                self.checkpoint = (self.changes, self.proofs)
+            # 순서가 역전되면 잠정 합의를 덮지 않고 복구 조회에서 시각순으로 다시 판정한다.
+            if not self.pending or event.occurred_at >= max(self.pending.values()):
+                self._apply(self.latest, events, self.started_at)
+                self.pending[event.event_id] = event.occurred_at
+                self.last_push = self.last_ok = datetime.now(UTC).isoformat()
+
+    def _delete(self, source_id):
+        self.deleted[source_id] = True
+        if len(self.deleted) > 500:
+            self.deleted.pop(next(iter(self.deleted)))
+        for rows, proofs in [(self.changes, self.proofs), self.checkpoint or ([], {})]:
+            evidence.invalidate_source(rows, proofs, source_id)
+            for key in [k for k, p in proofs.items() if p["source"] == source_id]:
+                proofs.pop(key)
+                self.pending.pop(key, None)
+
     def _poll(self, signal, channel, state, start, since, *, approval=False):
         """정기 조회와 승인 직전 조회가 한 커서를 순서대로 사용한다. 호출자가 reader를 잡는다."""
         with self.lock:
@@ -151,35 +240,33 @@ class Watch:
                 return None
             cursor = self.cursor
             trip = self.latest or state
+            before = set(self.pending)
         options = {"approval": True} if approval and source.deployed() else {}
         events, nxt = source.read(channel, trip, cursor, start, signal, since, **options)
         with self.lock:
             if signal is not self.signal or signal.is_set():
                 return None
-            # 조회 중 앱 일정이 바뀌었을 수도 있다. 한 묶음이 전부 성공한 뒤에만 커서도 갱신한다.
-            batch = (self.latest or state).model_copy(deep=True)
-            changes = channel_filter.changes(batch)
-            changes[:] = deepcopy(self.changes)
-            incoming = self.proofs.copy()
-            added = history = 0
-            for event in events:
-                if event.event_id in incoming or event.trip_id != batch.trip_id or event.channel != channel.id:
-                    continue
-                evidence.invalidate_edit(changes, incoming, event)
-                decision = channel_filter.handle(event, batch)
-                incoming[event.event_id] = evidence.evidence(event, decision, changes)
-                added += 1
-                history += event.occurred_at <= start
-            records = changes[-100:]
-            retained = {r[key] for r in records for key in ("event_id", "settled_by") if key in r}
-            recent = set(list(incoming)[-200:])
-            self.proofs = {k: v for k, v in incoming.items() if k in retained or k in recent}
-            self.changes, self.cursor = records, nxt
-            self.count += added
-            self.history_count += history
+            if self.checkpoint:
+                ids = [e.event_id for e in events if e.source_record_id not in self.deleted]
+                # 수정 전 본문이 조회에 잠시 남더라도 최신 버전을 되돌리지 않는다.
+                versions = {e.source_record_id: e.occurred_at for e in events}
+                stale = any(versions.get(p["source"], p["at"]) < p["at"]
+                            for key, p in self.proofs.items() if key in self.pending)
+                if stale or self.pending.keys() - before - set(ids):
+                    # 조회 도중 도착한 글을 이전 응답으로 지우지 않는다. 승인도 다음 조회까지 보류한다.
+                    raise source.ReadError("새 대화가 도착했어요. 최신 내용을 다시 확인할게요.", 90 if channel.limited else 3)
+                if ids != list(self.pending):
+                    self._apply(self.latest or state, events, start, self.checkpoint)
+                self.checkpoint = None
+                self.pending.clear()
+            else:
+                self._apply(self.latest or state, events, start)
+            self.cursor = nxt
             self.last_ok = datetime.now(UTC).isoformat()
             self.error = None
             self.retry_at = 0.0
+            if self.push:
+                return slack_events.RECOVERY_SECONDS
             if channel.limited:
                 return 90  # 분당 한 번인 외부 설치에서 승인 직전 재조회할 여유를 둔다.
             return 30 if channel.live or not events else 3
@@ -194,6 +281,7 @@ class Watch:
                     return None
                 self.error = str(error)
                 if error.retry is None:
+                    self._unsubscribe()
                     signal.set()
                     self.signal = None
                 else:

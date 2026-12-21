@@ -86,6 +86,25 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/reset -ContentType 'ap
 - 선택 설정인 `REROUTE_SLACK_HOME_TEAM_ID`에는 앱을 생성한 Slack 워크스페이스 ID만 넣는다. 생략 시 모든 운영 연결에 외부 설치 기준을 적용한다. 단일 서버 프로세스에서 [글](https://docs.slack.dev/reference/methods/conversations.history/)과 [답글](https://docs.slack.dev/reference/methods/conversations.replies/)을 메서드별로 1분에 한 번, 최대 15건씩 조회한다. 대화량이나 참여자 수에 따라 확인에 몇 분 이상 걸릴 수 있다. 승인 직전 최신 정보를 읽지 못하면 적용을 보류한다.
 - 예제 모드로 돌아가려면 `REROUTE_SLACK_LIVE=0`으로 바꾸고 재배포한다. Vercel과 Git, 로그에 Slack 비밀값을 넣지 않는다.
 
+### 운영에서 새 메시지를 이벤트로 받기 (#307)
+
+1. Slack 앱 **Basic Information → App Credentials**에서 Signing Secret을 확인해 Render 백엔드에만 `SLACK_SIGNING_SECRET`으로 설정하고 서버를 배포한다. OAuth용 Client Secret과 다른 값이다. 기존 사용자 OAuth 설정을 유지한다.
+2. Slack 앱 **Event Subscriptions**에서 이벤트를 켜고 Request URL에 `https://reroute-api-gfza.onrender.com/slack/events`를 등록한다. Slack은 [서명이 있는 확인 요청](https://docs.slack.dev/authentication/verifying-requests-from-slack/)을 보낸다. 서버가 절전 중이면 깨어난 뒤 다시 검증한다.
+3. **Subscribe to events on behalf of users**에 [message.mpim](https://docs.slack.dev/reference/events/message.mpim/)을 추가하고 저장한다. 앱에서 재설치를 요구하면 해당 워크스페이스에서 다시 승인한다. 메시지 쓰기 권한은 사용하지 않는다.
+4. 운영 앱에서 참여자 동의를 받은 그룹 DM을 선택하고 **지금부터** 감지를 시작한다. 기존 저녁 약속이 있는 여행에서 “저녁 9시로 미루자”를 보내고 다른 참여자가 스레드에서 “좋아”라고 답하면 제안에서 합의로 바뀐다. **Slack 이벤트 수신 확인**과 함께 새 메시지가 2건인지 확인한다. 승인 전에는 기존 일정이 유지된다. 복구 조회 후에도 같은 두 건이 다시 집계되지 않아야 한다.
+
+**수신과 복구**
+
+Slack이 사용자에게 보이는 여러 그룹 DM의 이벤트를 보낼 수 있다. 서버는 감지 중인 워크스페이스와 방이 일치할 때만 응답 뒤에 여행별로 처리한다. 전체 대화 원문은 저장하지 않는다. 화면은 루티를 열어 둔 동안 15초 간격으로 서버 상태를 가져온다. 서버 수신과 화면 표시에 시간 차가 있다.
+
+감지 시작 시 선택 범위를 조회한다. 이후에는 조회 완료 5분 뒤마다 누락을 확인하고, 승인 직전에도 다시 읽는다. 늦게 온 메시지는 복구 조회에서 시간순으로 재판정한다. 조회 한도에 걸리거나 조회 중 새 글이 들어와 최신 상태를 확인하지 못하면 승인을 보류한다. 최근 24시간 밖의 스레드와 삭제 이벤트 자체의 누락은 조회만으로 완전히 복구할 수 없다.
+
+**운영 한계와 비용**
+
+감지 세션과 이벤트 전달 대상은 단일 백엔드 프로세스 메모리에서 관리한다. 프로세스 재시작 후에는 다시 연결하고 필요한 기간을 선택한다. 별도 큐 서비스나 유료 모델을 호출하지 않는다. [Slack 이벤트 한도](https://docs.slack.dev/apis/web-api/rate-limits/)와 [Render 무료 인스턴스 시간·전송량](https://render.com/docs/free)을 확인한다. 이벤트 수신이 잦으면 서버가 더 오래 실행될 수 있다.
+
+이벤트 설정을 해제할 때는 Slack 구독을 끄고 서버에서 `SLACK_SIGNING_SECRET`을 제거한 뒤 재배포한다. 기존 실제 조회 간격(내부 30초, 외부 90초)으로 돌아간다. 비밀값만 등록하고 구독이 완료되지 않으면 누락 확인 주기만큼 늦게 표시될 수 있다.
+
 ### 로컬 시연을 위해 한 번 준비할 것
 
 1. 승인받은 Slack 앱의 **OAuth & Permissions**에서 **User Token Scopes**에 `mpim:read`와 `mpim:history`만 등록한다. Bot Token Scopes는 비워 둔다. Slack이 사용자 토큰에 자동으로 붙이는 [identify](https://docs.slack.dev/reference/scopes/identify/)는 별도로 요청하지 않는다. 서버는 이 값 외에 추가 권한이 있는 토큰을 거부한다. 앱 설치가 제한된 워크스페이스라면 관리자 승인이 필요할 수 있다.

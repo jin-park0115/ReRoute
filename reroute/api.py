@@ -54,6 +54,7 @@ from reroute.pipeline import (
     airport_taxi,
     routes,
     slack_cards,
+    slack_events,
     slack_evidence,
     slack_oauth,
     slack_source,
@@ -990,6 +991,9 @@ def _check_local_owner(request: Request):
             raise HTTPException(403, "Slack을 연결한 탭에서 여행을 열어 주세요.")
         if "slack_lease" in _S:
             _S["slack_until"] = monotonic() + _TAB_TTL
+
+
+app.add_api_route("/slack/events", slack_events.receive, methods=["POST"])
 
 
 @app.post("/slack/heartbeat")

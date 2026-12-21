@@ -219,7 +219,11 @@ def answer(text, entries):
 
 def invalidate_edit(rows, proofs, event):
     """같은 원문이 수정되면 그 글과 해당 제안에 이어진 동의는 다시 판단한다."""
-    old = {key for key, proof in proofs.items() if proof["source"] == event.source_record_id}
+    invalidate_source(rows, proofs, event.source_record_id)
+
+
+def invalidate_source(rows, proofs, source_id):
+    old = {key for key, proof in proofs.items() if proof["source"] == source_id}
     if not old:
         return
     keep = []
