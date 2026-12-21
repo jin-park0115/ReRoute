@@ -1,5 +1,5 @@
 // 기록의 코드 값(판단 종류, 초안 종류, 업체 회신 상태 …)을 사용자 문구로 바꾸는 표. 판단은 하지 않는다.
-import { BedDouble, CalendarDays, CarFront, PlaneLanding, Ticket, Utensils, type LucideIcon } from 'lucide-react'
+import { BedDouble, CalendarDays, CarFront, Coffee, Landmark, PlaneLanding, Ticket, Users, Utensils, Waves, type LucideIcon } from 'lucide-react'
 import type { DecisionKind, DraftKind, RunLogLine, TripEvent, VendorStatus } from '../../types/records'
 import { hhmm, type TripView } from '../../services/tripView'
 import type { Tone } from './ui'
@@ -8,6 +8,21 @@ const ITEM_ICON: Record<string, LucideIcon> = {
   flight: PlaneLanding, rental: CarFront, appointment: Utensils, hotel: BedDouble, ticket: Ticket,
 }
 export const iconFor = (type: string) => ITEM_ICON[type] ?? CalendarDays
+
+const CATEGORY: Record<string, string> = { flight: '항공', rental: '렌터카', appointment: '약속', hotel: '숙소', ticket: '입장권' }
+// ponytail: 일정 이름의 낱말로만 가른다. 예약 메일에서 업종(식당·카페…)을 읽게 되면 그 값으로 바꾼다
+const PLACE_KINDS: [RegExp, string, LucideIcon][] = [
+  [/식당|레스토랑|맛집|다이닝|흑돼지|횟집|고깃집|국수|저녁 식사|점심 식사|restaurant|bistro/i, '식당', Utensils],
+  [/카페|커피|베이커리|디저트|cafe|coffee/i, '카페', Coffee],
+  [/박물관|미술관|전시|공연|관람/, '관람', Landmark],
+  [/해변|바다|오름|산책|공원|폭포/, '관광', Waves],
+]
+/** 일정 카드의 종류 이름과 아이콘. 약속·입장권은 이름으로 식당·카페 등을 구분한다 */
+export function itemKind(type: string, name?: string | null): { category: string; icon: LucideIcon } {
+  const found = (type === 'appointment' || type === 'ticket') && name ? PLACE_KINDS.find(([re]) => re.test(name)) : undefined
+  if (found) return { category: found[1], icon: found[2] }
+  return { category: CATEGORY[type] ?? '일정', icon: type === 'appointment' ? Users : iconFor(type) }
+}
 
 // ponytail: 공항 코드 표기만. 공항이 늘면 여행 데이터에 이름을 싣는다
 const AIRPORT: Record<string, string> = { CJU: '제주', GMP: '김포', ICN: '인천', PUS: '부산' }
