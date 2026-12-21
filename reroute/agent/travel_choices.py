@@ -129,6 +129,13 @@ def _checkin_margin(state, arrival):
 def _travel_info(s, text):
     """이동편 질문은 현재 유효한 후보의 정보만 보여 주고 승인 카드는 만들지 않는다."""
     t = re.sub(r"\s+", "", text)
+    if re.fullmatch(r"택시(?:비|요금)(?:는|은)?(?:얼마까지괜찮아(?:요)?|(?:예산|한도)(?:알려줘|얼마야)?)",
+                    t.rstrip(".?!？")):
+        budget = s["state"].traveler.get("max_extra_cost")
+        message = (f"이번 여행의 추가 비용 한도는 {budget:,}원이에요." if budget is not None
+                   else "이번 여행에는 추가 비용 한도를 정하지 않았어요.")
+        return {"reply": message, "card": None, "action": None, "intent": {"kind": "ask", "query": text},
+                "by": "rules", "llm_calls": 0}
     route = t.split("말고")[-1]
     modes = re.findall(r"콜택시|택시|리무진|시내버스", route)
     previous = s.get("travel_info")

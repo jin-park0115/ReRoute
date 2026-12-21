@@ -183,24 +183,50 @@ def _coords(lat, lon):
     return {"latitude": lat, "longitude": lon} if -90 <= lat <= 90 and -180 <= lon <= 180 else None
 
 
-def _kakao_place(text: str):
-    """좌표, 여러 곳이면 AMBIGUOUS, 못 찾거나 실패·키 없음이면 None."""
+def _kakao_matches(text: str, size: int):
     key = os.getenv("REROUTE_KAKAO_REST_KEY")
     if not key:
-        return None
+        return []
     for kind in ("address", "keyword"):  # 주소로 먼저, 없으면 장소명 검색
         if not external.spend():
-            return None
+            return []
         try:
             docs = httpx.get(KAKAO_LOCAL.format(kind), headers={"Authorization": "KakaoAK " + key},
-                             params={"query": text, "size": 2}, timeout=2).raise_for_status().json()["documents"]
-            if len(docs) > 1:
-                return AMBIGUOUS
+                             params={"query": text, "size": size}, timeout=2).raise_for_status().json()["documents"]
             if docs:
-                return _coords(docs[0]["y"], docs[0]["x"])
+                return docs[:size]
         except ERRORS:
-            return None
-    return None
+            return []
+    return []
+
+
+def taxi_places(text: str) -> list[tuple[str, dict]]:
+    """사용자가 확인한 검색어만 보낸다. 동명 지점은 주소를 함께 표시한다."""
+    if not allowed() or not isinstance(text, str) or not 2 <= len(text) <= 200:
+        return []
+    found = []
+    for doc in _kakao_matches(text, 5):
+        try:
+            name = doc.get("place_name")
+            address = doc.get("road_address_name") or doc.get("address_name")
+            label = " · ".join(v.strip() for v in (name, address) if isinstance(v, str) and v.strip())
+            point = _coords(doc["y"], doc["x"])
+            if label and point and 33 <= point["latitude"] <= 39 and 124 <= point["longitude"] <= 132:
+                found.append((label, point))
+        except ERRORS:
+            continue
+    return found
+
+
+def _kakao_place(text: str):
+    """좌표, 여러 곳이면 AMBIGUOUS, 못 찾거나 실패·키 없음이면 None."""
+    docs = _kakao_matches(text, 2)
+    if len(docs) > 1:
+        return AMBIGUOUS
+    try:
+        return _coords(docs[0]["y"], docs[0]["x"]) if docs else None
+    except ERRORS:
+        return None
 
 
 def _google_place(text: str):
