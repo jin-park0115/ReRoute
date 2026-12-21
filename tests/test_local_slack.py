@@ -725,3 +725,37 @@ def test_flight_news_asks_for_the_airline_mail(gemma):
     d, _ = _run("비행기 1시간 지연된대", state)
     assert d.decision == "clue_only_unverified"
     assert channel_filter.changes(state)[-1]["question"] == channel_filter.FLIGHT_QUESTION
+
+
+# #288 리뷰: 민감한 문장은 로컬 모델(원격 서버일 수 있다)에 보내지 않고, 값은 결정·기록·메모리 어디에도 남지 않는다
+SECRET_TEXTS = [
+    "숙소 비번 TEST4321 저녁 약속 8시로 미루자",
+    "TEST4321 저녁 약속 8시로 미루자 숙소 비번이야",
+    "내 번호 010-1234-5678로 연락해 저녁 8시에 보자",
+    "비행기 한시간 미뤘음 수수료 3만원 TEST4321",  # 규칙 낱말이 없어 예전엔 로컬 모델(_second_look)로 갔다
+]
+
+
+@pytest.mark.parametrize("text", SECRET_TEXTS)
+def test_sensitive_text_never_reaches_the_model_or_the_records(gemma, monkeypatch, text):
+    monkeypatch.setattr(local_slack, "ask", lambda *a: pytest.fail("민감한 문장을 모델에 보냄"))
+    state = _state()
+    d, _ = _run(text, state)
+    secret = "TEST4321" if "TEST4321" in text else "5678"
+    kept = json.dumps([d.model_dump(mode="json"), channel_filter.changes(state), state.model_dump(mode="json")],
+                      ensure_ascii=False, default=str)
+    assert secret not in kept and d.citations == []
+    assert not local_slack._answers and not local_slack._asks
+
+
+def test_sensitive_scenario_run_records_keep_no_number(gemma, monkeypatch, tmp_path):
+    from reroute.pipeline.runner import replay
+
+    def ask(text, state, now):  # 다른 메시지(시각 없는 미루기·결항 소문)는 모델이 봐도 된다
+        assert "5678" not in text, "민감한 문장을 모델에 보냄"
+
+    monkeypatch.setattr(local_slack, "ask", ask)
+    out = replay("E38", runs_dir=tmp_path)
+    assert {line["event_id"]: line["decision"] for line in out["log"]}["EVT-E38-2"] == "change_proposed"
+    for path in (out["path"], out["path"].with_suffix(".state.json")):
+        assert "1234-5678" not in path.read_text(encoding="utf-8"), path.name

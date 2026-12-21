@@ -352,3 +352,40 @@ def test_declining_under_storm_keeps_the_schedule(monkeypatch):
     before = _walk().model_dump()
     assert confirm(client, card, ok=False).is_success
     assert _walk().model_dump() == before
+
+
+# #288 리뷰 P1: 시각을 골라 만든 카드도 승인 직전에 읽은 철회·반대를 놓치지 않는다
+@pytest.mark.parametrize("reply", [("UA", "원래대로 하자"), ("UB", "싫어"), None])
+def test_chosen_time_card_is_refused_after_a_retraction(room, monkeypatch, reply):
+    from reroute.gates import local_slack
+
+    client, watch = room
+    state = api._S["state"]
+    next(i for i in state.items if i.id == "APT-1").at = "2027-05-25T14:00:00+09:00"  # 14시 기준 "8시" → 08:00·20:00 동점
+    monkeypatch.setenv("REROUTE_LOCAL_SLACK", "1")
+    for key in ("CI", "REROUTE_PUBLIC", "RENDER_EXTERNAL_URL", "RENDER"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(local_slack, "_answers", {})
+    monkeypatch.setattr(local_slack, "_asks", {})
+    label = local_slack.Label(decision="confirmed", item="APT-1", after="05-25 20:00", quote="약속 8시로 바꿔놨어",
+                              when="8시로", done="바꿔놨어")
+    monkeypatch.setattr(local_slack, "ask", lambda text, *a: label if "바꿔놨어" in text else None)
+    watch.channel = slack_source.Channel("C123", "그룹 DM", live=True)
+    watch.started_at = api._S["scenario_time"]
+    messages = [{"ts": "1811134800.000001", "user": "UA", "text": "약속 8시로 바꿔놨어"}]
+    if reply:
+        messages.append({"ts": "1811134860.000002", "user": reply[0], "text": reply[1]})
+    events = slack.to_events(messages, "C123", state)
+    monkeypatch.setattr(slack_source, "read", lambda channel, trip, cursor, *a: (events[:1], 1) if not cursor else (events[1:], 2))
+    assert watch.refresh_before_approval(state)
+    asked = notice(client)
+    assert "card" not in asked and len(asked["options"]) == 2
+    evening = next(o for o in asked["options"] if o["label"].endswith("20:00"))
+    assert client.post("/slack/watch", json={"action": "answer", "value": evening["choice_id"]}).is_success
+    card = notice(client)["card"]["card_id"]
+    r = confirm(client, card)  # 승인 직전 다시 읽는다: 그새 온 대답까지
+    walk = next(i for i in api._S["state"].items if i.id == "APT-1")
+    if reply is None:
+        assert r.status_code == 200 and walk.at.startswith("2027-05-25T20:00")
+    else:
+        assert r.status_code == 409 and walk.at == "2027-05-25T14:00:00+09:00"
