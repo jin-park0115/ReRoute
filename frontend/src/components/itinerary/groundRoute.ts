@@ -54,7 +54,7 @@ export function groundRoute(v: TripView, day: TimelineDay, trip: Trip): GroundRo
   if (!approved && cars.length > 1) return
   const car = !approved && cars[0]
   const pickup = car ? stop(car, car.name || '렌터카', placePoint(car)) : undefined
-  // 경로 전체를 표시할 수 있을 때만 지도와 목록 손잡이를 함께 연다.
+  // 모든 지점이 확인되고 겹치지 않을 때만 비교 경로선을 그린다.
   const points = pickup ? [origin.point, pickup.point, destination.point] : [origin.point, destination.point]
   const display = points.some(p => !p) ? 'missing'
     : new Set(points.map(p => p?.join(','))).size < points.length ? 'overlap' : 'map'
