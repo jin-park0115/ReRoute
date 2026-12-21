@@ -132,4 +132,35 @@ def test_watch_status_lists_the_record_without_raw_text(gemma_off):
     _say(state, "좋아", 1, "동행자B")
     rows = slack_watch.Watch().status({"state": state})["plans"]
     assert rows == [{"summary": "1일차 19:00 · 저녁 · 흑돼지", "who": "동행자A", "at": "2026-12-21T14:00:00+09:00",
-                     "agreed": ["동행자B"], "objected": []}]
+                     "agreed": ["동행자B"], "objected": [],
+                     "guide": "동행자A님이 ‘1일차 19:00 · 저녁 · 흑돼지’ 계획을 제안했어요. 동행자B님이 동의했어요."}]
+
+
+def test_dated_trip_keeps_new_plans_as_candidates(gemma_off):
+    """여행 기간이 있는 여행에서도 앱 일정과 이어지지 않는 새 계획("협재 해변 가서 하자" → "좋아")은 기획 기록으로 남는다."""
+    state = _trip(items=True)
+    assert channel_filter.trip_span(state) is not None
+    first = _say(state, "협재 해변 가서 서핑하자", 0)
+    reply = _say(state, "좋아", 1, who="동행자B")
+    # 판정은 지금과 같고(일정 판정 표가 그대로) 기획 기록에만 남는다
+    assert first.decision.startswith("ignore") and reply.decision.startswith("ignore")
+    assert trip_plan.has(state, "P0") and trip_plan.has(state, "P1")
+    [plan] = trip_plan.plans(state)
+    assert plan["agreed"] == ["동행자B"] and "협재해변" in trip_plan.summary(plan)
+    assert channel_filter.changes(state) == []  # 일정 변경·카드는 없다
+
+
+def test_unagreed_plans_are_kept_but_silent_until_someone_agrees(gemma_off):
+    """동의 없는 기획은 기록만 하고 화면에 안 보인다. 나중에 같은 계획이 다시 나오면 앞 기록에 모여 그때 보인다."""
+    from reroute.pipeline import slack_watch
+    state = _trip()
+    _say(state, "협재 해변 가서 서핑하자", 0)
+    _say(state, "7시에", 1, who="동행자B")  # 할 일 없이 시각만: 계획 아님
+    session = {"state": state}
+    assert len(trip_plan.plans(state)) == 1
+    assert slack_watch.Watch().status(session)["plans"] == []  # 침묵
+    _say(state, "그럼 협재해변에서 서핑 어때", 50, who="동행자B")  # 30분 지나 다른 사람이 다시 꺼냄
+    _say(state, "좋아", 51, who="동행자C")
+    [plan] = trip_plan.plans(state)
+    assert plan["agreed"] == ["동행자B", "동행자C"]
+    assert [p["summary"] for p in slack_watch.Watch().status(session)["plans"]] == [trip_plan.summary(plan)]

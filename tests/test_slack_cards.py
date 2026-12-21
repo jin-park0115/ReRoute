@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from reroute import api
-from reroute.pipeline import slack, slack_source, slack_watch
+from reroute.pipeline import slack, slack_cards, slack_source, slack_watch
 
 AT = "2027-05-24T20:00:00+09:00"
 LATER = "2027-05-24T21:00:00+09:00"
@@ -43,10 +43,21 @@ def room(monkeypatch):
 
 
 def notice(client):
+    """판정한 알림 하나. 화면(GET)에서는 합의되지 않은 제안이 침묵하므로 판정 전체에서 읽는다."""
     r = client.get("/slack/watch")
     assert r.is_success
-    (current,) = r.json()["notices"]
+    (current,) = slack_cards.judged(api._S, api._now(api._S))["notices"]
     return current
+
+
+def test_unconfirmed_proposals_are_silent_on_screen(room):
+    """합의되지 않은 제안은 화면에 띄우지 않는다(판정 기록에는 남아 나중의 동의로 이어진다)."""
+    client, watch = room
+    change(watch, status="proposed")
+    assert client.get("/slack/watch").json()["notices"] == []
+    assert slack_cards.judged(api._S, api._now(api._S))["notices"][0]["phase"] == "proposed"
+    watch.changes[-1]["status"] = "confirmed"  # 뒤에 동의가 나오면 그때 보인다
+    assert [n["phase"] for n in client.get("/slack/watch").json()["notices"]] == ["confirmed"]
 
 
 def confirm(client, card, ok=True):

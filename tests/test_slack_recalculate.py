@@ -50,10 +50,13 @@ def room(monkeypatch):
     with TestClient(api.app) as client:
         for index in range(len(messages)):
             assert watch.refresh_before_approval(state)
-            notice = client.get("/slack/watch").json()["notices"][0]
-            if index < 2:
-                assert "card" not in notice
+            shown = client.get("/slack/watch").json()["notices"]
             assert apt.at.endswith("22:00:00+09:00") and not session["state"].proposals
+            if not shown:  # 합의 전 제안(대답 없음·반대·엇갈림)은 화면에서 침묵한다. 마지막 동의 뒤에는 보인다
+                assert index < len(messages) - 1
+                continue
+            notice = shown[0]
+            assert index >= 2 or "card" not in notice
         yield client, notice["card"]["card_id"], messages
 
 
@@ -247,3 +250,21 @@ def test_only_pending_proposals_on_affected_trip_are_replaced(room):
     assert "card" not in session["chat"][-1]
     assert next(p for p in current.proposals if p.proposal_id == old.proposal_id).status == "withdrawn"
     assert confirm(client, old.proposal_id).status_code == 404
+
+
+def test_agreed_change_is_asked_once_in_routie_chat(room):
+    import time
+
+    client, card, _ = room
+    for _ in range(100):
+        if client.get("/slack/watch").json().get("asked"):
+            break
+        time.sleep(0.02)
+    chat = client.get("/trip").json()["chat"]
+    asks = [m for m in chat if (m.get("card") or {}).get("card_id") == card]
+    assert len(asks) == 1
+    assert asks[0]["text"].startswith("대화를 보니") and "동행자" not in asks[0]["text"]
+    assert asks[0]["card"]["buttons"] == ["앱 일정에 반영", "그대로 두기"]
+    client.get("/slack/watch")
+    assert len([m for m in client.get("/trip").json()["chat"] if (m.get("card") or {}).get("card_id") == card]) == 1
+    assert confirm(client, card).is_success

@@ -103,11 +103,16 @@ MEAL_CUT_MIN = 10  # 여유가 부족할 때 제안하는 식사 단축 시간
 def handle(event: Event, state: TripState) -> Decision:
     if planned := _planning(event, state):
         _keep(event, state)
+        _remember_context(event, state, planned)
         return planned
     pending = [c for c in changes(state) if c.get("open")]  # 대답을 기다리는 "…하자" 제안
+    before = len(changes(state))
     decision = _handle(event, state)
     _settle(event, state, decision, pending)
+    if len(changes(state)) == before and decision.decision.startswith("ignore"):
+        _new_plan(event, state)  # 앱 일정과 이어지지 않는 새 계획("7시에 조식", "협재 해변 가서 하자")은 기획 기록에만 남긴다. 판정은 그대로
     _keep(event, state)
+    _remember_context(event, state, decision)
     return decision
 
 
@@ -120,6 +125,42 @@ def _planning(event: Event, state: TripState) -> Decision | None:
         return None
     decision = trip_plan.note(event, state, _recent_rows(event, state))
     return _raw_dropped(decision) if decision else None  # 기록에는 뽑은 값만, 원문은 남기지 않는다
+
+
+def _new_plan(event: Event, state: TripState) -> None:
+    """여행 기간이 있는 여행에서 기존 일정 변경이 아닌 새 계획. 일정·카드는 만들지 않고 기획 기록에만 남긴다.
+    이 메시지의 판정(무시)은 바꾸지 않는다: 일정 판정 표와 지시 거절은 지금과 같다."""
+    text = getattr(event, "text", None) or ""
+    if (event.source != "slack" or _sensitive(text) or COMMAND.search(text)
+            or any(w in text for w in (*REASON_WORDS, *EMOTION_WORDS))):
+        return
+    trip_plan.note(event, state, _recent_rows(event, state), dated=True)
+
+
+# 판정 당시의 앞 대화(번호 붙은 몇 줄). 루티 안내 문장을 Gemma가 쓸 때만 읽는다(slack_guide). 이 프로세스 메모리에만,
+# 일정 변경·기획 기록이 생긴 메시지만 남긴다. 저장(여행 기록·Supabase·감지 기록)에는 넣지 않는다
+CONTEXT_KEEP = 300
+_context: dict[str, list[str]] = {}
+
+
+def _remember_context(event: Event, state: TripState, decision: Decision) -> None:
+    if event.source != "slack" or not (decision.schedule_change or trip_plan.has(state, event.event_id)):
+        return
+    lines = [line for line, _ in _recent_rows(event, state)]
+    with _recent_lock:
+        _context[event.event_id] = lines
+        while len(_context) > CONTEXT_KEEP:
+            _context.pop(next(iter(_context)))
+
+
+def forget_context() -> None:
+    with _recent_lock:
+        _context.clear()
+
+
+def context(event_id: str | None) -> list[str]:
+    with _recent_lock:
+        return list(_context.get(event_id or "", ()))
 
 
 # 앞 대화 원문: Gemma가 "누가 무엇에 답했는지"를 읽도록 같은 대화의 최근 메시지를 이 프로세스 메모리에만 둔다.

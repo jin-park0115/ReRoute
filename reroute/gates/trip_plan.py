@@ -28,14 +28,16 @@ PLANNING = re.compile(r"(?:하|가|먹|보|타|자|만나|묵|들르|잡|미루|
 # 무엇: 장소(이름 + 종류)와 활동·예약 낱말. 원문 대신 이 낱말만 남긴다
 PLACE = re.compile(r"[가-힣A-Za-z]{1,12}\s?(?:호텔|리조트|펜션|게스트하우스|스테이|해변|해수욕장|박물관|미술관|뮤지엄|공항|시장|"
                    r"오름|폭포|카페|식당|맛집|공원|섬|항|역|터미널)")
-TOPICS = ("숙소", "숙박", "호텔", "렌터카", "렌트카", "비행기", "항공", "배", "페리", "아침", "점심", "저녁", "브런치", "야식",
+# "7시에 조식"처럼 시각과 할 일만 짧게 말한 것도 계획이다(뒤이어 "ㄱㄱ", "먹자", "동의"가 붙는다)
+SHORT_PLAN = re.compile(r"(?:(?:오전|오후|아침|저녁|밤)\s*)?\d{1,2}\s*시(?:\s*반)?(?:에|부터)?\s*[가-힣]{1,6}")
+TOPICS = ("숙소", "숙박", "호텔", "렌터카", "렌트카", "비행기", "항공", "배", "페리", "조식", "아침", "점심", "저녁", "브런치", "야식",
           "흑돼지", "회", "고기국수", "해산물", "카페", "서핑", "수영", "스노클링", "낚시", "등산", "산책", "드라이브", "쇼핑",
           "전시", "공연", "투어", "체험", "캠핑", "수상스키", "빙수", "야끼니쿠", "출발", "도착", "체크인", "체크아웃", "약속")
 DAY_LABEL = re.compile(r"(첫|첫째|둘째|셋째|넷째|마지막)\s*날|(\d{1,2})\s*일\s*차")
 _ORDINAL = {"첫": 1, "첫째": 1, "둘째": 2, "셋째": 3, "넷째": 4}
 PAST = re.compile(r"어제|그제|그저께|지난번|지난주|갔다\s*온|갔었|먹었|했었|리뷰")
 AGREE = re.compile(r"ㅇㅋ|ㅇㅇ|오키|오케이|(?<![A-Za-z])ok(?![A-Za-z])|(?<![가-힣])콜(?![가-힣])|ㄱㄱ|고고|찬성|좋아|좋다|좋지|좋음|"
-                   r"좋네|굿|그래|그러자|그렇게\s*(?:하자|해)|괜찮아|괜찮음|👍", re.IGNORECASE)
+                   r"좋네|굿|그래|그러자|그렇게\s*(?:하자|해)|괜찮아|괜찮음|(?<![가-힣])동의|👍", re.IGNORECASE)
 DISAGREE = re.compile(r"싫어|싫다|별로|반대|안\s*돼|안\s*될|노노|ㄴㄴ|최악|글쎄|지겨워")
 
 _plans: dict[str, list[dict]] = {}
@@ -53,7 +55,7 @@ def forget(trip_id: str) -> None:
         _plans.pop(trip_id, None)
 
 
-def note(event: Event, state: TripState, lines: list[tuple[str, str]] | None = None) -> Decision | None:
+def note(event: Event, state: TripState, lines: list[tuple[str, str]] | None = None, *, dated: bool = False) -> Decision | None:
     """기획 대화면 기록하고 Decision을, 아니면 None(기존 판정으로 넘긴다).
     lines: Gemma에게 줄 앞 대화(번호 붙은 줄, event_id). 대답이 어느 제안에 대한 것인지 읽을 때 쓴다."""
     text = (getattr(event, "text", None) or "").strip()
@@ -65,11 +67,13 @@ def note(event: Event, state: TripState, lines: list[tuple[str, str]] | None = N
         return None
     if _bare_answer(text):
         return _answer(event, state, text, sent, lines or [])
-    if PAST.search(text) or not PLANNING.search(text):
+    if PAST.search(text) or not (PLANNING.search(text) or SHORT_PLAN.fullmatch(text.strip())):
         return None
     fields = _fields(text, sent)
     if not (fields["day"] or fields["day_label"] or fields["time"] or fields["topic"]):
         return None
+    if not PLANNING.search(text) and not fields["topic"]:
+        return None  # "7시에"처럼 할 일 없이 시각만 말한 짧은 말은 계획이 아니다
     record = {"event_id": event.event_id, "at": sent.isoformat(), "who": getattr(event, "author", None),
               "thread": getattr(event, "thread", None), "root": event.source_record_id,
               **fields, "agreed": [], "objected": []}
@@ -77,9 +81,33 @@ def note(event: Event, state: TripState, lines: list[tuple[str, str]] | None = N
         rows = _plans.setdefault(state.trip_id, [])
         if any(r["event_id"] == event.event_id for r in rows):
             return Decision(decision="silent_duplicate", reason=f"{LABEL} · 이미 읽은 메시지")
+        same = next((r for r in reversed(rows) if fields["topic"] and _same_plan(r, fields)), None)
+        if same is not None:
+            # 같은 계획을 나중에 다시 말하면 새로 만들지 않고 앞 기록을 이어 쓴다: 그 뒤의 동의도 같은 기록에 모인다
+            same.update(at=sent.isoformat(), thread=record["thread"], root=record["root"],
+                        **{k: v for k, v in fields.items() if v})
+            same.setdefault("answers", []).append(event.event_id)
+            del same["answers"][:-20]
+            if record["who"] and record["who"] != same["who"] and record["who"] not in same["agreed"]:
+                same["agreed"].append(record["who"])  # 다른 사람이 같은 계획을 다시 꺼내면 그 사람도 찬성으로 본다
+            return Decision(decision="silent_no_impact", reason=f"{LABEL} · {summary(same)} · 앞 기획을 다시 말함")
         rows.append(record)
         del rows[:-MAX_PLANS]
-    return Decision(decision="silent_no_impact", reason=f"{LABEL} · {summary(record)} · 여행 기간이 없어 일정은 그대로")
+    tail = "새 계획 후보 · 일정은 그대로" if dated else "여행 기간이 없어 일정은 그대로"
+    return Decision(decision="silent_no_impact", reason=f"{LABEL} · {summary(record)} · {tail}")
+
+
+def _same_plan(row: dict, fields: dict) -> bool:
+    """같은 계획: 무엇(첫 낱말)이 같고, 날짜·N일차·시각은 둘 다 말했을 때만 같아야 한다."""
+    if (row.get("topic") or "").split(" · ")[0] != fields["topic"].split(" · ")[0]:
+        return False
+    return all(not row.get(k) or not fields[k] or row[k] == fields[k] for k in ("day", "day_label", "time"))
+
+
+def has(state: TripState, event_id: str) -> bool:
+    """이 메시지가 기획 기록(제안이나 대답)에 들어갔는지. 감지 화면이 "여행 기획 기록"으로 센다."""
+    with _lock:
+        return any(r["event_id"] == event_id or event_id in r.get("answers", ()) for r in _plans.get(state.trip_id, ()))
 
 
 def summary(record: dict) -> str:
@@ -91,7 +119,9 @@ def summary(record: dict) -> str:
     return " · ".join(x for x in (when, record.get("topic")) if x)
 
 
-_FILLER = re.compile(r"[\s~!?.,ㅋㅎㅠㅜ^]|나는|나도|난|나|저도|저는|좀|완전|진짜|너무|그럼|이다|해요|해|요|임|음|지")
+# "그래 먹자", "ㅇㅋ 가자": 대답 낱말 뒤의 짧은 권유 동사는 새 계획이 아니라 앞 계획에 대한 대답이다
+_FILLER = re.compile(r"[\s~!?.,ㅋㅎㅠㅜ^]|나는|나도|난|나|저도|저는|좀|완전|진짜|너무|그럼|이다|해요|해|요|임|음|지|"
+                     r"(?<![가-힣])(?:먹|가|하|타|보)자(?![가-힣])")
 
 
 def _bare_answer(text: str) -> bool:
@@ -117,7 +147,9 @@ def _fields(text: str, sent: datetime) -> dict:
     if clock and not unsure:
         at = schedule_change._clock_rules(clock, (day or sent.date()), sent.tzinfo, None, part, sent)
         time = at.strftime("%H:%M") if at else None
-    found = [m.group(0).replace(" ", "") for m in PLACE.finditer(text)]
+    # "BMW 타고 해변가"의 "타고 해변"처럼 띄어 쓴 앞말이 동사·조사로 끝나면 장소 이름이 아니다
+    found = [m.group(0).replace(" ", "") for m in PLACE.finditer(text)
+             if not re.match(r"[가-힣A-Za-z]*(?:고|서|러|며|면|에|로|를|을|가|는|은|도)\s", m.group(0))]
     found += [w for w in TOPICS if w in text and not any(w in f for f in found)]
     topic = " · ".join(dict.fromkeys(found[:3])) or None
     return {"day": day.isoformat() if day else None, "day_label": label, "time": time, "topic": topic}
@@ -147,6 +179,8 @@ def _answer(event: Event, state: TripState, text: str, sent: datetime, lines: li
         target = by_id[picked]
     key = "agreed" if stance == "agree" else "objected"
     with _lock:
+        target.setdefault("answers", []).append(event.event_id)  # 원문 없이 대답한 메시지 ID만(감지 화면이 센다)
+        del target["answers"][:-20]
         if who and who not in target[key]:
             target[key].append(who)
             other = target["objected" if key == "agreed" else "agreed"]

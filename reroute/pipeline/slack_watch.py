@@ -10,7 +10,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from reroute.gates import channel_filter, trip_plan
-from reroute.pipeline import slack_events
+from reroute.pipeline import slack_events, slack_guide
 from reroute.pipeline import slack_evidence as evidence
 from reroute.pipeline import slack_source as source
 from reroute.pipeline.slack_oauth import Account
@@ -107,8 +107,9 @@ class Watch:
                 "history_count": self.history_count, "range_label": self.range_label, "tally": dict(self.tally),
                 # 여행 기간이 없는 여행의 기획 기록(trip_plan). 원문 없이 뽑은 값만
                 "plans": [{"summary": trip_plan.summary(p), "who": p["who"], "at": p["at"],
-                           "agreed": p["agreed"], "objected": p["objected"]}
-                          for p in trip_plan.plans(session["state"])] if session else [],
+                           "agreed": p["agreed"], "objected": p["objected"], "guide": slack_guide.plan_text(p)}
+                          for p in trip_plan.plans(session["state"]) if p["agreed"]] if session else [],
+                # 아무도 동의하지 않은 기획은 기록만 하고 보이지 않는다(침묵). 동의가 붙으면 그때 보인다
             }
 
     def prepare(self, target):
@@ -196,7 +197,7 @@ class Watch:
                 # 읽은 메시지가 어디서 멈췄는지 센다(원문 없이): 화면이 "찾은 일정 없음"과 그 이유를 말할 수 있게
                 tally["found" if len(changes) > before
                       else "skipped" if decision.reason in channel_filter.OUT_OF_TRIP
-                      else "planned" if decision.reason.startswith(trip_plan.LABEL)
+                      else "planned" if decision.reason.startswith(trip_plan.LABEL) or trip_plan.has(batch, event.event_id)
                       else "ignored" if decision.decision.startswith("ignore") else "other"] += 1
         records = changes[-100:]
         retained = {r[key] for r in records for key in ("event_id", "settled_by") if key in r}

@@ -241,6 +241,7 @@ export function ChatPage({ headerSlot, r, go, askBooking, onReselect, onConnect,
             {!trip.expires_at && headerSlot && createPortal(<ConnectionSheet key={trip.instance_id} trip={{ ...trip, slack: slack ?? trip.slack }} error={error} onUpdate={busy ? undefined : show} onBookings={() => go('bookings')}>
               <SlackNoticeTarget.Provider value={{ target: slackTarget, onStatus: setSlack }}>
                 <SlackPanel key={trip.instance_id} initial={trip.slack} busy={busy} onConfirm={confirm}
+                  onAsked={() => void getTrip().then(show, () => undefined)}
                   onAction={(action, value, lookback, consent) => void run(() => controlSlack(action, value, lookback, consent))} />
               </SlackNoticeTarget.Provider>
             </ConnectionSheet>, headerSlot)}

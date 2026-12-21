@@ -79,6 +79,10 @@ def fresh_slack_talk(monkeypatch):
     from reroute.gates import channel_filter, local_slack, trip_plan
 
     channel_filter._recent.clear()
+    channel_filter._context.clear()
+    from reroute.pipeline import slack_guide
+
+    slack_guide.forget()  # 루티 문장 캐시(카드 번호가 테스트마다 같다)
     trip_plan._plans.clear()  # 여행 기획 기록(메모리)도 테스트마다 비운다  # 앞 대화 원문(메모리)이 다른 테스트로 새지 않게: 메시지 번호·시각이 테스트마다 같다
     # Gemma 입장 판정은 테스트에서 실제 Ollama를 부르지 않는다. 켜는 테스트가 바꿔 끼운다(None = 답 없음)
     monkeypatch.setattr(local_slack, "stance", lambda *a, **k: None)

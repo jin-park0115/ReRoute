@@ -94,7 +94,7 @@ it('결정이 필요하면 루티가 묻고 고르기 버튼은 서버 번호만
     question: '카약 투어 시각이 05/25 08:00 · 05/25 20:00 중 언제인가요?',
     options: [{ choice_id: 'SLQ-a', label: '05/25 08:00' }, { choice_id: 'SLQ-b', label: '05/25 20:00' }],
   }] })
-  expect(asked).toContain('루티가 물어봐요')
+  expect(asked).toContain('>루티<')
   expect(asked).toContain('중 언제인가요?')
   expect(asked).toContain('05/25 20:00')
   expect(asked).not.toMatch(/승인|앱 일정 변경/)  // 고르기만, 반영은 확인 카드에서
