@@ -37,7 +37,8 @@ S5의 예제 여행과 거절 입력을 사용해 별개의 제안 두 건을 �
 `--langsmith`를 쓸 때는 실행 환경에 `LANGSMITH_TRACING=true`와 `LANGSMITH_API_KEY`를 설정한다. 예제 입력과 도구 결과가 선택한 위치에 기록된다. 팀 APAC 키를 쓰면 `LANGSMITH_ENDPOINT=https://apac.api.smith.langchain.com`을 설정한다.
 
 - 에이전트에 기록하려면 `LANGSMITH_AGENT_ID=reroute`와 `LANGSMITH_AGENT_ENVIRONMENT=local`을 함께 설정하고 기존 `LANGSMITH_PROJECT`는 제거한다.
-- 프로젝트에 기록하려면 `LANGSMITH_PROJECT`만 지정한다. 두 방식을 모두 생략하면 `reroute-dev`를 사용한다.
+- 프로젝트에 기록하려면 `LANGSMITH_PROJECT`만 지정한다.
+- 팀 기록을 모을 때는 두 방식 중 하나를 꼭 지정한다. 둘 다 생략하면 `run_event`는 `reroute-dev`를 기본값으로 쓰고, 별도로 실행되는 루티 채팅과 예약 메일 분석은 SDK 기본 프로젝트로 갈 수 있다. 상위 실행에서 추적을 끄거나 기록 위치를 지정한 경우에는 해당 설정을 유지한다.
 - 두 방식을 섞거나 에이전트 설정 중 하나만 넣으면 시연 전송을 시작하지 않는다. 환경변수를 바꾸면 실행 중인 프로세스를 다시 시작한다.
 
 `replay`는 OpenAI 키와 모델 설정이 필요하고 기존 로컬 응답을 재사용할 수도 있다.
