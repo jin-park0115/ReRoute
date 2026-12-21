@@ -2417,6 +2417,40 @@ def test_offline_gmail_deep_agent_picks_one_conflict(background_mail, db, monkey
     assert len(calls) == 4
 
 
+def test_offline_gmail_correction_keeps_only_remaining_conflicts(background_mail, db, monkeypatch):
+    from reroute import gmail_watch as watch
+
+    monkeypatch.setenv("REROUTE_GMAIL_LIVE", "0")
+    g = background_mail
+    c = g.client
+    archive = db[0][c.headers["X-Trip-Id"]]["itinerary"]
+    archive["items"].extend([
+        {"id": "CAR-1", "type": "rental", "name": "렌터카", "pickup_at": "2027-01-15T11:40:00+09:00"},
+        {"id": "USR-1", "type": "appointment", "name": "저녁 약속", "at": "2027-01-15T19:00:00+09:00"},
+        {"id": "HTL-1", "type": "hotel", "name": "숙소", "checkin_until": "2027-01-15T22:00:00+09:00"},
+    ])
+    trip_memory._active.clear()
+    assert c.post("/gmail/watch", headers=g.headers).is_success
+
+    def change(before, after, mid):
+        g.add(mid, f"2027년 1월 15일 RR901편 도착 시각 {before}에서 {after}으로 변경")
+        assert g.signal().status_code == 204
+        watch.drain()
+        result = trip(c)
+        notice = result["gmail_monitor"]["notice"]
+        assert notice["after"].endswith(f"{after}:00+09:00")
+        return notice.get("priority", "")
+
+    assert "19:00 약속" in change("10:40", "20:40", "first")
+    assert "22:00 숙소" in change("20:40", "22:30", "later")
+    priority = change("22:30", "20:40", "corrected")
+    assert "11:40 렌터카" in priority and "19:00 약속" in priority
+    assert "22:00 숙소" not in priority
+    trip_memory._active.clear()
+    assert trip(c)["gmail_monitor"]["notice"]["priority"] == priority
+    assert not change("20:40", "10:40", "on-time")
+
+
 def _add_gmail_appointment(c, db):
     # 확인 안내만으로 끝나는 경우와 실제로 조정할 일정이 있는 경우를 구분한다.
     archive = db[0][c.headers["X-Trip-Id"]]["itinerary"]

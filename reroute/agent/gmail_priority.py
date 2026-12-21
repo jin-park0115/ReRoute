@@ -90,10 +90,13 @@ def inputs(event, state, gate):
         return
     flight = resolve_flight(state, event)
     proof = evidence(event)
-    if not flight or not proof or (not cancelled and (not event.after or event.after <= event.before)):
+    if not flight or not proof:
         return
     zone = ZoneInfo(state.tz)
     arrival = parse_aware(flight.arrive).astimezone(zone)
+    # 정정 공지의 변경 전 시각은 직전 공지 기준이다. 남은 지연은 예약 시각으로 판단한다.
+    if not cancelled and (not event.after or event.after <= arrival):
+        return
     targets = _targets(state, flight, arrival)
     rows, subjects = [], [flight.id, flight.arrive]
     for item in state.items:
