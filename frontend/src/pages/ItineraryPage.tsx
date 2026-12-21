@@ -63,7 +63,7 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
     const top0 = el.getBoundingClientRect().top + lift // lift 0일 때 시트 윗변
     const bar = document.querySelector('header')?.getBoundingClientRect().bottom ?? 0
     const next = {
-      up: Math.max(0, Math.min(260 - 200, Math.round(top0 - bar))),
+      up: Math.max(0, Math.min(260 - 80, Math.round(top0 - bar))), // 끝까지 올리면 지도는 80px만 남긴다
       down: Math.max(0, Math.min(MAP_MAX - 260, Math.round(window.innerHeight - 150 - top0))), // 아래 탭바 위로 시트 손잡이가 보이게
     }
     setRange(next)
@@ -71,12 +71,21 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
   }
   const [lift, setLift] = useState(0)
   const [dragging, setDragging] = useState(false)
-  const drag = useRef<{ y: number; from: number; moved: boolean; up: number; down: number } | null>(null)
+  const drag = useRef<{ y: number; from: number; moved: boolean; up: number; down: number; last: number; at: number; v: number } | null>(null)
+  const [dir, setDir] = useState(1) // 손잡이를 누를 때 갈 쪽: 1 목록 올리기, -1 지도 펼치기
+  // 세 높이(지도 크게 · 기본 · 목록 크게). 누를 때마다 한 칸씩, 끝에 닿으면 반대로
+  const step = (from: number, r: { up: number; down: number }) => {
+    const stops = [-r.down, 0, r.up]
+    const i = stops.reduce((a, b, k) => (Math.abs(b - from) < Math.abs(stops[a] - from) ? k : a), 0)
+    const d = i + dir < 0 || i + dir > 2 ? -dir : dir
+    setDir(i + 2 * d < 0 || i + 2 * d > 2 ? -d : d)
+    setLift(stops[i + d])
+  }
   const onDown = (e: React.PointerEvent) => {
     e.currentTarget.setPointerCapture(e.pointerId)
     e.preventDefault() // 끄는 동안 글자가 선택되지 않게
     window.getSelection()?.removeAllRanges()
-    drag.current = { y: e.clientY, from: lift, moved: false, ...measure() }
+    drag.current = { y: e.clientY, from: lift, moved: false, last: e.clientY, at: e.timeStamp, v: 0, ...measure() }
     setDragging(true)
   }
   const onMove = (e: React.PointerEvent) => {
@@ -84,15 +93,22 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
     if (!d) return
     const dy = e.clientY - d.y
     if (Math.abs(dy) > 4) d.moved = true
-    if (d.moved) setLift(Math.max(-d.down, Math.min(d.up, d.from - dy)))
+    d.v = (e.clientY - d.last) / Math.max(1, e.timeStamp - d.at) // 손을 뗄 때 튕긴 속도(px/ms, 아래가 +)
+    d.last = e.clientY
+    d.at = e.timeStamp
+    const raw = d.from - dy // 끝을 넘으면 30%만 따라온다
+    if (d.moved) setLift(raw > d.up ? d.up + (raw - d.up) * 0.3 : raw < -d.down ? -d.down + (raw + d.down) * 0.3 : raw)
   }
   const onUp = () => {
     const d = drag.current
     drag.current = null
     setDragging(false)
     if (!d) return
-    if (!d.moved) setLift(d.from !== 0 ? 0 : d.up) // 누르기만 하면 기본 ↔ 끝까지 올림
-    else setLift((l) => [-d.down, 0, d.up].reduce((a, b) => (Math.abs(b - l) < Math.abs(a - l) ? b : a)))
+    if (!d.moved) return step(d.from, d)
+    setLift((l) => { // 놓은 자리 + 튕긴 속도로 갈 높이를 고른다
+      const aim = l - d.v * 180
+      return [-d.down, 0, d.up].reduce((a, b) => (Math.abs(b - aim) < Math.abs(a - aim) ? b : a))
+    })
   }
   const canDelete = !!API_URL && !demo && !r.personalTrip?.expires_at
   const remove = async (id: string) => {
@@ -314,9 +330,9 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
             : showMap && <DayMap {...map} key={day?.key} />}
         </div>
         <div ref={sheet} className={`relative -mx-[21px] rounded-t-3xl bg-white px-[21px] pb-2 ${dragging ? 'select-none' : ''}`}>
-          {showMap && <button type="button" aria-label={lift > 0 ? '지도 펼치기' : '목록 올리기'} aria-expanded={lift <= 0}
+          {showMap && <button type="button" aria-label={dir > 0 ? '목록 올리기' : '지도 펼치기'} aria-expanded={lift <= 0}
             onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
-            onClick={(e) => { if (e.detail === 0) setLift((l) => (l !== 0 ? 0 : measure().up)) }}
+            onClick={(e) => { if (e.detail === 0) step(lift, measure()) }}
             className="-mx-[21px] flex h-7 w-[calc(100%+42px)] cursor-grab touch-none items-end justify-center active:cursor-grabbing">
             <span className="block h-1 w-10 rounded-full bg-field" aria-hidden />
           </button>}
