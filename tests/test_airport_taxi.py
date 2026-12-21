@@ -449,8 +449,15 @@ def _confirm(c, msg, ok=True, status=200):
     return response.json()["trip"]["chat"][-1]
 
 
-def test_chat_taxi_route_then_save_and_read(room):
+@pytest.mark.parametrize("gmail", [True, False])
+def test_chat_taxi_route_then_save_and_read(room, gmail, monkeypatch):
     c, body, requests, _, state = room
+    if not gmail:
+        api._S.pop("gmail")
+        api._S["clock"] = "live"
+        monkeypatch.setattr(gmail_api, "received", lambda: pytest.fail("메일 조회 금지"))
+        monkeypatch.setattr(gmail_api, "pending_airport_change", lambda *_: pytest.fail("메일 감시 연결 없음"))
+    assert c.get("/trip").json()["taxi_airports"] == {"FLT-1": "CJU"}
     state.items[3].place_coords = body["destination"]
     prompt = _ask(c)
     assert "예상 요금 조회" in prompt["card"]["buttons"] and not requests
@@ -468,6 +475,86 @@ def test_chat_taxi_route_then_save_and_read(room):
     state.items[3].revision += 1
     expired = _ask(c, "저장한 택시 견적 보여줘")["text"]
     assert "목적지" in expired and "10,000원" not in expired and len(requests) == 2
+
+
+@pytest.mark.parametrize("venue", ["공항 카페", "새 약속"])
+def test_slack_meeting_only_becomes_taxi_destination_after_user_approval(room, monkeypatch, venue):
+    from threading import Event
+
+    from reroute.pipeline import slack_source, slack_watch
+
+    c, body, requests, _, state = room
+    api._S.pop("gmail")
+    api._S.update(clock="live", events={})
+    state.items, state.plan, state.legs = [state.items[0]], ["FLT-1"], []
+    state.traveler["must_keep"] = []
+    monkeypatch.delenv("REROUTE_SLACK_LIVE", raising=False)
+    watch = api._S["slack_watch"] = slack_watch.Watch()
+    watch.channel = slack_source.Channel("C123", "제주여행")
+    watch.generation, watch.signal = "start", Event()
+    watch.changes.append({"event_id": "cafe", "item_id": None, "item": venue, "change": "new",
+                          "after": "2027-05-24T20:00:00+09:00", "status": "confirmed"})
+    watch.proofs["cafe"] = {"source": "C123/cafe", "at": NOW, "alias": "동행자B", "quote": "8시로 하자"}
+    searches = []
+
+    def search(query):
+        searches.append(query)
+        return [("공항 카페 · 제주시 예제길 10", body["destination"])]
+
+    monkeypatch.setattr(routes, "taxi_places", search)
+    question = "공항에서 약속 장소까지 택시비 얼마야?"
+    assert "찾지 못했어요" in _ask(c, question)["text"]
+    notice, = c.get("/slack/watch").json()["notices"]
+    _confirm(c, notice)
+    prompt = _ask(c, question)
+    assert not requests and not searches
+    if venue == "새 약속":
+        assert "정확한 장소명" in prompt["text"] and not prompt["card"]
+        return
+    assert "공항 카페" in prompt["text"]
+    quote = _confirm(c, _confirm(c, prompt))
+    assert searches == ["공항 카페"]
+    assert "공항 카페" in quote["text"] and len(requests) == 1
+    assert "저장했어요" in _confirm(c, quote)["text"] and len(requests) == 2
+
+
+def test_taxi_without_gmail_rechecks_airport_and_cancellation(room):
+    c, body, requests, _, state = room
+    api._S.pop("gmail")
+    api._S["clock"] = "live"
+    flight = state.items[0]
+    flight.arrival_airport, flight.destination = None, "gmp"
+    body["airport"] = "GMP"
+    assert c.get("/trip").json()["taxi_airports"] == {"FLT-1": "GMP"}
+    ref = c.post("/airport-taxi", json=body).json()["quote_id"]
+    api._S["cancelled_arrivals"] = {flight.id}
+    assert not c.get("/trip").json()["taxi_airports"]
+    assert c.post("/airport-taxi", json={"quote_id": ref}).status_code == 409
+    assert len(requests) == 1 and "airport_taxi" not in api._S
+
+
+@pytest.mark.parametrize("problem", ["demo", "finished", "public", "no_flight", "no_code", "conflict"])
+def test_no_external_taxi_without_personal_trip_and_confirmed_airport(room, monkeypatch, problem):
+    c, body, requests, _, state = room
+    api._S.pop("gmail")
+    api._S["clock"] = "live"
+    if problem == "demo":
+        api._S["clock"] = "demo"
+    elif problem == "finished":
+        api._S["finished_at"] = NOW
+    elif problem == "public":
+        monkeypatch.setenv("REROUTE_PUBLIC", "1")
+    elif problem == "no_flight":
+        state.items = [state.items[3]]
+    elif problem == "no_code":
+        state.items[0].arrival_airport = None  # 예제 location만 남는다.
+    else:
+        state.items[0].destination = "GMP"
+    assert not c.get("/trip").json().get("taxi_airports")
+    answer = api.taxi_chat.reply(api._S, "공항 택시 견적 보여줘")
+    assert not answer or not answer["card"]
+    assert c.post("/airport-taxi", json=body).status_code in (403, 409, 412)
+    assert not requests
 
 
 def test_chat_taxi_ambiguous_place_requires_selection(room, monkeypatch):

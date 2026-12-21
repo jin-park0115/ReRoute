@@ -331,5 +331,5 @@ class Itinerary(BaseModel, extra="forbid"):
             state.vendor_requests = [dict(r.model_dump(mode="json"), simulated=True, text="업체 변경 요청 (원문 미저장)")
                                      for r in self.vendor_requests]
         state.plan, state.legs = self.plan.copy(), [dict(leg) for leg in self.legs]
-        if self.clock == "gmail" or not any(i.type == "flight" for i in state.items):
+        if self.clock in ("gmail", "live") or not any(i.type == "flight" for i in state.items):
             state.alternatives = []

@@ -241,10 +241,11 @@ def _process(s: dict, event: Event) -> Decision:
                 replay["proofs"][event.event_id] = slack_evidence.evidence(event, d, channel_filter.changes(state))
     else:
         gate = gate_in(event, state)
+        if (event.type == "flight_cancelled" and (s.get("gmail") or airport_taxi.available(s))
+                and event.source in ("email", "kac") and event.sender_verified and event.before
+                and (flight := resolve_flight(state, event))):
+            s.setdefault("cancelled_arrivals", set()).add(flight.id)
         if s.get("gmail") and event.type == "flight_cancelled":
-            if (event.source in ("email", "kac") and event.sender_verified and event.before
-                    and (flight := resolve_flight(state, event))):
-                s.setdefault("cancelled_arrivals", set()).add(flight.id)
             for p in pending_for_flight(event, state):
                 withdraw(state, p.proposal_id)
         if not gate["pass"]:
@@ -546,11 +547,8 @@ def _trip(s: dict) -> dict:
             extra["airport_taxi_notice"] = notice
         else:
             extra["airport_taxi"] = receipt.model_dump(mode="json")
-    if s.get("gmail") and not s.get("finished_at"):
-        extra["taxi_airports"] = {i.id: i.arrival_airport for i in state.items
-                                  if i.type == "flight" and i.status != "cancelled"
-                                  and i.id not in s.get("cancelled_arrivals", set())
-                                  and getattr(i, "arrival_airport", None) in airport_taxi.AIRPORTS}
+    if airport_taxi.available(s):
+        extra["taxi_airports"] = airport_taxi.airports(s)
     if "delay_impact" in s:
         extra["delay_impact"] = s["delay_impact"]
     if "slack_watch" in s or "slack_replay" in s:
@@ -581,13 +579,13 @@ class TaxiConfirm(BaseModel, extra="forbid"):
 
 @app.post("/airport-taxi")
 def post_airport_taxi(request: Request, body: airport_taxi.Route | TaxiConfirm) -> JSONResponse:
-    """Gmail 여행에서만 사용자가 확인한 편도 구간을 비교·재확인한다."""
+    """개인 여행에서 사용자가 확인한 편도 구간을 비교·재확인한다."""
     # 다른 탭에서 바꾼 공통 예산과 수하물 설정도 승인 직전에 다시 읽는다.
     with _session(request, None) as s:
-        if s["scenario_id"] != "custom" or not s.get("gmail") or s.get("finished_at"):
-            raise HTTPException(412, "실제 항공 예약이 있는 여행을 열어 주세요.")
-        if "instance_id" not in s and external.public():
-            raise HTTPException(403, "개인 여행에서만 조회할 수 있어요.")
+        if not airport_taxi.available(s):
+            if not s.get("instance_id") and external.public():
+                raise HTTPException(403, "개인 여행에서만 조회할 수 있어요.")
+            raise HTTPException(412, "진행 중인 개인 여행을 열어 주세요.")
         if isinstance(body, TaxiConfirm):
             result = airport_taxi.review(s, _now(s), ref=body.quote_id)
         else:
@@ -1209,7 +1207,7 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
                 raise HTTPException(422, "항목을 고르고 버튼으로 확인해 주세요.")
             ctx = card["_context"]
             if body.ok and "bag" in ctx:
-                if not taxi_chat.available(s) or s["state"].traveler.get("checked_bag") is not None:
+                if not airport_taxi.available(s) or s["state"].traveler.get("checked_bag") is not None:
                     raise HTTPException(409, "여행 정보가 바뀌었어요. 공항 택시 견적을 다시 요청해 주세요.")
                 text, status = _chat_option(s, "checked_bag", ctx["bag"])
                 next_card = None
@@ -1612,7 +1610,7 @@ def create_trip(request: Request, body: CreateTripIn, demo_key: str | None = Dem
             s.update(gmail=True, clock="gmail", created_at=datetime.now(ZoneInfo(state.tz)))
             s["gmail_booking"] = gmail_api.trip_booking([m for m in mails if m.record_id in body.selected], state)
         else:
-            s.update(scenario_time=min(times, default=datetime.now(UTC)), started=monotonic())
+            s.update(clock="demo", scenario_time=min(times, default=datetime.now(UTC)), started=monotonic())
         if store:
             request.state.trip_revision = 0
             reviews = []

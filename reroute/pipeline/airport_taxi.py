@@ -19,6 +19,33 @@ AIRPORTS = {"CJU": (33.5104, 126.4914), "GMP": (37.5583, 126.7906), "ICN": (37.4
 VALID_FOR = timedelta(minutes=5)
 
 
+def available(s: dict) -> bool:
+    """실제 개인 여행만 허용한다. 예약 수집 경로와 메일 연결 상태는 무관하다."""
+    return (s.get("scenario_id") == "custom" and s.get("clock") != "demo" and not s.get("finished_at")
+            and (bool(s.get("instance_id")) or not external.public()))
+
+
+def arrival_code(item: Item) -> str | None:
+    """항공편의 도착 공항만 사용한다. 예제에서 복사될 수 있는 location은 제외한다."""
+    if item.type != "flight":
+        return None
+    codes = {str(value).strip().upper() for key in ("arrival_airport", "destination")
+             if (value := getattr(item, key, None))}
+    if len(codes) == 1:
+        code = codes.pop()
+        if code in AIRPORTS:
+            return code
+    return None
+
+
+def airports(s: dict) -> dict[str, str]:
+    """빠른 질문과 채팅 선택지에 동일한 운항편을 사용한다."""
+    cancelled = s.get("cancelled_arrivals", set())
+    return {item.id: code for item in s["state"].items
+            if item.status != "cancelled" and item.id not in cancelled and (code := arrival_code(item))
+            and getattr(item, "flight", None) and getattr(item, "arrive", None)}
+
+
 class Point(BaseModel, extra="forbid"):
     latitude: float = Field(strict=True, ge=33, le=39)
     longitude: float = Field(strict=True, ge=124, le=132)
@@ -76,7 +103,7 @@ def capture_arrival(session: dict) -> TaxiArrival | None:
     flight = next((i for i in state.items if i.type == "flight" and i.id == receipt.flight_id), None)
     if (not flight or not getattr(flight, "arrive", None) or not receipt.flight_number
             or receipt.flight_number != getattr(flight, "flight", None)
-            or receipt.airport != getattr(flight, "arrival_airport", None)):
+            or receipt.airport != arrival_code(flight)):
         return None
     cancelled = flight.id in session.get("cancelled_arrivals", set()) or flight.status == "cancelled"
     saved = session.get("taxi_arrival")
@@ -110,9 +137,8 @@ def _context(state: TripState, route: Route, now: datetime, restored: TaxiArriva
     active = {i.id: i for i in state.items if i.status != "cancelled"}
     flight = active.get(route.flight_id)
     target = active.get(route.destination_id)
-    if (state.trip_id != route.trip_id or not flight or flight.type != "flight"
-            or route.airport not in AIRPORTS or getattr(flight, "arrival_airport", None) != route.airport):
-        raise Unavailable("예약에서 도착 공항을 확인해 주세요.")
+    if state.trip_id != route.trip_id or not flight or arrival_code(flight) != route.airport:
+        raise Unavailable("항공편의 도착 공항을 확인해 주세요.")
     if not target or target.type not in ("hotel", "appointment"):
         raise Unavailable("도착할 숙소나 약속 장소를 확인해 주세요.")
     if getattr(target, "place_coords", None) and target.place_coords != route.destination.model_dump():
@@ -240,7 +266,7 @@ def review(s: dict, now: datetime, *, route: Route | None = None, ref: str | Non
         current = quote(state, route, now, capture_arrival(s))
     except Unavailable as error:
         return {"status": "hold", "message": str(error)}
-    if change := gmail_api.pending_airport_change(s, route.flight_id):
+    if s.get("gmail_booking") and (change := gmail_api.pending_airport_change(s, route.flight_id)):
         if change.type == "flight_cancelled":
             return {"status": "hold", "message": "조회 중 결항 안내가 도착했어요. 새 항공편을 확인해 주세요."}
         return {"status": "hold", "message": "조회 중 항공편 운항정보가 바뀌었어요. 택시 견적을 다시 조회해 주세요."}

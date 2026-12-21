@@ -4,7 +4,6 @@ import re
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 
-from reroute import external
 from reroute.pipeline import airport_taxi as taxi
 from reroute.pipeline import routes
 from reroute.tools import schedule
@@ -32,11 +31,6 @@ def dismiss(s):
         s.pop("pending_taxi")
 
 
-def available(s):
-    return (s["scenario_id"] == "custom" and s.get("gmail") and not s.get("finished_at")
-            and (s.get("instance_id") or not external.public()))
-
-
 def _local(state, value):
     return as_utc(value).astimezone(ZoneInfo(state.tz))
 
@@ -46,10 +40,9 @@ def _segments(s):
     state = s["state"]
     active = [i for i in state.items if i.status != "cancelled"]
     restored = taxi.capture_arrival(s)
+    airports = taxi.airports(s)
     for flight in active:
-        code = getattr(flight, "arrival_airport", None)
-        if (flight.type != "flight" or code not in taxi.AIRPORTS or not getattr(flight, "arrive", None)
-                or not getattr(flight, "flight", None) or flight.id in s.get("cancelled_arrivals", set())):
+        if not (code := airports.get(flight.id)):
             continue
         original = _local(state, flight.arrive)
         latest = (restored.latest if restored and restored.flight_id == flight.id
@@ -78,6 +71,8 @@ def _route_card(row, place=None):
     if not point:
         location = row["location"]
         query = location if location and not re.fullmatch(r"[A-Z]+-\d+", location) else row["name"]
+        if not query or query in ("새 약속", "장소 미정", row["destination_id"]):
+            return _answer(f"{row['label']}\n일정에 정확한 장소명이나 주소를 등록한 뒤 다시 요청해 주세요.")
         return _answer(f"{row['label']}\n카카오에서 ‘{query}’ 위치를 검색할까요? 검색어만 보내요.",
                        button="장소 검색", row=row, query=query)
     label = row["label"] + (f"\n{place[0]}" if place else "")
@@ -131,25 +126,29 @@ def reply(s, text, button=None):
     if current.get("action", {}).get("type") == ACTION:
         ctx = current["_context"]
         if button:
-            if not available(s) or button[0] != last["card_id"]:
+            if not taxi.available(s) or button[0] != last["card_id"]:
                 return _answer(STALE)
             return _pick(s, ctx, button[1])
         if re.fullmatch(r"(?:취소|거절|보류|싫어|아니)(?:해줘|할게|요)?", compact):
             return _answer("택시 견적 확인을 취소했어요. 기존 일정은 그대로예요.")
         if current["choices"] and (m := re.fullmatch(r"(\d{1,2})(?:번)?", compact)):
-            return _pick(s, ctx, int(m[1]) - 1) if available(s) else _answer(STALE)
+            return _pick(s, ctx, int(m[1]) - 1) if taxi.available(s) else _answer(STALE)
         if "bag_question" in ctx and (m := re.fullmatch(r"(?:위탁)?(?:수하물|짐)(?:이)?(있|없)어(?:요)?", compact)):
             return _pick(s, ctx, int(m[1] == "없"))
     if button or "택시" not in compact or re.search("버스|대중교통|리무진|말고|거절|취소|승인", compact):
         return None
     if "저장" in compact and "견적" in compact and s["scenario_id"] == "custom":
         return _saved(s)
-    if not available(s) or not re.search(r"공항(?:에서|택시)|택시(?:비|요금|견적)", compact):
+    if not taxi.available(s) or not re.search(r"공항(?:에서|택시)|택시(?:비|요금|견적)", compact):
         return None
     if re.search(r"공항(?:으로|까지|가는|갈)|택시(?:비|요금)?(?:가|는)?(?:비싸|싫)|부르|불러|예약해", compact):
         return None
     if "공항" not in compact and "택시견적" not in compact and not re.fullmatch(r"택시(?:비|요금)(?:얼마.*|알려.*|보여.*)?", compact):
         return None
+    if not taxi.airports(s):
+        if "공항" not in compact:
+            return None
+        return _answer("일정에서 도착 항공편을 확인해 주세요. 편명과 도착 시각, 도착 공항(제주·김포·인천)이 필요해요.")
     rows = list(_segments(s))
     if ("숙소" in compact or "호텔" in compact) and "약속" not in compact:
         rows = [r for r in rows if r["kind"] == "hotel"]
@@ -173,7 +172,7 @@ def reply(s, text, button=None):
 def confirm(s, card, now):
     """검색·조회·저장은 현재 카드의 버튼으로만 진행한다. 저장 직전에는 기존 견적 검증을 다시 거친다."""
     ctx = card["_context"]
-    if not available(s):
+    if not taxi.available(s):
         return _answer(STALE), 409
     if "ref" in ctx:
         result = taxi.review(s, now, ref=ctx["ref"])
