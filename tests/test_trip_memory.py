@@ -2285,15 +2285,39 @@ def test_offline_gmail_deep_agent_picks_one_conflict(background_mail, db, monkey
     assert len(calls) == 4
 
 
-@pytest.mark.parametrize(("proof", "choice", "tools", "status"), [
-    ("결항", 1, True, "chosen"), ("지연", 1, True, "unverified"),
-    ("결항", 7, True, "unverified"), ("결항", 1, False, "unverified"), ("결항", 0, True, "hold"),
-])
-def test_offline_gmail_cancel_priority(background_mail, monkeypatch, proof, choice, tools, status):
+def _add_gmail_appointment(c, db):
+    # 확인 안내만으로 끝나는 경우와 실제로 조정할 일정이 있는 경우를 구분한다.
+    archive = db[0][c.headers["X-Trip-Id"]]["itinerary"]
+    archive["items"].append({"id": "USR-1", "type": "appointment", "name": "점심",
+                             "at": "2027-01-15T12:10:00+09:00"})
+    trip_memory._active.clear()
+
+
+def test_offline_gmail_cancel_without_schedule_skips_model(background_mail, monkeypatch):
     from reroute import gmail_watch as watch
 
     g = background_mail
     assert g.client.post("/gmail/watch", headers=g.headers).is_success
+    calls = _priority_model(monkeypatch, "결항")
+    g.add("cancelled", "2027년 1월 15일 RR901편 결항되었습니다")
+    g.signal()
+    watch.drain()
+    view = trip(g.client)
+    assert "대체편" in view["gmail_monitor"]["notice"]["priority"]
+    assert view["steps"][0]["gmail_priority"]["status"] == "verify"
+    assert not calls and api._used_today() == 0
+
+
+@pytest.mark.parametrize(("proof", "choice", "tools", "status"), [
+    ("결항", 1, True, "chosen"), ("지연", 1, True, "unverified"),
+    ("결항", 7, True, "unverified"), ("결항", 1, False, "unverified"), ("결항", 0, True, "hold"),
+])
+def test_offline_gmail_cancel_priority(background_mail, db, monkeypatch, proof, choice, tools, status):
+    from reroute import gmail_watch as watch
+
+    g = background_mail
+    assert g.client.post("/gmail/watch", headers=g.headers).is_success
+    _add_gmail_appointment(g.client, db)
     calls = _priority_model(monkeypatch, proof, choice, use_tools=tools)
     g.add("cancelled", "2027년 1월 15일 RR901편 결항되었습니다")
     g.signal()
@@ -2302,7 +2326,7 @@ def test_offline_gmail_cancel_priority(background_mail, monkeypatch, proof, choi
     step, = view["steps"]
     assert step["decision"] == "hold" and not step["proposal_status"]
     assert step["gmail_priority"]["status"] == status
-    assert ("대체편" in view["gmail_monitor"]["notice"]["priority"]) == (status == "chosen")
+    assert ("12:10 약속" in view["gmail_monitor"]["notice"]["priority"]) == (status == "chosen")
     assert len(calls) == (4 if tools else 1)
     g.add("repeat", "2027년 1월 15일 RR901편 결항되었습니다")
     g.signal()
@@ -2312,6 +2336,8 @@ def test_offline_gmail_cancel_priority(background_mail, monkeypatch, proof, choi
 @pytest.mark.parametrize("mode", ["enabled", "budget", "cached", "disabled", "timeout"])
 def test_personal_gmail_priority_in_open_tab(background_mail, db, monkeypatch, mode):
     c = background_mail.client
+    _add_gmail_appointment(c, db)
+    trip(c)  # 저장된 여행을 연 뒤 탭에서 새 메일을 조회한다.
     c.headers["X-Gmail-Access"] = "fake-A"
     db[1]["delay"] = "2027년 1월 15일 RR901편 도착 시각 10:40에서 12:40으로 변경"
     calls = _priority_model(monkeypatch, "10:40에서 12:40")
@@ -2334,9 +2360,109 @@ def test_personal_gmail_priority_in_open_tab(background_mail, db, monkeypatch, m
         assert "priority" not in notice
     elif mode == "enabled":
         assert step["gmail_priority"]["origin"] == "tab"
-        assert "짐을 찾고" in notice["priority"]
+        assert "12:10 약속" in notice["priority"]
     else:
         assert "정하지 못했어요" in notice["priority"]
     assert "private" not in str(result)
     trip(c)
     assert len(calls) == api._used_today() == (4 if mode == "enabled" else 0)
+
+
+def _round_trip_delay():
+    from reroute.tools.loader import load_scenario_inputs
+    from reroute.types import Item
+
+    state, events = load_scenario_inputs("S1")
+    state.items.append(Item(id="BOOK-return", type="flight", flight="KE1208",
+                            depart="2027-05-27T14:00:00+09:00", arrive="2027-05-27T15:00:00+09:00"))
+    event = events[0].model_copy(update={"after": events[0].before.replace(hour=23, minute=30),
+                                         "body": "제주 도착 18:00에서 23:30으로 변경"})
+    return state, event
+
+
+@pytest.mark.parametrize("linked", [True, False])
+def test_gmail_priority_round_trip_keeps_later_stops(linked):
+    state, event = _round_trip_delay()
+    if not linked:
+        # 개인 Gmail 예약은 예제 구간 없이 별도 ID로 만들어진다.
+        state.legs = []
+        state.items = [i for i in state.items if i.type != "rental"]
+        for item in state.items:
+            item.id = "BOOK-" + item.id
+    context = api.gmail_priority.inputs(event, state, {"pass": True})
+    missed = [context["schedule"][i - 1]["kind"] for i in context["options"]]
+    assert missed == (["rental"] if linked else []) + ["appointment", "hotel"]
+
+
+def test_gmail_priority_same_day_stops_at_next_flight():
+    from reroute.types import Item
+
+    state, event = _round_trip_delay()
+    other = state.items[-1]
+    other.depart = "2027-05-24T23:05:00+09:00"
+    other.arrive = "2027-05-25T00:15:00+09:00"
+    state.items.append(Item(id="other", type="appointment", at="2027-05-24T23:25:00+09:00"))
+    state.legs.extend([{"from": "HTL-1", "to": other.id}, {"from": other.id, "to": "other"},
+                       {"from": "APT-1", "to": "CAR-1"}])
+    context = api.gmail_priority.inputs(event, state, {"pass": True})
+    assert [row["time"] for row in context["schedule"]] == ["19:00", "20:45", "23:00", "23:05"]
+
+
+@pytest.mark.parametrize("base_calls", [0, 2])
+def test_gmail_priority_paid_tab_counts_each_call_once(monkeypatch, base_calls):
+    from reroute.types import Decision
+
+    state, event = _round_trip_delay()
+    calls = _priority_model(monkeypatch, "18:00에서 23:30")
+    s = {"state": state, "mode": "replay", "gmail": True, "steps": []}
+    monkeypatch.setattr(api, "_decide", lambda *_: Decision(decision="hold", reason="확인", llm_calls=base_calls))
+    d = api._process(s, event, personal=True)
+    assert len(calls) == 4
+    assert d.llm_calls == s["steps"][0]["llm_calls"] == base_calls + 4
+    assert api._used_today() == base_calls + 4
+
+
+def test_gmail_priority_respects_remaining_budget_after_decision(monkeypatch):
+    from reroute.types import Decision
+
+    state, event = _round_trip_delay()
+    calls = _priority_model(monkeypatch, "18:00에서 23:30")
+    s = {"state": state, "mode": "replay", "gmail": True, "steps": []}
+    monkeypatch.setattr(api, "DAILY_LLM_CALLS", 3)
+    monkeypatch.setattr(api, "_decide", lambda *_: Decision(decision="hold", reason="확인", llm_calls=2))
+    d = api._process(s, event, personal=True)
+    assert not calls and d.llm_calls == api._used_today() == 2
+    assert s["steps"][0]["gmail_priority"]["status"] == "budget"
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_gmail_priority_does_not_compete_with_proposal(monkeypatch, saved):
+    from reroute.types import Decision, Proposal
+
+    state, event = _round_trip_delay()
+    calls = _priority_model(monkeypatch, "18:00에서 23:30")
+    s = {"state": state, "mode": "replay", "gmail": True, "steps": []}
+    context = api.gmail_priority.inputs(event, state, {"pass": True})
+    plan = {"context": api.gmail_priority.fingerprint(context), "choice": 1, "status": "chosen",
+            "calls": 4, "tools": []} if saved else None
+    proposal = Proposal(proposal_id="PRP-test", alternative_id="ALT-TAXI", source_event_id=event.event_id)
+    monkeypatch.setattr(api, "_decide", lambda *_: Decision(
+        decision="intervene", reason="약속까지 택시 이동", proposal=proposal, llm_calls=2))
+    d = api._process(s, event, personal=True, saved_plan=plan)
+    assert d.reason == "약속까지 택시 이동"
+    assert not calls and api._used_today() == d.llm_calls == 2
+    assert event.source_record_id not in s.get("gmail_priorities", {})
+    assert "gmail_priority" not in s["steps"][0]
+
+
+@pytest.mark.parametrize("bag", [False, True, None])
+def test_gmail_priority_verify_without_model(monkeypatch, bag):
+    state, event = _round_trip_delay()
+    state.items = [state.items[0]]
+    state.traveler["checked_bag"] = bag
+    calls = _priority_model(monkeypatch, "18:00에서 23:30")
+    context = api.gmail_priority.inputs(event, state, {"pass": True})
+    plan = api._gmail_priority(context)
+    assert not calls and plan["calls"] == api._used_today() == 0
+    advice = api.gmail_priority.advice(context, plan)
+    assert "공항" in advice and ("짐을 찾고" in advice) == (bag is True)

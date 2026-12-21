@@ -181,6 +181,8 @@ _budget_lock = Lock()
 def _gmail_priority(context):
     if os.getenv("REROUTE_GMAIL_LIVE") != "1" or _gmail_mode(None) == "cached":
         return None
+    if check := gmail_priority.verification(context):
+        return check
     with _budget_lock:
         limit = max(0, min(gmail_priority.MAX_CALLS, DAILY_LLM_CALLS - _used_today()))
         day = _USED["day"]
@@ -335,10 +337,8 @@ def _process(s: dict, event: Event, *, personal=False, saved_plan=None) -> Decis
                 replay["proofs"][event.event_id] = slack_evidence.evidence(event, d, channel_filter.changes(state))
     else:
         gate = gate_in(event, state)
-        if personal and (context := gmail_priority.inputs(event, state, gate)):
-            plan = saved_plan
-            if not plan and s.get("gmail_watch", {}).get("status") not in ("active", "retry", "unavailable"):
-                plan = _gmail_priority(context)
+        if personal:
+            context = gmail_priority.inputs(event, state, gate)
         if (event.type == "flight_cancelled" and (s.get("gmail") or airport_taxi.available(s))
                 and event.source in ("email", "kac") and event.sender_verified and event.before
                 and (flight := resolve_flight(state, event))):
@@ -352,7 +352,16 @@ def _process(s: dict, event: Event, *, personal=False, saved_plan=None) -> Decis
             d = Decision(decision="hold", reason="녹화된 모델 응답이 없어 보류해요(유료 호출 없음)")
         except agent.provider_errors():  # 모델 제공자 오류·시간 초과(X8): 이 이벤트만 보류
             d = Decision(decision="hold", reason="모델 호출이 실패해 보류해요. 같은 편의 다음 소식이 오면 다시 판정해요")
-    if personal and context:
+    if paid:
+        # 기본 판단만 여기서 집계한다. 우선 판단은 _gmail_priority에서 남은 한도를 선점·정산한다.
+        with _budget_lock:
+            _used_today()
+            _USED["calls"] += d.llm_calls
+    if context and not d.proposal:
+        # 같은 소식에 승인 카드가 있으면 별도 조치를 권하지 않는다. 늦은 워커 결과도 연결하지 않는다.
+        plan = saved_plan
+        if not plan and s.get("gmail_watch", {}).get("status") not in ("active", "retry", "unavailable"):
+            plan = _gmail_priority(context)
         # 원문은 세션에 남기지 않는다. 탭의 조회가 Push 처리보다 앞서면 저장 결과만 나중에 연결한다.
         summary = event.model_copy(update={"body": context["notice"]["evidence"], "sender": "항공사"})
         s.setdefault("gmail_priorities", {})[event.source_record_id] = (summary, plan)
@@ -366,8 +375,6 @@ def _process(s: dict, event: Event, *, personal=False, saved_plan=None) -> Decis
     if d.decision == "intervene" and not d.proposal and no_meeting_route(d.alternatives):
         s.setdefault("unavailable", set()).add(event.event_id)
         s.setdefault("events", {})[event.event_id] = event
-    if paid:  # shortcut: 실패한 이벤트 도중의 호출은 못 셈(이벤트당 상한 12회가 막음)
-        _USED["calls"] += d.llm_calls
     if d.proposal:
         if "records" in s:
             # 같은 예제의 같은 이벤트라도 새 제안은 이전 승인·거절 요청과 구분한다.

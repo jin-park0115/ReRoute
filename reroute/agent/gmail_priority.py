@@ -51,6 +51,34 @@ def evidence(event):
     return ""
 
 
+def _targets(state, flight, arrival):
+    """다른 날의 귀국편 때문에 당일 일정이 빠지지 않도록 도착일별로 구분한다."""
+    flights = {i.id for i in state.items if i.type == "flight"}
+    # 개인 메일로 만든 여행은 이동 구간이 없다. 당일 항공편이 하나면 시간으로 연결한다.
+    for other in state.items:
+        if other.id not in flights or other.id == flight.id or other.status == "cancelled":
+            continue
+        times = (getattr(other, "depart", None), getattr(other, "arrive", None))
+        if not any(times) or any(t and parse_aware(t).astimezone(arrival.tzinfo).date() == arrival.date()
+                                 for t in times):
+            break
+    else:
+        return {item.id for item in state.items if item.type != "flight"}
+
+    # 같은 날 여러 편이 있으면 연결된 구간만 따라가고, 다음 편 너머로는 넘어가지 않는다.
+    links = {}
+    for leg in state.legs:
+        links.setdefault(leg["from"], []).append(leg["to"])
+    targets, pending = {flight.id}, [flight.id]
+    while pending:
+        for dest in links.get(pending.pop(), []):
+            if dest not in targets:
+                targets.add(dest)
+                if dest not in flights:
+                    pending.append(dest)
+    return targets
+
+
 def inputs(event, state, gate):
     """시간이 불명확하면 도착 자체가 마감을 넘긴 경우만 충돌로 본다."""
     if (event.source != "email" or not event.sender_verified or not event.before
@@ -66,10 +94,7 @@ def inputs(event, state, gate):
         return
     zone = ZoneInfo(state.tz)
     arrival = parse_aware(flight.arrive).astimezone(zone)
-    if sum(i.type == "flight" and i.status != "cancelled" for i in state.items) > 1:
-        targets = {leg["to"] for leg in state.legs if leg["from"] == flight.id}
-    else:
-        targets = {i.id for i in state.items}
+    targets = _targets(state, flight, arrival)
     rows, subjects = [], [flight.id, flight.arrive]
     for item in state.items:
         if item.id == flight.id or item.id not in targets or item.status == "cancelled" or item.type not in _FIELDS:
@@ -86,7 +111,7 @@ def inputs(event, state, gate):
                      "missed": bool(not cancelled and event.after > at)})
     options = [i for i, row in enumerate(rows, 1) if row["missed"] or cancelled]
     if not options:
-        # 0은 보류, 1은 도착 이후 이동 조건 또는 결항 후 항공사 확인.
+        # 조정할 일정이 없으면 모델 호출 없이 확인 방법만 안내한다.
         rows = [{"kind": "verify", "time": None, "essential": False, "missed": False}]
         options = [1]
     return {"local_subjects": subjects, "notice": {"type": event.type, "evidence": proof}, "schedule": rows, "options": options,
@@ -95,6 +120,12 @@ def inputs(event, state, gate):
 
 def fingerprint(context):
     return hashlib.sha256(json.dumps(context, sort_keys=True).encode()).hexdigest()
+
+
+def verification(context):
+    """시간 충돌이 확정된 후보가 없으면 재확인 안내만 남긴다."""
+    if context["schedule"][0]["kind"] == "verify":
+        return {"context": fingerprint(context), "choice": 1, "tools": [], "calls": 0, "status": "verify"}
 
 
 def run(context, limit):
@@ -142,13 +173,18 @@ def run(context, limit):
 def advice(context, plan):
     if not context or plan["context"] != fingerprint(context):
         return "일정이 달라져 이전 판단을 보류했어요. 최신 일정을 확인하세요."
-    if plan["status"] != "chosen" or plan["choice"] not in context["options"]:
+    if plan["status"] not in ("chosen", "verify") or plan["choice"] not in context["options"]:
         return "우선 조치를 정하지 못했어요. 항공사 안내와 다음 예약을 확인하세요."
     row = context["schedule"][plan["choice"] - 1]
     kind = row["kind"]
     cancelled = context["notice"]["type"] == "flight_cancelled"
     if kind == "verify":
-        return ("항공사에 대체편과 새 도착 시각을 먼저 확인하세요." if cancelled else
-                "이동 가능 여부를 판단하려면 공항에서 짐을 찾고 나오는 시간을 먼저 확인하세요.")
+        if cancelled:
+            return "항공사에 대체편과 새 도착 시각을 먼저 확인하세요."
+        if context["checked_bag"] is True:
+            return "이동 가능 여부를 판단하려면 공항에서 짐을 찾고 나오는 시간을 먼저 확인하세요."
+        if context["checked_bag"] is None:
+            return "위탁 수하물 여부와 공항에서 출발할 수 있는 시각을 먼저 확인하세요."
+        return "공항에서 출발할 수 있는 시각과 다음 일정까지의 이동 시간을 먼저 확인하세요."
     prefix = "결항으로 다시 확인할 일정" if cancelled else "도착 전에 이미 시작되거나 마감되는 일정"
     return f"{prefix}은 {row['time']} {_FIELDS[kind][1]}이에요. {_GUIDE[kind]}"
