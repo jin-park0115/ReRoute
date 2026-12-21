@@ -6,7 +6,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from reroute.gates import channel_filter, resolver
-from reroute.pipeline import slack_watch
+from reroute.pipeline import slack_evidence, slack_watch
 from reroute.tools import resolve, schedule, weather
 from reroute.tools.timeutil import as_utc, parse_aware
 
@@ -128,12 +128,13 @@ def _build(session, now):
                 summary = f"{summary} Slack 합의 뒤에 앱에서 따로 바꾼 시각이 있어요. 어느 쪽이 맞는지 확인하고 승인해 주세요."
             if reason:  # 제한은 아니지만 날씨 근거가 있으면(강수 확률 등) 함께 보여 준다
                 summary = f"{summary} {reason}.".strip()
-        signature = (session.get("instance_id"), state.trip_id, generation, outcome, row["event_id"],
-                     row.get("settled_by"), proof["source"], notice["evidence"], versions, summary,
+        sources = frozenset(row[k] for k in ("event_id", "proposal_event_id", "settled_by") if row.get(k))
+        signature = (session.get("instance_id"), state.trip_id, generation, outcome, sources,
+                     proof["source"], notice["evidence"], versions, summary,
                      tuple(result.at_risk))
         card_id = previous.get(signature) or PREFIX + uuid4().hex
         pending[signature] = card_id
-        trials[card_id] = (outcome, result, notice, vendor)
+        trials[card_id] = (outcome, result, notice, vendor, sources)
         notice["card"] = {"card_id": card_id, "impact": summary}
         if vendor:
             notice["card"]["type"] = "vendor_request"
@@ -185,14 +186,20 @@ def confirm(session, card_id, ok, now):
     if card_id not in session.get("slack_pending", {}).values():
         return "이미 처리했거나 이 여행에서 유효하지 않은 카드예요.", 404
     watch = session.get("slack_watch")
-    if ok and watch and not watch.refresh_before_approval(session["state"]):
+    verified = set()
+    if ok and watch and not watch.refresh_before_approval(session["state"], verified=verified):
         return "Slack의 최신 대화를 확인할 수 없어 적용을 보류했어요. 감지 상태를 확인해 주세요.", 409
     with watch.lock if watch else nullcontext():
         _, trials = _build(session, now)  # 승인 직전에 날씨·일정·근거를 다시 검사한다
         if card_id not in trials:
             held = session.get("slack_weather_held", {}).get(card_id)
             return (f"{held} 이전 카드는 적용하지 않았어요." if held else STALE), 409
-        outcome, result, notice, vendor = trials[card_id]
+        outcome, result, notice, vendor, sources = trials[card_id]
+        if ok and watch and watch.channel and watch.channel.live and (missing := sources - verified):
+            # 이번 조회에서 제안·합의를 모두 확인하지 못하면 예전 카드로 적용할 수 없다.
+            slack_evidence.invalidate_events(watch.changes, missing)
+            _build(session, now)
+            return "Slack에서 제안 또는 합의 원문을 다시 확인할 수 없어 적용을 보류했어요.", 409
         resolution = "declined"
         if ok and vendor:
             state = session["state"]

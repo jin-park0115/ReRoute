@@ -13,6 +13,16 @@ const render = (initial: SlackStatus) =>
 
 afterEach(() => vi.unstubAllGlobals())
 
+it('이벤트 수신 전에는 대기로 표시하고 조회 전용 연결과 구별한다', () => {
+  const running: SlackStatus = { ...pending, live: true, active: true, ticket: null, phase: 'running' }
+  expect(render(running)).not.toContain('Slack 이벤트')
+  const enabled = { ...running, events_enabled: true }
+  expect(render(enabled)).toContain('Slack 이벤트 대기 중')
+  expect(render(enabled)).toContain('누락 확인 5분 간격')
+  expect(render({ ...enabled, last_push: '2027-05-24T14:00:02+09:00' })).toContain('Slack 이벤트 수신 확인')
+  expect(render({ ...pending, live: true, events_enabled: true })).toContain('새 글과 답글')
+})
+
 it('시작 전에 채널과 읽기 범위를 보여 주고 확인값을 노출하지 않는다', () => {
   const preview = render(pending)
   expect(preview).toContain('감지 시작')
@@ -56,6 +66,11 @@ it('제안은 승인 버튼 없이 표시하고 합의가 들어오면 앱 시�
   const proposal = render({ ...trip, notices: [{ ...notice, phase: 'proposed' }] })
   expect(proposal).toContain('제안')
   expect(proposal).not.toMatch(/바꾸기|승인/)
+  const conflict = render({ ...trip, live: true, notices: [{ ...notice, phase: 'conflict' }] })
+  expect(conflict).toContain('앱 일정 · 친구와 저녁 약속')
+  expect(conflict).toContain('의견이 엇갈려 앱 일정은 그대로예요')
+  expect(render({ ...trip, live: true, notices: [{ ...notice, change: 'new', phase: 'proposed' }] }))
+    .not.toContain('앱 일정 · ')
   const confirmed = render({ ...trip, notices: [{ ...notice, label: '명시적 합의', phase: 'confirmed' }] })
   expect(confirmed).toContain('aria-live="polite"')
   expect(confirmed).toContain('명시적 합의')

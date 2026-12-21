@@ -296,6 +296,8 @@ export interface SlackNotice {
 
 export interface SlackStatus {
   connected?: boolean
+  events_enabled?: boolean
+  last_push?: string | null
   notices?: SlackNotice[]
   phase: 'stopped' | 'ready' | 'running' | 'error' | 'replay'
   channel: string | null

@@ -153,7 +153,8 @@ def _pace(team, method, stopped, approval):
     raise ReadError("감지를 중지했어요.")
 
 
-def read(channel: Channel, state, cursor, start: datetime, stopped, since: datetime | None = None, *, approval=False):
+def read(channel: Channel, state, cursor, start: datetime, stopped, since: datetime | None = None, *,
+         approval=False, verified: set[str] | None = None):
     """첫 성공 전까지 같은 시작점을 사용한다. 이후에는 처리한 위치부터 이어 읽는다."""
     if not channel.live:
         # 이전 대화를 선택하면 시작 5분 전 제안과 2분 전 합의를 한 번에 보여 준다.
@@ -189,6 +190,8 @@ def read(channel: Channel, state, cursor, start: datetime, stopped, since: datet
     floor = start if since is None else since - timedelta(microseconds=1)
     initial = {"ts": f"{floor.timestamp():.6f}", "threads": {}}
     options = {}
+    if verified is not None:
+        options["verified"] = verified
     if limited:
         options["limit"] = 15
     if cursor is None and since is not None:

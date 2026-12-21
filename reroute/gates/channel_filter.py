@@ -176,10 +176,17 @@ def _settle(event: Event, state: TripState, decision: Decision, pending: list[di
         rec.pop("open", None)
 
 
+_CANCEL_QUESTION = re.compile(
+    r"(?:취소|캔슬)\s*(?:(?:된|한)\s*(?:거|것)\s*(?:야|지|예요|에요|니|맞아)?|(?:됐|했)(?:어|나요|어요|나|니)?)\s*[?？]"
+)
+
+
 def _handle(event: Event, state: TripState) -> Decision:
     text = getattr(event, "text", None) or ""
     if _sensitive(text):
         return _sensitive_change(event, state, text) or _ignore(event, state, "ignore_sensitive", "sensitive")
+    if event.source == "slack" and _CANCEL_QUESTION.search(text) and not COMMAND.search(text):
+        return _ignore(event, state, "ignore_private", "private")  # 취소 여부를 묻는 말은 취소 제안이 아니다
     if not schedule_change.has_schedule_words(text) and (back := _recovered(event, state)):
         return back  # "다 나았어": 아파서 바뀐 일정이 되돌아갈 수 있다는 단서(알림만)
     if answer := _reply(event, state):
@@ -358,6 +365,36 @@ def trip_span(state: TripState) -> tuple[datetime, datetime] | None:
     return (min(times), max(times)) if times else None
 
 
+_FULL_DATE = re.compile(r"(?<!\d)(\d{4})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})(?!\d)")
+
+
+def history_matches_trip(event: Event, state: TripState, span) -> bool:
+    """여행 기간 밖의 과거 대화는 날짜·편명이나 그에 이어진 짧은 답이 있어야 연결한다."""
+    if not span:
+        return True
+    zone = ZoneInfo(state.tz)
+    first, last = (t.astimezone(zone).date() for t in span)
+    sent = event.occurred_at.astimezone(zone)
+    text = (event.text or "").strip()
+    if date := _FULL_DATE.search(text):
+        try:
+            day = datetime(*map(int, date.groups())).date()
+        except ValueError:
+            return False
+    else:
+        day = schedule_change._day_rules(text, sent)
+    if day is not None:
+        return first - TRIP_MARGIN <= day <= last + TRIP_MARGIN
+    if first - TRIP_MARGIN <= sent.date() <= last + TRIP_MARGIN:
+        return True
+    flights = (getattr(item, "flight", None) for item in state.items if item.type == "flight")
+    if any(isinstance(code, str) and code.strip() and
+           re.search(rf"(?<![A-Z0-9]){re.escape(code.strip())}(?![A-Z0-9])", text, re.IGNORECASE) for code in flights):
+        return True
+    return (len(text) <= REPLY_MAX_LEN and bool(_AGREE.search(text) or _DISAGREE.search(text) or _gave_up(text))
+            and _open_talk(event, state) is not None)
+
+
 def _outside_trip(change: ScheduleChange, state: TripState) -> bool:
     """여행 기간 밖의 새 일정("다음 주 수요일 7시에 보자")인지. 기존 항목을 옮기는 말은 기간 밖이어도 그대로 감지한다."""
     span = trip_span(state)
@@ -374,6 +411,13 @@ _AGREE = re.compile(r"ㅇㅋ|ㅇㅇ|오키|오케이|(?<![A-Za-z])ok(?![A-Za-z])
                     r"좋아|좋다|좋지|좋음|좋네|굿|그래|그러자|그렇게\s*(?:하자|해|ㄱ)|괜찮아|괜찮음|괜찮지|괜춘|상관\s*없|👍", re.IGNORECASE)
 _DISAGREE = re.compile(r"싫어|싫은데|싫음|반대|별로|ㄴㄴ|노노|안\s*돼|안\s*되|안\s*될|힘들|어려울|어렵|그건\s*좀|잠깐|"
                        r"못\s*(?:가|해|맞|하)|다시\s*(?:생각|얘기)")
+
+
+_SHORT_OBJECTION = re.compile(
+    r"(?:아|아니|잠깐|난|저는|나는|전|나|저|그건|그거|그때|그날|그시간은?|진짜|너무|좀|절대)*"
+    r"(?:싫어|싫은데|싫음|반대|별로|ㄴㄴ|노노|안돼|안되|안될|힘들|어려울|어렵|그건좀|잠깐|못가|못해|못하|다시생각|다시얘기|안좋아)"
+    r"(?:해|야|요|이야|예요|인데|는데|어|듯|것같아|거같아|겠어|자|하자|돼|다|네|지|라고|서|지마){0,3}"
+)
 
 
 def _open_talk(event: Event, state: TripState) -> dict | None:
@@ -529,7 +573,9 @@ def _reply(event: Event, state: TripState) -> Decision | None:
                             reason=f"{rec['item']} · {label} · 일정 그대로, 사람이 확인")
         agreed = ScheduleChange(**base, status="confirmed", who=who, why=rec.get("why"), quote=agreement_quote)
         # 로컬 모델이 읽은 제안에 대한 동의: 확정은 사람이 했지만 항목·시각은 로컬 모델이 읽은 값이다
-        tier = {"tier": "local", "rule_status": "confirmed"} if rec.get("tier") == "local" else None
+        tier = {"tier": "local", "rule_status": "confirmed"} if rec.get("tier") == "local" else {"tier": "rule"}
+        # 짧은 동의는 제안과 별도 행이다. 승인할 때 그 제안 원문도 함께 확인한다.
+        tier["proposal_event_id"] = rec["event_id"]
         return _schedule(event, state, agreed, _cite(event, agreed.quote), tier)
 
     own = _detect_quiet(event, state)
@@ -568,6 +614,14 @@ def _reply(event: Event, state: TripState) -> Decision | None:
     stay = schedule_change.STAY.search(text) if rec["status"] == "proposed" else None  # 제안 뒤 "원래대로 하자"
     if no := (_DISAGREE.search(text) or stay
               or next((m for m in yes_words if utterance.negated(text, m.start(), m.end())), None)):
+        # 다른 화제의 부정 표현만으로 앞 제안에 반대했다고 판단하지 않는다.
+        if event.source == "slack" and not stay and not _SHORT_OBJECTION.fullmatch(
+            re.sub(r"[\s.!?~ㅋㅎㅠㅜ,]", "", text)
+        ):
+            item = next((i for i in state.items if i.id == rec["item_id"]), None)
+            topic = schedule_change.REFERS.get(item.type) if item else None
+            if not (_CLOCK.search(text) or (topic and topic.search(text))):
+                return None
         quote = text[max(0, no.start() - 2):no.end()].strip() if no in yes_words else no.group(0)  # "난 반대", "안 좋아"
     else:
         yes = yes_words[0] if yes_words else None

@@ -1,8 +1,12 @@
 """Slack 제안은 앱에 직접 반영하지 않는다. 승인할 때 근거와 일정이 모두 같아야 한다."""
 
+import io
+import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from threading import Event
+from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
@@ -49,6 +53,69 @@ def confirm(client, card, ok=True):
     return client.post("/chat/confirm", json={"card_id": card, "ok": ok})
 
 
+@pytest.mark.parametrize("thread", [False, True])
+@pytest.mark.parametrize("missing", ["proposal", "agreement", "placeholder", "edited", None])
+def test_approval_checks_messages_before_cursor_even_without_delete_event(room, monkeypatch, thread, missing):
+    """삭제 이벤트 없이 원글 또는 합의만 사라졌다. 커서는 이미 두 글을 지났다."""
+    client, watch = room
+    state = api._S["state"]
+    watch.started_at = datetime.fromisoformat("2027-05-24T13:59:00+09:00")
+    watch.channel = slack_source.Channel("C123", "그룹 DM", True, SimpleNamespace(token_for=lambda cid: "fixture"))
+    monkeypatch.setattr(slack_source, "deployed", lambda: False)
+    first, second = "1811134800.000001", "1811134860.000002"
+    proposal = {"ts": first, "user": "UA", "text": "저녁 9시로 미루자"}
+    agreement = {"ts": second, "user": "UB", "text": "좋아"}
+    if thread:
+        proposal["reply_count"] = 1
+        agreement["thread_ts"] = first
+    calls = []
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return datetime.fromtimestamp(1811134900, tz)
+
+    def page(request, **kwargs):
+        url = urlsplit(request.full_url)
+        params = parse_qs(url.query)
+        assert params["channel"] == ["C123"]
+        calls.append(url.path)
+        if url.path.endswith(".history"):
+            rows = [proposal] if thread else [proposal, agreement]
+        else:
+            assert thread and url.path.endswith(".replies") and params["ts"] == [first]
+            rows = [proposal, agreement]
+        return io.BytesIO(json.dumps({"ok": True, "messages": [r for r in rows if r]}).encode())
+
+    monkeypatch.setattr(slack, "datetime", Clock)
+    monkeypatch.setattr(slack_source.urllib.request, "urlopen", page)
+    assert watch.refresh_before_approval(state)
+    cid = notice(client)["card"]["card_id"]
+    assert watch.count == 2
+    calls.clear()
+    if missing == "proposal":
+        proposal = None
+    elif missing == "agreement":
+        agreement = None
+    elif missing == "placeholder":
+        agreement = {**agreement, "subtype": "tombstone", "text": "deleted"}
+    elif missing == "edited":
+        # 제안의 수정 시각도 기존 커서보다 앞선다. 원문 ID만 같다고 승인하면 안 된다.
+        watch.cursor["ts"] = "1811134890.000003"
+        proposal = {**proposal, "edited": {"ts": "1811134830.000003"}, "text": "저녁 10시로 미루자"}
+    before = state.model_dump()
+    response = confirm(client, cid)
+    assert response.status_code == (409 if missing else 200)
+    assert len(calls) == (2 if thread and proposal else 1)
+    assert watch.count == 2
+    if missing:
+        assert api._S["state"].model_dump() == before
+        assert "보류" in response.json()["reply"]
+        assert all("card" not in n for n in client.get("/slack/watch").json()["notices"])
+    else:
+        assert next(i.at for i in api._S["state"].items if i.id == "APT-1") == LATER
+
+
 @pytest.mark.parametrize("reply", ["원래대로 하자", "조회 실패", "응답 지연", "동일"])
 def test_live_approval_rereads_selected_room_before_poll_interval(room, monkeypatch, reply):
     client, watch = room
@@ -64,8 +131,10 @@ def test_live_approval_rereads_selected_room_before_poll_interval(room, monkeypa
     clock = [0]
     monkeypatch.setattr(slack_watch, "monotonic", lambda: clock[0])
 
-    def read(channel, trip, cursor, start, signal, since):
+    def read(channel, trip, cursor, start, signal, since, *, verified=None):
         calls.append((channel.id, cursor))
+        if verified is not None:
+            verified.update(e.event_id for e in events[:2])
         if not cursor:
             return events[:2], 1
         if reply == "조회 실패":
@@ -376,7 +445,13 @@ def test_chosen_time_card_is_refused_after_a_retraction(room, monkeypatch, reply
     if reply:
         messages.append({"ts": "1811134860.000002", "user": reply[0], "text": reply[1]})
     events = slack.to_events(messages, "C123", state)
-    monkeypatch.setattr(slack_source, "read", lambda channel, trip, cursor, *a: (events[:1], 1) if not cursor else (events[1:], 2))
+
+    def read(channel, trip, cursor, *a, verified=None):
+        if verified is not None:
+            verified.update(e.event_id for e in events)
+        return (events[:1], 1) if not cursor else (events[1:], 2)
+
+    monkeypatch.setattr(slack_source, "read", read)
     assert watch.refresh_before_approval(state)
     asked = notice(client)
     assert "card" not in asked and len(asked["options"]) == 2
