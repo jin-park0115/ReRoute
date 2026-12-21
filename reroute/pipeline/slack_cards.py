@@ -6,12 +6,20 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from reroute.pipeline import slack_watch
-from reroute.tools import resolve, schedule
+from reroute.tools import resolve, schedule, weather
 from reroute.tools.timeutil import as_utc, parse_aware
 
 PREFIX = "SLK-"
 CHOICE = "SLQ-"  # 루티 질문의 고르기 버튼. 원문 ID 대신 서버에만 둔 번호를 보낸다
 STALE = "대화 근거나 일정이 달라져서 적용하지 않았어요. 최신 알림을 확인해 주세요."
+WEATHER_HOLD = "날씨 때문에 시간 변경을 보류해요"
+
+
+def _weather(state, item, change, after, now):
+    """일반 채팅과 같은 날씨 검사(#266): 옮길 시각에 이동 제한이면 (사유, True). 취소·새 약속은 보지 않는다."""
+    if not item or change != "changed" or not after:
+        return "", False
+    return weather.option_check(state, item, after, now)
 
 
 def _trial(state, item, change, after, title, now):
@@ -61,6 +69,7 @@ def _build(session, now):
     previous = session.get("slack_pending", {})
     pending, trials = {}, {}
     old_choices = {v: k for k, v in session.get("slack_choices", {}).items()}
+    held = {}  # 날씨 때문에 거둔 카드 번호 → 사유(승인 버튼을 누른 카드에 이유를 알려 주려고)
     choices = {}
     versions = tuple((i.id, i.revision, i.status, getattr(i, "at", None), getattr(i, "pickup_at", None),
                       getattr(i, "arrive", None), getattr(i, "checkin_until", None)) for i in state.items)
@@ -86,6 +95,12 @@ def _build(session, now):
         if not proof or (change == "new" and row["item_id"]):
             notice["blocked"] = "원문과 일정의 연결을 확인해야 해요."
             continue
+        reason, blocked = _weather(state, item, change, after, now)
+        if blocked:
+            # 이동 제한 중에는 Slack 합의라도 카드를 띄우지 않는다. 다른 시각을 권하지 않고 사유만 보여 준다
+            notice["blocked"] = f"{reason}. {WEATHER_HOLD}."
+            held.update({cid: notice["blocked"] for sig, cid in previous.items() if sig[3] == outcome})
+            continue
         vendor = None
         if item and item.type in ("rental", "flight", "hotel") and change == "changed" and after:
             if item.status == "cancelled" or as_utc(after) <= as_utc(now):
@@ -103,6 +118,8 @@ def _build(session, now):
                 notice["blocked"] = result.message
                 continue
             summary = _preview(result, change)
+            if reason:  # 제한은 아니지만 날씨 근거가 있으면(강수 확률 등) 함께 보여 준다
+                summary = f"{summary} {reason}.".strip()
         signature = (session.get("instance_id"), state.trip_id, generation, outcome, row["event_id"],
                      row.get("settled_by"), proof["source"], notice["evidence"], versions, summary,
                      tuple(result.at_risk))
@@ -114,6 +131,7 @@ def _build(session, now):
             notice["card"]["type"] = "vendor_request"
     session["slack_pending"] = pending
     session["slack_choices"] = choices
+    session["slack_weather_held"] = held
     return panel, trials
 
 
@@ -141,9 +159,10 @@ def confirm(session, card_id, ok, now):
     if ok and watch and not watch.refresh_before_approval(session["state"]):
         return "Slack의 최신 대화를 확인할 수 없어 적용을 보류했어요. 감지 상태를 확인해 주세요.", 409
     with watch.lock if watch else nullcontext():
-        _, trials = _build(session, now)
+        _, trials = _build(session, now)  # 승인 직전에 날씨·일정·근거를 다시 검사한다
         if card_id not in trials:
-            return STALE, 409
+            held = session.get("slack_weather_held", {}).get(card_id)
+            return (f"{held} 이전 카드는 적용하지 않았어요." if held else STALE), 409
         outcome, result, notice, vendor = trials[card_id]
         resolution = "declined"
         if ok and vendor:
