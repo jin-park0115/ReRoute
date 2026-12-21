@@ -545,16 +545,17 @@ def test_mask_keeps_schedule_words():
         "고객님의 렌터카 예약이 확정되었습니다.\n체크인: 5월 24일 15:00~23:00"
 
 
-def _mail(rid, verified=True):
+def _mail(rid, signed=True):
     from reroute.pipeline.gmail import Mail
-    return Mail(record_id=rid, sender="업체", verified=verified, subject="예약", text="영업시간: 08:00~20:00",
+    # 실제 항공사·숙소는 등록 발신자가 아니다(verified=False): 서명(DKIM·DMARC)만 본다
+    return Mail(record_id=rid, sender="업체", verified=False, signed=signed, subject="예약", text="영업시간: 08:00~20:00",
                 received_at=datetime.fromisoformat("2027-05-01T10:00:00+09:00"))
 
 
-def test_only_sure_verified_mails_of_this_trip():
+def test_only_sure_signed_mails_of_this_trip():
     cards = [{"id": "m1", "status": "sure", "title": "A"}, {"id": "m2", "status": "check", "title": "B"},
              {"id": "m3", "status": "sure", "title": "C"}]
-    mails = [_mail("m1"), _mail("m2"), _mail("m3", verified=False)]
+    mails = [_mail("m1"), _mail("m2"), _mail("m3", signed=False)]
     assert list(chat.booking_sources(cards, mails, "TRIP-1", "TRIP-1")) == ["m1"]
     assert chat.booking_sources(cards, mails, "TRIP-2", "TRIP-1") == {}
 

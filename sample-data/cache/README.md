@@ -14,11 +14,13 @@
 ## 재생 순서
 cached 모드는 `runs/cache/`(내 컴퓨터 녹화, Git 제외) → 이 폴더 순서로 찾는다.
 둘 다 없으면 `CacheMiss`로 멈추고 유료 호출을 하지 않는다. 입력·여행 상태·모델 이름·프롬프트 중 하나라도 녹화 때와 다르면 해시가 달라져 `CacheMiss`가 난다.
-재생할 때 `.env`의 `LLM_MODEL`(또는 `OPENAI_MODEL`)은 녹화 때와 같은 이름이어야 한다(키는 필요 없음). OpenAI 녹화와 Claude 녹화는 모델 이름이 달라 따로 저장된다.
+replay·live(실측)는 이 폴더와 `runs/cache/`를 읽지 않고 기록만 한다(#267). 그래서 실측의 `llm_calls`·평가 호출 수는 캐시 유무와 상관없이 실제 요청 수다. cached의 `llm_calls`는 녹화 재생 단계 수이고, 평가 `manifest.json`에는 `paid_llm_calls: 0`·`replayed_calls`로 따로 적는다.
+cached는 `.env`와 상관없이 `RECORDED_MODEL`(reroute/agent/config.py, `gpt-6-luna`) 이름으로 재생한다. 녹화 키에 모델 이름이 들어가므로, 녹화도 쉬운·애매한 판단 모두 이 모델로 한다(12/20 결정: 루나로 통일).
 
 ## 다시 녹화하기 (유료 호출 1회분)
 ```powershell
 Remove-Item -Recurse -Force runs/cache   # 다른 실험 기록이 섞이지 않게 비운다
+$env:LLM_MODEL_LARGE = ''   # 애매한 판단도 녹화 모델(루나)로. .env 파일은 그대로 둔다
 python -m reroute replay --all --mode replay   # 키 필요, 비용 발생
 python -c "from reroute.agent.cache import export_cache; print(len(export_cache()))"
 ```

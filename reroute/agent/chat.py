@@ -207,7 +207,7 @@ def by_rules(text: str, state: TripState, now: datetime | None = None) -> Intent
     if explicit := _setting_request(t):
         return explicit
     if "추가" in t and not re.search(r"추가\s*(비용|예산|요금)", t):
-        title = re.sub(rf"{CLOCK}|오늘|내일|모레|추가.*$|약속|일정", " ", t).split()
+        title = re.sub(rf"{CLOCK}(?:\s*까지)?|오늘|내일|모레|추가.*$|약속|일정", " ", t).split()
         return Intent(kind="add", title=" ".join(title) or None, at=_clock_at(t, _today(state, now)))
     if re.search(r"늦춰|당겨|미뤄|바꿔|옮겨", t) and (re.search(r"\d+\s*(분|시간)|[한두세네]\s*시간", t) or re.search(CLOCK, t)):
         item = _item_by_words(t, state)
@@ -471,6 +471,9 @@ def _direct_intent(text: str, state: TripState, now: datetime | None) -> Intent 
             return Intent(kind="reject", reason="custom")
         add = re.fullmatch(rf"(?:오늘|내일|모레)?\s*{CLOCK}\s*(?P<title>[가-힣A-Za-z0-9 ]+?)"
                            r"(?:을|를)\s*일정에\s*넣어\s*(?:줘|주세요)", t)
+        if not add:
+            add = re.fullmatch(rf"(?:오늘|내일|모레)?\s*{CLOCK}\s*까지\s*(?P<title>[가-힣A-Za-z0-9 ]+?)"
+                               r"\s*(?:약속|일정)\s*추가해\s*(?:줘|주세요)", t)
         if add and (at := _clock_at(t, _today(state, now))):
             title = add["title"].strip()
             if title and not re.search(r"말고|그리고|대신|취소|삭제|거절|승인|추가|\d+\s*시", title):
@@ -491,7 +494,7 @@ def _direct_intent(text: str, state: TripState, now: datetime | None) -> Intent 
         ruled = by_rules(text, state, now)
         if ruled.alternative_id:
             return ruled
-    if re.fullmatch(r"(?:예산\s*[0-9]+\s*만?\s*원|환승\s*[0-9]+\s*(?:번|회))(?:으로|로|까지)?", t):
+    if re.fullmatch(r"(?:(?:택시비\s*)?예산\s*[0-9]+\s*만?\s*원|환승\s*[0-9]+\s*(?:번|회))(?:으로|로|까지)?", t):
         ruled = by_rules(text, state, now)
         if ruled.kind == "option":
             return ruled
@@ -639,12 +642,12 @@ def mask(text: str) -> str:
 
 
 def booking_sources(cards: list[dict], mails: list, trip_id: str, state_trip: str) -> dict[str, dict[str, str]]:
-    """'확실'로 분류됐고 발신자가 확인된 이 여행의 예약 메일만, 가린 글로. {record_id: {body, title}}"""
+    """'확실'로 분류됐고 서명(DKIM·DMARC)이 확인된 이 여행의 예약 메일만, 가린 글로. {record_id: {body, title}}"""
     if trip_id != state_trip:
         return {}
     sure = {c["id"]: c["title"] for c in cards if c["status"] == "sure"}
     return {m.record_id: {"body": mask(f"{m.subject}\n{m.text}"), "title": sure[m.record_id]}
-            for m in mails if m.record_id in sure and m.verified}
+            for m in mails if m.record_id in sure and m.signed}
 
 
 def find_sources(query: str, state: TripState, top_k: int = 2,

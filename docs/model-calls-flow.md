@@ -289,7 +289,7 @@ flowchart TD
     C2 -- 예 --> TC_REP["T_C_REPEAT [규칙]<br/>저장된 답 · X31"]
     C2 -- 아니오 --> C3{"C3 [규칙]<br/>session.slack_watch_active and<br/>Slack 근거 질문?"}
     C3 -- 예 --> TC_EV["T_C_EVIDENCE [규칙]<br/>유료 0"]
-    C3 -- 아니오 --> C4{"C4 [규칙]<br/>input.rule_handled?<br/>실내 · 근처 · 여행 고르기 · '바꿨어' · 되돌리기·연속"}
+    C3 -- 아니오 --> C4{"C4 [규칙]<br/>input.rule_handled?<br/>택시 견적 · 실내 · 근처 · 여행 고르기 · '바꿨어' · 되돌리기·연속"}
     C4 -- 예 --> TC_RULE["T_C_RULE [규칙]<br/>규칙 답 · 유료 0"]
     C4 -- 아니오 --> C5{"C5 [규칙]<br/>mode == cached and session.owned_trip and<br/>env.REROUTE_CHAT_LIVE and env.models_both_set?"}
     C5 -- 예 --> C5M["C5M mode = A1~A3 결과(공개 서버 무시)"]
@@ -331,7 +331,7 @@ flowchart TD
 | C1 | Slack 제어 명령 | T_C_SLACK_CMD | C2 |
 | C2 | `session.repeat_request` | T_C_REPEAT | C3 |
 | C3 | `session.slack_watch_active` and Slack 근거 질문 | T_C_EVIDENCE | C4 |
-| C4 | `input.rule_handled`가 있음 | T_C_RULE | C5 |
+| C4 | `input.rule_handled`가 있음(택시 견적 → 실내 → 근처 → 여행 고르기 → "바꿨어" → 되돌리기·연속 요청 순서) | T_C_RULE | C5 |
 | C5 | `mode == "cached"` and `session.owned_trip` and `env.REROUTE_CHAT_LIVE` and `env.models_both_set` | C5M | C6 |
 | C6 | `input.precheck_handled` | T_C_RULE | C7 |
 | C7 | `input.direct` | C13 | C8 |

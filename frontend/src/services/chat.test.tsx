@@ -246,10 +246,12 @@ describe('mergeTrip: 챗봇이 바꾼 것을 다른 화면에', () => {
     const gmailHeld = server({ ...base, proposals: [], steps: [held], taxi_airports: { 'FLT-1': 'CJU' } })
     expect(home(gmailHeld)).toContain('확인이 필요한')
     expect(home(gmailHeld)).toContain('공항 택시 견적')
+    expect(home(gmailHeld)).toContain('루티에서 확인하기')
+    expect(home(gmailHeld)).not.toContain('내 일정에서 공항 택시')
     expect(home({ ...gmailHeld, taxi_airports: {} })).not.toContain('공항 택시 견적')
-    // 목적지(숙소·약속)가 없으면 견적보다 필요한 정보부터 안내한다
+    // 항공편에 연결할 목적지가 없어도 직접 입력하는 방법을 안내한다
     const noTarget = { ...gmailHeld, items: gmailHeld.items.filter((i) => !['hotel', 'appointment'].includes(i.type)) }
-    expect(home(noTarget)).toContain('먼저 숙소나 약속 장소와 위탁 수하물 여부')
+    expect(home(noTarget)).toContain('출발지와 목적지')
   })
 
   it('녹화 파일 없는 Slack 여행의 내 일정에는 서버가 승인한 시각만 보인다', () => {
@@ -425,6 +427,30 @@ describe('ChatLog', () => {
     const swap = draw([{ ...card, card: { ...reject, travel } }])
     expect(swap).toContain('추천 거절하고 선호 대안 저장')
     expect(swap).not.toContain('앱 일정에 반영')
+  })
+
+  it('택시 후보는 루티의 마지막 카드에서만 선택하고 좌표 입력창은 표시하지 않는다', () => {
+    const choices = ['해솔 스테이 · 제주시', '해솔 스테이 · 서귀포시']
+    const taxi = { ...card, text: '주소를 골라 주세요.', card: {
+      ...card.card!, action: { type: 'airport_taxi' }, buttons: [], choices,
+    } }
+    const html = renderToStaticMarkup(<ChatLog chat={[taxi]} tz="Asia/Seoul" heldAt={null} busy={false}
+      onConfirm={() => undefined} onChoose={() => undefined} />)
+    for (const label of [...choices, '공항 택시 견적 선택', '취소']) expect(html).toContain(label)
+    for (const label of ['위도', '경도', '저장', '날씨 대안 선택']) expect(html).not.toContain(label)
+    expect(draw([taxi, user])).not.toContain('<button')
+  })
+
+  it('택시 조회와 승인 버튼을 구별하고 요금이 바뀐 경우 새 카드만 누를 수 있다', () => {
+    const taxi = (label: string) => ({ ...card, text: '해솔 스테이', card: {
+      ...card.card!, action: { type: 'airport_taxi' }, buttons: [label, '취소'],
+    } })
+    const query = taxi('예상 요금 조회')
+    const save = taxi('다시 확인하고 저장')
+    expect(draw([query])).toContain('예상 요금 조회')
+    expect(draw([query])).not.toContain('다시 확인하고 저장')
+    expect(draw([query, save, save], 2).match(/다시 확인하고 저장/g)).toHaveLength(1)
+    expect(draw([query, save])).not.toContain('앱 일정에 반영')
   })
 
   const done: ChatMessage = { role: 'assistant', text: '그새 바뀌어서 바꾸지 않았어요', at: AT }

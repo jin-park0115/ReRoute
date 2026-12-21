@@ -1,9 +1,10 @@
 """선택한 예약 카드로 시연 여행을 만든다. 계산에 필요한 미확인 값은 추측하지 않는다."""
 
+import re
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from reroute.agent.booking_extract import REGIONS, Card, hhmm
+from reroute.agent.booking_extract import Card, hhmm
 from reroute.pipeline.gmail import _date
 from reroute.tools.timeutil import local_time, parse_aware
 from reroute.types import Item, TripState
@@ -11,12 +12,12 @@ from reroute.types import Item, TripState
 RENTAL_CLOSES = "21:00"  # 렌터카 예약 메일에 영업 마감이 없을 때 쓰는 값(팀 결정)
 
 
-def _region(card: Card, template: TripState) -> bool:
-    """예제 여행과 같은 도착 공항 지역인 예약인지. 항공권은 도착 공항, 나머지는 메일에서 읽은 값 전체로 본다."""
+def _same_airport(cards: list[Card], template: TripState) -> bool:
+    """고른 항공권이 예제 여행과 같은 공항(코드)에 내리는지. 운영 정보(수하물·셔틀·이동 구간)는 그 공항 것뿐이다."""
     airport = next((i.location for i in template.items if i.type == "flight"), None)
-    values = [card.values["location"].value] if card.kind == "flight" and "location" in card.values else \
-        [v.value for v in card.values.values()]
-    return any(word in " ".join(values).lower() for word in REGIONS.get(airport, ()))
+    # ponytail: 공항 코드("CJU")가 적힌 항공권만 알아본다. 다른 공항의 운영 정보가 생기면 공항별로 고른다
+    return bool(airport) and any(c.kind == "flight" and "location" in c.values
+                                 and re.search(rf"\b{airport}\b", c.values["location"].value.upper()) for c in cards)
 
 
 def build_trip(template: TripState, cards: list[Card], selected: dict[str, dict[str, str]]) -> TripState:
@@ -24,6 +25,7 @@ def build_trip(template: TripState, cards: list[Card], selected: dict[str, dict[
     if not selected:
         raise ValueError("예약을 하나 이상 골라 주세요.")
     by_id = {c.id: c for c in cards}
+    known_airport = _same_airport([by_id[cid] for cid in selected if cid in by_id], template)
     items = []
     used = set()
     for cid, edits in selected.items():
@@ -52,27 +54,26 @@ def build_trip(template: TripState, cards: list[Card], selected: dict[str, dict[
         if match and match.id in used:
             match = None
         match_named = match is not None
-        if not match and card.kind in ("flight", "rental", "hotel") and _region(card, template):
-            # ponytail: 실제 메일함의 예약은 예제와 이름이 다르다. 같은 공항 지역이면 예제의 운영 정보
+        if not match and card.kind in ("flight", "rental", "hotel") and known_airport:
+            # ponytail: 실제 메일함의 예약은 예제와 이름이 다르다. 같은 공항에 내리는 여행이면 예제의 운영 정보
             # (수하물·셔틀 이동·영업시간·이동 구간)를 빌려 쓴다. 공항·업체 정보를 실제로 읽게 되면 교체
             match = next((i for i in template.items if i.type == card.kind and i.id not in used), None)
-        if card.kind == "rental" and not match:
-            raise ValueError(f"{card.title}의 이동 계산 정보가 부족해요.")
         if match:
             item = match.model_copy(deep=True)
             used.add(item.id)
         else:
-            # 이동 계산 정보가 없는 항공권(예: 돌아오는 편)은 시각만 있는 일정으로 둔다
+            # 이동 계산 정보가 없는 항공권(예: 돌아오는 편)·렌터카(다른 공항)는 시각만 있는 일정으로 둔다
             item = Item(id=f"BOOK-{uuid4().hex[:12]}", type=card.kind if card.kind in ("ticket", "hotel") else "appointment")
         if card.kind == "flight" and match:
             original = card.values["flight"].value if "flight" in card.values else card.title
             if values.get("flight", original) != original:
                 raise ValueError("편명을 바꾸려면 해당 항공편의 이동 정보를 다시 확인해야 해요.")
             item.flight, item.arrive = original, at.isoformat()
-        elif card.kind == "rental":
+        elif card.kind == "rental" and match:
             if not at:
                 raise ValueError("렌터카 픽업 시각이 필요해요.")
             item.name, item.pickup_at = title, at.isoformat()
+            item.location = values.get("location") or getattr(item, "location", None)  # 메일의 지점 주소: 지도 좌표 찾기에
             if not match_named:  # 예제 지점의 영업시간은 빌리지 않는다. 메일에 마감이 없으면 팀이 정한 21:00(12/17)
                 item.opens, item.closes = None, RENTAL_CLOSES
             if deadline:

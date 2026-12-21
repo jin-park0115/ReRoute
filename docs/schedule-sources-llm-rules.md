@@ -8,8 +8,10 @@
 
 ```text
 너는 여행 일정 맞추기 판정기다. 아래 "일정 맞추기 실행 규칙"만 따른다.
-- 입력 JSON(1절)을 받아 3절 플로우차트와 4~7절 단계표를 위에서부터 차례로 적용한다.
-- 각 단계의 조건을 하나씩 참/거짓으로 확인하고, 처음 맞는 줄에서 멈춘다. 지나온 단계 ID를 steps에 순서대로 적는다.
+- 입력에 notice가 있으면 3.1 차트 P의 P0에서, answer가 있으면 3.6 차트 A의 A0에서 시작한다.
+- 갈림 노드(◇)는 같은 ID의 4~8절 표 줄을 입력 필드로 참/거짓을 가려, 맞는 화살표 하나만 따른다 표에 줄이 없는 노드(K·Z1B·W1B·Q0·Q3A~Q3E·A1B·A2B·A3B 등)는 노드 글자에 적힌 조건을 그대로 쓴다. 다른 차트로 가는 노드(→ 차트 C 등)는 그 차트로 이어서 따라간다.
+- 판정 결과 노드(J_…)에 닿으면 끝이 아니다: 3.5 차트 Q로 이어서 따라간다. 끝 노드(T_…)에 닿으면 멈춘다.
+- 지나온 노드 ID를 모두(J_·T_ 포함) steps에 순서대로 적는다. 필드가 입력에 없어 조건을 못 가리면 steps에 그 노드까지 적고 action을 "none", reason을 "unknown: 필드 이름"으로 낸다.
 - 규칙에 없는 판단을 하지 않는다. 값을 추측하지 않는다. 모르는 값은 "미상"으로 두고 규칙이 정한 대로 보류(none)한다.
 - 앱 일정은 직접 바꾸지 않는다. 바꾸는 일은 사용자가 카드를 승인한 뒤 8절(승인 처리)에서만 한다.
 - 시각 비교는 같은 순간인지로 본다(시간대 표기가 달라도 같은 순간이면 같다). "같은 날"은 여행지 시간대(tz) 날짜로 본다.
@@ -40,6 +42,7 @@
   "pending_cards": [ /* 아직 답하지 않은 카드. 2절 출력과 같은 모양 + card_id + notice */ ],
   "declined_keys": [ ["update", "CAR-1", "2027-05-24T20:00:00+09:00", null] ],  // 거절한 카드의 열쇠 (H9)
   "seen_event_ids": ["EVT-M1"],                  // 이미 본 소식
+  "answer": null,                                // 사용자가 카드에 답할 때만: {"card_id": "...", "ok": true}. 있으면 notice 대신 차트 A
   "notice": {                                    // 이번에 판정할 소식 하나
     "kind": "booking",        // booking | time_change | cancelled | cancel_withdrawn | rebooked | offer | place_change
     "item_type": "rental",    // flight | rental | hotel | ticket | event
@@ -75,7 +78,7 @@
 
 ```jsonc
 {
-  "steps": ["P0", "P1", "M", "B5", "C1", "C2", "C3", "Z2", "C4", "Q2", "Q3", "Q4", "Q6"],  // 지나온 단계
+  "steps": ["P0","P1","M","K","B1","B2","B3","B4","B5","C1","C2","C3","Z1","Z2","Z3","C4","J_UPDATE","Q0","Q2","Q3","Q4","T_CARD"],  // 지나온 노드(J_·T_ 포함)
   "action": "update",     // merge | add | same_item | update | cancel | restore | rebook | offer | relocate | bulk | notify | none
   "item_id": "CAR-1",     // 대상 일정 (add·bulk는 null)
   "revision": 1,          // 카드를 만들 때의 대상 revision (승인 때 달라졌으면 적용 안 함)
@@ -94,112 +97,158 @@
 
 ## 3. 플로우차트 (노드 이름 = 아래 단계 ID)
 
+읽는 법:
+- 노드 앞의 `[규칙]`은 코드 규칙(모델 없음), `[사람]`은 사용자에게 보이는 카드·안내다. 이 문서에는 모델 노드가 없다(소식을 만드는 모델 읽기는 5절과 [model-calls-flow.md](model-calls-flow.md)).
+- ◇ 갈림 노드의 조건은 1절 입력 필드만으로 참/거짓이 정해진다. 자세한 조건은 같은 ID의 4~8절 표 줄이다.
+- `J_…`는 **판정 결과**(plan의 Suggestion)다. 끝이 아니다: 차트 Q(카드 정리)로 이어진다.
+- 노드 글자 끝의 `시나리오 A2` 같은 표시는 [schedule-sources-scenarios.md](schedule-sources-scenarios.md)의 시나리오 ID다(노드 ID가 아니다).
+- `T_…`는 **끝**이다. 여기서 멈추고 2절 JSON을 낸다.
+- 차트 A는 소식이 아니라 사용자가 카드에 답했을 때(`input.answer`) 시작한다.
+
+### 3.1 차트 P: 앞 검사와 종류 갈림
+
 ```mermaid
 flowchart TD
-    subgraph R["① 받기: 메일 → 소식 (5절)"]
-        R0([메일 한 통]) --> R1{발신 확인?}
-        R1 -- 아니오 --> R1X[버림 · H7]
-        R1 -- 예 --> R2{관문이 읽은 종류}
-        R2 -- 항공 재예약 --> R5["R5 재예약 소식<br/>새 편명·도착·날짜를 다 읽고<br/>같은 날 원래 편이 하나일 때만"]
-        R2 -- "이벤트 아님 · 예약 취소 ·<br/>문의 안 한 업체의 회신" --> R3["R3 변경 문장 규칙 (5.2)"]
-        R2 -- 문의한 업체의 회신 --> R3V["R3 변경 문장 규칙<br/>source = vendor_reply"]
-        R3 -- "소식 없음 + 예약 메일" --> R4["R4 예약 읽기(모델)<br/>실패하면 다음에, 3번까지 · H8<br/>여러 건이면 note · H13"]
-    end
-    UIN([사용자 입력·챗봇·Slack]) --> U1["U 사용자 경로 (10절)"]
+    P0{"P0 [규칙]<br/>notice.event_id in seen_event_ids?"}
+    P0 -- 예 --> T_SEEN["T_SEEN [규칙]<br/>출력 없이 끝 · 시나리오 F2"]
+    P0 -- 아니오 --> P1{"P1 [규칙]<br/>notice.kind in booking, time_change, offer<br/>and notice.at ≤ now?"}
+    P1 -- 예 --> J_PAST["J_PAST<br/>none: 이미 지난 일정 · 시나리오 F3"]
+    P1 -- 아니오 --> M["M [규칙]<br/>후보 찾기 4.2<br/>found · live 만들기"]
+    M --> K{"K [규칙]<br/>notice.kind"}
+    K -- booking --> B1G["→ 차트 B · B1"]
+    K -- place_change --> L1G["→ 차트 O · L1"]
+    K -- "time_change · offer" --> T1G["→ 차트 O · T1"]
+    K -- cancelled --> X1G["→ 차트 O · X1"]
+    K -- cancel_withdrawn --> W1G["→ 차트 O · W1"]
+    K -- rebooked --> Y1G["→ 차트 O · Y1"]
+    K -- 그 밖 --> J_OTHER["J_OTHER<br/>none: 처리하지 않는 소식"]
+```
 
-    subgraph PRE["② 앞 검사 (4.1)"]
-        P0{"P0 이미 본 event_id?"} -- 예 --> END0[끝: 아무것도 안 함]
-        P0 -- 아니오 --> P1{"P1 booking·time_change·offer이고<br/>소식 시각 ≤ 지금?"}
-        P1 -- 예 --> NONE1["none: 이미 지난 일정"]
-        P1 -- 아니오 --> M["M 후보 찾기 (4.2)<br/>exact · ref · strong · weak<br/>live = 취소 안 된 후보"]
-    end
+### 3.2 차트 B: 새 예약 메일 (`kind == booking`)
 
-    R3 & R3V & R4 & R5 -- 소식 --> P0
-    M --> KIND{소식 종류}
+```mermaid
+flowchart TD
+    B1{"B1 [규칙]<br/>gone(취소됐고 weak 아님)이 있고<br/>provenance[gone0].status_by 있고 ≠ user<br/>and (live 없음 or live0 == weak)?"}
+    B1 -- 예 --> J_B1["J_RESTORE_B1<br/>restore · 대상 gone0 · value = notice.at · 시나리오 H2"]
+    B1 -- 아니오 --> B2{"B2 [규칙]<br/>live가 비었나?"}
+    B2 -- 예 --> J_B2["J_ADD<br/>add · value = notice.at · 시나리오 F4·A3"]
+    B2 -- 아니오 --> B3{"B3 [규칙]<br/>live0 등급 == exact?"}
+    B3 -- 예 --> J_B3["J_MERGE_B3<br/>merge · 대상 live0"]
+    B3 -- 아니오 --> B4{"B4 [규칙]<br/>live0 등급 == ref?"}
+    B4 -- 예 --> C1G["→ 차트 C · C1<br/>대상 = live0"]
+    B4 -- 아니오 --> B5{"B5 [규칙]<br/>live0 == strong and same_kind<br/>and same의 개수 == 1?"}
+    B5 -- 예 --> C1G
+    B5 -- 아니오 --> J_B6["J_SAME<br/>same_item · 대상 candidates0<br/>extra.others = 나머지 · 시나리오 H3·A1"]
+```
 
-    subgraph BK["③ 새 예약 메일 booking (4.3)"]
-        B1{"B1 업체가 취소한 비-weak 후보가 있고<br/>live가 없거나 live 첫째가 weak?"}
-        B1 -- 예 --> B1R[/"restore 카드 · H2"/]
-        B1 -- 아니오 --> B2{"B2 live 없음?"}
-        B2 -- 예 --> B2A[/"add 카드"/]
-        B2 -- 아니오 --> B3{"B3 live 첫째 exact?"}
-        B3 -- 예 --> B3M["merge: 출처만"]
-        B3 -- 아니오 --> B4{"B4 live 첫째 ref?"}
-        B4 -- 아니오 --> B5{"B5 strong이 딱 하나이고<br/>그게 live 첫째?"}
-        B5 -- 아니오 --> B6[/"same_item 카드<br/>가까운 후보부터 · H3"/]
-    end
+### 3.3 차트 O: 장소·시각 변경·취소·철회·재예약
 
-    subgraph OT["④ 변경·취소·철회·재예약 (4.4~4.8)"]
-        L1{"L1 live 없음?"} -- 예 --> NONEL[none: 보류]
-        L1 -- 아니오 --> L2{"L2 장소가 같음?"} -- 예 --> L2M[merge]
-        L2 -- 아니오 --> L3[/"relocate 카드 · H4"/]
-        T1{"T1 live 없음?"} -- 예 --> NONET[none: 보류]
-        T1 -- 아니오 --> T2{"T2 offer?"} -- 예 --> T2O[/"offer 카드"/]
-        X1{"X1 live 없음?"} -- 예 --> NONEX[none]
-        X1 -- 아니오 --> X2{"X2 예전 예약번호의 취소? · H2"} -- 예 --> NONEX2[none: 그대로]
-        X2 -- 아니오 --> X3{"X3 더 늦게 보낸<br/>'예약 유지'가 이미 옴?"} -- 예 --> NONEX3[none: 그대로]
-        X3 -- 아니오 --> X4[/"cancel 카드"/]
-        W1{"W1 취소된 비-weak 후보?"}
-        W1 -- "없음 + exact/ref 후보 있음" --> W1M["merge + status=booked<br/>먼저 보낸 취소를 막음"]
-        W1 -- "없음" --> NONEW[none]
-        W1 -- 있음 --> W2{"W2 사용자가 취소?"} -- 예 --> NONEW2[none: 되살리지 않음]
-        W2 -- 아니오 --> W3{"W3 취소 시각 ≥ 이 소식?"} -- 예 --> NONEW3[none]
-        W3 -- 아니오 --> W4[/"restore 카드"/]
-        Y1{"Y1 live 항공편 없음?"} -- 예 --> NONEY[none]
-        Y1 -- 아니오 --> Y2{"Y2 새 편명·도착 둘 다?"} -- 아니오 --> NONEY2[none: 보류]
-        Y2 -- 예 --> Y3[/"rebook 카드"/]
-    end
+```mermaid
+flowchart TD
+    L1{"L1 [규칙]<br/>live가 비었나?"}
+    L1 -- 예 --> J_L1["J_NONE_L1<br/>none: 맞는 예약이 없어 보류"]
+    L1 -- 아니오 --> L2{"L2 [규칙]<br/>norm(live0.location) == norm(notice.location)?"}
+    L2 -- 예 --> J_L2["J_MERGE_L2<br/>merge: 같은 장소"]
+    L2 -- 아니오 --> J_L3["J_RELOCATE<br/>relocate · extra.location · 시나리오 H4"]
 
-    subgraph CH["⑤ 같은 예약, 값 비교 (4.9 · 4.10)"]
-        C1{"C1 소식 시각 없음?"} -- 예 --> NONEC[none: 보류]
-        C1 -- 아니오 --> C2{"C2 지금 값과 같음?"} -- 예 --> C2M[merge]
-        C2 -- 아니오 --> C3{"C3 같은 메일 계열이<br/>같은 시각에 다른 값? · H6"} -- 예 --> C3N["notify: 업체에 확인"]
-        C3 -- 아니오 --> Z["Z 값 판정 (4.10)"]
-        Z -- "Z=유지(옛 소식)" --> NONEZ[none: 지금 일정 유지]
-        Z -- "Z=새 값 또는 확인 필요" --> C4[/"update 카드<br/>말씀하신·직접 정한·메일 문구 · H5"/]
-    end
-    B4 -- "예: 대상 = live 첫째" --> C1
-    B5 -- "예: 대상 = live 첫째" --> C1
-    T2 -- "아니오: 대상 = live 첫째" --> C1
-    KIND -- booking --> B1
-    KIND -- place_change --> L1
-    KIND -- "time_change · offer" --> T1
-    KIND -- cancelled --> X1
-    KIND -- cancel_withdrawn --> W1
-    KIND -- rebooked --> Y1
+    T1{"T1 [규칙]<br/>live가 비었나?"}
+    T1 -- 예 --> J_T1["J_NONE_T1<br/>none: 맞는 예약이 없어 보류"]
+    T1 -- 아니오 --> T2{"T2 [규칙]<br/>notice.kind == offer?"}
+    T2 -- 예 --> J_T2["J_OFFER<br/>offer · value = notice.at · 시나리오 B3"]
+    T2 -- 아니오 --> C1G["→ 차트 C · C1<br/>대상 = live0"]
 
-    subgraph POST["⑥ 카드 정리 (6절)"]
-        Q1["Q1 출처만 기록 · 끝"]
-        Q2{"Q2 거절한 카드와 열쇠가 같음? · H9"}
-        Q2 -- 예 --> END2[끝: 다시 묻지 않음]
-        Q2 -- 아니오 --> Q3{"Q3 같은 일정에 떠 있는 카드?"}
-        Q3 -- "같은 시각 다른 값" --> Q3C["이전 카드 닫고 notify · H6"]
-        Q3 -- "이전=새 번호 변경 카드,<br/>새=예전 번호 취소" --> Q3K["이전 카드 문구에 덧붙이고 끝 · H2"]
-        Q3 -- "이전=취소 카드,<br/>새=새 번호 변경" --> Q3R2["이전 카드 닫고<br/>새 카드 문구에 덧붙임 · H2"]
-        Q3R2 --> Q4
-        Q3 -- "그 밖" --> Q3R["이전 카드 닫기 · H1"]
-        Q3 -- 없음 --> Q4
-        Q3R --> Q4{"Q4 다른 예약도 같은 날 수만큼<br/>옮겨진 카드가 떠 있음? · H12"}
-        Q4 -- 예 --> Q4B[/"그 카드들 닫고 bulk 카드"/]
-        Q4 -- 아니오 --> Q6[/"Q6 카드 띄우기"/]
-        Q4B --> Q6
-        Q3C --> Q5["Q5 채팅 안내만"]
-    end
+    X1{"X1 [규칙]<br/>live가 비었나?"}
+    X1 -- 예 --> J_X1["J_NONE_X1<br/>none: 이미 취소했거나 맞는 예약 없음"]
+    X1 -- 아니오 --> X2{"X2 [규칙]<br/>notice.reservation_id in<br/>provenance[live0].old_refs?"}
+    X2 -- 예 --> J_X2["J_NONE_X2<br/>none: 예전 예약번호의 취소 · 시나리오 H2"]
+    X2 -- 아니오 --> X3{"X3 [규칙]<br/>provenance[live0].status == booked<br/>and status_at > notice.observed_at?"}
+    X3 -- 예 --> J_X3["J_NONE_X3<br/>none: 더 늦게 보낸 예약 유지가 이미 옴 · 시나리오 D4"]
+    X3 -- 아니오 --> J_X4["J_CANCEL<br/>cancel · 대상 live0 · 시나리오 D2·D3"]
 
-    subgraph AP["⑦ 사용자 답 (8절)"]
-        A0{"A0 카드가 아직 열려 있음?"}
-        A0 -- 아니오 --> A0X["404: 더 새 소식이 있어 닫혔어요"]
-        A0 -- 예 --> A1{"A1 승인?"}
-        A1 -- 거절 --> A2["열쇠를 거절 목록에 ·<br/>same_item이면 다음 후보나 add 카드 · H3"]
-        A1 -- 승인 --> A3{"A3 대상 revision이 그대로이고<br/>바꿀 시각이 아직 안 지났나?"}
-        A3 -- 아니오 --> A3X["409: 적용 안 함"]
-        A3 -- 예 --> A4[("A4 적용 + 출처 기록<br/>+ 연쇄 영향 재계산")]
-    end
-    B3M & L2M & C2M & W1M --> Q1
-    B1R & B2A & B6 & L3 & T2O & X4 & W4 & Y3 & C4 --> Q2
-    C3N --> Q5
-    Q6 --> A0
-    A4 -. 다음 소식은 바뀐 일정·출처와 비교 .-> P0
+    W1{"W1 [규칙]<br/>gone(취소됐고 weak 아님)이 비었나?"}
+    W1 -- 예 --> W1B{"W1B [규칙]<br/>found에 exact·ref가 있나?"}
+    W1B -- 예 --> J_W1["J_MERGE_W1<br/>merge · extra.status = booked<br/>먼저 보낸 취소를 막음"]
+    W1B -- 아니오 --> J_W1N["J_NONE_W1<br/>none: 맞는 예약이 없어요"]
+    W1 -- 아니오 --> W2{"W2 [규칙]<br/>provenance[gone0].status_by<br/>없음 or == user?"}
+    W2 -- 예 --> J_W2["J_NONE_W2<br/>none: 사용자가 취소한 일정 · 시나리오 D1"]
+    W2 -- 아니오 --> W3{"W3 [규칙]<br/>provenance[gone0].status_at ≥ notice.observed_at?"}
+    W3 -- 예 --> J_W3["J_NONE_W3<br/>none: 취소 뒤에 온 소식이 아님"]
+    W3 -- 아니오 --> J_W4["J_RESTORE_W4<br/>restore · value 없음 · 시나리오 D4"]
+
+    Y1{"Y1 [규칙]<br/>live 중 flight가 없나?"}
+    Y1 -- 예 --> J_Y1["J_NONE_Y1<br/>none: 맞는 항공편 없음"]
+    Y1 -- 아니오 --> Y2{"Y2 [규칙]<br/>notice.new_flight and notice.at 둘 다 있나?"}
+    Y2 -- 아니오 --> J_Y2["J_NONE_Y2<br/>none: 새 편 확인 필요"]
+    Y2 -- 예 --> J_Y3["J_REBOOK<br/>rebook · 대상 첫 flight · 시나리오 C6"]
+```
+
+### 3.4 차트 C: 같은 예약의 값 비교 (B4·B5·T2에서 옴)
+
+```mermaid
+flowchart TD
+    C1{"C1 [규칙]<br/>notice.at이 없나?"}
+    C1 -- 예 --> J_C1["J_NONE_C1<br/>none: 바뀐 시각을 읽지 못함"]
+    C1 -- 아니오 --> C2{"C2 [규칙]<br/>item.time == notice.at?"}
+    C2 -- 예 --> J_C2["J_MERGE_C2<br/>merge: 같은 값"]
+    C2 -- 아니오 --> C3{"C3 [규칙]<br/>row.source in email, vendor_reply<br/>and row.observed_at == notice.observed_at<br/>and row.event_id ≠ notice.event_id?"}
+    C3 -- 예 --> J_C3["J_NOTIFY<br/>notify: 같은 시각 다른 값 · 시나리오 H6"]
+    C3 -- 아니오 --> Z1{"Z1 [규칙]<br/>앱 값과 소식이 같은 계열이고<br/>말한 시각이 다른가? (4.10)"}
+    Z1 -- 예 --> Z1B{"Z1B [규칙]<br/>앱 값이 더 늦게 말했나?"}
+    Z1B -- 예 --> J_Z["J_NONE_Z<br/>none: 늦게 온 옛 소식 · 지금 일정 유지 · 시나리오 B4·F1"]
+    Z1B -- 아니오 --> C4
+    Z1 -- 아니오 --> Z2{"Z2 [규칙]<br/>계열이 다르고 권한이 낮은 쪽이<br/>더 늦게 다른 값을 말했나?"}
+    Z2 -- "예 · 확인 필요" --> C4
+    Z2 -- 아니오 --> Z3{"Z3 [규칙]<br/>권한이 높은 쪽이 앱 값인가?<br/>(같은 계열·같은 시각이면 Z4)"}
+    Z3 -- 예 --> J_Z
+    Z3 -- 아니오 --> C4["C4 [규칙]<br/>앞말 고르기 4.9: claimed → 사용자 값 → 메일"]
+    C4 --> J_C4["J_UPDATE<br/>update · value = notice.at · 시나리오 A2·A4·H5"]
+```
+
+### 3.5 차트 Q: 카드 정리 (모든 `J_…`가 여기로)
+
+```mermaid
+flowchart TD
+    Q0{"Q0 [규칙]<br/>J의 action"}
+    Q0 -- merge --> T_MERGE["T_MERGE [규칙]<br/>provenance_update만 · 카드 없음 · Q1"]
+    Q0 -- none --> T_NONE["T_NONE [규칙]<br/>사유만 · 카드 없음"]
+    Q0 -- notify --> T_NOTIFY["T_NOTIFY [사람]<br/>채팅 안내만 · Q5"]
+    Q0 -- "카드 action" --> Q2{"Q2 [규칙]<br/>key in declined_keys?"}
+    Q2 -- 예 --> T_DECLINED["T_DECLINED [규칙]<br/>none: 전에 거절한 내용 · 시나리오 H9"]
+    Q2 -- 아니오 --> Q3{"Q3 [규칙]<br/>item_id가 있고 pending_cards에<br/>같은 item_id 카드가 있나?"}
+    Q3 -- 아니오 --> Q4
+    Q3 -- 예 --> Q3A{"Q3A [규칙]<br/>둘 다 update이고 observed_at 같고 value 다름?"}
+    Q3A -- 예 --> T_TIE["T_TIE [사람]<br/>이전 카드 닫고 notify 안내 · 시나리오 H6"]
+    Q3A -- 아니오 --> Q3B{"Q3B [규칙]<br/>이전 = booking 소식의 update·same_item·restore<br/>and 이번 = cancel and 예약번호 다름?"}
+    Q3B -- 예 --> T_KEEP["T_KEEP [사람]<br/>새 카드 없음 · 이전 카드 문구에 REF1 · 시나리오 H2"]
+    Q3B -- 아니오 --> Q3C{"Q3C [규칙]<br/>이전 = cancel and 이번 = booking 소식의<br/>update·same_item·restore and 예약번호 다름?"}
+    Q3C -- 예 --> Q3D["Q3D [규칙]<br/>이전 카드 닫고 이번 문구에 REF2 · 시나리오 H2"]
+    Q3C -- 아니오 --> Q3E["Q3E [규칙]<br/>이전 카드 닫기 · 시나리오 H1"]
+    Q3D & Q3E --> Q4{"Q4 [규칙]<br/>action == update이고 시각은 같고 날짜만 d일 옮김<br/>and 다른 일정의 같은 d일 카드가 떠 있나?"}
+    Q4 -- 예 --> T_BULK["T_BULK [사람]<br/>그 카드들 닫고 bulk 카드 · 시나리오 H12"]
+    Q4 -- 아니오 --> T_CARD["T_CARD [사람]<br/>J의 카드 띄우기 · Q6"]
+```
+
+Q3에서 같은 일정의 이전 카드가 여럿이면 Q3A~Q3E를 카드마다 차례로 본다. T_TIE 뒤에 남은 이전 카드는 모두 닫는다.
+
+### 3.6 차트 A: 사용자가 카드에 답함 (`input.answer`)
+
+```mermaid
+flowchart TD
+    A0{"A0 [규칙]<br/>answer.card_id가 pending_cards에 있나?"}
+    A0 -- 아니오 --> T_404["T_404 [사람]<br/>더 새 소식이 있어 닫혔어요 · 시나리오 H1"]
+    A0 -- 예 --> A1{"A1 [규칙]<br/>answer.ok == true?"}
+    A1 -- 아니오 --> A1B{"A1B [규칙]<br/>카드 action == same_item?"}
+    A1B -- 아니오 --> T_DEC["T_DECLINE [사람]<br/>바뀐 것 없음 · 열쇠를 declined_keys에"]
+    A1B -- 예 --> T_NEXT["T_NEXT [사람]<br/>열쇠 기록 + 다음 후보 SAME 카드<br/>후보 없으면 ADD2 카드 · 시나리오 H3"]
+    A1 -- 예 --> A2{"A2 [규칙]<br/>action == bulk?"}
+    A2 -- 예 --> A2B{"A2B [규칙]<br/>모든 부분의 대상 revision이 그대로인가?"}
+    A2B -- 아니오 --> T_409["T_409 [사람]<br/>그새 일정이 바뀌었어요"]
+    A2B -- 예 --> T_APPLY["T_APPLY [사람]<br/>8절 표대로 적용 + 출처 기록 + 연쇄 재계산"]
+    A2 -- 아니오 --> A3{"A3 [규칙]<br/>대상이 있는데 없어졌거나 revision이 다른가?"}
+    A3 -- 예 --> T_409
+    A3 -- 아니오 --> A3B{"A3B [규칙]<br/>value ≤ now and action in<br/>add, update, same_item, rebook, offer?"}
+    A3B -- 예 --> T_409P["T_409_PAST [사람]<br/>이미 지난 시각이라 바꾸지 않음"]
+    A3B -- 아니오 --> T_APPLY
 ```
 
 ## 4. 판정 단계표
@@ -407,7 +456,7 @@ C4의 앞말(먼저 맞는 것):
 | A1 | 거절 | "취소했어요. 바뀐 것은 없어요." 열쇠를 `declined_keys`에 넣는다. `same_item`이면: `extra.others` 중 아직 취소 안 된 첫 항목으로 다시 9.SAME(others = 나머지), 없으면 9.ADD2 add 카드 (H3) |
 | A2 | 승인 + bulk | 모든 부분의 대상 revision이 그대로인지 먼저 보고, 하나라도 다르면 409. 아니면 부분을 차례로 A3~A4. "예약 {n}건을 모두 {|d|}일 옮겼어요." |
 | A3 | 승인, 대상이 있는데 없어졌거나 revision이 다름 | 409 "그새 일정이 바뀌었어요. 최신 알림을 확인해 주세요." |
-| A3b | 승인, value가 있고 value ≤ now이고 action이 add·update·same_item·rebook·offer | 409 "이미 지난 시각이라 바꾸지 않았어요." |
+| A3B | 승인, value가 있고 value ≤ now이고 action이 add·update·same_item·rebook·offer | 409 "이미 지난 시각이라 바꾸지 않았어요." |
 | A4 | 승인 | 아래 표대로 적용 → 변경 기록 한 줄 → 연쇄 영향 다시 계산 |
 
 | action | 적용 | 출처 기록 |
@@ -468,7 +517,7 @@ C4의 앞말(먼저 맞는 것):
 - B5 → C1·C2·C3 통과 → Z3 (업체 > 사용자, 사용자 값이 더 늦지 않음) 새 값 → C4 앞말 2번.
 
 ```json
-{"steps": ["P0","P1","M","B1","B2","B3","B4","B5","C1","C2","C3","Z3","C4","Q2","Q3","Q4","Q6"],
+{"steps": ["P0","P1","M","K","B1","B2","B3","B4","B5","C1","C2","C3","Z1","Z2","Z3","C4","J_UPDATE","Q0","Q2","Q3","Q4","T_CARD"],
  "action": "update", "item_id": "CAR-1", "revision": 1, "value": "2027-05-24T18:00:00+09:00",
  "card_text": "앱에서 직접 정한 19:00과 메일의 18:00가 달라요. 바른렌터카 제주공항점을(를) 19:00 → 18:00로 바꿀까요?"}
 ```

@@ -1,8 +1,8 @@
 import { iconFor, VENDOR, rejectionSummary } from '../components/common/labels'
 import { BottomBar, Evidence, Line, type LineProps, type PageProps } from '../components/common/ui'
 import { HeroCarousel } from '../components/home/HeroCarousel'
-import { deriveAlerts, nextItem, openAlerts } from '../services/alerts'
-import { activeWeather, allMissCheckin, altName, dayLabel, delayWarning, hhmm, minutesBetween, when, type Trip, type TripView } from '../services/tripView'
+import { deriveAlerts, itemTime, nextItem, openAlerts } from '../services/alerts'
+import { activeWeather, allMissCheckin, altName, dayKey, dayLabel, delayWarning, hhmm, minutesBetween, when, type Trip, type TripView } from '../services/tripView'
 import type { Item } from '../types/records'
 import { WeatherNotice } from '../components/common/WeatherNotice'
 
@@ -63,7 +63,17 @@ function itemLine(i: Item, v: TripView, trip: Trip, base: string): LineProps | n
   return null // 오늘 일정이 아닌 항목(입장권 등)은 내 일정에서 보여 준다
 }
 
-export function HomePage({ r, trip, go }: PageProps) {
+/** 홈에 보일 하루. 내 일정과 같은 기준(시연은 장면 시각, 그 밖에는 실제 오늘)으로
+ *  여행 전이면 첫날을 '다가오는 일정'으로, 여행 중·후면 오늘만 */
+export function homeDay(items: Item[], ref: string, tz: string): { upcoming: boolean; day: string; anchor: string } {
+  const times = items.map(itemTime).filter((t): t is string => !!t)
+    .sort((a, b) => Date.parse(a) - Date.parse(b))
+  const today = dayKey(ref, tz)
+  const first = times[0]
+  return first && today < dayKey(first, tz) ? { upcoming: true, day: dayKey(first, tz), anchor: first } : { upcoming: false, day: today, anchor: ref }
+}
+
+export function HomePage({ r, trip, go, demo }: PageProps) {
   const v = r.view!
   const base = v.flight?.arrive ?? ''
   const live = r.weather.linked ? r.weather.data : undefined
@@ -73,31 +83,34 @@ export function HomePage({ r, trip, go }: PageProps) {
   const noMeetingRoute = v.stage === 'intervene' && v.offer?.alternatives.some((a) => a.kind !== 'flight' && a.kept != null)
     && !v.offer.alternatives.some((a) => a.pass)
   const needsDelayFollowup = !!(v.delayImpact?.at_risk.length || v.delayImpact?.unconfirmed.length)
+  const taxiHelp = v.stage === 'normal' && !weatherOnly && v.impact?.at_risk.length && Object.keys(r.personalTrip?.taxi_airports ?? {}).length
   const [title, sub] = needsDelayFollowup
     ? ['지각 영향으로\n확인할 일정이 있어요', '루티에서 남은 일정과 다음 조치를 확인해 주세요.']
     : noMeetingRoute
       ? ['약속에 맞는 이동편을\n찾지 못했어요', '이동 방법별 도착 시각과 제외 이유를 확인해 주세요.']
     : weatherOnly
       ? ['야외 일정에\n기상 변수가 있어요', '일정별 예보와 이동 시 주의할 점을 확인해 주세요.']
-    : v.stage === 'normal' && v.impact?.at_risk.length && Object.keys(r.personalTrip?.taxi_airports ?? {}).length
-      // Gmail 여행은 예제 운임을 쓰지 않아 추천 이동편이 없다. 실제 견적은 내 일정의 공항 택시에서 받는다
+    : taxiHelp
       ? ['확인이 필요한\n일정이 있어요', v.items.some((i) => ['hotel', 'appointment'].includes(i.type) && i.status !== 'cancelled')
-        ? '추천할 이동편을 정하지 못했어요. 내 일정에서 공항 택시 견적을 확인하거나 루티에게 물어보세요.'
+        ? '루티에게 “공항 택시 견적 보여줘”라고 물어보세요. 숙소나 약속에 맞춰 도착할 수 있는지 확인해요.'
         // 견적에는 목적지(숙소·약속)와 수하물 여부가 필요하다: 없으면 그것부터 안내
-        : '추천할 이동편을 정하지 못했어요. 공항 택시 견적을 보려면 먼저 숙소나 약속 장소와 위탁 수하물 여부를 확인해 주세요.']
+        : '추천할 이동편을 정하지 못했어요. 루티에게 “서울역에서 경복궁까지 택시비 얼마야?”처럼 출발지와 목적지를 알려 주세요.']
     : HEAD[v.stage](v, trip)
   const run = r.run!
   const alerts = openAlerts(deriveAlerts(run, r.pos, v.tz))
   // 시연의 '지금'은 마지막으로 받은 소식의 시각(처음이면 첫 소식 직전)
   const now = (r.pos ? run.record.steps[r.pos - 1] : run.record.steps[0])?.event.occurred_at ?? live?.now ?? base
-  const lines = v.items.map((i) => itemLine(i, v, trip, base)).filter((l): l is LineProps => !!l)
+  const shown = homeDay(v.items, demo ? now : live?.now ?? new Date().toISOString(), v.tz)
+  const onDay = (i: Item) => { const at = i.at ?? i.pickup_at ?? i.checkin_until; return !!at && dayKey(at, v.tz) === shown.day }
+  const lines = (weatherOnly ? v.items : v.items.filter(onDay))
+    .map((i) => itemLine(i, v, trip, weatherOnly ? base : shown.anchor)).filter((l): l is LineProps => !!l)
   const q = v.question
   const answers = [true, false].map((value) => ({
     value, action: r.actions.find((a) => a.event.type === 'user_answer' && a.event.field === q?.field && a.event.value === value),
   }))
   const offer = v.offer
   const canCompare = offer?.proposal?.status === 'pending_approval' && offer.alternatives.some((a) => a.pass)
-  const cta = needsDelayFollowup ? { label: '루티에서 확인하기', to: 'chat' as const }
+  const cta = needsDelayFollowup || taxiHelp ? { label: '루티에서 확인하기', to: 'chat' as const }
     : v.stage === 'question' ? null
     : noMeetingRoute ? { label: '이동 방법별 제외 이유 보기', to: 'alternatives' as const }
     : canCompare ? { label: offer.alternatives.some((a) => a.kind === 'flight') ? '항공편과 이동 방법 비교하기' : '숙소까지 이동 방법 비교하기', to: 'alternatives' as const }
@@ -129,10 +142,11 @@ export function HomePage({ r, trip, go }: PageProps) {
         )}
 
         <div className="flex items-end justify-between gap-2.5">
-          <h2>{weatherOnly ? '여행 일정' : '오늘의 일정'}</h2>
-          {base && !weatherOnly && <small className="mb-1.5 text-[13px] text-sub">{dayLabel(base, v.tz)}</small>}
+          <h2>{weatherOnly ? '여행 일정' : shown.upcoming ? '다가오는 일정' : '오늘의 일정'}</h2>
+          {!weatherOnly && <small className="mb-1.5 text-[13px] text-sub">{dayLabel(shown.anchor, v.tz)}</small>}
         </div>
         {lines.map((l, k) => <Line key={k} {...l} />)}
+        {!lines.length && <p className="sub">{shown.upcoming ? '이날' : '오늘'}은 예정된 일정이 없어요. 전체 일정은 내 일정에서 볼 수 있어요.</p>}
 
         {v.vendor?.reply && (
           <div className="box">

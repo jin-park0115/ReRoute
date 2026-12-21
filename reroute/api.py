@@ -9,7 +9,7 @@ import json
 import os
 import uuid
 from contextlib import ExitStack, contextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache
 from hashlib import sha256
 from threading import Timer
@@ -41,6 +41,7 @@ from reroute.agent import (
     chat_undo,
     indoor_chat,
     nearby_chat,
+    taxi_chat,
     tools_read,
     travel_choices,
     user_events,
@@ -53,6 +54,7 @@ from reroute.gates.recheck import pending_for_flight, superseded_question
 from reroute.pipeline import (
     airport_taxi,
     booking_sync,
+    routes,
     slack_cards,
     slack_evidence,
     slack_oauth,
@@ -266,10 +268,11 @@ def _process(s: dict, event: Event) -> Decision:
                 replay["proofs"][event.event_id] = slack_evidence.evidence(event, d, channel_filter.changes(state))
     else:
         gate = gate_in(event, state)
+        if (event.type == "flight_cancelled" and (s.get("gmail") or airport_taxi.available(s))
+                and event.source in ("email", "kac") and event.sender_verified and event.before
+                and (flight := resolve_flight(state, event))):
+            s.setdefault("cancelled_arrivals", set()).add(flight.id)
         if s.get("gmail") and event.type == "flight_cancelled":
-            if (event.source in ("email", "kac") and event.sender_verified and event.before
-                    and (flight := resolve_flight(state, event))):
-                s.setdefault("cancelled_arrivals", set()).add(flight.id)
             for p in pending_for_flight(event, state):
                 withdraw(state, p.proposal_id)
         try:
@@ -304,12 +307,21 @@ def _process(s: dict, event: Event) -> Decision:
     return d
 
 
-def _bookings(demo_key: str | None) -> tuple[list[dict], list, str | None, bool]:
-    """예약 카드·메일·카드의 여행 ID·Gmail 여부. 서버에 시연 Gmail이 켜져 있으면 실제 메일함에서 읽는다."""
-    if gmail_api.trip_enabled():
-        cards, mails = gmail_api.booking_cards(_gmail_mode(demo_key))
-        return cards, mails, None, True
-    return (*_booking_records(), False)
+def _period(start: date | None, end: date | None) -> tuple[date, date] | None:
+    """사용자가 정한 여행 기간. 둘 다 있어야 쓰고, 순서가 틀리거나 너무 길면 거절한다."""
+    if start is None and end is None:
+        return None
+    if start is None or end is None or end < start or (end - start).days > 60:
+        raise HTTPException(422, "여행 기간을 확인해 주세요. 시작일과 종료일을 60일 이내로 골라 주세요.")
+    return start, end
+
+
+def _bookings(demo_key: str | None, period: tuple[date, date] | None = None) -> tuple[list[dict], list]:
+    """Gmail 메일함의 예약 카드와 그 메일. 예제 메일로 대신하지 않는다: Gmail이 연결되지 않았으면 503.
+    period: 사용자가 정한 여행 기간."""
+    if not gmail_api.trip_enabled():
+        raise HTTPException(503, "Gmail이 연결되지 않아 예약 메일을 읽을 수 없어요.")
+    return gmail_api.booking_cards(_gmail_mode(demo_key), period)
 
 
 def _gmail_news(s: dict, demo_key: str | None) -> None:
@@ -408,7 +420,7 @@ def _touch(s: dict, before, source: str = "user") -> None:
 
 @lru_cache(maxsize=1)
 def _booking_records() -> tuple[list[dict], list, str | None]:
-    """예제 예약 메일(sample-data의 가짜 메일)과 그 분류 결과(#113). 실제 Gmail 메일은 넣지 않는다(공개 기록 규칙)."""
+    """시연 시나리오(?demo) 여행의 챗봇 근거: 예제 예약 메일과 그 분류 결과(#113). 예약 가져오기(/bookings)에는 쓰지 않는다."""
     path = ROOT / "frontend" / "public" / "records" / "bookings.json"
     if not path.exists():
         return [], [], None
@@ -430,6 +442,8 @@ def _initialize(s: dict, scenario_id: str, demo_key: str | None, memory: trip_me
             archive.restore(state)
         except (ValueError, KeyError, TypeError):
             raise HTTPException(503, "저장된 일정 형식을 확인해 주세요.") from None
+        if archive.place_taxi:
+            s["place_taxi"] = archive.place_taxi
         if archive.airport_taxi:
             s["airport_taxi"] = archive.airport_taxi
             if archive.taxi_arrival and archive.taxi_arrival.flight_id == archive.airport_taxi.flight_id:
@@ -634,11 +648,10 @@ def _trip(s: dict) -> dict:
             extra["airport_taxi_notice"] = notice
         else:
             extra["airport_taxi"] = receipt.model_dump(mode="json")
-    if s.get("gmail") and not s.get("finished_at"):
-        extra["taxi_airports"] = {i.id: i.arrival_airport for i in state.items
-                                  if i.type == "flight" and i.status != "cancelled"
-                                  and i.id not in s.get("cancelled_arrivals", set())
-                                  and getattr(i, "arrival_airport", None) in airport_taxi.AIRPORTS}
+    if airport_taxi.available(s):
+        extra["taxi_airports"] = airport_taxi.airports(s)
+        if s.get("place_taxi"):
+            extra["has_place_taxi"] = True
     if "delay_impact" in s:
         extra["delay_impact"] = s["delay_impact"]
     if "slack_watch" in s or "slack_replay" in s:
@@ -669,13 +682,13 @@ class TaxiConfirm(BaseModel, extra="forbid"):
 
 @app.post("/airport-taxi")
 def post_airport_taxi(request: Request, body: airport_taxi.Route | TaxiConfirm) -> JSONResponse:
-    """Gmail 여행에서만 사용자가 확인한 편도 구간을 비교·재확인한다."""
+    """개인 여행에서 사용자가 확인한 편도 구간을 비교·재확인한다."""
     # 다른 탭에서 바꾼 공통 예산과 수하물 설정도 승인 직전에 다시 읽는다.
     with _session(request, None) as s:
-        if s["scenario_id"] != "custom" or not s.get("gmail") or s.get("finished_at"):
-            raise HTTPException(412, "실제 항공 예약이 있는 여행을 열어 주세요.")
-        if "instance_id" not in s and external.public():
-            raise HTTPException(403, "개인 여행에서만 조회할 수 있어요.")
+        if not airport_taxi.available(s):
+            if not s.get("instance_id") and external.public():
+                raise HTTPException(403, "개인 여행에서만 조회할 수 있어요.")
+            raise HTTPException(412, "진행 중인 개인 여행을 열어 주세요.")
         if isinstance(body, TaxiConfirm):
             result = airport_taxi.review(s, _now(s), ref=body.quote_id)
         else:
@@ -955,6 +968,7 @@ def clear_chat(request: Request):
     with _session(request, None, allow_finished=True) as s:
         if "instance_id" not in s:
             raise HTTPException(401, "개인 여행 계정이 필요해요.")
+        taxi_chat.dismiss(s)
         s.update(chat=[], cards={}, chat_options=[])
         return _trip(s)
 
@@ -1217,7 +1231,14 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
         if (watch.signal if watch else "slack_replay" in s) and slack_evidence.question(body.text, implicit=True):
             return _slack(request, s, "ask", body.text, request_id=request_id)
         s["mode"] = _mode(demo_key)
-        out = indoor_chat.reply(s, body.text, _now(s), (body.card_id, body.choice) if body.choice is not None else None) or nearby_chat.reply(s, body.text, _now(s)) or travel_choices.reply(s, body.text) or _booking_said(s, body.text) or _schedule_request(body.text, s["state"], _now(s))
+        button = (body.card_id, body.choice) if body.choice is not None else None
+        out = taxi_chat.reply(s, body.text, button, now=_now(s))
+        taxi_reply = out is not None
+        if not out:
+            out = (indoor_chat.reply(s, body.text, _now(s), button)
+                   or nearby_chat.reply(s, body.text, _now(s))
+                   or travel_choices.reply(s, body.text) or _booking_said(s, body.text)
+                   or _schedule_request(body.text, s["state"], _now(s)))
         if out is None:
             # 소유권을 확인한 여행의 의도 해석만 허용한다. 후속 이벤트 모드는 유지한다.
             mode, store = s["mode"], None
@@ -1240,8 +1261,10 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
             out = chat.reply(query, s["state"], mode, _now(s), active_booking_cards(s["state"], s["steps"]),
                              s.get("bookings"), s.get("chat_options"), reserve,
                              news=next((step["news"] for step in reversed(s["steps"]) if "news" in step), None))
-        s["cards"] = {k: v for k, v in s["cards"].items() if v.get("action", {}).get("type") != indoor_chat.ACTION}
-        _say(s, "user", body.text, request_id=request_id)
+        taxi_chat.dismiss(s)
+        s["cards"] = {k: v for k, v in s["cards"].items()
+                      if v.get("action", {}).get("type") not in (indoor_chat.ACTION, taxi_chat.ACTION)}
+        _say(s, "user", body.text, request_id=request_id, external=taxi_reply)
         if not out.pop("_retry_schedule", False):
             s["chat_options"] = out.get("options", [])
         if out.pop("_delay_impact", None) is not None:
@@ -1261,7 +1284,8 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
             d = _user_event(s, action.pop("type"), **action)
             out["reply"] += f" ({d.reason})"
             status = 409 if d.decision == "hold" else 200
-        _say(s, "assistant", out["reply"], card=out["card"], citations=out.get("citations"), booking_card=out.get("booking_card"))
+        _say(s, "assistant", out["reply"], external=taxi_reply, card=out["card"],
+             citations=out.get("citations"), booking_card=out.get("booking_card"))
         if preview_context := out.pop("_preview", None):
             s["preview_context"] = (s["chat"][-1]["id"], preview_context)
         if ref := out.pop("_travel_info", None):
@@ -1302,6 +1326,32 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
             raise HTTPException(404, "없거나 이미 처리한 카드")
         if card["action"]["type"] == "booking_sync":
             return _confirm_booking(s, body)
+        if card["action"]["type"] == taxi_chat.ACTION:
+            if not s["chat"] or (s["chat"][-1].get("card") or {}).get("card_id") != body.card_id:
+                raise HTTPException(409, "최신 카드에서 다시 선택해 주세요.")
+            if "ok" not in body.model_fields_set or (body.ok and not card["buttons"]):
+                raise HTTPException(422, "항목을 고르고 버튼으로 확인해 주세요.")
+            ctx = card["_context"]
+            if body.ok and "bag" in ctx:
+                if not airport_taxi.available(s) or s["state"].traveler.get("checked_bag") is not None:
+                    raise HTTPException(409, "여행 정보가 바뀌었어요. 공항 택시 견적을 다시 요청해 주세요.")
+                text, status = _chat_option(s, "checked_bag", ctx["bag"])
+                next_card = None
+                if status == 200:
+                    next_step = taxi_chat.reply(s, ctx["resume"])
+                    text += "\n" + next_step["reply"]
+                    next_card = next_step["card"]
+                    _save_chat_card(s, next_card, None)
+            elif body.ok:
+                answer, status = taxi_chat.confirm(s, card, _now(s))
+                text, next_card = answer["reply"], answer["card"]
+                _save_chat_card(s, next_card, None)
+            else:
+                taxi_chat.dismiss(s)
+                text, next_card, status = "택시 견적 확인을 취소했어요. 기존 일정은 그대로예요.", None, 200
+            s["cards"].pop(body.card_id, None)
+            _say(s, "assistant", text, card=next_card, external=True)
+            return JSONResponse({"reply": text, "trip": _trip(s), "llm_calls": 0}, status_code=status)
         weather_card = card["action"]["type"] == indoor_chat.ACTION
         if weather_card and body.ok:
             if "ok" not in body.model_fields_set:
@@ -1320,20 +1370,7 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
         if not body.ok:
             text = "취소했어요. 바뀐 것은 없어요."
         elif (action := dict(card["action"])).pop("type") == "set_option":
-            new, error = policy.set_user_option(s["state"], action["name"], action["value"])  # 그새 상태가 바뀌었을 수 있어 다시 검사
-            if error:
-                text, status = error, 409
-            else:
-                s["state"] = new
-                if "instance_id" in s:
-                    if action["name"] in prefs.SHARED:
-                        s["overrides"].add(action["name"])
-                        new.traveler[action["name"]] = action["value"]
-                    _recalculate(s)
-                text = chat.option_done_text(action["name"], action["value"])
-                stale = [r["proposal_id"] for r in policy.recheck_after_options(s["state"]) if not r["valid"]]
-                if stale:
-                    text += f" 바뀐 설정으로는 대기 중인 제안 {', '.join(stale)}이(가) 조건에 맞지 않아요."
+            text, status = _chat_option(s, action["name"], action["value"])
         elif weather_card or card["action"]["type"] in ("edit_item", "add_item", "undo_schedule"):
             # 그새 상태·시각이 바뀌었을 수 있어 확인 때 다시 검사한다
             before, now = s["state"], _now(s)
@@ -1432,6 +1469,24 @@ def _confirm_booking(s: dict, body) -> JSONResponse:
                 text += "\n" + "\n".join(revised)
     _say(s, "assistant", text, **({"card": next_card} if next_card else {}))
     return JSONResponse({"reply": text, "trip": _trip(s)}, status_code=status)
+
+
+def _chat_option(s, name, value):
+    new, error = policy.set_user_option(s["state"], name, value)
+    if error:
+        return error, 409
+    s["state"] = new
+    if "instance_id" in s:
+        if name in prefs.SHARED:
+            s["overrides"].add(name)
+            new.traveler[name] = value
+        _recalculate(s)
+    text = (f"이번 여행의 위탁 수하물을 ‘{'있음' if value else '없음'}’으로 설정했어요."
+            if name == "checked_bag" and isinstance(value, bool) else chat.option_done_text(name, value))
+    stale = [r["proposal_id"] for r in policy.recheck_after_options(s["state"]) if not r["valid"]]
+    if stale:
+        text += f" 바뀐 설정으로는 대기 중인 제안 {', '.join(stale)}이(가) 조건에 맞지 않아요."
+    return text, 200
 
 
 class ItemIn(BaseModel):
@@ -1643,16 +1698,11 @@ def _review_key(card: dict) -> tuple[str, str]:
 
 
 @app.get("/bookings")
-def get_bookings(request: Request, demo_key: str | None = DemoKey) -> dict:
-    """저장한 선택은 같은 사용자·여행에서만 복원한다. 원본 예제 파일은 그대로 둔다."""
-    if gmail_api.trip_enabled():
-        cards, _, _, _ = _bookings(demo_key)
-        data = {"source": "gmail", "trip_id": None, "tz": load_trip_state().tz, "cards": cards}
-    else:
-        path = ROOT / "frontend" / "public" / "records" / "bookings.json"
-        if not path.exists():
-            raise HTTPException(404, "예약 카드 기록이 없어요.")
-        data = json.loads(path.read_text(encoding="utf-8"))
+def get_bookings(request: Request, demo_key: str | None = DemoKey, start: date | None = None, end: date | None = None) -> dict:
+    """저장한 선택은 같은 사용자·여행에서만 복원한다. 원본 예제 파일은 그대로 둔다.
+    start·end: 여행 기간(온보딩·메일 연결 화면에서 고름). 그 기간의 예약만 '확실'로 고른다."""
+    cards, _ = _bookings(demo_key, _period(start, end))
+    data = {"source": "gmail", "trip_id": None, "tz": load_trip_state().tz, "cards": cards}
     store = trip_memory.connect(request)
     if store:
         row = store.load(trip_memory.requested_trip(request))
@@ -1662,8 +1712,18 @@ def get_bookings(request: Request, demo_key: str | None = DemoKey) -> dict:
     return data
 
 
+def _locate(state) -> None:
+    """예약 메일의 주소로 지도 좌표를 찾는다(카카오→Google, 정확히 한 곳일 때만, 하루 상한 안에서).
+    못 찾으면 비워 둔다: 이름으로 좌표를 짐작하지 않는다. 항공편은 공항 코드로 그린다."""
+    for item in state.items:
+        if item.type != "flight" and not routes.point(item) and (point := routes.geocode(getattr(item, "location", None))):
+            item.coords = item.place_coords = point
+
+
 class CreateTripIn(BaseModel):
     selected: dict[str, dict[str, str]]  # 고른 카드 ID → 사용자가 고친 값(칸 이름 → 글자)
+    start: date | None = None  # 여행 기간. 예약 목록을 읽을 때와 같은 값이어야 같은 카드가 나온다
+    end: date | None = None
 
 
 @app.post("/trip")
@@ -1671,7 +1731,7 @@ def create_trip(request: Request, body: CreateTripIn, demo_key: str | None = Dem
     """고른 예약 카드로 새 여행을 연다(#166). 실제 예약은 바꾸지 않고, 모델 호출 0회."""
     from reroute.agent.booking_extract import Card
 
-    cards, mails, booking_trip, from_gmail = _bookings(demo_key)
+    cards, mails = _bookings(demo_key, _period(body.start, body.end))
     store = trip_memory.connect(request)
     with _LOCK:
         template = load_trip_state()
@@ -1705,20 +1765,16 @@ def create_trip(request: Request, body: CreateTripIn, demo_key: str | None = Dem
             state = build_trip(template, [Card.model_validate(c) for c in cards], body.selected)
         except ValueError as e:
             raise HTTPException(422, str(e)) from e
-        times = [datetime.fromisoformat(t) for i in state.items for k in ("arrive", "pickup_at", "at", "checkin_until")
-                 if isinstance(t := getattr(i, k, None), str)]
+        _locate(state)
         picked = [c for c in cards if c["id"] in body.selected]
-        s = {"scenario_id": "custom", "mode": (_gmail_mode if from_gmail else _mode)(demo_key), "state": state, "steps": [], "seq": 0, "events": {},
+        s = {"scenario_id": "custom", "mode": _gmail_mode(demo_key), "state": state, "steps": [], "seq": 0, "events": {},
              "onboarded": onboarded, "chat": [], "cards": {}, "chat_options": [],
-             "bookings": chat.booking_sources(picked, mails, booking_trip, booking_trip)}  # 고른 예약 메일만 근거로
-        if from_gmail:
-            # 실제 메일함의 여행은 실제 시각으로 돈다. 이후 소식 메일은 세션을 열 때마다 관문·에이전트로 들어간다
-            # 예제 택시·리무진 운임은 실제 메일 여행의 근거로 쓰지 않는다.
-            state.alternatives = []
-            s.update(gmail=True, clock="gmail", created_at=datetime.now(ZoneInfo(state.tz)))
-            s["gmail_booking"] = gmail_api.trip_booking([m for m in mails if m.record_id in body.selected], state)
-        else:
-            s.update(scenario_time=min(times, default=datetime.now(UTC)), started=monotonic())
+             "bookings": chat.booking_sources(picked, mails, None, None)}  # 고른 예약 메일만 근거로
+        # 실제 메일함의 여행은 실제 시각으로 돈다. 이후 소식 메일은 세션을 열 때마다 관문·에이전트로 들어간다
+        # 예제 택시·리무진 운임은 실제 메일 여행의 근거로 쓰지 않는다.
+        state.alternatives = []
+        s.update(gmail=True, clock="gmail", created_at=datetime.now(ZoneInfo(state.tz)))
+        s["gmail_booking"] = gmail_api.trip_booking([m for m in mails if m.record_id in body.selected], state)
         if store:
             request.state.trip_revision = 0
             reviews = []

@@ -17,7 +17,7 @@ from reroute.types import Event
 
 
 @pytest.fixture
-def db(monkeypatch):
+def db(monkeypatch, gmail_inbox):
     monkeypatch.setenv("SUPABASE_URL", "https://example.supabase.co")
     monkeypatch.setenv("SUPABASE_PUBLISHABLE_KEY", "sb_publishable_test")
     monkeypatch.setenv("REROUTE_MODE", "cached")
@@ -1412,7 +1412,7 @@ def test_gmail_booking_trip_reconnects_without_reopening_settled_news(db, monkey
     cards = c.get("/bookings").json()["cards"]
     hotel = next(card for card in cards if card["kind"] == "hotel")
     monkeypatch.setattr(gmail_api, "trip_enabled", lambda: True)
-    monkeypatch.setattr(gmail_api, "booking_cards", lambda mode: (cards, []))
+    monkeypatch.setattr(gmail_api, "booking_cards", lambda mode, period=None: (cards, []))
     monkeypatch.setattr(gmail_api, "received", list)
     data = c.post("/trip", json={"selected": {hotel["id"]: {"deadline": "22:00"}}}).json()
     uid = c.headers["X-Trip-Id"] = data["instance_id"]
@@ -1430,6 +1430,44 @@ def test_gmail_booking_trip_reconnects_without_reopening_settled_news(db, monkey
     assert restored["gmail_seen"] == {"mail-old"}
 
 
+def test_live_taxi_from_saved_flight_and_direct_appointment_without_mail(db, monkeypatch):
+    """수집기가 저장한 도착편과 직접 입력한 약속으로 견적을 승인하고 재시작한다."""
+    from reroute.pipeline import routes
+
+    rows, _ = db
+    monkeypatch.setenv("REROUTE_PUBLIC", "1")
+    monkeypatch.setenv("REROUTE_KAKAO_REST_KEY", "fake-key")
+    monkeypatch.setattr(api, "_now", lambda s: datetime.fromisoformat("2027-05-24T17:50:00+09:00"))
+    monkeypatch.setattr(gmail_api, "received", lambda: pytest.fail("메일 조회 금지"))
+    monkeypatch.setattr(routes, "taxi_places", lambda q: [(q, {"latitude": 33.48, "longitude": 126.53})])
+    monkeypatch.setattr(routes, "taxi_summary", lambda *a, **kw: {"duration": 1200, "fare": {"taxi": 7000, "toll": 0}})
+    c = start()
+    uid = c.post("/trips", json={"title": "제주"}).json()["instance_id"]
+    c.headers["X-Trip-Id"] = uid
+    archive = rows[uid]["itinerary"]
+    assert archive["clock"] == "live"
+    archive["items"] = [{"id": "AIR-1", "type": "flight", "status": "booked", "revision": 1, "flight": "RR901",
+                         "arrive": "2027-05-24T18:00:00+09:00", "destination": "CJU",
+                         "baggage_min_checked": 20, "baggage_min_none": 10}]
+    archive["plan"] = ["AIR-1"]
+    trip_memory._active.clear()
+    assert trip(c)["taxi_airports"] == {"AIR-1": "CJU"}
+    assert c.post("/options", json={"checked_bag": True}).is_success
+    assert c.post("/items", json={"name": "제주 식당", "at": "2027-05-24T20:00:00+09:00"}).is_success
+    result = c.post("/chat", json={"text": "공항에서 약속까지 택시비 얼마야?"})
+    for action in ("장소 검색", "예상 요금 조회", "다시 확인하고 저장"):
+        assert result.is_success, result.text
+        card = result.json()["trip"]["chat"][-1]["card"]
+        assert action in card["buttons"]
+        assert "airport_taxi" not in rows[uid]["itinerary"]
+        result = c.post("/chat/confirm", json={"card_id": card["card_id"], "ok": True})
+    assert result.is_success and rows[uid]["itinerary"]["airport_taxi"]["cost"] == 7000
+    trip_memory._active.clear()
+    assert trip(c)["airport_taxi"]["cost"] == 7000
+    assert "7,000원" in c.post("/chat", json={"text": "저장한 택시 견적 보여줘"}).json()["reply"]
+    assert "airport_taxi" not in trip(start("B"))
+
+
 @pytest.mark.parametrize("delayed", [False, True])
 def test_airport_taxi_only_restores_approved_receipt_in_its_trip(db, monkeypatch, delayed):
     from reroute.pipeline import routes
@@ -1443,7 +1481,7 @@ def test_airport_taxi_only_restores_approved_receipt_in_its_trip(db, monkeypatch
         next(i for i in state.items if i.type == "flight").arrival_airport = "CJU"
 
     monkeypatch.setattr(gmail_api, "trip_enabled", lambda: True)
-    monkeypatch.setattr(gmail_api, "booking_cards", lambda mode: (cards, []))
+    monkeypatch.setattr(gmail_api, "booking_cards", lambda mode, period=None: (cards, []))
     monkeypatch.setattr(gmail_api, "trip_booking", booking)
     monkeypatch.setattr(gmail_api, "received", list)
     monkeypatch.setattr(gmail_api, "news", lambda s: [])

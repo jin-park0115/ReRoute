@@ -57,6 +57,7 @@ class Mail(BaseModel):
     record_id: str
     sender: str  # 확인된 발신자의 등록 이름, 아니면 "미확인 발신자"
     verified: bool
+    signed: bool = False  # 수신 서버가 DKIM·DMARC 통과를 남김(등록 발신자가 아니어도). 항공사·숙소 실제 예약 메일 판별용
     item: str | None = None  # 등록 업체면 담당 예약 항목
     subject: str
     text: str
@@ -86,6 +87,7 @@ def parse_mail(raw: bytes, senders: dict[str, dict]) -> Mail:
         record_id="mail-" + hashlib.sha256(str(msg["Message-ID"] or raw[:500]).encode()).hexdigest()[:12],
         sender=info["label"] if info and signed else "미확인 발신자",  # 사칭 메일에 업체 이름을 붙이지 않는다
         verified=bool(info) and signed,
+        signed=signed,
         item=item,
         subject=subject,
         text=_text(msg),
