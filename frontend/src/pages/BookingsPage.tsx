@@ -67,6 +67,7 @@ export function BookingsPage({ go, onCreate, legacyId }: { legacyId?: string; on
       <button className="primary" onClick={() => { setError(''); setData(null); setAttempt(attempt + 1) }}>다시 시도</button>
     </>}
     <button className="link min-h-11 w-full text-center" onClick={() => go('chat')}>{needsConsent ? 'Gmail 없이 계속하기' : '나중에 다시 할게요'}</button>
+    <BottomBar page="bookings" go={go} />
   </>
   if (asking) return <>
     <button type="button" className="link flex items-center gap-1" onClick={() => go('home')}>
