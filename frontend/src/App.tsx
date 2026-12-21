@@ -17,7 +17,7 @@ import { SettingsPage } from './pages/SettingsPage'
 import { API_URL, chooseTrip, getTrip, keepSlackTab, type OnboardingTrip, type TripSummary } from './services/api'
 import { TripMenu } from './components/common/TripMenu'
 import { personal } from './services/session'
-import { resumeBookings, resumeLegacyId } from './services/googleAuth'
+import { loadGmail, resumeBookings, resumeLegacyId } from './services/googleAuth'
 import type { Traveler } from './services/onboarding'
 
 // 시연 모드: 주소에 ?demo가 있을 때만 시나리오 전환·기록 정보가 보인다
@@ -39,9 +39,10 @@ function FirstScreen() {
   useEffect(() => {
     if (!API_URL) return
     let active = true
-    Promise.race([getTrip(), new Promise<null>((done) => { window.setTimeout(() => done(null), 5000) })]).then((t) => {
+    // 새로고침해도 서버의 Gmail 세션(처음 연결부터 55분)을 이어 받는다
+    const mail = personal ? loadGmail().catch(() => undefined) : undefined
+    Promise.all([Promise.race([getTrip(), new Promise<null>((done) => { window.setTimeout(() => done(null), 5000) })]), mail]).then(([t]) => {
       if (!active) return
-      // 전체 새로고침 없이 이동해야 동의한 탭의 Gmail 연결이 유지된다.
       setOnboarding(t?.onboarded === false && !t.chat.length)
       setChecked(true)
     }, () => { if (active) setChecked(true) })
