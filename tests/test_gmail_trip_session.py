@@ -588,3 +588,27 @@ def test_trip_name_is_destination_and_first_day_not_mail_subject():
         if item.type == "flight":
             item.status = "cancelled"
     assert Itinerary.capture({"state": state, "created_at": datetime(2026, 12, 21, tzinfo=UTC)}).label.startswith("내 여행 · ")
+
+
+def test_trip_name_survives_odd_times_round_trips_and_reopening():
+    from datetime import UTC, datetime
+
+    from reroute.trip_history import Itinerary
+
+    created = datetime(2026, 12, 21, tzinfo=UTC)
+    state = build_trip(load_trip_state(), cards(), {c.id: {} for c in cards()})
+    outbound = next(i for i in state.items if i.type == "flight")
+    back = outbound.model_copy(update={"id": "FLT-BACK", "location": "GMP", "arrival_airport": "GMP",
+                                       "depart": "2027-01-16T18:00:00+09:00", "arrive": "2027-01-16T19:10:00+09:00"})
+    state.items.insert(0, back)  # 돌아오는 편이 목록 앞에 있어도
+    next(i for i in state.items if i.type != "flight").at = ""  # 빈 시각이 있어도 저장된다
+    saved = Itinerary.capture({"state": state, "created_at": created})
+    assert saved.label.startswith("제주 여행 · ")
+
+    # 예전 자동 이름은 다시 열어도 새 규칙으로 바뀌고, 사용자가 붙인 이름은 그대로 남는다
+    old = saved.model_copy(update={"label": "렌터카 예약 확정 안내 (HL-0115) · 2026.12.21"})
+    session = {"state": state, "created_at": created, "label": old.label, "named": old.named}
+    assert Itinerary.capture(session).label.startswith("제주 여행 · ")
+    named = Itinerary.capture({**session, "label": "가족 여행 · 2026.12.21", "named": True})
+    assert named.label == "가족 여행 · 2026.12.21" and named.named
+    assert Itinerary.model_validate_json(named.model_dump_json()).named
