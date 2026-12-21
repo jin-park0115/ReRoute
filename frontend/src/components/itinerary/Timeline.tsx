@@ -24,13 +24,17 @@ function Gap({ from, to }: { from: string; to: string }) {
   )
 }
 
-function Row({ row, n, time, children }: { row: TimelineRow; n: number; time: ReactNode; children?: ReactNode }) {
+function Row({ row, n, time, children, onNumber }: { row: TimelineRow; n: number; time: ReactNode; children?: ReactNode; onNumber?: () => void }) {
   const tone = row.badge?.tone
   const risk = tone === 'warn'
+  const dot = `grid size-6 place-items-center rounded-full text-xs font-bold ${row.muted ? 'bg-field text-white' : DOT[tone ?? 'none']}`
   return (
     <div className={`relative -mx-[21px] flex gap-3 px-[21px] py-1.5 ${risk ? 'bg-[#eef3fc]' : ''}`}>
       <div className="z-[1] flex w-12 flex-none flex-col items-center pt-3.5">
-        <span className={`grid size-6 place-items-center rounded-full text-xs font-bold ${row.muted ? 'bg-field text-white' : DOT[tone ?? 'none']}`}>{n}</span>
+        {onNumber
+          ? <button type="button" onClick={onNumber} aria-label={`${n}번 지도에서 보기`}
+            className={`${dot} relative transition-transform active:scale-90 before:absolute before:-inset-2.5 before:content-['']`}>{n}</button>
+          : <span className={dot}>{n}</span>}
         <small className={`mt-1 text-xs tabular-nums ${risk ? 'font-semibold text-[#d0604f]' : 'text-mute'}`}>{time}</small>
       </div>
       <div className={`flex min-w-0 flex-1 items-center gap-2 rounded-2xl bg-white p-4 shadow-[0_2px_10px_rgb(21_44_54/0.07)] ${row.muted ? 'opacity-55' : ''}`}>
@@ -47,10 +51,11 @@ function Row({ row, n, time, children }: { row: TimelineRow; n: number; time: Re
 }
 
 /** 날짜 칩을 누르면 그 날로 내려간다 */
-export function Timeline({ days, renderRow, single }: {
+export function Timeline({ days, renderRow, single, onNumber }: {
   days: TimelineDay[]
   single?: boolean // 하루만 보일 때: 날짜 칩·머리 없이
   renderRow?: (row: TimelineRow) => ReactNode | undefined // 지우기 확인처럼 줄을 바꿔 그릴 때
+  onNumber?: (row: TimelineRow) => (() => void) | undefined // 지도에 핀이 있는 일정이면 번호를 눌러 지도로
 }) {
   const jump = (key: string) => document.getElementById(`day-${key}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   return (
@@ -75,7 +80,7 @@ export function Timeline({ days, renderRow, single }: {
               <div key={row.key} id={`row-${row.key}`} className="scroll-mt-24 rounded-2xl">
                 {n > 0 && <Gap from={d.rows[n - 1].at} to={row.at} />}
                 {renderRow?.(row) ?? (
-                  <Row row={row} n={n + 1} time={row.time}>{row.action}</Row>
+                  <Row row={row} n={n + 1} time={row.time} onNumber={onNumber?.(row)}>{row.action}</Row>
                 )}
               </div>
             ))}

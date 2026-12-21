@@ -59,6 +59,7 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
   const [askBooking, setAskBooking] = useState(false)
   const [sharedRevision, setSharedRevision] = useState<number>()
   const [filling, setFilling] = useState<'connect' | 'add' | null>(null) // 루티 탭 안에서 일정을 채우는 중: 읽을 곳 고르기·직접 추가
+  const [addFrom, setAddFrom] = useState<'chat' | 'itinerary'>('chat') // 직접 추가를 연 곳: '나중에 할게요'로 돌아간다
   const { toast, node: toastNode } = useToast()
   const go = (p: Page) => {
     setPage(p)
@@ -142,14 +143,14 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
   else if (r.busy) body = <Busy text={r.busy === 'rechecking' ? '승인 전에 최신 항공 정보를 다시 확인하고 있어요' : '새 소식이 일정에 주는 영향을 확인하고 있어요'} />
   else {
     const props = { r, trip, go, demo }
-    body = page === 'itinerary' ? <ItineraryPage {...props} toast={toast} />
+    body = page === 'itinerary' ? <ItineraryPage {...props} toast={toast} onAdd={() => { go('chat'); setFilling('add'); setAddFrom('itinerary') }} />
       : page === 'messages' ? <MessagesPage {...props} toast={toast} edits={edits} setEdits={setEdits} />
         : page === 'alternatives' ? <AlternativesPage key={r.session} {...props} />
-          : page === 'chat' && filling === 'add' ? <AddItemPage {...props} onDone={(p) => { setAskBooking(false); go(p) }} />
+          : page === 'chat' && filling === 'add' ? <AddItemPage {...props} onDone={(p) => { setAskBooking(false); go(p === 'chat' ? addFrom : p); setAddFrom('chat') }} />
           : page === 'chat' && filling === 'connect' ? <ConnectPage go={go} onGmail={() => { setAskBooking(false); go('bookings') }} />
           : page === 'chat' ? <ChatPage key={r.session} {...props} askBooking={askBooking}
             onReselect={id => { go('bookings'); setLegacyId(id) }} onConnect={() => { setFilling('connect'); window.scrollTo(0, 0) }}
-            onAdd={() => { setFilling('add'); window.scrollTo(0, 0) }}
+            onAdd={() => { setFilling('add'); setAddFrom('chat'); window.scrollTo(0, 0) }}
             onRestart={(t) => { setAskBooking(false); setSharedRevision(t.shared_revision); setTaste(t.traveler) }} />
           : page === 'settings' ? <SettingsPage key={r.session} {...props} toast={toast} />
           : <HomePage {...props} />

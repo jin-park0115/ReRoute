@@ -73,6 +73,7 @@ def build_trip(template: TripState, cards: list[Card], selected: dict[str, dict[
             if not at:
                 raise ValueError("렌터카 픽업 시각이 필요해요.")
             item.name, item.pickup_at = title, at.isoformat()
+            item.location = values.get("location") or getattr(item, "location", None)  # 메일의 지점 주소: 지도 좌표 찾기에
             if not match_named:  # 예제 지점의 영업시간은 빌리지 않는다. 메일에 마감이 없으면 팀이 정한 21:00(12/17)
                 item.opens, item.closes = None, RENTAL_CLOSES
             if deadline:

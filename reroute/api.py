@@ -52,6 +52,7 @@ from reroute.gates.prefilter import _impacts, gate_in, no_impact
 from reroute.gates.recheck import pending_for_flight, superseded_question
 from reroute.pipeline import (
     airport_taxi,
+    routes,
     slack_cards,
     slack_evidence,
     slack_oauth,
@@ -1573,6 +1574,14 @@ def get_bookings(request: Request, demo_key: str | None = DemoKey, start: date |
     return data
 
 
+def _locate(state) -> None:
+    """예약 메일의 주소로 지도 좌표를 찾는다(카카오→Google, 정확히 한 곳일 때만, 하루 상한 안에서).
+    못 찾으면 비워 둔다: 이름으로 좌표를 짐작하지 않는다. 항공편은 공항 코드로 그린다."""
+    for item in state.items:
+        if item.type != "flight" and not routes.point(item) and (point := routes.geocode(getattr(item, "location", None))):
+            item.coords = item.place_coords = point
+
+
 class CreateTripIn(BaseModel):
     selected: dict[str, dict[str, str]]  # 고른 카드 ID → 사용자가 고친 값(칸 이름 → 글자)
     start: date | None = None  # 여행 기간. 예약 목록을 읽을 때와 같은 값이어야 같은 카드가 나온다
@@ -1618,6 +1627,7 @@ def create_trip(request: Request, body: CreateTripIn, demo_key: str | None = Dem
             state = build_trip(template, [Card.model_validate(c) for c in cards], body.selected)
         except ValueError as e:
             raise HTTPException(422, str(e)) from e
+        _locate(state)
         picked = [c for c in cards if c["id"] in body.selected]
         s = {"scenario_id": "custom", "mode": _gmail_mode(demo_key), "state": state, "steps": [], "seq": 0, "events": {},
              "onboarded": onboarded, "chat": [], "cards": {}, "chat_options": [],
