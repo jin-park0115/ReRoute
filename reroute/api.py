@@ -41,6 +41,7 @@ from reroute.agent import (
     chat_undo,
     indoor_chat,
     nearby_chat,
+    taxi_chat,
     tools_read,
     travel_choices,
     user_events,
@@ -866,6 +867,7 @@ def clear_chat(request: Request):
     with _session(request, None, allow_finished=True) as s:
         if "instance_id" not in s:
             raise HTTPException(401, "개인 여행 계정이 필요해요.")
+        taxi_chat.dismiss(s)
         s.update(chat=[], cards={}, chat_options=[])
         return _trip(s)
 
@@ -1109,7 +1111,13 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
         if (watch.signal if watch else "slack_replay" in s) and slack_evidence.question(body.text, implicit=True):
             return _slack(request, s, "ask", body.text, request_id=request_id)
         s["mode"] = _mode(demo_key)
-        out = indoor_chat.reply(s, body.text, _now(s), (body.card_id, body.choice) if body.choice is not None else None) or nearby_chat.reply(s, body.text, _now(s)) or travel_choices.reply(s, body.text) or _schedule_request(body.text, s["state"], _now(s))
+        button = (body.card_id, body.choice) if body.choice is not None else None
+        out = taxi_chat.reply(s, body.text, button)
+        taxi_reply = out is not None
+        if not out:
+            out = (indoor_chat.reply(s, body.text, _now(s), button)
+                   or nearby_chat.reply(s, body.text, _now(s))
+                   or travel_choices.reply(s, body.text) or _schedule_request(body.text, s["state"], _now(s)))
         if out is None:
             # 소유권을 확인한 여행의 의도 해석만 허용한다. 후속 이벤트 모드는 유지한다.
             mode, store = s["mode"], None
@@ -1132,7 +1140,9 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
             out = chat.reply(query, s["state"], mode, _now(s), active_booking_cards(s["state"], s["steps"]),
                              s.get("bookings"), s.get("chat_options"), reserve,
                              news=next((step["news"] for step in reversed(s["steps"]) if "news" in step), None))
-        s["cards"] = {k: v for k, v in s["cards"].items() if v.get("action", {}).get("type") != indoor_chat.ACTION}
+        taxi_chat.dismiss(s)
+        s["cards"] = {k: v for k, v in s["cards"].items()
+                      if v.get("action", {}).get("type") not in (indoor_chat.ACTION, taxi_chat.ACTION)}
         _say(s, "user", body.text, request_id=request_id)
         if not out.pop("_retry_schedule", False):
             s["chat_options"] = out.get("options", [])
@@ -1153,7 +1163,8 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
             d = _user_event(s, action.pop("type"), **action)
             out["reply"] += f" ({d.reason})"
             status = 409 if d.decision == "hold" else 200
-        _say(s, "assistant", out["reply"], card=out["card"], citations=out.get("citations"), booking_card=out.get("booking_card"))
+        _say(s, "assistant", out["reply"], external=taxi_reply, card=out["card"],
+             citations=out.get("citations"), booking_card=out.get("booking_card"))
         if preview_context := out.pop("_preview", None):
             s["preview_context"] = (s["chat"][-1]["id"], preview_context)
         if ref := out.pop("_travel_info", None):
@@ -1191,6 +1202,32 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
         card = s["cards"].get(body.card_id)
         if card is None:
             raise HTTPException(404, "없거나 이미 처리한 카드")
+        if card["action"]["type"] == taxi_chat.ACTION:
+            if not s["chat"] or (s["chat"][-1].get("card") or {}).get("card_id") != body.card_id:
+                raise HTTPException(409, "최신 카드에서 다시 선택해 주세요.")
+            if "ok" not in body.model_fields_set or (body.ok and card["choices"]):
+                raise HTTPException(422, "항목을 고르고 버튼으로 확인해 주세요.")
+            ctx = card["_context"]
+            if body.ok and "bag" in ctx:
+                if not taxi_chat.available(s) or s["state"].traveler.get("checked_bag") is not None:
+                    raise HTTPException(409, "여행 정보가 바뀌었어요. 공항 택시 견적을 다시 요청해 주세요.")
+                text, status = _chat_option(s, "checked_bag", ctx["bag"])
+                next_card = None
+                if status == 200:
+                    next_step = taxi_chat.reply(s, ctx["resume"])
+                    text += "\n" + next_step["reply"]
+                    next_card = next_step["card"]
+                    _save_chat_card(s, next_card, None)
+            elif body.ok:
+                answer, status = taxi_chat.confirm(s, card, _now(s))
+                text, next_card = answer["reply"], answer["card"]
+                _save_chat_card(s, next_card, None)
+            else:
+                taxi_chat.dismiss(s)
+                text, next_card, status = "택시 견적 확인을 취소했어요. 기존 일정은 그대로예요.", None, 200
+            s["cards"].pop(body.card_id, None)
+            _say(s, "assistant", text, card=next_card, external=True)
+            return JSONResponse({"reply": text, "trip": _trip(s), "llm_calls": 0}, status_code=status)
         weather_card = card["action"]["type"] == indoor_chat.ACTION
         if weather_card and body.ok:
             if "ok" not in body.model_fields_set:
@@ -1209,20 +1246,7 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
         if not body.ok:
             text = "취소했어요. 바뀐 것은 없어요."
         elif (action := dict(card["action"])).pop("type") == "set_option":
-            new, error = policy.set_user_option(s["state"], action["name"], action["value"])  # 그새 상태가 바뀌었을 수 있어 다시 검사
-            if error:
-                text, status = error, 409
-            else:
-                s["state"] = new
-                if "instance_id" in s:
-                    if action["name"] in prefs.SHARED:
-                        s["overrides"].add(action["name"])
-                        new.traveler[action["name"]] = action["value"]
-                    _recalculate(s)
-                text = chat.option_done_text(action["name"], action["value"])
-                stale = [r["proposal_id"] for r in policy.recheck_after_options(s["state"]) if not r["valid"]]
-                if stale:
-                    text += f" 바뀐 설정으로는 대기 중인 제안 {', '.join(stale)}이(가) 조건에 맞지 않아요."
+            text, status = _chat_option(s, action["name"], action["value"])
         elif weather_card or card["action"]["type"] in ("edit_item", "add_item", "undo_schedule"):
             # 그새 상태·시각이 바뀌었을 수 있어 확인 때 다시 검사한다
             before, now = s["state"], _now(s)
@@ -1290,6 +1314,24 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
         s["chat_options"] = next_options
         _say(s, "assistant", text, **({"card": next_card} if next_card else {}))
         return JSONResponse({"reply": text, "trip": _trip(s)}, status_code=status)
+
+
+def _chat_option(s, name, value):
+    new, error = policy.set_user_option(s["state"], name, value)
+    if error:
+        return error, 409
+    s["state"] = new
+    if "instance_id" in s:
+        if name in prefs.SHARED:
+            s["overrides"].add(name)
+            new.traveler[name] = value
+        _recalculate(s)
+    text = (f"이번 여행의 위탁 수하물을 ‘{'있음' if value else '없음'}’으로 설정했어요."
+            if name == "checked_bag" and isinstance(value, bool) else chat.option_done_text(name, value))
+    stale = [r["proposal_id"] for r in policy.recheck_after_options(s["state"]) if not r["valid"]]
+    if stale:
+        text += f" 바뀐 설정으로는 대기 중인 제안 {', '.join(stale)}이(가) 조건에 맞지 않아요."
+    return text, 200
 
 
 class ItemIn(BaseModel):

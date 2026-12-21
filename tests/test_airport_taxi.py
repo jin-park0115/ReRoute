@@ -434,3 +434,162 @@ def test_destination_edit_discards_manual_coordinates_before_lookup(room):
     result = c.post("/airport-taxi", json={"quote_id": first["quote_id"]})
     assert result.status_code == 409 and "목적지" in result.json()["message"]
     assert "quote_id" not in result.json() and len(requests) == 1
+
+
+def _ask(c, text="공항에서 숙소까지 택시비 얼마야?", **extra):
+    answer = c.post("/chat", json={"text": text, **extra})
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["llm_calls"] == 0
+    return answer.json()["trip"]["chat"][-1]
+
+
+def _confirm(c, msg, ok=True, status=200):
+    response = c.post("/chat/confirm", json={"card_id": msg["card"]["card_id"], "ok": ok})
+    assert response.status_code == status, response.text
+    return response.json()["trip"]["chat"][-1]
+
+
+def test_chat_taxi_route_then_save_and_read(room):
+    c, body, requests, _, state = room
+    state.items[3].place_coords = body["destination"]
+    prompt = _ask(c)
+    assert "예상 요금 조회" in prompt["card"]["buttons"] and not requests
+    assert "_context" not in prompt["card"]
+    assert c.post("/chat/confirm", json={"card_id": prompt["card"]["card_id"]}).status_code == 422
+    quote = _confirm(c, prompt)
+    for text in ("10,000원", "18:51", "카카오모빌리티", "통행료 1,000원", "해솔 스테이"):
+        assert text in quote["text"]
+    assert len(requests) == 1 and not api._S.get("airport_taxi")
+    assert "quote_id" not in str(quote)
+    assert "저장했어요" in _confirm(c, quote)["text"] and len(requests) == 2
+    assert api._S["airport_taxi"].cost == 10000
+    assert c.post("/chat/confirm", json={"card_id": quote["card"]["card_id"], "ok": True}).status_code == 404
+    assert "10,000원" in _ask(c, "저장한 택시 견적 보여줘")["text"]
+    state.items[3].revision += 1
+    expired = _ask(c, "저장한 택시 견적 보여줘")["text"]
+    assert "목적지" in expired and "10,000원" not in expired and len(requests) == 2
+
+
+def test_chat_taxi_ambiguous_place_requires_selection(room, monkeypatch):
+    c, body, requests, _, state = room
+    state.items[3].location = "해솔로 11"
+    seen = []
+
+    def search(query):
+        seen.append(query)
+        return [("해솔 서쪽", {"latitude": 33.42, "longitude": 126.41}), ("해솔 동쪽", body["destination"])]
+
+    monkeypatch.setattr(routes, "taxi_places", search)
+    pick = _ask(c, "공항 택시 견적 보여줘")
+    assert len(pick["card"]["choices"]) == 2 and not seen
+    button = next(n for n, row in enumerate(pick["card"]["choices"]) if "해솔" in row)
+    prompt = _ask(c, f"{button + 1}번", card_id=pick["card"]["card_id"], choice=button)
+    assert not seen and "해솔로 11" in prompt["text"]
+    choices = _confirm(c, prompt)
+    assert seen == ["해솔로 11"] and not requests
+    assert "latitude" not in str(choices)
+    assert c.post("/chat/confirm", json={"card_id": choices["card"]["card_id"], "ok": True}).status_code == 422
+    route = _ask(c, "2번")
+    assert "해솔 동쪽" in route["text"] and not requests
+    quote = _confirm(c, route)
+    assert requests[0][1]["params"]["destination"] == "126.53,33.48"
+    _confirm(c, quote, ok=False)
+    assert not api._S.get("airport_taxi") and not api._S.get("pending_taxi") and len(requests) == 1
+    history = str(trip_history.transcript(api._S["chat"]))
+    assert "해솔로 11" not in history and "해솔 동쪽" not in history and "10,000원" not in history
+
+
+def test_chat_taxi_date_boundary_and_multiple_flights(room):
+    c, _, requests, _, state = room
+    state.items[2].at = "2027-05-25T12:30:00+09:00"
+    prompt = _ask(c, "공항 택시 견적 보여줘")
+    assert "해솔" in prompt["text"] and not prompt["card"]["choices"]
+    state.items[0].arrive = "2027-05-24T23:30:00+09:00"
+    state.items[2].at = "2027-05-25T00:30:00+09:00"
+    state.items.append(state.items[0].model_copy(update={"id": "second", "flight": "RR902"}))
+    msg = _ask(c, "공항에서 약속까지 택시 견적")
+    assert len(msg["card"]["choices"]) == 2
+    assert all("05/25 00:30" in label for label in msg["card"]["choices"])
+    assert "RR902" in _ask(c, "RR902 공항에서 약속까지 택시 견적")["text"]
+    assert not requests
+
+
+def test_chat_taxi_location_change_before_search(room):
+    c, _, requests, _, state = room
+    prompt = _ask(c)
+    state.items[3].location = "다른 주소"
+    assert "바뀌었어요" in _confirm(c, prompt, status=409)["text"]
+    assert not requests
+
+
+def test_chat_taxi_retry_and_explicit_approval(room):
+    c, body, requests, summary, state = room
+    state.items[3].place_coords = body["destination"]
+    old = _confirm(c, _ask(c))
+    summary["fare"]["taxi"] = 8000
+    new = _confirm(c, old, status=409)
+    assert "9,000원" in new["text"] and not api._S.get("airport_taxi")
+    _ask(c, "취소")
+    assert c.post("/chat/confirm", json={"card_id": new["card"]["card_id"], "ok": True}).status_code == 404
+    assert not api._S.get("airport_taxi") and not api._S.get("pending_taxi") and len(requests) == 2
+
+
+def test_chat_taxi_cannot_afford_or_lost_flight(room):
+    c, body, requests, summary, state = room
+    state.items[3].place_coords = body["destination"]
+    summary["fare"]["taxi"] += 1
+    excluded = _confirm(c, _ask(c), status=409)
+    assert "예산" in excluded["text"] and not excluded["card"]
+    summary["fare"]["taxi"] -= 1
+    msg = _confirm(c, _ask(c))
+    api._S["cancelled_arrivals"] = {"FLT-1"}
+    assert "결항" in _confirm(c, msg, status=409)["text"]
+    assert not api._S.get("airport_taxi") and len(requests) == 2
+
+
+def test_chat_taxi_no_guess_or_paid_calls(room, monkeypatch):
+    c, _, requests, _, state = room
+    monkeypatch.setattr(routes, "taxi_places", lambda _: [])
+    failed = _confirm(c, _ask(c), status=409)
+    assert "정확한 위치" in failed["text"] and not failed["card"]
+    state.traveler["checked_bag"] = None
+    assert "위탁 수하물" in _ask(c)["text"]
+    assert not requests
+
+
+@pytest.mark.parametrize("text", ["택시로 해줘", "택시 승인해줘", "공항까지 택시랑 버스 비교", "공항 택시 말고 리무진"])
+def test_chat_taxi_does_not_take_over_other_intents(room, text):
+    assert api.taxi_chat.reply(api._S, text) is None
+
+
+@pytest.mark.parametrize(("selection", "value"), [("1번", True), ("위탁 수하물 없어", False)])
+def test_chat_taxi_bag_only_after_confirm(room, selection, value):
+    c, _, requests, _, state = room
+    state.traveler["checked_bag"] = None
+    question = _ask(c)
+    assert question["card"]["choices"] == ["위탁 수하물 있음", "위탁 수하물 없음"]
+    prompt = _ask(c, selection)
+    assert api._S["state"].traveler["checked_bag"] is None
+    follow = _confirm(c, prompt)
+    assert api._S["state"].traveler["checked_bag"] is value
+    assert "장소 검색" in follow["card"]["buttons"] and "해솔" in follow["text"] and not requests
+
+
+def test_taxi_place_search_does_not_guess_from_multiple_results(room, monkeypatch):
+    calls = []
+
+    def get(url, **kwargs):
+        calls.append(kwargs["params"])
+        docs = [{"place_name": "해솔", "road_address_name": "제주로 11", "y": "33.4", "x": "126.3"},
+                {"place_name": "해솔", "address_name": "제주로 12", "y": "33.5", "x": "126.4"},
+                {"place_name": "위치 불명", "x": "126"}]
+        return httpx.Response(200, request=httpx.Request("GET", url),
+                              json={"documents": docs if "keyword" in url else []})
+
+    monkeypatch.setattr(routes.httpx, "get", get)
+    rows = routes.taxi_places("해솔")
+    assert [label for label, _ in rows] == ["해솔 · 제주로 11", "해솔 · 제주로 12"]
+    assert calls == [{"query": "해솔", "size": 5}] * 2
+    assert routes._kakao_place("해솔") == routes.AMBIGUOUS
+    monkeypatch.setattr(routes, "allowed", lambda: False)
+    assert not routes.taxi_places("해솔") and len(calls) == 4

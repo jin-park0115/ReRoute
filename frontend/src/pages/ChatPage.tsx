@@ -39,6 +39,7 @@ export function ChatPage({ r, go, askBooking, onReselect, onConnect, onAdd, onRe
   const [sheet] = useState(myRoutie)
   const [replies, setReplies] = useState(0) // 답을 받을 때마다 루티가 한 번 뛴다
   const end = useRef<HTMLDivElement>(null)
+  const taxiCard = useRef<HTMLDivElement>(null)
 
   const show = (t: OnboardingTrip) => {
     setTrip(t)
@@ -53,7 +54,8 @@ export function ChatPage({ r, go, askBooking, onReselect, onConnect, onAdd, onRe
   }, [])
   useEffect(open, [open])
   useEffect(() => {
-    if (trip?.chat.length || sending || error) end.current?.scrollIntoView({ block: 'end' })
+    if (taxiCard.current && !sending && !error) taxiCard.current.scrollIntoView({ block: 'start' })
+    else if (trip?.chat.length || sending || error) end.current?.scrollIntoView({ block: 'end' })
   }, [trip, sending, error])
 
   async function run(request: () => Promise<ChatResult>) {
@@ -138,6 +140,10 @@ export function ChatPage({ r, go, askBooking, onReselect, onConnect, onAdd, onRe
   const asking = askBooking && !trip?.chat.length // 답 대신 말을 걸면 버튼은 접는다
   const place = airport(r.view?.flight?.location) || '내'
   const last = trip?.chat.at(-1)
+  const taxiQuestions = trip?.scenario_id === 'custom' ? [
+    ...(Object.keys(trip.taxi_airports ?? {}).length ? ['공항 택시 견적 보여줘'] : []),
+    ...(trip.airport_taxi ? ['저장한 택시 견적 보여줘'] : []),
+  ] : []
   const waiting = !!last?.card && last.role === 'assistant' // 확인 카드에 답을 기다리는 중
   return (
     <>
@@ -182,7 +188,9 @@ export function ChatPage({ r, go, askBooking, onReselect, onConnect, onAdd, onRe
             </a>
             : <WeatherNotice key={w.item_id} advice={w} tz={trip.tz} />)}
           {missing.length > 0 && <p className="box">{missing.join(', ')} 일정은 예보가 부족해 이동 추천을 보류해요.</p>}
-          {trip && <ChatLog chat={trip.chat} tz={trip.tz} heldAt={heldAt} busy={busy} onConfirm={confirm} onChoose={(choice, pick) => deliver(choice, trip, false, pick)} />}
+          {trip && <ChatLog chat={trip.chat} tz={trip.tz} heldAt={heldAt} busy={busy} taxiCard={taxiCard}
+            onConfirm={confirm} onChoose={(choice, pick) => deliver(choice, trip, false, pick)} />}
+          {trip?.airport_taxi_notice && last?.text !== trip.airport_taxi_notice && <p role="status" className="box mr-8 rounded-tl-md">{trip.airport_taxi_notice}</p>}
           {sending && <UserBubble text={sending} />}
           {(busy || (API_URL && !trip && !error)) && (
             <p className="sub mt-4 flex items-center gap-2"><LoaderCircle size={16} className="animate-spin" aria-hidden />
@@ -215,13 +223,13 @@ export function ChatPage({ r, go, askBooking, onReselect, onConnect, onAdd, onRe
             ))}
           </details>
         )}
-        {trip && !trip.expires_at && !busy && !asking && (
+        {trip && !trip.expires_at && !busy && !asking && last?.card?.action.type !== 'airport_taxi' && (
           <div className="mt-4 flex flex-wrap gap-2" aria-label="빠른 질문" role="group">
             {lastChange?.after && !lastChange.undo && !trip.chat.at(-1)?.card && (
               <button type="button" className="min-h-11 rounded-3xl border border-field px-4 text-sm font-normal"
                 onClick={() => say('마지막 일정 변경 되돌리기')}>마지막 일정 변경 되돌리기</button>
             )}
-            {QUICK.map((q) => (
+            {[...taxiQuestions, ...QUICK].map((q) => (
               <button key={q} type="button" onClick={() => say(q)} className="min-h-11 rounded-3xl border border-field px-4 text-sm font-normal">{q}</button>
             ))}
           </div>

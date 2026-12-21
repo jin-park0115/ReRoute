@@ -1,7 +1,6 @@
 import { MapPin, Trash2 } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { FlightBooking } from '../components/flight/FlightBooking'
-import { AirportTaxi } from '../components/alternatives/AirportTaxi'
 import { airport, iconFor, VENDOR, rejectionSummary } from '../components/common/labels'
 import { BottomBar, type LineProps, type PageProps } from '../components/common/ui'
 import { ChevronDown } from 'lucide-react'
@@ -232,9 +231,6 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
         <h1>{r.personalTrip?.scenario_id === 'custom' && r.personalTrip.label
           ? r.personalTrip.label : airport(v.flight?.location) + ' 여행 일정'}</h1>
         <p className="sub">{base && dayLabel(base, tz) + ' · '}{plan}</p>
-        {!demo && r.personalTrip?.scenario_id === 'custom' && (
-          <AirportTaxi key={r.personalTrip.trip_id} trip={r.personalTrip} sync={r.sync} />
-        )}
         {!days.length && <p className="box">아직 일정이 없어요. 루티에게 “내일 오후 3시 카페 약속 추가해 줘”처럼 말해 보세요.</p>}
 
         {(offer || ride) && hotel && (!route || route.approved) && (
