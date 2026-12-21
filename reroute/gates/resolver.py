@@ -31,7 +31,8 @@ FAMILY: dict[str, dict[str, str]] = {
 LEVEL = {"confirmed": 3, "estimated": 2, "proposed": 1, "clue": 0}
 TOLERANCE = {"flight": timedelta(minutes=5)}  # 같은 권한·시각에서 이만큼 차이면 늦은(보수적인) 값을 쓴다
 SOURCE_LABEL = {"kac": "공항 운항 정보", "email_verified": "항공사 메일(발신 확인)", "email": "메일", "sms": "문자",
-                "vendor_reply": "업체 회신", "user": "사용자 입력", "slack_confirmed": "Slack 확정 합의"}
+                "vendor_reply": "업체 회신", "user": "앱에서 직접 정한 값", "slack_confirmed": "Slack 확정 합의",
+                "slack": "Slack 대화"}
 
 Outcome = Literal["adopt", "keep", "recheck", "ask_user"]
 Rule = Literal["single", "same", "authority", "authority_stale", "level", "recency", "tie_conservative", "tie_recheck",
@@ -76,6 +77,36 @@ class Ruling:
                 "reason": self.reason, "decided_at": decided_at.isoformat(), "rules_version": RULES_VERSION}
 
 
+def slack_change(item: Any, row: dict, after: datetime | None, now: datetime) -> Ruling | None:
+    """#209 3단계: Slack에서 감지한 일정 변경과 앱에 있는 값 중 무엇을 채택할지.
+    약속은 Slack 확정 합의가 앱 값보다 우선하지만, 합의 뒤 앱에서 따로 바꿨으면(감지 때와 일정 버전이 다르면) 사용자 확인.
+    예약(렌터카·숙소)·항공은 Slack 대화가 값을 바꾸지 못한다(업체 회신·예약 메일이 기준). 새 약속(대상 없음)은 None."""
+    if item is None:
+        return None
+    kind = "appointment" if item.type == "appointment" else "flight" if item.type == "flight" else "booking"
+    subject = (kind, item.id, "at")
+    talked = datetime.fromisoformat(row["at"]) if row.get("at") else now  # 시각 없는 감지(직접 넣은 기록)는 지금 말한 것으로
+    edited = item.revision > row.get("revision", item.revision)  # 감지 뒤 앱 일정이 바뀌었다
+    app_at = now if edited else talked - timedelta(microseconds=1)  # 따로 안 바꿨으면 합의 전부터 있던 값
+    app_value = getattr(item, "at", None) or "booked"
+    app_value = "cancelled" if item.status == "cancelled" else app_value
+    said = "cancelled" if row["change"] == "cancelled" else after.isoformat() if after else None
+    if said is None:
+        return None
+    source = "slack_confirmed" if row.get("status") == "confirmed" else "slack"
+    app = Claim(subject, _same(app_value), "user" if kind == "appointment" else "email_verified", app_at,
+                f"app:{item.id}@r{item.revision}", verified=True)
+    return resolve([app, Claim(subject, _same(said), source, talked, row["event_id"])])
+
+
+def _same(value: str) -> Any:
+    """시각은 같은 순간이면 같은 값으로 비교한다(시간대 표기만 다른 문자열)."""
+    try:
+        return datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return value
+
+
 def _order(c: Claim) -> tuple:
     """같은 주장 묶음을 늘 같은 순서로 본다(들어온 순서와 무관하게)."""
     return (c.observed_at, c.authority, str(c.value), c.event_id)
@@ -112,6 +143,10 @@ def resolve(claims: list[Claim]) -> Ruling:
     trusted = [c for c in trusted if c not in corrected]
     if len({c.value for c in trusted}) == 1:
         chosen = trusted[-1]
+        if outsider := next((c for c in pool if c not in trusted and c not in corrected and c.value != chosen.value), None):
+            # 표에 없는 출처(예약에 대한 Slack 대화)는 값을 바꾸지 못한다
+            return Ruling("adopt", chosen, "authority", f"{_label(chosen)}가 {_label(outsider)}보다 우선해요",
+                          tuple(c for c in pool if c is not chosen))
         if any(c.value != chosen.value for c in corrected):
             return Ruling("adopt", chosen, "recency", f"{_label(chosen)}의 더 늦은 소식이에요",
                           tuple(c for c in pool if c is not chosen))

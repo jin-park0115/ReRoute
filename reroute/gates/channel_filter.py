@@ -796,6 +796,9 @@ def _schedule(event: Event, state: TripState, change: ScheduleChange, cite: list
     record = {"event_id": event.event_id, "at": str(event.occurred_at), **_talk(event), **change.model_dump(mode="json", exclude={"quote"}),
               **({"rel": rel} if rel is not None else {}), **({"place": place} if place else {}),
               **({"open": True} if waits else {}), **(tier or {"tier": "rule"}),
+              # 감지 때의 앱 일정 버전: 합의 뒤 앱에서 따로 바꿨는지 Conflict Resolver(#209)가 본다
+              **({"revision": found.revision} if (found := next((i for i in state.items if i.id == change.item_id), None))
+                 else {}),
               **(local_slack.asking(event) if tier and tier.get("tier") == "local" else {})}  # 시각 후보: 루티가 사용자에게 묻는다
     seen.append(record)
 

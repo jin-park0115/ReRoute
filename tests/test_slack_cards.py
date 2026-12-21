@@ -389,3 +389,35 @@ def test_chosen_time_card_is_refused_after_a_retraction(room, monkeypatch, reply
         assert r.status_code == 200 and walk.at.startswith("2027-05-25T20:00")
     else:
         assert r.status_code == 409 and walk.at == "2027-05-25T14:00:00+09:00"
+
+
+# #209 3단계: Slack 합의와 앱 값 중 무엇을 채택할지는 Conflict Resolver가 정한다
+@pytest.mark.parametrize("edited", [False, True])
+def test_app_edit_after_the_agreement_asks_which_one_is_right(room, edited):
+    client, watch = room
+    state = api._S["state"]
+    apt = next(i for i in state.items if i.id == "APT-1")
+    change(watch, at="2027-05-24T14:02:00+09:00", revision=apt.revision)
+    if edited:  # 합의를 감지한 뒤 사용자가 앱에서 약속을 따로 21시 30분으로 옮겼다
+        apt.at, apt.revision = "2027-05-24T21:30:00+09:00", apt.revision + 1
+    card = notice(client)["card"]
+    asked = "앱에서 따로 바꾼 시각" in card["impact"]
+    assert asked is edited
+    (line,) = [r for r in api._S["conflict_log"] if r["subject"] == ["appointment", "APT-1", "at"]]
+    assert (line["outcome"], line["rule"]) == (("ask_user", "authority_stale") if edited else ("adopt", "authority"))
+    assert line["rules_version"] == "cr-2" and len(line["claims"]) == 2
+    notice(client)  # 다시 그려도 같은 판정은 한 번만 남는다
+    assert len([r for r in api._S["conflict_log"] if r["subject"][1] == "APT-1"]) == 1
+    r = confirm(client, card["card_id"])  # 승인은 사용자의 선택: Slack 합의 시각으로 바꾼다
+    assert r.status_code == 200 and next(i for i in api._S["state"].items if i.id == "APT-1").at == AT
+
+
+def test_slack_talk_never_sets_a_booking_value(room):
+    client, watch = room
+    change(watch, item_id="CAR-1", item="렌터카", at="2027-05-24T14:02:00+09:00")
+    card = notice(client)["card"]
+    assert card["type"] == "vendor_request"  # 업체 예약은 문의만
+    (line,) = [r for r in api._S["conflict_log"] if r["subject"][1] == "CAR-1"]
+    assert (line["outcome"], line["rule"], line["claims"][-1]["source"] if line["claims"][-1]["event_id"] == "a"
+            else line["claims"][0]["source"]) == ("adopt", "authority", "slack_confirmed")
+    assert "Slack 확정 합의" in line["reason"] and line["chosen"] != AT
