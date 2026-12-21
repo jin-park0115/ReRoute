@@ -15,9 +15,12 @@ interface Props {
   onConfirm: (cardId: string, ok: boolean) => void
 }
 
-/** 서버의 대화 기록(trip.chat)을 그대로 그린다. 확인 카드는 마지막 말일 때만 누를 수 있다 */
+const externalPlaceholder = '외부 자료를 확인했어요. 자세한 내용은 원본에서 다시 확인해 주세요.'
+
+/** 확인 카드는 서버 기록의 마지막 말일 때만 누를 수 있다 */
 export function ChatLog({ chat, tz, heldAt, busy, onConfirm, onChoose, taxiCard }: Props) {
   return chat.map((m, i) => {
+    if (m.text === externalPlaceholder) return null
     if (m.role === 'user') return <UserBubble key={i} text={m.text} />
     const card = m.card
     const open = !!card && i === chat.length - 1

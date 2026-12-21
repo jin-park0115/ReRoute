@@ -85,7 +85,6 @@ function StartWatch({ status, busy, offline, onAction }: Pick<Props, 'busy' | 'o
       </p>
       {status.live && <div className="mt-3 rounded-xl bg-slate-50 p-3 text-sm">
         <p>동행자에게 먼저 알려 주세요. 루티가 이 방의 일정 이야기를 읽고 짧은 인용을 보여 줘요.</p>
-        {status.events_enabled && <p className="sub mt-1">새 글과 답글을 Slack에서 받고, 빠진 대화는 5분 간격으로 다시 확인해요.</p>}
         <p className="sub mt-1">지금부터를 골라도 수정·답글 확인을 위해 최근 24시간의 글과 스레드를 조회해요.
           Slack에 안내를 자동으로 보내지 않아요. 감지를 중지하면 연결도 해제돼요.</p>
         <label className="mt-2 flex min-h-11 items-center gap-2">
@@ -142,8 +141,6 @@ export function SlackPanel({ initial, busy, onAction, onConfirm }: Props) {
     : status?.channel ? '#' + status.channel : '채널 연결'
   const pending = status?.phase === 'ready' && status.ticket
   const expanded = !!pending || !!status?.error || (open ?? !!status?.active)
-  const history = status?.history_count ?? 0
-  const last = status?.last_ok && new Date(status.last_ok).toLocaleTimeString('ko-KR', { hour12: false })
   const state = !status ? '' : ({ replay: '예제 기록', running: '감지 중', ready: '시작 전', stopped: '중지', error: '오류' })[status.phase]
   return (
     <section className="mt-4 rounded-2xl border border-field bg-white px-4 py-1" aria-label="Slack 감지">
@@ -189,25 +186,13 @@ export function SlackPanel({ initial, busy, onAction, onConfirm }: Props) {
       {status?.error && <p role="alert" className="pb-2 text-sm text-red-700">{status.error}</p>}
       {expanded && status && (
         <div className="pb-3">
-          <p className="sub" role="status">
-            {status.live ? '실제 Slack' : '예제 대화'} · 마지막 확인 {last || '기록 없음'}
-            {status.active && status.live && status.events_enabled &&
-              <><br />{status.last_push ? 'Slack 이벤트 수신 확인' : 'Slack 이벤트 대기 중'} · 누락 확인 5분 간격</>}
-            {status.active && status.range_label && <><br />시작 범위 {status.range_label}</>}
-            {status.phase === 'replay' ? ` · 기록 ${status.received}건` : <>
-              {history > 0 && ` · 이전 대화 ${history}건`} · 새 메시지 {status.received - history}건
-            </>}
-          </p>
           {status.live && <SlackAccount connected={!!status.connected} busy={busy || offline}
             selecting={!pending && !status.active} onAction={onAction} />}
           {pending ? (
             <StartWatch key={pending} status={status} busy={busy} offline={offline} onAction={onAction} />
-          ) : status.active ? (
-            <p className="sub">{status.live ? <>
-              {status.events_enabled ? '첫 조회와 누락 확인은 Slack 조회 제한으로 지연될 수 있어요. ' : 'Slack 조회 제한으로 몇 분 걸릴 수 있어요. '}
-              중지하면 연결도 해제돼요. 서버가 절전 상태가 되거나 재시작하면 다시 연결해 주세요.
-            </> : '채널을 바꾸려면 먼저 중지해 주세요.'}</p>
-          ) : status.live ? null : (
+          ) : status.live ? null : status.active ? (
+            <p className="sub">채널을 바꾸려면 먼저 중지해 주세요.</p>
+          ) : (
             <form className="mt-2" onSubmit={e => {
               e.preventDefault()
               if (!busy && target.trim()) { onAction('select', target.trim()); setTarget('') }

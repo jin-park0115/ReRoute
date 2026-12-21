@@ -395,6 +395,12 @@ describe('ChatLog', () => {
     role: 'assistant', text: '문자를 보낼게요', at: AT,
     card: { card_id: 'CARD-1', text: '문자를 보낼게요', buttons: ['바꾸기', '취소'], action: { type: 'vendor_request' } },
   }
+  it('외부 자료 대체 문구는 양쪽 말풍선과 지난 카드 표시까지 숨긴다', () => {
+    const text = '외부 자료를 확인했어요. 자세한 내용은 원본에서 다시 확인해 주세요.'
+    const hidden = { ...card, card: undefined, historical_card: true, text }
+    expect(draw([user, { ...user, text }, hidden, hidden])).toBe(draw([user]))
+    expect(draw([card, hidden])).not.toContain('확인 필요')
+  })
   it('이동 제안의 현지 시각, 비용, 일정과 현재 카드의 지도만 표시한다', () => {
     const travel = { arrive: '2027-05-24T15:15:00Z', cost: 12000, kept: ['저녁 약속'], deadline: null, destination: 'A & B' }
     const proposal = { ...card, card: { ...card.card!, action: { type: 'user_approved' }, travel } }
