@@ -3,7 +3,7 @@
 python -m reroute.pipeline.slack            # sample-data/chats/slack/ 예제 대화
 python -m reroute.pipeline.slack --slack    # 시연 전용 워크스페이스 (SLACK_BOT_TOKEN, SLACK_CHANNEL 필요)
 
-- 워크스페이스 내부용(custom) 앱의 봇 토큰만 쓴다. 권한은 읽기(channels:history, groups:history)뿐이고,
+- 별도 CLI는 워크스페이스 내부용 앱의 봇 토큰만 쓴다. 권한은 읽기(channels:history, groups:history)뿐이고,
   봇을 초대한 채널만 읽힌다. 마켓플레이스 밖 배포 앱은 2025-05-29부터 대화 읽기 횟수가 제한된다(내부용 앱 제외).
 - 마지막으로 읽은 메시지 시각을 runs/slack/cursor.json에 두고 그 뒤 메시지만 가져온다(서버 없이 주기적 읽기).
   처음 읽을 때는 최근 24시간만 본다. 커서는 메시지를 다 처리한 뒤에 옮긴다(도중에 실패하면 다음에 다시 읽음).
@@ -55,21 +55,22 @@ def load_examples(folder: Path = CHATS) -> list[dict]:
     return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(folder.glob("*.json"))]
 
 
-def fetch(channel: str, token: str, oldest: str | None = None, opener=urllib.request.urlopen) -> list[dict]:
+def fetch(channel: str, token: str, oldest: str | None = None, opener=urllib.request.urlopen, *, limit=200) -> list[dict]:
     """슬랙 공식 API로 oldest 이후 메시지(오래된 순). 실패하면 사유와 함께 에러."""
-    return _pages(API, {"channel": channel, **({"oldest": oldest} if oldest else {})}, token, opener)
+    return _pages(API, {"channel": channel, **({"oldest": oldest} if oldest else {})}, token, opener, limit)
 
 
-def fetch_replies(channel: str, token: str, thread_ts: str, oldest: str, opener=urllib.request.urlopen) -> list[dict]:
+def fetch_replies(channel: str, token: str, thread_ts: str, oldest: str, opener=urllib.request.urlopen, *,
+                  limit=200) -> list[dict]:
     """스레드 답글 중 oldest 이후 것(첫 글 제외, 오래된 순)."""
-    replies = _pages(REPLIES_API, {"channel": channel, "ts": thread_ts, "oldest": oldest}, token, opener)
+    replies = _pages(REPLIES_API, {"channel": channel, "ts": thread_ts, "oldest": oldest}, token, opener, limit)
     return [m for m in replies if m["ts"] != thread_ts and float(m["ts"]) > float(oldest)]
 
 
-def _pages(url: str, base: dict, token: str, opener) -> list[dict]:
+def _pages(url: str, base: dict, token: str, opener, limit=200) -> list[dict]:
     messages, page = [], None
     for _ in range(MAX_PAGES):  # 새 메시지가 한 번에 200개를 넘어도 건너뛰지 않게 끝까지 넘긴다
-        params = {**base, "limit": "200", **({"cursor": page} if page else {})}
+        params = {**base, "limit": str(limit), **({"cursor": page} if page else {})}
         request = urllib.request.Request(f"{url}?{urllib.parse.urlencode(params)}",
                                          headers={"Authorization": f"Bearer {token}"})
         try:
@@ -157,14 +158,14 @@ def save_cursor(cursor: dict, path: Path | None = None) -> None:
 
 
 def read_new(channel: str, token: str, state: TripState, cursor_path: Path | None = None, opener=urllib.request.urlopen,
-             users: dict[str, str] | None = None, now: datetime | None = None) -> tuple[list[Event], dict]:
+             users: dict[str, str] | None = None, now: datetime | None = None, *, limit=200) -> tuple[list[Event], dict]:
     """(마지막으로 읽은 뒤의 새 메시지·스레드 답글 Event, 다 처리하면 저장할 다음 커서). 커서는 여기서 옮기지 않는다."""
     saved = read_cursor(cursor_path)
     since = ((now or datetime.now(UTC)) - FIRST_LOOKBACK).timestamp()
     oldest = saved.get(channel) or f"{since:.6f}"
     # 새 글만이 아니라 최근 24시간 글을 다시 받는다: 예전에 읽은 첫 글에 새 답글이 달렸는지 알려면 필요
     window = oldest if float(oldest) < since else f"{since:.6f}"
-    messages = fetch(channel, token, window, opener=opener)
+    messages = fetch(channel, token, window, opener=opener, limit=limit)
     # 스레드: {첫 글 ts: 마지막으로 읽은 답글 ts}. 최근 24시간 안의 것만 기억한다
     known = {t: seen for t, seen in saved.get(f"{channel}#threads", {}).items() if float(t) >= since}
     threads, replies = dict(known), []
@@ -174,7 +175,8 @@ def read_new(channel: str, token: str, state: TripState, cursor_path: Path | Non
         seen = known.get(m["ts"], m["ts"])
         threads[m["ts"]] = seen
         # 고친 답글은 latest_reply가 그대로라, 최근 스레드는 답글을 매번 다시 받아 쓴·고친 시각으로 거른다
-        got = [r for r in fetch_replies(channel, token, m["ts"], m["ts"], opener=opener) if _stamp(r) > float(seen)]
+        replies_page = fetch_replies(channel, token, m["ts"], m["ts"], opener=opener, limit=limit)
+        got = [r for r in replies_page if _stamp(r) > float(seen)]
         replies += got
         if got:
             threads[m["ts"]] = f"{max(_stamp(r) for r in got):.6f}"

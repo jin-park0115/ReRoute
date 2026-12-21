@@ -144,14 +144,15 @@ class Watch:
             if self.signal:
                 self.latest = state.model_copy(deep=True)
 
-    def _poll(self, signal, channel, state, start, since):
+    def _poll(self, signal, channel, state, start, since, *, approval=False):
         """정기 조회와 승인 직전 조회가 한 커서를 순서대로 사용한다. 호출자가 reader를 잡는다."""
         with self.lock:
             if signal is not self.signal or signal.is_set():
                 return None
             cursor = self.cursor
             trip = self.latest or state
-        events, nxt = source.read(channel, trip, cursor, start, signal, since)
+        options = {"approval": True} if approval and source.deployed() else {}
+        events, nxt = source.read(channel, trip, cursor, start, signal, since, **options)
         with self.lock:
             if signal is not self.signal or signal.is_set():
                 return None
@@ -179,11 +180,13 @@ class Watch:
             self.last_ok = datetime.now(UTC).isoformat()
             self.error = None
             self.retry_at = 0.0
+            if channel.limited:
+                return 90  # 분당 한 번인 외부 설치에서 승인 직전 재조회할 여유를 둔다.
             return 30 if channel.live or not events else 3
 
-    def _read(self, signal, channel, state, start, since):
+    def _read(self, signal, channel, state, start, since, *, approval=False):
         try:
-            return self._poll(signal, channel, state, start, since)
+            return self._poll(signal, channel, state, start, since, approval=approval)
         except Exception as exc:  # noqa: BLE001 - SDK 오류에는 원문이 포함될 수 있다.
             error = exc if isinstance(exc, source.ReadError) else source.ReadError("메시지를 처리하지 못했어요.")
             with self.lock:
@@ -208,7 +211,7 @@ class Watch:
             if self.error or not self.signal:
                 return False
             self.update(state)
-            delay = self._read(self.signal, self.channel, state, self.started_at, self.since)
+            delay = self._read(self.signal, self.channel, state, self.started_at, self.since, approval=True)
             # 화면의 요청 제한(15초)을 넘긴 뒤 일정이 뒤늦게 바뀌지 않도록 한다.
             return delay is not None and not self.error and monotonic() - started < 10
         finally:
@@ -252,7 +255,7 @@ def control(session, action, value="", scenario_time=None, lookback="now"):
         session.pop("slack_pending", None)
         session.pop("slack_watch")
         if not watch.account.disconnect():
-            return "로컬 연결은 해제했어요. Slack에서 앱 접근 권한도 직접 해제해 주세요."
+            return "ReRoute 연결은 해제했어요. Slack에서 앱 접근 권한도 직접 해제해 주세요."
         return "Slack 연결을 해제하고 감지를 중지했어요."
     if action == "select":
         return watch.prepare(value)

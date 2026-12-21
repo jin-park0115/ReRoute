@@ -70,9 +70,23 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/reset -ContentType 'ap
 
 ## 내 Slack 계정으로 기존 그룹 DM 연결하기
 
-공개 데모와 Render에서는 예제만 사용한다. 실제 감지는 [#141](https://github.com/jin-park0115/ReRoute/pull/141)의 수신 모듈과 의존성이 있는 로컬 서버에서 동작한다. #141의 별도 CLI 설정은 그대로 유지한다.
+기본값은 예제다. 실제 감지는 Slack 사용자 OAuth로 연결한다. [#141](https://github.com/jin-park0115/ReRoute/pull/141)의 별도 CLI 설정은 그대로 유지한다.
 
-### 한 번 준비할 것
+### 배포된 ReRoute에서 이용하기
+
+1. [루티](https://reroute-demo.vercel.app/?view=routie)에서 내 여행을 열고 **Slack → 내 Slack 계정 연결**을 누른다. 예제 채널만 보이면 서버 설정을 확인한다.
+2. Slack 창에서 원하는 워크스페이스와 계정을 선택한다. 다른 조직의 첫 설치는 해당 관리자의 승인이 필요할 수 있다. 앱 설치만으로 멤버의 계정이 자동 연결되지는 않는다.
+3. 참여 중인 그룹 DM 목록에서 한 방을 고른다. 참여자 동의를 확인한 후 조회 범위를 선택하고 **감지 시작**을 누른다. 지금부터로 선택해도 답글·수정 확인을 위해 최근 24시간의 본문을 조회한다.
+4. **중지 및 해제**로 감지를 끝낸다. 토큰은 사용자·여행별로 서버 메모리에만 암호화해 보관한다. 서버 재시작·절전이나 여행 세션 만료 뒤에는 다시 연결한다.
+
+### 운영 서버 설정
+
+- Slack 앱에 `https://reroute-demo.vercel.app/slack-callback.html`을 추가한다. 사용자 권한은 `mpim:read`, `mpim:history`만 사용한다. 다른 조직에 설치하려면 [외부 배포](https://docs.slack.dev/app-management/distribution/)를 활성화한다.
+- Render에 `REROUTE_PUBLIC=1`, 기존 Supabase URL 및 공개 키 설정을 유지한다. 서버에만 `REROUTE_SLACK_LIVE=1`, `REROUTE_SLACK_ORIGIN=https://reroute-demo.vercel.app`, `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`을 지정한다. 미리보기 주소나 임의 출처에서 OAuth를 시작할 수 없다.
+- 선택 설정인 `REROUTE_SLACK_HOME_TEAM_ID`에는 앱을 생성한 Slack 워크스페이스 ID만 넣는다. 생략 시 모든 운영 연결에 외부 설치 기준을 적용한다. 단일 서버 프로세스에서 [글](https://docs.slack.dev/reference/methods/conversations.history/)과 [답글](https://docs.slack.dev/reference/methods/conversations.replies/)을 메서드별로 1분에 한 번, 최대 15건씩 조회한다. 대화량이나 참여자 수에 따라 확인에 몇 분 이상 걸릴 수 있다. 승인 직전 최신 정보를 읽지 못하면 적용을 보류한다.
+- 예제 모드로 돌아가려면 `REROUTE_SLACK_LIVE=0`으로 바꾸고 재배포한다. Vercel과 Git, 로그에 Slack 비밀값을 넣지 않는다.
+
+### 로컬 시연을 위해 한 번 준비할 것
 
 1. 승인받은 Slack 앱의 **OAuth & Permissions**에서 **User Token Scopes**에 `mpim:read`와 `mpim:history`만 등록한다. Bot Token Scopes는 비워 둔다. Slack이 사용자 토큰에 자동으로 붙이는 [identify](https://docs.slack.dev/reference/scopes/identify/)는 별도로 요청하지 않는다. 서버는 이 값 외에 추가 권한이 있는 토큰을 거부한다. 앱 설치가 제한된 워크스페이스라면 관리자 승인이 필요할 수 있다.
 2. Redirect URLs에 `https://127.0.0.1:5173/slack-callback.html`을 등록한다. [Slack OAuth](https://docs.slack.dev/authentication/installing-with-oauth/)는 HTTPS를 요구한다. 개발 PC가 신뢰하는 127.0.0.1용 인증서와 개인 키를 저장소 밖에 준비한다.
@@ -105,6 +119,6 @@ npm run dev
 
 사용자 토큰은 서버의 해당 여행 메모리에 암호화해 두고 Slack 요청 시에만 복호화한다. 암호화 키도 같은 서버 프로세스 메모리에 있으므로 서버 자체가 노출되는 경우까지 보호하지는 않는다. 연결 해제는 이미 승인한 앱 일정과 여행의 대화 기록을 지우지 않는다. Supabase 사용 시 계정과 여행별로 구분한다. 단일 여행 로컬 모드에서는 연결한 탭에서만 여행을 볼 수 있다. 여행 초기화·세션 정리·서버 종료 시 로컬 연결이 사라지므로 다시 연결해야 한다. 토큰이 만료되면 연결 해제 후 다시 동의한다.
 
-감지 작업은 여행당 한 개다. 기본 30초마다 확인하고 [요청 제한](https://docs.slack.dev/apis/web-api/rate-limits/)이 오면 Retry-After만큼 기다린다. 인증·권한 오류 시 감지를 중지한다. 처리에 성공한 묶음까지만 읽은 위치를 갱신하며 CLI와 공유하지 않는다.
+감지 작업은 여행당 한 개다. 조회 완료 후 내부 설치는 30초, 외부 설치는 90초 뒤 다시 확인한다. [요청 제한](https://docs.slack.dev/apis/web-api/rate-limits/)이 오면 Retry-After만큼 기다린다. 인증·권한 오류 시 감지를 중지한다. 처리에 성공한 묶음까지만 읽은 위치를 갱신하며 CLI와 공유하지 않는다.
 
 예약으로 만든 여행에서 **시연 초기화**를 누르면 해당 계정의 이전 예약 여행 감지와 로컬 토큰도 정리한다. 단일 여행 모드에서는 연결한 탭이 30초마다 서버에 연결 상태를 알린다. 이 신호로 Slack 메시지를 읽지는 않는다. 탭을 닫거나 브라우저가 정지해 2분 동안 신호가 끊기면 서버에서 감지를 종료하고 토큰을 지운다. 기존 탭이 복귀하면 일정을 이어 볼 수 있고, 새 탭에서 열면 새 여행으로 시작한다. 자동 만료 시 Slack 앱 권한 자체는 유지된다.
