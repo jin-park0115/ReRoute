@@ -23,6 +23,8 @@ from reroute.tools.timeutil import parse_aware
 from reroute.types import Event, Item, Proposal, TripState
 
 RETENTION = timedelta(days=30)
+CITY = {"CJU": "제주", "GMP": "김포", "ICN": "인천", "PUS": "부산"}  # 도착 공항 → 여행 이름(화면 labels.ts와 같은 표)
+
 ITEM_FIELDS = {
     "id",
     "type",
@@ -262,15 +264,14 @@ class Itinerary(BaseModel, extra="forbid"):
                 if isinstance(row.get(key), str):
                     row[key] = clean(row[key])
             items.append(row)
-        first = next((i for i in items if i["status"] != "cancelled"), {})
-        name = first.get("name") or first.get("flight") or "내 여행"
-        if "CJU" in (
-            first.get("arrival_airport"),
-            first.get("destination"),
-            first.get("location"),
-        ):
-            name = f"제주 {name}"
+        # 여행 이름: "제주 여행 · 2027.01.15". 메일 제목·편명은 이름으로 쓰지 않는다(내 일정 제목과 같은 규칙)
+        live = [i for i in items if i["status"] != "cancelled"]
+        code = next((i.get("arrival_airport") or i.get("destination") or i.get("location")
+                     for i in live if i.get("type") == "flight"), None)
+        name = f"{CITY[code]} 여행" if code in CITY else "내 여행"
+        times = sorted(v for i in live for k in ("at", "depart", "arrive") if isinstance(v := i.get(k), str))
         day = session.get("scenario_time") or session["created_at"]
+        start = datetime.fromisoformat(times[0]) if times else day  # 이름에는 여행 첫날
         changes = []
         log = getattr(state, "schedule_log", [])
         for entry in log:
@@ -308,7 +309,7 @@ class Itinerary(BaseModel, extra="forbid"):
             settled=None if session.get("legacy_rejection") and not state.proposals else [
                 p for p in state.proposals if p.status != "pending_approval"
             ],
-            label=session.get("label") or f"{name[:36]} · {day:%Y.%m.%d}",
+            label=session.get("label") or f"{name} · {start:%Y.%m.%d}",
             approved=session.get("approved", False)
             or any(p.status == "approved" for p in state.proposals),
         )

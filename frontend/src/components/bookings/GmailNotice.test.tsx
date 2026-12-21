@@ -22,6 +22,7 @@ describe('진행 중인 개인 Gmail 여행', () => {
     vi.mocked(gmailExpiresAt).mockReturnValue(Date.now() + 60000)
     const html = renderToStaticMarkup(<GmailNotice monitor={{ missing: ['렌터카 영업 마감', '공항 수하물 소요 시간'] }} />)
     expect(html).toContain('렌터카 영업 마감')
+    expect(html).toContain('메일에 없는 이동 정보 2개') // 한 줄로 접힘
     expect(html).toContain('공항 수하물 소요 시간')
     expect(html).not.toContain('Gmail 다시 연결')
   })

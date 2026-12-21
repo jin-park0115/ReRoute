@@ -573,3 +573,18 @@ def test_bookings_period_is_validated(gmail_trip):
     assert {c["status"] for c in cards} == {"sure"}
     cards = client.get("/bookings", params={"start": "2027-02-01", "end": "2027-02-03"}).json()["cards"]
     assert {c["status"] for c in cards} == {"excluded"}
+
+
+def test_trip_name_is_destination_and_first_day_not_mail_subject():
+    from datetime import UTC, datetime
+
+    from reroute.trip_history import Itinerary
+
+    state = build_trip(load_trip_state(), cards(), {c.id: {} for c in cards()})
+    saved = Itinerary.capture({"state": state, "created_at": datetime(2026, 12, 21, tzinfo=UTC)})
+    first = min(v for i in state.items for k in ("at", "depart", "arrive") if isinstance(v := getattr(i, k, None), str))
+    assert saved.label == f"제주 여행 · {first[:10].replace('-', '.')}"  # 받은 날(12/21)·편명·메일 제목이 아님
+    for item in state.items:
+        if item.type == "flight":
+            item.status = "cancelled"
+    assert Itinerary.capture({"state": state, "created_at": datetime(2026, 12, 21, tzinfo=UTC)}).label.startswith("내 여행 · ")
