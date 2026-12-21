@@ -550,6 +550,8 @@ def _initialize(s: dict, scenario_id: str, demo_key: str | None, memory: trip_me
             archive.restore(state)
         except (ValueError, KeyError, TypeError):
             raise HTTPException(503, "저장된 일정 형식을 확인해 주세요.") from None
+        if s.get("restoring") and archive.slack_plans:
+            s["slack_plans"] = archive.slack_plans
         if archive.place_taxi:
             s["place_taxi"] = archive.place_taxi
         if archive.airport_taxi:
@@ -803,7 +805,7 @@ def _trip(s: dict) -> dict:
             extra["has_place_taxi"] = True
     if "delay_impact" in s:
         extra["delay_impact"] = s["delay_impact"]
-    if "slack_watch" in s or "slack_replay" in s:
+    if "slack_watch" in s or "slack_replay" in s or s.get("slack_plans"):
         extra["slack"] = slack_cards.panel(s, _now(s))
     return {"scenario_id": s["scenario_id"], "mode": s["mode"], "trip_id": state.trip_id, "tz": state.tz,
             "onboarded": s["onboarded"], "traveler": state.traveler,

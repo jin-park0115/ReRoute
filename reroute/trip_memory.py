@@ -314,6 +314,7 @@ def release_custom_watch(store: Store, trip_id: UUID) -> None:
     session = _active.get((store.url, store.owner, trip_id))
     if session and session.get("scenario_id") == "custom":
         slack_watch.release(session)
+        session["slack_plans"] = slack_watch.saved_plans(session)
         session.pop("slack_watch", None)
         session.pop("slack_pending", None)
         session.pop("pending_taxi", None)
@@ -364,7 +365,8 @@ def journey(store: Store, request: Request, reset_id: str | None = None, initial
         row = store.load(trip_id)
         expected = request.headers.get("X-Trip-Revision")
         duplicate = request_id is not None and any(m.request_id == request_id for m in row.chat_log)
-        if request.method != "GET" and expected is not None and expected != str(row.revision) and not duplicate:
+        check_revision = request.method != "GET" or request.url.path == "/slack/watch"
+        if check_revision and expected is not None and expected != str(row.revision) and not duplicate:
             raise HTTPException(412, _STALE)
         if row.finished_at and request.method != "GET" and not allow_finished:
             raise HTTPException(412, "종료된 여행이에요. 다른 여행을 열어 주세요.")
@@ -425,11 +427,19 @@ def journey(store: Store, request: Request, reset_id: str | None = None, initial
                         row = store.save(row, {"chat_log": []})
                     else:
                         row = store.save(row, after)
-                elif request.method == "GET" and not row.finished_at and row.itinerary and row.itinerary.airport_taxi:
-                    # 여행 조회 중 감지한 운항 변경만 보존한다. 대기 중인 제안이나 메일은 저장하지 않는다.
-                    arrival = history.capture_arrival(session)
-                    if arrival and arrival != row.itinerary.taxi_arrival:
-                        itinerary = row.itinerary.model_copy(update={"taxi_arrival": arrival})
+                elif not row.finished_at and row.itinerary and not duplicate:
+                    # 감지 작업은 사용자 인증을 보관하지 않는다. 다음 인증 요청에서 바뀐 기록만 반영한다.
+                    updates = {}
+                    if request.method == "GET" and row.itinerary.airport_taxi:
+                        arrival = history.capture_arrival(session)
+                        if arrival and arrival != row.itinerary.taxi_arrival:
+                            updates["taxi_arrival"] = arrival
+                    if writing or request.url.path in ("/trip", "/slack/watch"):
+                        plans = slack_watch.saved_plans(session)
+                        if plans != row.itinerary.slack_plans:
+                            updates["slack_plans"] = plans
+                    if updates:
+                        itinerary = row.itinerary.model_copy(update=updates)
                         row = store.save(row, {"itinerary": itinerary.model_dump(mode="json")})
                 if not was_done and session["onboarded"]:
                     store.finish_onboarding()

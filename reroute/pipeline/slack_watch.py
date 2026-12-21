@@ -63,6 +63,21 @@ def release(session):
         watch.account.clear()
 
 
+def saved_plans(session):
+    """저장된 기획은 표시만 한다. 새 감지의 답글을 이전 방의 제안에 연결하지 않는다."""
+    saved = {p.event_id: p for p in session.get("slack_plans", [])}
+    watch = session.get("slack_watch")
+    if watch:
+        with watch.lock:
+            rows = deepcopy(watch.plans)
+    else:
+        rows = trip_plan.plans(session["state"])
+    for row in rows:
+        plan = trip_plan.SavedPlan.model_validate(row)
+        saved[plan.event_id] = plan
+    return sorted(saved.values(), key=lambda p: p.at)[-trip_plan.MAX_PLANS:]
+
+
 class Watch:
     """여행마다 개인 연결과 감지 작업을 하나씩 관리한다."""
 
@@ -80,6 +95,7 @@ class Watch:
         self.range_label = None
         self.changes = []
         self.proofs = {}
+        self.plans = []
         self.push = False
         self.checkpoint = None
         self.pending = {}
@@ -106,9 +122,7 @@ class Watch:
                 "last_ok": self.last_ok, "received": self.count,
                 "history_count": self.history_count, "range_label": self.range_label, "tally": dict(self.tally),
                 # 여행 기간이 없는 여행의 기획 기록(trip_plan). 원문 없이 뽑은 값만
-                "plans": [{"summary": trip_plan.summary(p), "who": p["who"], "at": p["at"],
-                           "agreed": p["agreed"], "objected": p["objected"]}
-                          for p in trip_plan.plans(session["state"])] if session else [],
+                "plans": [p.display() for p in saved_plans(session)] if session else [],
             }
 
     def prepare(self, target):
@@ -160,7 +174,7 @@ class Watch:
             signal = self.signal = Event()
             self.ticket = None
             self.started_at, self.since = start, since
-            trip_plan.forget(state.trip_id)  # 시작 범위의 대화를 다시 읽어 기획 기록을 새로 채운다
+            self.plans = []
             self.update(state)
             self.push = slack_events.subscribe(self)
             args = (signal, self.channel, self.latest, start, since)
@@ -174,8 +188,10 @@ class Watch:
 
     def _apply(self, state, events, start, checkpoint=None):
         """원문 대신 제한된 근거와 판정만 남긴다. 조회로 복구할 때도 같은 필터를 쓴다."""
-        rows, proofs = checkpoint or (self.changes, self.proofs)
+        rows, proofs, plans = checkpoint or (self.changes, self.proofs, self.plans)
         batch = state.model_copy(deep=True)
+        batch._slack_scope = self.generation or state.trip_id
+        trip_plan.bind(batch, deepcopy(plans))
         changes = channel_filter.changes(batch)
         changes[:] = deepcopy(rows)
         incoming = proofs.copy()
@@ -203,6 +219,7 @@ class Watch:
         recent = set(list(incoming)[-200:])
         self.proofs = {k: v for k, v in incoming.items() if k in retained or k in recent}
         self.changes = records
+        self.plans = trip_plan.plans(batch)
         self.count += added
         self.history_count += history
         for key, n in tally.items():
@@ -241,7 +258,7 @@ class Watch:
             if any(p["source"] == source_id and p["at"] >= event.occurred_at for p in self.proofs.values()):
                 return
             if self.checkpoint is None:
-                self.checkpoint = (self.changes, self.proofs)
+                self.checkpoint = (self.changes, self.proofs, self.plans)
             # 순서가 역전되면 잠정 합의를 덮지 않고 복구 조회에서 시각순으로 다시 판정한다.
             if not self.pending or event.occurred_at >= max(self.pending.values()):
                 self._apply(self.latest, events, self.started_at)
@@ -252,7 +269,8 @@ class Watch:
         self.deleted[source_id] = True
         if len(self.deleted) > 500:
             self.deleted.pop(next(iter(self.deleted)))
-        for rows, proofs in [(self.changes, self.proofs), self.checkpoint or ([], {})]:
+        for rows, proofs, plans in [(self.changes, self.proofs, self.plans), self.checkpoint or ([], {}, [])]:
+            plans[:] = [p for p in plans if p["root"] != source_id]
             evidence.invalidate_source(rows, proofs, source_id)
             for key in [k for k, p in proofs.items() if p["source"] == source_id]:
                 proofs.pop(key)
@@ -361,7 +379,7 @@ class Watch:
 def snapshot(session, targets=None):
     if watch := session.get("slack_watch"):
         return watch.status(session, targets)
-    status = Watch().status()
+    status = Watch().status(session)
     if replay := session.get("slack_replay"):
         rows = channel_filter.changes(session["state"])
         channel = source.EXAMPLES.get(replay["channel"], "시연 채널")
@@ -384,6 +402,7 @@ def control(session, action, value="", scenario_time=None, lookback="now"):
     if action == "disconnect" or (action == "stop" and watch.account.connected and not watch.ticket):
         watch.stop()
         session.pop("slack_pending", None)
+        session["slack_plans"] = saved_plans(session)
         session.pop("slack_watch")
         if not watch.account.disconnect():
             return "ReRoute 연결은 해제했어요. Slack에서 앱 접근 권한도 직접 해제해 주세요."
@@ -391,6 +410,7 @@ def control(session, action, value="", scenario_time=None, lookback="now"):
     if action == "select":
         return watch.prepare(value)
     if action == "start":
+        session["slack_plans"] = saved_plans(session)
         watch.start(value, session["state"], scenario_time, lookback)
         return f"{watch.channel.label} 감지를 시작했어요. 조회 범위는 ‘{watch.range_label}’예요."
     if action == "stop":

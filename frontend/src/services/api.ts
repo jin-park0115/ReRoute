@@ -40,7 +40,9 @@ async function send<T>(path: string, init?: RequestInit, ms = 15000, scope = act
   }
   const version = scope?.id ? revisions.get(scope.id) : undefined
   const headers = secure ? await authHeaders(scope!) : {}
-  const check: Record<string, string> = secure && init?.method && version !== undefined
+  // 감지 조회도 새 기획 기록을 저장하면 여행 버전이 바뀐다.
+  const poll = path === '/slack/watch' && !init?.method
+  const check: Record<string, string> = secure && (init?.method || poll) && version !== undefined
     ? { 'X-Trip-Revision': String(version) } : {}
   const res = await fetch(API_URL + path, {
     cache: 'no-store', redirect: 'error',
@@ -66,7 +68,7 @@ async function send<T>(path: string, init?: RequestInit, ms = 15000, scope = act
   if (path === '/trip' && mail && body.gmail_monitor?.error === 'reconnect') forgetGmail()
   const revision = res.headers?.get?.('X-Trip-Revision')
   const id = body.instance_id ?? body.trip?.instance_id ?? scope?.id
-  if (secure && id && revision != null && (init?.method || path === '/trip')) {
+  if (secure && id && revision != null && (init?.method || path === '/trip' || (poll && revisions.get(id) === version))) {
     revisions.set(id, Number(revision))
   }
   return { held: res.status === 409, body: body as T }

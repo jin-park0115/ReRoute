@@ -87,7 +87,7 @@ def clear_memory(trip_id: str, *, state: TripState) -> int:
         ]
     state.preferences_log.clear()
     state._channel_changes.clear()
-    trip_plan.forget(state.trip_id)
+    trip_plan.bind(state, [])
     return count
 
 

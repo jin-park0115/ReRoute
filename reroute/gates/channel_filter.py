@@ -130,8 +130,10 @@ _recent: dict[tuple, list[tuple[str | None, str, datetime, str, str | None]]] = 
 _recent_lock = threading.Lock()
 
 
-def _talk_key(event: Event, state: TripState, thread: str | None = None) -> tuple:
-    return (state.trip_id, getattr(event, "channel", None), thread or getattr(event, "thread", None))
+def _talk_key(event: Event, state: TripState) -> tuple:
+    # 같은 시연 여행·대화방도 사용자마다 감지 시작점이 다르다.
+    scope = getattr(state, "_slack_scope", state.trip_id)
+    return (scope, getattr(event, "channel", None), getattr(event, "thread", None))
 
 
 def _root(event: Event, state: TripState) -> list[tuple]:
@@ -139,7 +141,7 @@ def _root(event: Event, state: TripState) -> list[tuple]:
     thread = getattr(event, "thread", None)
     if not thread:
         return []
-    room = _recent.get((state.trip_id, getattr(event, "channel", None), None), [])
+    room = _recent.get((*_talk_key(event, state)[:2], None), [])
     return [r for r in room if r[4] == thread][-1:]
 
 

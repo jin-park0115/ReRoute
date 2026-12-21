@@ -2570,3 +2570,132 @@ def test_gmail_priority_verify_without_model(monkeypatch, bag):
     assert not calls and plan["calls"] == api._used_today() == 0
     advice = api.gmail_priority.advice(context, plan)
     assert "공항" in advice and ("짐을 찾고" in advice) == (bag is True)
+
+
+def _planning_trip():
+    c = start()
+    uid = c.post("/trips", json={"title": "기획 중"}).json()["instance_id"]
+    c.headers["X-Trip-Id"] = uid
+    session = next(s for s in trip_memory._active.values() if s["instance_id"] == uid)
+    watch = session["slack_watch"] = api.slack_watch.Watch()
+    watch.channel = api.slack_source.Channel("C_PRIVATE", "비공개")
+    watch.generation = uuid4().hex
+    return c, uid, session
+
+
+def _plan_message(session, text, minute=0, who="동행자-aaaa"):
+    watch = session["slack_watch"]
+    state = session["state"]
+    at = datetime(2026, 12, 21, 14, minute, tzinfo=ZoneInfo("Asia/Seoul"))
+    event = Event(event_id=f"SLK-{minute}", source="slack", source_record_id=f"C_PRIVATE/{minute}",
+                  trip_id=state.trip_id, type="channel_message", occurred_at=at, channel="C_PRIVATE",
+                  author=who, text=text)
+    watch._apply(state, [event], at)
+
+
+def test_slack_plans_poll_restart_and_isolation(db, monkeypatch):
+    monkeypatch.delenv("REROUTE_LOCAL_SLACK", raising=False)
+    rows, _ = db
+    c, uid, session = _planning_trip()
+    other, other_id, other_session = _planning_trip()
+    other_session["state"].trip_id = session["state"].trip_id
+    _plan_message(session, "저녁 7시에 흑돼지 먹자 진짜 맛있대")
+    _plan_message(session, "좋아", 1, "동행자-bbbb")
+    _plan_message(session, "싫어", 2, "동행자-cccc")
+    _plan_message(session, "첫날 서핑 예정", 3)
+    _plan_message(session, "1월 15일에 제주 가자", 4)
+    _plan_message(session, "1월 15일에 제주 가자", 4)
+    _plan_message(other_session, "좋아", 5, "동행자-dddd")
+    assert not other.get("/slack/watch").json()["plans"]
+    assert "slack_plans" not in rows[other_id]["itinerary"]
+    assert start("B").get("/trip", headers={"X-Trip-Id": uid}).status_code >= 400
+    response = c.get("/slack/watch", headers={"X-Trip-Revision": "0"})
+    assert response.headers["X-Trip-Revision"] == "1"
+    plans = response.json()["plans"]
+    assert plans[0] == {"summary": "날짜 미정 19:00 · 저녁 · 흑돼지", "who": "동행자-aaaa",
+                        "at": "2026-12-21T14:00:00+09:00", "agreed": ["동행자-bbbb"], "objected": ["동행자-cccc"]}
+    assert response.json()["notices"] == []
+    stored = rows[uid]["itinerary"]["slack_plans"]
+    assert len(stored) == 3 and stored[0]["day"] is None
+    assert stored[1]["day_label"] == "1일차" and stored[2]["day"] == "2027-01-15"
+    assert set(stored[0]) == {"summary", "who", "at", "agreed", "objected", "event_id", "day", "day_label", "time", "topic"}
+    assert not any(word in json.dumps(rows[uid], ensure_ascii=False) for word in ("먹자", "맛있대", "C_PRIVATE", "싫어"))
+    assert c.get("/slack/watch").headers["X-Trip-Revision"] == "1"
+    assert c.get("/slack/watch", headers={"X-Trip-Revision": "0"}).status_code == 412
+    trip_memory._active.clear()
+    restored = trip(c)
+    assert restored["slack"]["plans"] == plans
+    assert not restored["slack"]["active"] and not restored["slack"]["connected"]
+    assert not restored["items"] and not restored["slack"]["notices"]
+    assert rows[uid]["revision"] == 1
+    # 여행 설정의 선호 기억 삭제는 거절 이력만 지운다.
+    assert c.delete("/memory").is_success
+    trip_memory._active.clear()
+    assert trip(c)["slack"]["plans"] == plans
+
+
+def test_slack_plans_trip_read_retries_and_preserves_other_data(db):
+    rows, flags = db
+    c, uid, session = _planning_trip()
+    previous = rows[uid]["itinerary"].copy()
+    _plan_message(session, "첫날 저녁 7시에 흑돼지 먹자")
+    flags["fail"] = True
+    assert c.get("/trip").status_code == 503
+    assert rows[uid]["itinerary"] == previous
+    flags["fail"] = False
+    plans = trip(c)["slack"]["plans"]
+    assert len(plans) == 1
+    assert rows[uid]["itinerary"] == {**previous, "slack_plans": rows[uid]["itinerary"]["slack_plans"]}
+    assert c.post("/slack/watch", json={"action": "disconnect"}).is_success
+    trip_memory._active.clear()
+    assert trip(c)["slack"]["plans"] == plans
+
+
+def test_slack_plans_demo_reset_deletes_archive(db):
+    rows, _ = db
+    c = start()
+    uid = c.headers["X-Trip-Id"]
+    rows[uid]["itinerary"]["slack_plans"] = [{
+        "event_id": "SLK-1", "day": None, "day_label": None, "time": "19:00", "topic": "저녁",
+        "who": "동행자A", "at": "2026-12-21T14:00:00+09:00", "agreed": [], "objected": [],
+        "summary": "저장된 문장은 그대로 쓰지 않음",
+    }]
+    trip_memory._active.clear()
+    assert trip(c)["slack"]["plans"][0]["summary"] == "날짜 미정 19:00 · 저녁"
+    assert c.post("/reset", json={"scenario_id": "S5"}).is_success
+    assert "slack_plans" not in rows[uid]["itinerary"]
+    trip_memory._active.clear()
+    assert not trip(c).get("slack", {}).get("plans")
+
+
+def test_slack_plans_reopen_does_not_attach_replies_or_keep_raw_text(db, monkeypatch):
+    from reroute.gates import channel_filter
+
+    rows, _ = db
+    c, uid, session = _planning_trip()
+    _plan_message(session, "저녁 7시 흑돼지 먹자 맛있대")
+    assert len(trip(c)["slack"]["plans"]) == 1
+    trip_memory._active.clear()
+    trip(c)
+    restored = next(s for s in trip_memory._active.values() if s["instance_id"] == uid)
+    watch = restored["slack_watch"] = api.slack_watch.Watch()
+    watch.channel = api.slack_source.Channel("C_PRIVATE", "비공개")
+    watch.generation = uuid4().hex
+    seen = []
+    original = channel_filter.handle
+
+    def record(event, state):
+        seen.extend(channel_filter.recent(event, state))
+        return original(event, state)
+
+    monkeypatch.setattr(channel_filter, "handle", record)
+    _plan_message(restored, "좋아", 1, "동행자-bbbb")
+    assert not seen
+    assert trip(c)["slack"]["plans"][0]["agreed"] == []
+    _plan_message(restored, "저녁 7시 흑돼지 먹자 맛있대")
+    _plan_message(restored, "좋아", 2, "동행자-bbbb")
+    assert trip(c)["slack"]["plans"][0]["agreed"] == ["동행자-bbbb"]
+    _plan_message(restored, "싫어", 3, "동행자-bbbb")
+    plans = trip(c)["slack"]["plans"]
+    assert len(plans) == 1 and plans[0]["objected"] == ["동행자-bbbb"] and not plans[0]["agreed"]
+    assert "맛있대" not in json.dumps(rows[uid], ensure_ascii=False)
