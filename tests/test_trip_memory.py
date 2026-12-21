@@ -798,7 +798,7 @@ def test_failed_onboarding_does_not_publish_partial_preferences(db):
 
 
 @pytest.fixture
-def personal_inbox(monkeypatch):
+def personal_inbox(monkeypatch, db):
     """두 계정의 Gmail 메시지 ID가 같아도 섞이지 않아야 한다."""
     calls = []
     client = httpx.Client
@@ -810,19 +810,27 @@ def personal_inbox(monkeypatch):
         calls.append((account, path))
         if account == "expired":
             return httpx.Response(401, text="private error")
+        if account == "down":
+            return httpx.Response(503, text="private error")
         if path == "profile":
             return httpx.Response(200, json={"emailAddress": account.lower() + "@example.test"})
         if path == "messages":
-            return httpx.Response(200, json={"messages": [{"id": "one"}, {"id": "unsigned"}]})
+            ids = ["one", "unsigned"]
+            if "rental" in db[1]:
+                ids.append("rental")
+            return httpx.Response(200, json={"messages": [{"id": mid} for mid in ids]})
         assert req.url.params["format"] == "raw"
         msg = EmailMessage()
         msg["From"] = "air@example.test"
         msg["Date"] = "Mon, 21 Dec 2026 09:00:00 +0900"
         msg["Subject"] = "항공권 예약 확정"
-        if path == "messages/one":
+        if path in ("messages/one", "messages/rental"):
             msg["Authentication-Results"] = "mx.google.com; dkim=pass"
         msg.set_content("편명: RR901 김포(GMP) → 제주(CJU)\n출발: 2027년 1월 15일 09:30\n"
                         "도착: 2027년 1월 15일 10:40\nprivate body")
+        if path == "messages/rental":
+            msg.replace_header("Subject", "렌터카 예약 확정")
+            msg.set_content("지점: 새렌터카\n인수: 2027년 1월 15일 11:40\n" + db[1]["rental"])
         return httpx.Response(200, json={"raw": base64.urlsafe_b64encode(msg.as_bytes()).decode(),
                                          "internalDate": "1797811200000"})
 
@@ -882,6 +890,62 @@ def test_personal_gmail_period_isolation_create_restore(db, personal_inbox):
     trip(a)
     assert personal_inbox.count(("A", "messages")) == 1
     assert "private body" not in str(db) and "fake-A" not in str(db)
+
+
+@pytest.mark.parametrize("deadline", [None, "18:30"])
+def test_personal_gmail_jeju_has_no_demo_operations_after_restore(db, personal_inbox, deadline):
+    rows, flags = db
+    flags["rental"] = f"인수 마감: {deadline}" if deadline else ""
+    c = start()
+    assert "gmail_monitor" not in trip(c)
+    c.headers["X-Gmail-Access"] = "fake-A"
+    dates = {"start": "2027-01-15", "end": "2027-01-16"}
+    cards = c.get("/bookings", params=dates).json()["cards"]
+    assert {card["kind"] for card in cards} == {"flight", "rental"}
+    selected = {card["id"]: {} for card in cards}
+    created = c.post("/trip", json={"selected": selected, **dates}).json()
+    uid = c.headers["X-Trip-Id"] = created["instance_id"]
+    saved = rows[uid]["itinerary"]
+    assert not saved["legs"] and not saved["plan"]
+    trip_memory._active.clear()
+    del c.headers["X-Gmail-Access"]
+    restored = trip(c)
+    assert restored["gmail_monitor"]["error"] == "reconnect"
+    for data in (created, saved, restored):
+        flight, car = (next(i for i in data["items"] if i["type"] == kind) for kind in ("flight", "rental"))
+        assert flight["flight"] == "RR901" and flight["arrival_airport"] == "CJU"
+        assert flight["arrive"].startswith("2027-01-15T10:40")
+        assert "baggage_min_checked" not in flight and "baggage_min_none" not in flight
+        assert car["name"] == "새렌터카" and car["pickup_at"].startswith("2027-01-15T11:40")
+        assert car.get("closes") == deadline and not car.get("opens") and not car.get("duration_min")
+        assert not {flight["id"], car["id"]} & {"FLT-1", "CAR-1"}
+    missing = restored["gmail_monitor"]["missing"]
+    assert ("렌터카 영업 마감" in missing) == (deadline is None)
+    assert "공항 수하물 소요 시간" in missing and "공항에서 렌터카까지 이동 시간" in missing
+    session = next(s for s in trip_memory._active.values() if s["instance_id"] == uid)
+    assert not session["state"].legs and not session["state"].alternatives
+    event = Event(event_id="EVT-NEW", source_record_id="news", source="email", sender_verified=True,
+                  type="flight_arrival_changed", trip_id=restored["trip_id"], tz=restored["tz"],
+                  occurred_at=datetime.fromisoformat("2027-01-15T08:30:00+09:00"), flight="RR901",
+                  before=datetime.fromisoformat(flight["arrive"]), after=datetime.fromisoformat("2027-01-15T11:10:00+09:00"))
+    decision = api._process(session, event)
+    assert decision.decision == "hold" and "확인 필요" in decision.reason and not decision.proposal
+
+
+@pytest.mark.parametrize(("account", "error"), [("expired", "reconnect"), ("B", "reconnect"), ("down", "unavailable")])
+def test_personal_gmail_monitor_error_stays_in_request(db, personal_inbox, account, error):
+    c = start()
+    c.headers["X-Gmail-Access"] = "fake-A"
+    card, = c.get("/bookings").json()["cards"]
+    created = c.post("/trip", json={"selected": {card["id"]: {}}}).json()
+    c.headers["X-Trip-Id"] = created["instance_id"]
+    c.headers["X-Gmail-Access"] = "fake-" + account
+    failed = trip(c)
+    assert failed["gmail_monitor"]["error"] == error and failed["items"] == created["items"]
+    assert "private error" not in str(failed)
+    c.headers["X-Gmail-Access"] = "fake-A"
+    assert "error" not in trip(c)["gmail_monitor"]
+    assert "gmail_monitor" not in str(db[0])
 
 
 @pytest.fixture
@@ -1595,7 +1659,10 @@ def test_airport_taxi_only_restores_approved_receipt_in_its_trip(db, booking_fix
     flight, hotel = (next(card for card in cards if card["kind"] == kind) for kind in ("flight", "hotel"))
 
     def booking(mails, state):
-        next(i for i in state.items if i.type == "flight").arrival_airport = "CJU"
+        # 이 테스트는 수하물 소요 시간까지 확인된 항공편에서 견적 승인을 검증한다.
+        flight = next(i for i in state.items if i.type == "flight")
+        flight.arrival_airport = "CJU"
+        flight.baggage_min_checked, flight.baggage_min_none = 20, 10
 
     monkeypatch.setattr(gmail_api, "trip_enabled", lambda: True)
     monkeypatch.setattr(gmail_api, "booking_cards", lambda mode, period=None: (cards, []))

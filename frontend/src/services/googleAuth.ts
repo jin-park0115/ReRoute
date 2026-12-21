@@ -1,7 +1,7 @@
 import { authRequest, authUrl, locked, parseSession, readSession, storage } from './session'
 
 const pendingKey = storage + '.google.flow'
-interface Flow { verifier: string; started: number; gmail: boolean; owner?: string }
+interface Flow { verifier: string; started: number; gmail: boolean; owner?: string; returnTo?: 'bookings' | 'trip' }
 
 // 제공자 토큰은 동의한 탭 메모리에서만 사용한다. Supabase 갱신 토큰과 섞지 않는다.
 let mailbox: { owner: string; token: string; until: number; reconnected: boolean } | undefined
@@ -11,6 +11,10 @@ export function resumeBookings() {
 }
 
 export function clearGmail() { mailbox = undefined }
+
+export function gmailExpiresAt() {
+  return mailbox && mailbox.owner === readSession()?.user.id ? mailbox.until : 0
+}
 
 export function gmailHeaders(owner: string, path: string): Record<string, string> {
   if (!mailbox || mailbox.owner !== owner || readSession()?.user.id !== owner ||
@@ -24,7 +28,7 @@ function base64url(bytes: Uint8Array) {
   return btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
 }
 
-export async function googleRedirect(origin: string, gmail = false) {
+export async function googleRedirect(origin: string, gmail = false, returnTo: 'trip' | 'bookings' = 'bookings') {
   const current = readSession()
   if (current && !gmail) throw new Error('먼저 로그아웃해 주세요.')
   const verifier = base64url(crypto.getRandomValues(new Uint8Array(32)))
@@ -38,7 +42,7 @@ export async function googleRedirect(origin: string, gmail = false) {
     if (current) params.set('login_hint', current.user.email)
   }
   const target = authUrl('/authorize?' + params)
-  const flow: Flow = { verifier, started: Date.now(), gmail, owner: current?.user.id }
+  const flow: Flow = { verifier, started: Date.now(), gmail, owner: current?.user.id, returnTo }
   sessionStorage.setItem(pendingKey, JSON.stringify(flow))
   return target
 }
@@ -73,7 +77,7 @@ export async function completeGoogle(callback: NonNullable<ReturnType<typeof tak
     localStorage.setItem(storage, JSON.stringify(result))
     clearGmail()
     if (typeof token === 'string' && token) {
-      mailbox = { owner: result.user.id, token, until: Date.now() + 55 * 60_000, reconnected: !!flow.owner }
+      mailbox = { owner: result.user.id, token, until: Date.now() + 55 * 60_000, reconnected: !!flow.owner && flow.returnTo !== 'trip' }
     }
     return result.user.id
   })

@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useState } from 'react'
+import { GmailNotice } from './components/bookings/GmailNotice'
 import { DemoPanel } from './components/common/DemoPanel'
 import { airport, decisionToast } from './components/common/labels'
 import { BottomBar, Busy, EmptyState, ErrorState, Header, useToast, type Page } from './components/common/ui'
@@ -161,6 +162,8 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
       {demo && <DemoPanel r={r} />}
       <Header trip={r.personalTrip?.label?.split(' · ')[0] || `${airport(v?.flight?.location) || '내'} 여행`} onTrip={() => go('itinerary')} onSettings={trip ? () => go('settings') : undefined}
         onBookings={() => go('bookings')} />
+      {personal && !demo && page !== 'bookings' && page !== 'chat' && r.personalTrip?.gmail_monitor &&
+        <GmailNotice key={r.personalTrip.instance_id} monitor={r.personalTrip.gmail_monitor} />}
       {r.connectionError && <p role="alert" className="box text-warn">{r.connectionError}</p>}
       {body}
       {bare && <BottomBar page={page} go={go} />}

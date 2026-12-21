@@ -1,5 +1,6 @@
 import { LoaderCircle, RotateCcw, SendHorizontal } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { GmailNotice } from '../components/bookings/GmailNotice'
 import { ChatLog, UserBubble } from '../components/chat/ChatLog'
 import { myRoutie, Routie } from '../components/chat/Routie'
 import { airport } from '../components/common/labels'
@@ -163,6 +164,7 @@ export function ChatPage({ r, go, askBooking, onReselect, onConnect, onAdd, onRe
           </h1>
           {trip?.instance_id && <TripPicker trip={trip} suggestion={suggestion} busy={busy} onPick={pick} onReselect={onReselect}
             onClose={() => setSuggestion('')} onList={setLabels} />}
+          {trip?.gmail_monitor && <GmailNotice compact key={trip.instance_id} monitor={trip.gmail_monitor} />}
         </div>
         <p className="sub text-center">{trip?.expires_at ? '종료된 여행이에요. ' + new Date(trip.expires_at).toLocaleDateString('ko-KR') + '에 삭제돼요.'
           : trip?.instance_id ? '선택한 여행에 대화가 저장돼요. 설정에서 이 여행의 대화만 지울 수 있어요.'

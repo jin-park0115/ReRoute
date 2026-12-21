@@ -490,7 +490,11 @@ def _session_body(request: Request, demo_key: str | None, reset_id: str | None =
         with _LOCK:
             poll = trip_memory.reserve_gmail_poll(store, request, monotonic())
         if poll:
-            updates = personal_gmail.updates(request, store)
+            try:
+                updates = personal_gmail.inbox(request, store, news=True)
+            except HTTPException as exc:
+                # 메일 권한은 탭마다 다르다. 해당 응답에만 표시하고 일정은 계속 연다.
+                request.state.gmail_error = "reconnect" if exc.status_code == 403 else "unavailable"
     with _LOCK:
         if store is None:
             _check_local_owner(request)
@@ -561,6 +565,8 @@ def _trip(s: dict) -> dict:
         extra["weather"] = weather_monitor.panel(s)
     if "instance_id" in s:
         end = s.get("finished_at")
+        if s.get("gmail") and not end:
+            extra["gmail_monitor"] = {"missing": personal_gmail.missing_info(state)}
         extra.update(instance_id=s["instance_id"], options=trip_memory.Memory.capture(state).options,
                      label=trip_history.Itinerary.capture(s).label,
                      expires_at=(end + trip_history.RETENTION).isoformat() if end else None,
@@ -646,7 +652,14 @@ def get_map_usage() -> dict:
 @app.get("/trip")
 def get_trip(request: Request, demo_key: str | None = DemoKey) -> dict:
     with _session(request, demo_key) as s:
-        return _trip(s)
+        data = _trip(s)
+        if "gmail_monitor" in data:
+            error = getattr(request.state, "gmail_error", None)
+            if not request.headers.get("X-Gmail-Access"):
+                error = "reconnect"
+            if error:
+                data["gmail_monitor"]["error"] = error
+        return data
 
 
 def _fallback_transport(s: dict, proposal, at: datetime) -> str:
@@ -1630,7 +1643,7 @@ def create_trip(request: Request, body: CreateTripIn, demo_key: str | None = Dem
             template.traveler["must_keep"] = []
             template.traveler.pop("food_taste", None)
         try:
-            state = build_trip(template, [Card.model_validate(c) for c in cards], body.selected)
+            state = build_trip(template, [Card.model_validate(c) for c in cards], body.selected, personal=store is not None)
         except ValueError as e:
             raise HTTPException(422, str(e)) from e
         picked = [c for c in cards if c["id"] in body.selected]

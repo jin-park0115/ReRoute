@@ -80,6 +80,25 @@ describe('개인 Gmail 동의', () => {
     expect(loadPeriod()).toBeNull()
   })
 
+  it.each(['trip', 'bookings'] as const)('같은 계정 재연결 후 %s 화면으로 돌아간다', async returnTo => {
+    const { googleRedirect, completeGoogle, takeCallback, resumeBookings, gmailExpiresAt } = await import('./googleAuth')
+    localStorage.setItem(storage, JSON.stringify(tokens('A')))
+    sessionStorage.setItem(active, JSON.stringify({ owner: 'A', scenario: 'custom', id: 'trip-A' }))
+    await googleRedirect(origin, true, returnTo)
+    network.mockResolvedValueOnce(json(tokens('A')))
+    await completeGoogle(takeCallback()!)
+    expect(resumeBookings()).toBe(returnTo === 'bookings')
+    expect(gmailExpiresAt()).toBeGreaterThan(Date.now())
+    expect(JSON.parse(sessionStorage.getItem(active)!).id).toBe('trip-A')
+    const { getTrip } = await import('./api')
+    network.mockResolvedValueOnce(json({
+      scenario_id: 'custom', instance_id: 'trip-A', gmail_monitor: { error: 'reconnect', missing: [] },
+    }))
+    expect(await getTrip()).toMatchObject({ instance_id: 'trip-A' })
+    expect(gmailExpiresAt()).toBe(0)
+    expect(JSON.parse(localStorage.getItem(storage)!).user.id).toBe('A')
+  })
+
   it('로그인만 한 경우와 다른 계정으로 재연결한 경우 Gmail 토큰을 쓰지 않는다', async () => {
     const { googleRedirect, takeCallback, completeGoogle, gmailHeaders } = await import('./googleAuth')
     await googleRedirect(origin)

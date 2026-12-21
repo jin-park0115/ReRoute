@@ -145,9 +145,20 @@ def restored_booking(state):
     return None
 
 
-def updates(request, store):
-    """권한 만료로 기존 일정 조회까지 실패하지 않게 한다."""
-    try:
-        return inbox(request, store, news=True)
-    except HTTPException:
-        return []
+def missing_info(state) -> list[str]:
+    """예약 시각과 별개로 이동 가능 여부를 판단하는 데 빠진 정보."""
+    items = [i for i in state.items if i.status != "cancelled"]
+    cars = [i for i in items if i.type == "rental"]
+    flights = [i for i in items if i.type == "flight"]
+    missing = []
+    if any(getattr(i, "baggage_min_checked", None) is None or getattr(i, "baggage_min_none", None) is None
+           for i in flights):
+        missing.append("공항 수하물 소요 시간")
+    if any(not getattr(i, "closes", None) and not getattr(i, "open_24h", False) for i in cars):
+        missing.append("렌터카 영업 마감")
+    if any(getattr(i, "duration_min", None) is None for i in cars):
+        missing.append("차량 인수 소요 시간")
+    if flights and any(not any(leg["to"] == car.id and leg.get("travel_min") is not None
+                               for leg in state.legs) for car in cars):
+        missing.append("공항에서 렌터카까지 이동 시간")
+    return missing
