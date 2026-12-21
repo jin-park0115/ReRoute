@@ -107,7 +107,8 @@ function StartWatch({ status, busy, offline, onAction }: Pick<Props, 'busy' | 'o
 }
 
 export function SlackPanel({ initial, busy, onAction, onConfirm }: Props) {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState<boolean | null>(null)
+  const shouldRefresh = !initial || initial.active || !!open
   const [target, setTarget] = useState('')
   const [status, setStatus] = useState(initial)
   const [offline, setOffline] = useState(false)
@@ -132,27 +133,27 @@ export function SlackPanel({ initial, busy, onAction, onConfirm }: Props) {
       }
     }
     // 화면은 상태만 확인한다. 채팅 화면을 닫아도 서버의 수신 작업은 계속된다.
-    if (!initial || initial.active || open) void refresh()
+    if (shouldRefresh) void refresh()
     return () => { done = true; clearTimeout(timer) }
-  }, [initial, busy, open])
+  }, [initial, busy, shouldRefresh])
 
   const label = status?.live
     ? status.channel_id ? '그룹 DM · ' + status.channel_id : '그룹 DM'
     : status?.channel ? '#' + status.channel : '채널 연결'
   const pending = status?.phase === 'ready' && status.ticket
-  const expanded = open || !!pending || !!status?.error
+  const expanded = !!pending || !!status?.error || (open ?? !!status?.active)
   const history = status?.history_count ?? 0
   const last = status?.last_ok && new Date(status.last_ok).toLocaleTimeString('ko-KR', { hour12: false })
   const state = !status ? '' : ({ replay: '예제 기록', running: '감지 중', ready: '시작 전', stopped: '중지', error: '오류' })[status.phase]
   return (
     <section className="mt-4 rounded-2xl border border-field bg-white px-4 py-1" aria-label="Slack 감지">
       <div className="flex items-center gap-2">
-        <button type="button" aria-expanded={expanded} onClick={() => setOpen(!open)}
+        <button type="button" aria-expanded={expanded} onClick={() => setOpen(!expanded)}
           className="flex min-h-11 min-w-0 flex-1 items-center gap-2 text-sm">
           <Hash size={17} className="shrink-0 text-primary" aria-hidden />
           <b>Slack</b><span className="truncate">{label}</span>
           <span className="ml-auto shrink-0 text-xs text-primary">{state}</span>
-          {!pending && !status?.error && <ChevronDown size={16} aria-hidden className={open ? 'rotate-180' : ''} />}
+          {!pending && !status?.error && <ChevronDown size={16} aria-hidden className={expanded ? 'rotate-180' : ''} />}
         </button>
         {status?.active && <button type="button" disabled={busy} onClick={() => onAction('stop')}
           className="flex min-h-11 items-center gap-1 text-sm text-primary"><Square size={13} aria-hidden />{status.live ? '중지 및 해제' : '중지'}</button>}
@@ -186,7 +187,7 @@ export function SlackPanel({ initial, busy, onAction, onConfirm }: Props) {
       </div>
       {offline && <p role="alert" className="sub pb-2">상태 확인이 지연되고 있어요. 잠시 후 다시 확인할게요.</p>}
       {status?.error && <p role="alert" className="pb-2 text-sm text-red-700">{status.error}</p>}
-      {(expanded || status?.active) && status && (
+      {expanded && status && (
         <div className="pb-3">
           <p className="sub" role="status">
             {status.live ? '실제 Slack' : '예제 대화'} · 마지막 확인 {last || '기록 없음'}

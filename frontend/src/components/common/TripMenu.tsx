@@ -16,7 +16,7 @@ export function TripMenu({ current, onPick, onClose }: { current?: string; onPic
 
   return (
     <dialog ref={dialog} onClose={onClose} aria-label="내 여행"
-      className="fixed inset-y-0 left-0 m-0 h-dvh max-h-none w-[min(82vw,320px)] overflow-y-auto bg-white p-5 text-left shadow-xl backdrop:bg-black/40">
+      className="fixed inset-y-0 left-[max(0px,50%-220px)] m-0 h-dvh max-h-none w-[min(82vw,320px)] overflow-y-auto bg-white p-5 text-left backdrop:mx-auto backdrop:max-w-[440px] backdrop:bg-black/40">
       <h2 className="mt-0">내 여행</h2>
       {trips === null && <p className="sub">여행 목록을 불러오고 있어요.</p>}
       {trips === 'error' && <button type="button" className="link" onClick={load}>목록 다시 불러오기</button>}
