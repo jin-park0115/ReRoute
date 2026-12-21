@@ -93,7 +93,7 @@ export function TravelMemory({ trip, go, onSaved }: {
   }
 
   return <>
-    <h1>여행 설정</h1>
+    <h1 className="mb-4">여행 설정</h1>
     <fieldset disabled={busy} className="min-w-0 space-y-4">
       {!trip.expires_at && <div className="flex rounded-xl bg-chip p-1">
         {['이번 여행', '기본 여행 취향'].map((text, i) =>
@@ -138,6 +138,10 @@ export function TravelMemory({ trip, go, onSaved }: {
       {!common && <details className={group + ' group'}>
         <summary className={summary}>여행 관리{arrow}</summary>
         <div className="flex flex-col items-start text-warn [&>button]:min-h-12 [&>button:disabled]:opacity-40">
+          {!trip.expires_at && !!trip.traveler.must_keep?.length && <button disabled={dirty}
+            onClick={() => run(() => saveOptions({ must_keep: [] }), '이 여행에서 잠근 일정을 모두 해제할까요? 일정은 그대로 남아요.')}>
+            기존 일정 잠금 해제
+          </button>}
           {!trip.expires_at && !!trip.preferences_log.length && <button disabled={dirty} onClick={() => run(clearMemory,
             '이 여행에서 거절한 추천 기록을 삭제할까요? 일정과 설정은 유지돼요.')}>선호 기억 삭제</button>}
           <button disabled={dirty || !trip.chat.length} onClick={() => run(clearChat,

@@ -395,6 +395,16 @@ describe('ChatLog', () => {
     role: 'assistant', text: '문자를 보낼게요', at: AT,
     card: { card_id: 'CARD-1', text: '문자를 보낼게요', buttons: ['바꾸기', '취소'], action: { type: 'vendor_request' } },
   }
+  it('Slack 감지 설정 안내만 숨기고 사용자 발화와 카드는 유지한다', () => {
+    const setup = [
+      'Slack 계정이 연결됐어요. 그룹 DM을 선택하고 감지 시작을 눌러 주세요.',
+      '그룹 DM (C123)에서 읽을 범위를 선택하고 감지 시작을 눌러 주세요. 기본값은 지금부터예요.',
+      '그룹 DM (C123) 감지를 시작했어요. 조회 범위는 ‘지금부터’예요.',
+    ].map(text => ({ ...card, card: undefined, text }))
+    expect(draw([user, ...setup])).toBe(draw([user]))
+    expect(draw([{ ...user, text: setup[0].text }])).toContain(setup[0].text)
+    expect(draw([{ ...card, text: setup[0].text }])).toContain('바꾸기')
+  })
   it('외부 자료 대체 문구는 양쪽 말풍선과 지난 카드 표시까지 숨긴다', () => {
     const text = '외부 자료를 확인했어요. 자세한 내용은 원본에서 다시 확인해 주세요.'
     const hidden = { ...card, card: undefined, historical_card: true, text }

@@ -68,7 +68,6 @@ export function SettingsPage(props: Props) {
 }
 
 function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server: OnboardingTrip | null; onSaved: (t: OnboardingTrip) => void }) {
-  const v = r.view!
   const recorded = r.run?.entry.options
   const current: Draft | undefined = recorded && server ? settingsFor(recorded, server) : recorded
   const [draft, setDraft] = useState<Draft | undefined>(current)
@@ -77,7 +76,7 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
   if (!current || !draft) {
     return (
       <>
-        <h1>여행 설정</h1>
+        <h1 className="mb-4">여행 설정</h1>
         <p className="sub">이 장면에는 설정 정보가 없어요.</p>
         <BottomBar page="settings" go={go} />
       </>
@@ -120,7 +119,7 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
 
   return (
     <>
-      <h1>여행 설정</h1>
+      <h1 className="mb-4">여행 설정</h1>
       {server && <a className="link inline-flex min-h-11 items-center" href="?view=onboarding">여행 취향 다시 고르기</a>}
       {!server && <p className="sub">바꾸기 전에 추천이 어떻게 달라지는지 먼저 보여 드려요.</p>}
       {now && (
@@ -173,16 +172,6 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
             </Field>
           </>
         )}
-        <Field label="꼭 지킬 일정">
-          {v.items.filter((i) => i.type !== 'flight').map((i) => (
-            <label key={i.id} className="flex min-h-11 items-center gap-2.5 text-[15px]">
-              <input type="checkbox" className="size-5 accent-[var(--color-primary)]" checked={draft.must_keep.includes(i.id)}
-                onChange={(e) => set('must_keep', e.target.checked
-                  ? [...draft.must_keep, i.id] : draft.must_keep.filter((x) => x !== i.id))} />
-              {i.name ?? i.id}
-            </label>
-          ))}
-        </Field>
         <Field label="알림 방식">
           <Choice name="알림 방식" value={draft.notify_by} items={[...NOTIFY]} onChange={(n) => set('notify_by', n)} />
         </Field>

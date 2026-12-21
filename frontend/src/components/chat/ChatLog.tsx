@@ -17,11 +17,19 @@ interface Props {
 
 const externalPlaceholder = '외부 자료를 확인했어요. 자세한 내용은 원본에서 다시 확인해 주세요.'
 
+function isSlackSetup(text: string) {
+  return text === 'Slack 계정이 연결됐어요. 그룹 DM을 선택하고 감지 시작을 눌러 주세요.'
+    || text.includes('에서 읽을 범위를 선택하고 감지 시작을 눌러 주세요.')
+    || (text.includes(' 감지를 시작했어요. 조회 범위는 ‘') && text.endsWith('’예요.'))
+}
+
+
 /** 확인 카드는 서버 기록의 마지막 말일 때만 누를 수 있다 */
 export function ChatLog({ chat, tz, heldAt, busy, onConfirm, onChoose, taxiCard }: Props) {
   return chat.map((m, i) => {
     if (m.text === externalPlaceholder) return null
     if (m.role === 'user') return <UserBubble key={i} text={m.text} />
+    if (!m.card && i !== heldAt && isSlackSetup(m.text)) return null
     const card = m.card
     const open = !!card && i === chat.length - 1
     const rejectId = card?.action.type === 'user_approved' && card.reject_card_id
