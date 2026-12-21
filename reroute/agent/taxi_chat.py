@@ -97,6 +97,16 @@ def _pick(s, ctx, index):
     return _route_card(row, options[index] if "places" in ctx else None)
 
 
+def _arrival_rows(s, origin, destination):
+    """입력한 공항과 목적지가 모두 맞는 도착편 구간만 반환한다."""
+    airport = re.sub(r"\s+", "", origin).replace("국제공항", "공항")
+    target = re.sub(r"\s+", "", destination)
+    kind = place_taxi.ALIASES.get(target)
+    return [row for row in _segments(s)
+            if airport.lower() in ("공항", NAMES[row["airport"]] + "공항", row["number"].lower() + "공항")
+            and (row["kind"] == kind or re.sub(r"\s+", "", row["name"]) == target)]
+
+
 def reply(s, text, button=None, *, now=None):
     compact = re.sub(r"\s+", "", text).rstrip(".?!")
     last = (s["chat"][-1].get("card") or {}) if s["chat"] else {}
@@ -114,10 +124,20 @@ def reply(s, text, button=None, *, now=None):
             return _pick(s, ctx, int(m[1]) - 1) if taxi.available(s) else _answer(STALE)
         if "bag_question" in ctx and (m := re.fullmatch(r"(?:위탁)?(?:수하물|짐)(?:이)?(있|없)어(?:요)?", compact)):
             return _pick(s, ctx, int(m[1] == "없"))
+        if "airport_destination" in ctx and re.fullmatch(r"[가-힣A-Za-z]{2,15}공항", compact):
+            if not taxi.available(s):
+                return _answer(STALE)
+            return place_taxi.start(s, compact, ctx["airport_destination"], now)
     entering = (current.get("_context") or {}).get("input_route")
     if button or re.search("버스|대중교통|리무진|말고|거절|취소|승인", compact):
         return None
     if "택시" not in compact and not (entering and "까지" in compact):
+        return None
+    # '얼마까지'와 '3시까지'는 목적지가 아니다. 대기 카드보다 예산·일정 요청을 우선한다.
+    if re.search(r"예산(?!군|역)|한도|얼마까지|택시비설정", compact):
+        return None
+    if entering and re.search(r"(?:\d{1,2}:\d{2}|(?:\d+|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)시(?:반|\d+분)?"
+                              r"|\d+분|오늘|내일|모레)까지|(?:약속|일정).*(?:추가|변경|수정|삭제|미뤄|늦춰|당겨)", compact):
         return None
     if "저장" in compact and "택시" in compact and "견적" in compact and s["scenario_id"] == "custom":
         saved = s.get("place_taxi")
@@ -130,9 +150,18 @@ def reply(s, text, button=None, *, now=None):
     if re.search(r"택시(?:비|요금)?(?:가|는)?(?:비싸|싫)|부르|불러|예약해|호출해", compact):
         return None
     origin, destination = place_taxi.route_names(text)
-    if origin and not origin.endswith("공항"):
-        return place_taxi.start(s, origin, destination, now)
-    if re.search(r"공항(?:으로|까지|가는|갈)", compact):
+    matched = None
+    if origin:
+        matched = _arrival_rows(s, origin, destination) if origin.endswith("공항") else []
+        if not matched and origin != "공항":
+            return place_taxi.start(s, origin, destination, now)
+        if not matched and re.sub(r"\s+", "", destination) not in place_taxi.ALIASES:
+            airports = set(taxi.airports(s).values())
+            if len(airports) == 1:
+                return place_taxi.start(s, NAMES[airports.pop()] + "공항", destination, now)
+            return _answer(f"목적지는 ‘{destination}’이에요. 출발 공항 이름만 알려 주세요.",
+                           input_route=True, airport_destination=destination)
+    if not origin and re.search(r"공항(?:으로|까지|가는|갈)", compact):
         return None
     if "공항" not in compact:
         if "장소간" in compact or "까지" in compact or not taxi.airports(s):
@@ -143,10 +172,10 @@ def reply(s, text, button=None, *, now=None):
         if "공항" not in compact:
             return None
         return _answer("일정에서 도착 항공편을 확인해 주세요. 편명과 도착 시각, 도착 공항(제주·김포·인천)이 필요해요.")
-    rows = list(_segments(s))
-    if ("숙소" in compact or "호텔" in compact) and "약속" not in compact:
+    rows = matched if matched is not None else list(_segments(s))
+    if matched is None and ("숙소" in compact or "호텔" in compact) and "약속" not in compact:
         rows = [r for r in rows if r["kind"] == "hotel"]
-    elif "약속" in compact:
+    elif matched is None and "약속" in compact:
         rows = [r for r in rows if r["kind"] == "appointment"]
     for key in ("number", "name"):
         matches = [r for r in rows if re.sub(r"\s+", "", r[key]).lower() in compact.lower()]

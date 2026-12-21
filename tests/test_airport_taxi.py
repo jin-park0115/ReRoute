@@ -689,6 +689,79 @@ def test_named_airport_as_destination_is_a_place_not_an_arrival(room, monkeypatc
     assert api._S["place_taxi"].cost == 10000 and not api._S.get("airport_taxi")
 
 
+@pytest.mark.parametrize("with_flight", [False, True])
+@pytest.mark.parametrize(("origin", "destination"), [("김포공항", "서울역"), ("제주공항", "성산일출봉")])
+def test_named_airport_to_explicit_place_keeps_both_stops(room, monkeypatch, with_flight, origin, destination):
+    c, _, requests, _, state = room
+    if not with_flight:
+        state.items.clear()
+        state.plan.clear()
+    state.traveler["checked_bag"] = None
+    searches = []
+
+    def search(query):
+        searches.append(query)
+        return [(query, {"latitude": 33.46, "longitude": 126.94 if query == origin else 126.55})]
+
+    monkeypatch.setattr(routes, "taxi_places", search)
+    first = _ask(c, f"{origin}에서 {destination}까지 택시비 얼마야?")
+    assert f"출발지 ‘{origin}’" in first["text"] and not searches
+    second = _confirm(c, first)
+    assert f"목적지 ‘{destination}’" in second["text"] and searches == [origin]
+    ready = _confirm(c, second)
+    assert f"{origin} → {destination}" in ready["text"]
+    assert searches == [origin, destination] and not requests
+
+
+@pytest.mark.parametrize("with_flight", [False, True])
+def test_taxi_budget_is_an_option_not_a_destination(room, with_flight):
+    c, _, requests, _, state = room
+    if not with_flight:
+        state.items.clear()
+        state.plan.clear()
+    for text in ("택시비는 얼마까지 괜찮아", "택시비 한도 알려줘", "택시비 예산 3만 원으로"):
+        assert api.taxi_chat.reply(api._S, text) is None
+    limit = _ask(c, "택시비는 얼마까지 괜찮아?")
+    assert "10,000원" in limit["text"] and not limit["card"]
+    msg = _ask(c, "택시비 예산 3만 원으로")
+    assert msg["card"]["action"] == {"type": "set_option", "name": "max_extra_cost", "value": 30000}
+    assert state.traveler["max_extra_cost"] == 10000 and not requests
+
+
+def test_taxi_input_does_not_capture_schedule_deadline(room):
+    c, _, requests, _, state = room
+    before = len(state.items)
+    first = _ask(c, "장소 간 택시 견적")
+    assert first["card"]["action"]["type"] == "airport_taxi"
+    for text in ("내일 15:00까지", "내일 세 시까지 약속 변경해줘", "택시비는 얼마까지 괜찮아"):
+        assert api.taxi_chat.reply(api._S, text) is None
+    msg = _ask(c, "내일 3시까지 카페 약속 추가해줘")
+    assert msg["card"]["action"]["type"] == "add_item"
+    assert msg["card"]["action"]["item"]["name"] == "카페"
+    assert len(state.items) == before and not requests
+
+
+def test_airport_taxi_matches_arriving_airport_and_registered_hotel(room):
+    c, _, requests, _, state = room
+    state.traveler["checked_bag"] = None
+    assert "위탁 수하물" in _ask(c, "제주공항에서 숙소까지 택시비 얼마야?")["text"]
+    assert "출발지 ‘김포공항’" in _ask(c, "김포공항에서 숙소까지 택시비 얼마야?")["text"]
+    assert not requests
+
+
+def test_unknown_airport_asks_only_for_origin_and_keeps_destination(room):
+    c, _, requests, _, state = room
+    prompt = _ask(c, "공항에서 성산일출봉까지 택시비 얼마야?")
+    assert "제주공항" in prompt["text"] and "성산일출봉" in prompt["text"]
+    state.items.clear()
+    state.plan.clear()
+    ask = _ask(c, "공항에서 서울역까지 택시비 얼마야?")
+    assert "서울역" in ask["text"] and "출발 공항" in ask["text"]
+    answer = _ask(c, "김포공항")
+    assert "김포공항" in answer["text"] and "서울역" in answer["text"]
+    assert not requests
+
+
 def test_general_taxi_without_flights_or_saved_items(room, monkeypatch):
     c, _, requests, summary, state = room
     api._S.update(gmail=False, clock="live")
@@ -755,7 +828,8 @@ def test_general_taxi_recent_place_requires_confirmation_and_budget(room):
     state.traveler["max_extra_cost"] = 9999
     ready = _ask(c, "숙소까지 택시비 얼마야?")
     assert "최근 일정" in ready["text"] and not requests
-    assert "예산" in _confirm(c, ready, status=409)["text"]
+    message = _confirm(c, ready, status=409)["text"]
+    assert "편도 총액" in message and "예산(9,999원)" in message
     assert not api._S.get("place_taxi")
 
 

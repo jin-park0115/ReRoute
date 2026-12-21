@@ -90,7 +90,9 @@ def _next(ride):
             query = stop["query"]
             if query in (stop.get("id"), "장소 미정", "새 약속"):
                 return _answer(f"{role}의 정확한 장소명이 필요해요. " + PROMPT, input_route=True)
-            return _answer(f"{role} ‘{query}’의 위치를 찾을까요? 카카오에 이 검색어만 보내요.",
+            destinations = ride["stops"][1]
+            note = f"목적지 ‘{destinations[0]['label']}’까지 가는 경로예요. " if idx == 0 and len(destinations) == 1 else ""
+            return _answer(f"{note}{role} ‘{query}’의 위치를 찾을까요? 카카오에 이 검색어만 보내요.",
                            button="장소 검색", ride=ride, idx=idx)
         try:
             taxi.Point.model_validate(stop["point"])
@@ -116,7 +118,8 @@ def pick(s, ctx, index):
 def _blocked(state, target, estimate):
     budget = state.traveler.get("max_extra_cost")
     if budget is not None and estimate.cost > budget:
-        return "추가 비용 예산을 넘겨요."
+        return (f"기존 이동 비용을 몰라 편도 총액을 추가 비용 예산({budget:,}원)과 비교했어요. "
+                "총액이 한도를 넘어요.")
     if target:
         limit = getattr(target, "checkin_until" if target.type == "hotel" else "at", None)
         if limit and as_utc(estimate.arrive) > as_utc(limit):
