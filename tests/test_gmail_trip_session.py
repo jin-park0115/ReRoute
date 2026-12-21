@@ -495,3 +495,32 @@ def test_overnight_booking_uses_the_selected_arrival_and_keeps_departure():
     Itinerary.model_validate_json(saved.model_dump_json()).restore(restored)
     assert next(i for i in restored.items if i.type == "flight").depart == item.depart
     assert gmail_api.trip_booking([BOOKINGS[0]], restored) is None
+
+
+def test_broken_model_json_holds_the_mail_instead_of_failing_the_trip(gmail_trip, monkeypatch):
+    # 실제 배포에서 모델이 JSON 뒤에 글자를 더 붙여(Extra data) GET /trip이 매번 500이 됐다.
+    # 그 메일은 보류로 남고 여행은 열리며, 다음 요청에서 같은 메일로 모델을 다시 부르지 않는다.
+    from langchain.agents.structured_output import StructuredOutputValidationError
+    from langchain_core.messages import AIMessage
+
+    from reroute.agent import agent
+
+    calls = []
+
+    class Broken:
+        def invoke(self, *a, **k):
+            calls.append(1)
+            raise StructuredOutputValidationError("AgentOutput", ValueError("Extra data"), AIMessage(content="{}{}"))
+
+    client, inbox = gmail_trip
+    data = client.get("/bookings").json()
+    assert client.post("/trip", json={"selected": {c["id"]: {} for c in data["cards"]}}).is_success
+    api._S["state"].traveler["checked_bag"] = True  # 수하물 질문 없이 모델까지 가게
+    monkeypatch.setattr(agent, "build_agent", lambda *a, **k: Broken())
+    # 마감(21:00)을 넘기는 지연이라 관문을 지나 모델까지 간다
+    inbox.append(mail("mail-late", "RR901편 제주 도착 예정 시각 변경 안내",
+                      "[ReRoute 연동 테스트]\n2027년 1월 15일 RR901편 제주 도착 예정 시각이 10:40에서 20:40으로 변경되었습니다.", 2))
+    trip = client.get("/trip")
+    assert trip.status_code == 200 and calls == [1]
+    assert trip.json()["steps"][-1]["decision"] == "hold"
+    assert client.get("/trip").status_code == 200 and calls == [1]
