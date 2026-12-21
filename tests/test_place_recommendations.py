@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from reroute.agent import agent
 from reroute.api import app
+from reroute.tools.loader import load_all_scenarios
 
 URL = "/places/recommendations"
 
@@ -173,3 +174,46 @@ def test_unknown_travel_is_null_and_sorted_last():
     assert [(p["id"], p["travel_min"], p["travel_assumed"]) for p in out["places"]] == [("A", None, False), ("B", None, False)]
     state.traveler["place_budget"] = "low"  # 가격을 모르는 곳은 예산을 정하면 빠진다
     assert [p["id"] for p in pr.recommend_places(state, parse_aware("2027-05-25T10:00:00+09:00"), now, data)["places"]] == ["B"]
+
+
+# --- 전체 점검: 모든 예제 여행 × 이틀 동안 매시 × 취향 조합에서 지켜야 할 약속 ----------------------
+
+TASTES = [
+    {},
+    {"place_interests": ["sea", "food"], "pace": "slow", "place_budget": "low", "buffer_min": 30},
+    {"place_interests": ["shopping"], "pace": "fast", "place_budget": "mid", "buffer_min": 15},
+]
+
+
+@pytest.mark.parametrize("scenario_id", [r["scenario_id"] for r in load_all_scenarios("dev")])
+def test_sweep_invariants(scenario_id):
+    from datetime import timedelta
+
+    from reroute.tools import place_recommendations as pr
+    from reroute.tools.loader import load_trip_state
+    from reroute.tools.timeutil import parse_aware
+    data = pr.load_candidates()
+    now = parse_aware("2027-05-24T12:00:00+09:00")
+    for taste in TASTES:
+        state = load_trip_state(scenario_id)
+        state.traveler.update(taste)
+        cap = pr.BUDGETS[taste.get("place_budget", "any")]
+        for hour in range(48):  # 5/24 00:00 ~ 5/25 23:00
+            at = parse_aware("2027-05-24T00:00:00+09:00") + timedelta(hours=hour)
+            for category in (None, "cafe"):
+                out = pr.recommend_places(state, at, now, data, category)
+                assert out == pr.recommend_places(state, at, now, data, category)  # 같은 입력 같은 결과
+                places = out["places"]
+                assert len(places) <= pr.LIMIT and (out["reason"] is None) == bool(places)
+                assert len({p["id"] for p in places}) == len(places)
+                stay = pr.stay_minutes(taste.get("pace"))
+                for p in places:
+                    raw = pr.find_place(data, p["id"])
+                    assert category in (None, p["category"])
+                    assert p["id"] not in pr.taken(state)
+                    assert p["duration_min"] == stay
+                    assert p["travel_assumed"] == (p["travel_min"] is not None)  # 모르는 값을 가정값으로 보이지 않는다
+                    tier = pr.TIERS.get(raw.get("price_tier"))
+                    assert (tier or 0) <= cap and (tier is not None or taste.get("place_budget", "any") == "any")
+                    # 일정 추가(POST /items)도 같은 검사로 받아 준다
+                    assert pr.check_place(state, raw, at, stay, now) == (None, p["travel_min"])

@@ -62,7 +62,14 @@ from reroute.pipeline.gmail_flow import _unrecorded, decide
 from reroute.pipeline.gmail_flow import agent_lock as _LOCK
 from reroute.pipeline.runner import snapshot
 from reroute.pipeline.state import withdraw
-from reroute.tools import calc, followup, place_recommendations, policy, schedule, weather
+from reroute.tools import (
+    calc,
+    followup,
+    place_recommendations,
+    policy,
+    schedule,
+    weather,
+)
 from reroute.tools.alternatives import find_alternatives, no_meeting_route
 from reroute.tools.booking_trip import build_trip
 from reroute.tools.flight_match import resolve_flight
