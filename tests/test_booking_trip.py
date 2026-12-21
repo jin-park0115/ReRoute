@@ -47,7 +47,16 @@ def test_time_read_with_date_still_builds():
     assert trip.items[0].checkin_until == "2027-05-24T22:00:00+09:00"
 
 
-def test_create_trip_api_validates_selection():
+def test_bookings_need_gmail(monkeypatch):
+    # 예제 메일로 대신하지 않는다: Gmail이 연결되지 않은 서버는 예약 목록도 여행 만들기도 503
+    from reroute import gmail_api
+    monkeypatch.setattr(gmail_api, "trip_enabled", lambda: False)
+    client = TestClient(app)
+    assert client.get("/bookings").status_code == 503
+    assert client.post("/trip", json={"selected": {"x": {}}}).status_code == 503
+
+
+def test_create_trip_api_validates_selection(gmail_inbox):
     client = TestClient(app)
     assert client.get("/bookings").status_code == 200
     assert client.post("/trip", json={"selected": {"unknown": {}}}).status_code == 422

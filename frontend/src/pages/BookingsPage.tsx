@@ -2,12 +2,11 @@ import { ArrowLeft, LoaderCircle } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { BookingCard } from '../components/bookings/BookingCard'
 import { BottomBar, Centered, ErrorState, type Page } from '../components/common/ui'
-import { loadBookings } from '../services/records'
-import { API_URL, createTrip, getBookings, type OnboardingTrip } from '../services/api'
+import { createTrip, getBookings, type OnboardingTrip } from '../services/api'
 import type { BookingRecord, Snapshot } from '../types/records'
 
-/** 예약 확인(#113). 예약 메일에서 읽은 카드를 고른다. 값·분류는 기록(booking_extract) 그대로 보여 준다 */
-export function BookingsPage({ go, toast, onCreate, legacyId }: { legacyId?: string; onCreate: (t: OnboardingTrip) => void; go: (p: Page) => void; toast: (t: string) => void }) {
+/** 예약 확인(#113). Gmail 예약 메일에서 읽은 카드를 고른다. 서버가 없으면 예제로 대신하지 않고 오류를 보인다 */
+export function BookingsPage({ go, onCreate, legacyId }: { legacyId?: string; onCreate: (t: OnboardingTrip) => void; go: (p: Page) => void }) {
   const [data, setData] = useState<BookingRecord | 'error' | null>(null)
   const [picked, setPicked] = useState<Record<string, boolean>>({})
   const [edits, setEdits] = useState<Record<string, Record<string, string>>>({})
@@ -18,8 +17,7 @@ export function BookingsPage({ go, toast, onCreate, legacyId }: { legacyId?: str
 
   useEffect(() => {
     let live = true
-    const request = legacyId ? getBookings(legacyId) : loadBookings()
-    request.then((d) => {
+    getBookings(legacyId).then((d) => {
       if (!live) return
       setData(d)
       setPicked(Object.fromEntries(d.cards.map((c) => [c.id, (!legacyId && c.status === 'sure') || !!d.picked?.includes(c.id)])))
@@ -55,11 +53,6 @@ export function BookingsPage({ go, toast, onCreate, legacyId }: { legacyId?: str
   const count = data.cards.filter((c) => picked[c.id]).length
 
   const make = async () => {
-    if (!API_URL) {
-      toast('준비된 제주 예제 여행을 보여 드려요')
-      go('itinerary')
-      return
-    }
     setBusy(true)
     setError('')
     try {
@@ -95,10 +88,9 @@ export function BookingsPage({ go, toast, onCreate, legacyId }: { legacyId?: str
       <BottomBar page="bookings" go={go} cta={
         <>
           <button type="button" className="primary" disabled={count === 0 || busy} onClick={make}>
-            {busy ? '여행 만드는 중' : count ? (API_URL ? `예약 ${count}건으로 여행 만들기　→` : '제주 예제 여행 보기　→') : '가져올 예약을 골라 주세요'}
+            {busy ? '여행 만드는 중' : count ? `예약 ${count}건으로 여행 만들기　→` : '가져올 예약을 골라 주세요'}
           </button>
           {error && <p role="alert" className="sub">{error}</p>}
-          {!API_URL && <p className="sub text-center">지금은 고른 예약 대신 준비된 제주 예제 여행을 보여 드려요.</p>}
         </>
       } />
     </>

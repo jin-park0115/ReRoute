@@ -17,7 +17,7 @@ from reroute.types import Event
 
 
 @pytest.fixture
-def db(monkeypatch):
+def db(monkeypatch, gmail_inbox):
     monkeypatch.setenv("SUPABASE_URL", "https://example.supabase.co")
     monkeypatch.setenv("SUPABASE_PUBLISHABLE_KEY", "sb_publishable_test")
     monkeypatch.setenv("REROUTE_MODE", "cached")
@@ -1430,7 +1430,7 @@ def test_gmail_booking_trip_reconnects_without_reopening_settled_news(db, monkey
     cards = c.get("/bookings").json()["cards"]
     hotel = next(card for card in cards if card["kind"] == "hotel")
     monkeypatch.setattr(gmail_api, "trip_enabled", lambda: True)
-    monkeypatch.setattr(gmail_api, "booking_cards", lambda mode: (cards, []))
+    monkeypatch.setattr(gmail_api, "booking_cards", lambda mode, period=None: (cards, []))
     monkeypatch.setattr(gmail_api, "received", list)
     data = c.post("/trip", json={"selected": {hotel["id"]: {"deadline": "22:00"}}}).json()
     uid = c.headers["X-Trip-Id"] = data["instance_id"]
@@ -1461,7 +1461,7 @@ def test_airport_taxi_only_restores_approved_receipt_in_its_trip(db, monkeypatch
         next(i for i in state.items if i.type == "flight").arrival_airport = "CJU"
 
     monkeypatch.setattr(gmail_api, "trip_enabled", lambda: True)
-    monkeypatch.setattr(gmail_api, "booking_cards", lambda mode: (cards, []))
+    monkeypatch.setattr(gmail_api, "booking_cards", lambda mode, period=None: (cards, []))
     monkeypatch.setattr(gmail_api, "trip_booking", booking)
     monkeypatch.setattr(gmail_api, "received", list)
     monkeypatch.setattr(gmail_api, "news", lambda s: [])

@@ -1,7 +1,7 @@
 """예약 메일 → 예약 카드 (#113). 읽기는 AI, 값 검사·시각 해석·분류는 코드.
 
 AI는 메일에 적힌 글자를 그대로 옮기고 그 값이 있는 원문 한 줄을 인용한다. 코드가 인용을 원문과 대조(#19)해
-틀린 값은 비우고, 날짜·시각을 해석하고(parse는 코드만), 여행 기간·지역으로 확실/확인 필요/제외를 나눈다.
+틀린 값은 비우고, 날짜·시각을 해석하고(parse는 코드만), 여행 기간으로 확실/확인 필요/제외를 나눈다.
 
 python -m reroute.agent.booking_extract --mode cached --out frontend/public/records/bookings.json
 """
@@ -23,11 +23,10 @@ from reroute.pipeline.gmail import Mail, read_folder, to_event
 from reroute.pipeline.gmail import _date as mail_date
 from reroute.tools.loader import load_trip_state
 from reroute.tools.timeutil import local_time
-from reroute.types import Item, TripState
+from reroute.types import TripState
 
 PROMPT_VERSION = "booking-v1"
 Kind = Literal["flight", "rental", "hotel", "ticket", "event", "other"]
-REGIONS = {"CJU": ("제주", "jeju", "cju", "서귀포", "성산")}  # ponytail: 여행 지역 이름표. 여행지가 늘면 공항 코드별로 추가
 
 
 class Value(BaseModel):
@@ -114,7 +113,8 @@ def hhmm(text: str | None) -> str | None:
     return f"{int(m[1]):02d}:{m[2]}" if m else None
 
 
-def classify(mail: Mail, reading: Reading, state: TripState) -> Card:
+def classify(mail: Mail, reading: Reading, state: TripState, period: tuple[date, date] | None = None) -> Card:
+    """period: 사용자가 정한 여행 기간(첫날, 마지막 날). 없으면 state 일정의 날짜 범위."""
     values, dropped = _checked(reading, mail)
     received = mail.received_at.astimezone(ZoneInfo(state.tz))
     day = mail_date(values["date"].value, received) if "date" in values else None
@@ -122,16 +122,11 @@ def classify(mail: Mail, reading: Reading, state: TripState) -> Card:
     at = local_time(day, start, state.tz) if day and start else None
     deadline = local_time(day, end, state.tz) if day and end else None
 
-    first, last = _period(state)
-    airport = next(i.location for i in state.items if i.type == "flight")
-    text = f"{mail.subject}\n{mail.text}".lower()
-    in_region = any(word in text for word in REGIONS.get(airport, ()))
+    first, last = period or _period(state)
     if day is None:
         status, reason = "check", "날짜를 못 읽었어요"
     elif not first <= day <= last:
         status, reason = "excluded", "여행 기간 밖이에요"
-    elif not in_region:
-        status, reason = "check", "날짜만 겹쳐요 · 지역 정보 없음"
     elif not (at or deadline):
         status, reason = "check", "시각을 못 읽었어요"
     else:
@@ -168,15 +163,16 @@ def structured(model):
     return model.with_structured_output(Reading, method="function_calling")
 
 
-def cards_for(targets: list[Mail], readings: dict[str, Reading], state: TripState) -> list[Card]:
+def cards_for(targets: list[Mail], readings: dict[str, Reading], state: TripState,
+              period: tuple[date, date] | None = None) -> list[Card]:
     """읽은 메일만 카드로. 같은 예약번호는 최신 한 장."""
     read = [m for m in targets if m.record_id in readings]
-    cards = [classify(m, readings[m.record_id], state) for m in read]
+    cards = [classify(m, readings[m.record_id], state, period) for m in read]
     return latest_only(cards, {m.record_id: m for m in read})
 
 
-def flight_period(cards: list[Card], state: TripState) -> TripState | None:
-    """실제 메일함엔 예제 여행이 없다: 받은 항공권의 도착 시각으로 여행 기간과 도착 공항을 정한다."""
+def flight_period(cards: list[Card]) -> tuple[date, date] | None:
+    """사용자가 기간을 정하지 않았을 때만: 받은 항공권의 도착 시각으로 여행 기간을 짐작한다."""
     flights = sorted((c for c in cards if c.kind == "flight" and c.at and "location" in c.values), key=lambda c: c.at)
     if not flights:
         return None
@@ -191,11 +187,8 @@ def flight_period(cards: list[Card], state: TripState) -> TripState | None:
         first, last = (datetime.fromisoformat(group[i].at).date() for i in (0, -1))
         return sum(first <= datetime.fromisoformat(c.at or c.deadline).date() <= last for c in cards if c.at or c.deadline)
 
-    items = []
-    for c in max(trips, key=inside):
-        code = re.search(r"\b([A-Z]{3})\b", c.values["location"].value)
-        items.append(Item(id=c.id, type="flight", arrive=c.at, location=code[1] if code else c.values["location"].value))
-    return state.model_copy(update={"items": items})
+    best = max(trips, key=inside)
+    return datetime.fromisoformat(best[0].at).date(), datetime.fromisoformat(best[-1].at).date()
 
 
 def extract(mails: list[Mail], state: TripState, model) -> list[Card]:

@@ -9,7 +9,7 @@ import json
 import os
 import uuid
 from contextlib import ExitStack, contextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache
 from hashlib import sha256
 from threading import Timer
@@ -291,12 +291,21 @@ def _process(s: dict, event: Event) -> Decision:
     return d
 
 
-def _bookings(demo_key: str | None) -> tuple[list[dict], list, str | None, bool]:
-    """예약 카드·메일·카드의 여행 ID·Gmail 여부. 서버에 시연 Gmail이 켜져 있으면 실제 메일함에서 읽는다."""
-    if gmail_api.trip_enabled():
-        cards, mails = gmail_api.booking_cards(_gmail_mode(demo_key))
-        return cards, mails, None, True
-    return (*_booking_records(), False)
+def _period(start: date | None, end: date | None) -> tuple[date, date] | None:
+    """사용자가 정한 여행 기간. 둘 다 있어야 쓰고, 순서가 틀리거나 너무 길면 거절한다."""
+    if start is None and end is None:
+        return None
+    if start is None or end is None or end < start or (end - start).days > 60:
+        raise HTTPException(422, "여행 기간을 확인해 주세요. 시작일과 종료일을 60일 이내로 골라 주세요.")
+    return start, end
+
+
+def _bookings(demo_key: str | None, period: tuple[date, date] | None = None) -> tuple[list[dict], list]:
+    """Gmail 메일함의 예약 카드와 그 메일. 예제 메일로 대신하지 않는다: Gmail이 연결되지 않았으면 503.
+    period: 사용자가 정한 여행 기간."""
+    if not gmail_api.trip_enabled():
+        raise HTTPException(503, "Gmail이 연결되지 않아 예약 메일을 읽을 수 없어요.")
+    return gmail_api.booking_cards(_gmail_mode(demo_key), period)
 
 
 def _gmail_news(s: dict, demo_key: str | None) -> None:
@@ -319,7 +328,7 @@ def _gmail_news(s: dict, demo_key: str | None) -> None:
 
 @lru_cache(maxsize=1)
 def _booking_records() -> tuple[list[dict], list, str | None]:
-    """예제 예약 메일(sample-data의 가짜 메일)과 그 분류 결과(#113). 실제 Gmail 메일은 넣지 않는다(공개 기록 규칙)."""
+    """시연 시나리오(?demo) 여행의 챗봇 근거: 예제 예약 메일과 그 분류 결과(#113). 예약 가져오기(/bookings)에는 쓰지 않는다."""
     path = ROOT / "frontend" / "public" / "records" / "bookings.json"
     if not path.exists():
         return [], [], None
@@ -1506,16 +1515,11 @@ def _review_key(card: dict) -> tuple[str, str]:
 
 
 @app.get("/bookings")
-def get_bookings(request: Request, demo_key: str | None = DemoKey) -> dict:
-    """저장한 선택은 같은 사용자·여행에서만 복원한다. 원본 예제 파일은 그대로 둔다."""
-    if gmail_api.trip_enabled():
-        cards, _, _, _ = _bookings(demo_key)
-        data = {"source": "gmail", "trip_id": None, "tz": load_trip_state().tz, "cards": cards}
-    else:
-        path = ROOT / "frontend" / "public" / "records" / "bookings.json"
-        if not path.exists():
-            raise HTTPException(404, "예약 카드 기록이 없어요.")
-        data = json.loads(path.read_text(encoding="utf-8"))
+def get_bookings(request: Request, demo_key: str | None = DemoKey, start: date | None = None, end: date | None = None) -> dict:
+    """저장한 선택은 같은 사용자·여행에서만 복원한다. 원본 예제 파일은 그대로 둔다.
+    start·end: 여행 기간(온보딩·메일 연결 화면에서 고름). 그 기간의 예약만 '확실'로 고른다."""
+    cards, _ = _bookings(demo_key, _period(start, end))
+    data = {"source": "gmail", "trip_id": None, "tz": load_trip_state().tz, "cards": cards}
     store = trip_memory.connect(request)
     if store:
         row = store.load(trip_memory.requested_trip(request))
@@ -1527,6 +1531,8 @@ def get_bookings(request: Request, demo_key: str | None = DemoKey) -> dict:
 
 class CreateTripIn(BaseModel):
     selected: dict[str, dict[str, str]]  # 고른 카드 ID → 사용자가 고친 값(칸 이름 → 글자)
+    start: date | None = None  # 여행 기간. 예약 목록을 읽을 때와 같은 값이어야 같은 카드가 나온다
+    end: date | None = None
 
 
 @app.post("/trip")
@@ -1534,7 +1540,7 @@ def create_trip(request: Request, body: CreateTripIn, demo_key: str | None = Dem
     """고른 예약 카드로 새 여행을 연다(#166). 실제 예약은 바꾸지 않고, 모델 호출 0회."""
     from reroute.agent.booking_extract import Card
 
-    cards, mails, booking_trip, from_gmail = _bookings(demo_key)
+    cards, mails = _bookings(demo_key, _period(body.start, body.end))
     store = trip_memory.connect(request)
     with _LOCK:
         template = load_trip_state()
@@ -1568,20 +1574,15 @@ def create_trip(request: Request, body: CreateTripIn, demo_key: str | None = Dem
             state = build_trip(template, [Card.model_validate(c) for c in cards], body.selected)
         except ValueError as e:
             raise HTTPException(422, str(e)) from e
-        times = [datetime.fromisoformat(t) for i in state.items for k in ("arrive", "pickup_at", "at", "checkin_until")
-                 if isinstance(t := getattr(i, k, None), str)]
         picked = [c for c in cards if c["id"] in body.selected]
-        s = {"scenario_id": "custom", "mode": (_gmail_mode if from_gmail else _mode)(demo_key), "state": state, "steps": [], "seq": 0, "events": {},
+        s = {"scenario_id": "custom", "mode": _gmail_mode(demo_key), "state": state, "steps": [], "seq": 0, "events": {},
              "onboarded": onboarded, "chat": [], "cards": {}, "chat_options": [],
-             "bookings": chat.booking_sources(picked, mails, booking_trip, booking_trip)}  # 고른 예약 메일만 근거로
-        if from_gmail:
-            # 실제 메일함의 여행은 실제 시각으로 돈다. 이후 소식 메일은 세션을 열 때마다 관문·에이전트로 들어간다
-            # 예제 택시·리무진 운임은 실제 메일 여행의 근거로 쓰지 않는다.
-            state.alternatives = []
-            s.update(gmail=True, clock="gmail", created_at=datetime.now(ZoneInfo(state.tz)))
-            s["gmail_booking"] = gmail_api.trip_booking([m for m in mails if m.record_id in body.selected], state)
-        else:
-            s.update(scenario_time=min(times, default=datetime.now(UTC)), started=monotonic())
+             "bookings": chat.booking_sources(picked, mails, None, None)}  # 고른 예약 메일만 근거로
+        # 실제 메일함의 여행은 실제 시각으로 돈다. 이후 소식 메일은 세션을 열 때마다 관문·에이전트로 들어간다
+        # 예제 택시·리무진 운임은 실제 메일 여행의 근거로 쓰지 않는다.
+        state.alternatives = []
+        s.update(gmail=True, clock="gmail", created_at=datetime.now(ZoneInfo(state.tz)))
+        s["gmail_booking"] = gmail_api.trip_booking([m for m in mails if m.record_id in body.selected], state)
         if store:
             request.state.trip_revision = 0
             reviews = []

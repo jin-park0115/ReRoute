@@ -2,6 +2,7 @@
 // 시연 암호(X-Demo-Key)는 화면 코드에 넣지 않는다: 화면에서 부르는 서버는 항상 녹화 재생(cached)이다.
 import { authHeaders, forget, personal, readSession, remember, withTripScope, type Scope } from './session'
 import type { OptionName, Traveler } from './onboarding'
+import { loadPeriod, periodQuery } from './tripPeriod'
 import type { BookingRecord, Proposal, Run, RunLogLine, ServerStep, ServerTrip, Step, TaxiEstimate, TripEvent, WeatherPanelStatus } from '../types/records'
 
 export const API_URL = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '')
@@ -106,7 +107,9 @@ function bookingScope(legacyId?: string) {
 export async function getBookings(legacyId?: string) {
   if (personal && !active) await getTrip()
   const scope = active
-  const { body: data } = await send<BookingRecord & { picked?: string[] }>('/bookings', undefined, 60000, bookingScope(legacyId))
+  // 고른 여행 기간의 예약만 '확실'로. 예전 여행을 다시 고를 때는 그 여행의 기간을 모르니 보내지 않는다
+  const path = `/bookings${legacyId ? '' : periodQuery()}`
+  const { body: data } = await send<BookingRecord & { picked?: string[] }>(path, undefined, 60000, bookingScope(legacyId))
   if (personal && (active?.owner !== scope?.owner || active?.id !== scope?.id)) {
     throw new ApiError(412, '여행이 바뀌었어요. 예약 목록을 다시 열어 주세요.')
   }
@@ -117,7 +120,8 @@ export async function getBookings(legacyId?: string) {
 export async function createTrip(selected: Record<string, Record<string, string>>, legacyId?: string): Promise<OnboardingTrip> {
   if (!API_URL) throw new Error('여행 생성 서버가 연결되지 않았어요.')
   const scope = active
-  const { body: trip } = await send<OnboardingTrip>('/trip', postBody({ selected }), 60000, bookingScope(legacyId))
+  const period = legacyId ? null : loadPeriod() // 예약 목록을 읽을 때와 같은 기간이어야 같은 카드가 나온다
+  const { body: trip } = await send<OnboardingTrip>('/trip', postBody({ selected, ...period }), 60000, bookingScope(legacyId))
   if (personal) {
     if (!scope || scope !== active || !trip.instance_id || trip.scenario_id !== 'custom') {
       throw new ApiError(412, '새 여행 정보를 다시 확인해 주세요.')
