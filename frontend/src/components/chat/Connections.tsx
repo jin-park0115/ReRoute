@@ -13,6 +13,15 @@ const TEXT = {
 
 const WATCH_INFO = '토글을 켜면 앱을 닫아도 서버가 이 여행 항공편의 지연·결항 메일을 확인하고, 생기면 루티 채팅에 알려 드려요. 끄면 감지를 멈추고 저장한 권한을 지워요.'
 
+/** 누른 버튼 바로 아래에 말풍선처럼 띄운다(기본 popover는 화면 가운데). 화면 밖으로 나가지 않게 좌우를 맞춘다 */
+function near(button: HTMLElement, id: string, width: number) {
+  const pop = document.getElementById(id)
+  if (!pop) return
+  const r = button.getBoundingClientRect()
+  pop.style.top = `${r.bottom + 6}px`
+  pop.style.left = `${Math.max(8, Math.min(r.left - 12, innerWidth - width - 8))}px`
+}
+
 /** Gmail: Gmail로 만든 여행이고 탭의 권한이 살아 있을 때. Slack: 내 계정이 연결됐거나 실제 방을 감지할 때 */
 export function connectionStatus(trip: OnboardingTrip | null, now = Date.now()) {
   const monitor = trip?.gmail_monitor
@@ -62,13 +71,14 @@ export function Connections({ status, trip, onUpdate }: {
             <span className="w-9 font-semibold" lang="en">{name}</span>
             {control
               ? <button type="button" role="switch" aria-checked={on} aria-label="앱을 닫아도 지연·결항 확인" popoverTarget="gmail-watch"
+                  onClick={e => near(e.currentTarget, 'gmail-watch', 300)}
                   disabled={busy || !onUpdate} className={`${track} before:absolute before:-inset-3.5`}>{knob}</button>
               : <span role="img" aria-label={`${name} ${on ? '연동됨' : '연동 안 됨'}`} className={track}>{knob}</span>}
-            <button type="button" popoverTarget={id} aria-label={`${name} 연동 안내`}
+            <button type="button" popoverTarget={id} aria-label={`${name} 연동 안내`} onClick={e => near(e.currentTarget, id, 260)}
               className="grid size-6 place-items-center text-mute">
               <Info size={14} aria-hidden />
             </button>
-            <p id={id} popover="auto" className="m-auto max-w-[260px] rounded-xl border border-field bg-white px-3 py-2 text-sm text-ink shadow-lg">
+            <p id={id} popover="auto" className="inset-auto m-0 w-max max-w-[260px] rounded-xl border border-field bg-white px-3 py-2 text-sm text-ink shadow-lg">
               {TEXT[name][status[name] ? 0 : 1]}
               {control && <><br /><br />{WATCH_INFO}</>}
             </p>
@@ -78,7 +88,7 @@ export function Connections({ status, trip, onUpdate }: {
     </ul>
       {watch && tripId && (
         <div id="gmail-watch" popover="auto" aria-label="앱을 닫아도 지연·결항 확인"
-          className="m-auto max-w-[300px] space-y-2 rounded-xl border border-field bg-white px-4 py-3 text-sm text-ink shadow-lg">
+          className="inset-auto m-0 max-w-[300px] space-y-2 rounded-xl border border-field bg-white px-4 py-3 text-sm text-ink shadow-lg">
           {watching ? <>
             <b>{watch.status === 'retry' ? '자동 감지를 다시 시도하고 있어요' : '지연·결항 메일 자동 감지 중'}</b>
             <p>앱을 닫아도 확인하고, 생기면 루티 채팅에 알려 드려요.</p>
