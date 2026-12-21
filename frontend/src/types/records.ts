@@ -281,7 +281,28 @@ export interface UserOptions {
   preferred_transport: 'taxi' | 'limousine' | 'public' | 'any'
   notify_by: 'app' | 'email' | 'sms'
   allow_flight_change: boolean
+  place_interests?: PlaceCategory[] // 장소 추천(#297). 서버 기본값 []·normal·any
+  pace?: Pace
+  place_budget?: PriceTier | 'any'
 }
+
+export type PlaceCategory = 'food' | 'cafe' | 'sea' | 'sightseeing' | 'photo' | 'shopping'
+export type Pace = 'slow' | 'normal' | 'fast'
+export type PriceTier = 'low' | 'mid' | 'high'
+
+/** GET /places/recommendations 한 장. travel_assumed면 이동시간은 시연용 가정값 */
+export interface PlaceRecommendation {
+  id: string
+  name: string
+  location: string
+  category: PlaceCategory
+  price_tier: PriceTier | null
+  duration_min: number
+  travel_min: number | null
+  travel_assumed: boolean
+  source: string
+}
+export interface PlaceRecommendations { places: PlaceRecommendation[]; reason: string | null }
 
 export interface ScenarioEntry {
   id: string

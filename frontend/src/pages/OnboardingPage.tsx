@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowLeftRight, Backpack, Bus, CarTaxiFront, Check, Coffee, Luggage, PiggyBank, Plane, Scale, Shuffle, Sparkles, Timer, TrainFront, Zap, type LucideIcon } from 'lucide-react'
+import { ArrowLeft, ArrowLeftRight, Backpack, Bus, Camera, CarTaxiFront, Check, Clock, Coffee, Coins, Gauge, Gem, Landmark, Luggage, PiggyBank, Plane, Scale, ShoppingBag, Shuffle, Snail, Sparkles, Timer, TrainFront, Utensils, Wallet, Waves, Zap, type LucideIcon } from 'lucide-react'
 import { useState } from 'react'
 import { chooseRoutie, myRoutie, Routie, ROUTIE_NAMES, type RoutieSheet } from '../components/chat/Routie'
 import type { Replay } from '../hooks/useReplay'
@@ -9,6 +9,8 @@ import { GROUP_TITLES, personality, pickedOptions, SCREENS, toggleCard, type Opt
 const ICON: Record<string, LucideIcon> = {
   fast: Zap, save: PiggyBank, relaxed: Coffee, tight: Timer, pick: Sparkles, compare: Scale, flex: ArrowLeftRight, fixed: Plane,
   heavy: Luggage, light: Backpack, taxi: CarTaxiFront, limousine: Bus, public: TrainFront, any: Shuffle,
+  food: Utensils, cafe: Coffee, sea: Waves, sightseeing: Landmark, photo: Camera, shopping: ShoppingBag,
+  pace_slow: Snail, pace_normal: Clock, pace_fast: Gauge, budget_low: Coins, budget_mid: Wallet, budget_high: Gem, budget_any: Shuffle,
 }
 
 interface Props {
@@ -18,7 +20,7 @@ interface Props {
   onDone: (saved: boolean) => void
 }
 
-/** 처음 열 때(#167): 취향 2화면 → 성향 카드 → 루티 고르기. 마지막에 루티를 만나러 갈 때 한 번에 저장한다 */
+/** 처음 열 때(#167): 취향 3화면 → 성향 카드 → 루티 고르기. 마지막에 루티를 만나러 갈 때 한 번에 저장한다 */
 export function OnboardingPage({ r, base, sharedRevision, onDone }: Props) {
   const [step, setStep] = useState(0)
   const [picked, setPicked] = useState<string[]>([])
