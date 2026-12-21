@@ -7,6 +7,7 @@ import { API_URL, clearMemory, finishOnboarding, saveOptions, setOption, type On
 import { changedOptions, type Traveler } from '../services/onboarding'
 import { altArrival, altCost, altName, deriveView, optionVariants, ro, sameOptions, won, type Trip } from '../services/tripView'
 import { personal } from '../services/session'
+import { accountEmail } from '../services/googleAuth'
 import type { Run, UserOptions } from '../types/records'
 
 const TRANSPORT = [
@@ -57,9 +58,21 @@ export function SettingsPage(props: Props) {
     props.r.openChat().then(setServer, () => setServer('failed'))
   }
   useEffect(() => { if (live) load() }, []) // 화면을 열 때 한 번만 읽는다
-  if (server === 'loading') return <><Busy text="여행 설정을 불러오고 있어요. 서버가 쉬고 있었다면 1분쯤 걸려요" /><BottomBar page="settings" go={props.go} /></>
-  if (server === 'failed') return <><ErrorState onRetry={load} /><BottomBar page="settings" go={props.go} /></>
+  if (server === 'loading') return <><AccountLink /><Busy text="여행 설정을 불러오고 있어요. 서버가 쉬고 있었다면 1분쯤 걸려요" /><BottomBar page="settings" go={props.go} /></>
+  if (server === 'failed') return <><AccountLink /><ErrorState onRetry={load} /><BottomBar page="settings" go={props.go} /></>
   return <SettingsForm {...props} server={server} onSaved={setServer} />
+}
+
+function AccountLink() {
+  if (!personal) return null
+  const email = accountEmail()
+  return <a href="?account" className="mt-4 flex min-h-16 items-center gap-3 rounded-2xl bg-chosen-bg p-4">
+    <span className="min-w-0 flex-1">
+      <b className="block truncate">{email || '게스트로 이용 중'}</b>
+      <span className="text-sm text-sub">{email ? '계정 관리 및 로그아웃' : 'Google로 로그인하거나 이 여행 연결하기'}</span>
+    </span>
+    <ArrowLeft className="rotate-180 text-primary" size={18} aria-hidden />
+  </a>
 }
 
 function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server: OnboardingTrip | null; onSaved: (t: OnboardingTrip) => void }) {
@@ -77,11 +90,12 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
       if (recorded) setDraft(settingsFor(recorded, t))
       toast('저장했어요.')
     }} />
-  if (server?.expires_at) return <><h1>여행 설정</h1>{memory}<BottomBar page="settings" go={go} /></>
+  if (server?.expires_at) return <><h1>여행 설정</h1><AccountLink />{memory}<BottomBar page="settings" go={go} /></>
   if (!current || !draft) {
     return (
       <>
         <h1>여행 설정</h1>
+        <AccountLink />
         {memory}
         <p className="sub">이 장면에는 설정 정보가 없어요.</p>
         <BottomBar page="settings" go={go} />
@@ -131,6 +145,7 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
         <ArrowLeft size={18} aria-hidden /> 홈으로
       </button>
       <h1>여행 설정</h1>
+      <AccountLink />
       {server && <a className="link inline-flex min-h-11 items-center" href="?view=onboarding">여행 취향 다시 고르기</a>}
       {memory}
       {server?.instance_id && <h2 className="mt-6">이번 여행에만 적용</h2>}

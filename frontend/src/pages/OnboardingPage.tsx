@@ -113,7 +113,9 @@ export function OnboardingPage({ r, base, sharedRevision, onDone }: Props) {
   return (
     <div key={step} className="fade-in flex min-h-dvh flex-col pt-3">
       <div className="flex h-11 items-center justify-between">
-        <span className="flex items-center">{back}<small className="text-sub">{step + 1}/{SCREENS.length}</small></span>
+        <span className="flex items-center">{back}<small className="text-sub">{step + 1}/{SCREENS.length}</small>
+          {personal && step === 0 && <a className="link ml-4 inline-flex min-h-11 items-center" href="?account">내 계정</a>}
+        </span>
         <button type="button" className="link min-h-11" onClick={() => { setPicked(picked.filter((x) => !mine.some((c) => c.id === x))); move(step + 1) }}>건너뛰기</button>
       </div>
       <h1>{screen.title}</h1>

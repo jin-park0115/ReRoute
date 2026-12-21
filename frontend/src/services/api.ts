@@ -1,6 +1,6 @@
 // 서버(#110, Render #125) 연결. 주소는 빌드 환경변수 VITE_API_URL로 받는다. 없거나 꺼져 있으면 화면은 기록 재생만 한다.
 // 시연 암호(X-Demo-Key)는 화면 코드에 넣지 않는다: 화면에서 부르는 서버는 항상 녹화 재생(cached)이다.
-import { authHeaders, forget, personal, remember, withTripScope, type Scope } from './session'
+import { authHeaders, forget, personal, readSession, remember, withTripScope, type Scope } from './session'
 import type { OptionName, Traveler } from './onboarding'
 import type { BookingRecord, Proposal, Run, RunLogLine, ServerStep, ServerTrip, Step, TaxiEstimate, TripEvent, WeatherPanelStatus } from '../types/records'
 
@@ -51,6 +51,7 @@ async function send<T>(path: string, init?: RequestInit, ms = 15000, scope = act
     throw new ApiError(res.status, typeof detail === 'string' ? detail : `${path}: ${res.status}`)
   }
   const body = await res.json()
+  if (secure && readSession()?.user.id !== scope?.owner) throw new ApiError(412, '계정이 변경됐어요.')
   const revision = res.headers?.get?.('X-Trip-Revision')
   const id = body.instance_id ?? body.trip?.instance_id ?? scope?.id
   if (secure && id && revision != null && (init?.method || path === '/trip')) {
@@ -334,6 +335,29 @@ export interface OnboardingTrip extends ServerTrip {
   shared?: Traveler; shared_revision?: number; overrides?: string[]
 }
 export interface TripSummary { needs_reselection?: boolean; id: string; label: string | null; scenario_id: string; finished_at: string | null }
+
+/** 계정이 바뀐 탭은 이전 여행과 승인 요청을 재사용하지 않는다. */
+export function clearAccountTab() {
+  active = undefined
+  lastOpen++
+  opening.clear()
+  revisions.clear()
+  for (const name of [customKey, 'reroute.slack.tab', 'reroute.slack.connected']) sessionStorage.removeItem(name)
+}
+
+/** 새 기기에서는 /reset으로 빈 여행을 만들기 전에 본인의 최신 진행 중 여행을 찾는다. */
+export async function resumeAccount(returningGuest = false) {
+  const user = readSession()?.user
+  if (active && active.owner !== user?.id) clearAccountTab()
+  if (!user || (!user.email && !returningGuest) || active?.id) return
+  const { body } = await send<TripSummary[]>('/trips', undefined, 30000, { owner: user.id, scenario: 'S1' })
+  const current = body.find(t => !t.finished_at && !t.needs_reselection)
+  if (!current) return
+  active = { owner: user.id, id: current.id, scenario: current.scenario_id }
+  sessionStorage.setItem(customKey, JSON.stringify(active))
+  if (current.scenario_id !== 'custom') remember(active, current.id)
+}
+
 export const listTrips = () => call<TripSummary[]>('/trips')
 export const clearChat = () => call<OnboardingTrip>('/chat', { method: 'DELETE' })
 export const finishTrip = () => call('/trip/finish', postBody({})).then(() => getTrip())

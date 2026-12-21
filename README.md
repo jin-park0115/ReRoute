@@ -154,7 +154,7 @@ python scripts/export_demo.py
 
 **반영 범위.** 승인하면 앱 일정에만 반영됩니다. 렌터카 예약 변경과 메시지 발송은 하지 않고, 초안을 복사해 직접 보내도록 안내합니다.
 
-**배포(#39).** Vercel 프로젝트 `reroute-demo`가 이 저장소에 연결돼 있습니다(Root Directory `frontend`). main에 병합하면 https://reroute-demo.vercel.app 에 자동 배포되고, PR마다 미리보기 주소가 생깁니다. 프런트 배포 설정에는 API 주소만 넣습니다. 제출 커밋을 고정한 뒤에는 `vercel git disconnect`로 자동 배포를 끕니다.
+**배포(#39).** Vercel 프로젝트 `reroute-demo`가 이 저장소에 연결돼 있습니다(Root Directory `frontend`). main에 병합하면 https://reroute-demo.vercel.app 에 자동 배포되고, PR마다 미리보기 주소가 생깁니다. 프런트에는 API 주소를 설정하고, [개인별 여행 저장](docs/manual/trip-memory.md)을 사용하면 Supabase 주소와 공개 키도 넣습니다. [Google 로그인과 게스트 연결](docs/manual/google-login.md)을 설정하면 다른 기기에서도 여행을 이어 볼 수 있습니다. 제출 커밋을 고정한 뒤에는 `vercel git disconnect`로 자동 배포를 끕니다.
 
 ## 검증 계획
 

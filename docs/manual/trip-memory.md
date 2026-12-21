@@ -41,7 +41,7 @@
 | Supabase Postgres | 사용자별 공통 취향과 버전(`travel_preferences`), 여행별 지정 항목(`trip_memory.memory.overrides`) | 여행마다 별도로 지정한 항목을 제외하고 공통값을 적용한다 |
 | Supabase Postgres | 계정 공통 취향, 여행별 일정·이동 구간·마감과 루티 대화 | 대화는 메시지 ID·시각·순서·발화자·가림 처리된 본문·카드 표시 여부를 보존한다. 이전 카드는 이력으로만 표시한다 |
 | FastAPI 메모리 | 현재 실행 단계, 실행 가능한 카드, 원문과 외부 연동 세션 | 한 프로세스에서 최근 여행 64개까지 유지. 재시작 후 승인과 외부 작업을 재실행하지 않는다 |
-| 브라우저 | 익명 인증 세션, 사용자와 시나리오에 연결된 여행 UUID | 같은 브라우저에서 이어서 이용. 사이트 데이터를 지우거나 다른 기기로 옮기면 기존 익명 계정 복원 불가 |
+| 브라우저 | Supabase 인증 세션, 사용자와 시나리오에 연결된 여행 UUID | 게스트는 같은 브라우저에서 이어서 이용한다. [Google 계정을 연결](google-login.md)하면 다른 기기에서도 로그인해 여행을 연다. |
 
 시연 초기화는 설정과 선호를 유지한다. 직접 만든 여행은 위탁 수하물 여부를 모르는 상태로 시작하며, 공통 취향이 있으면 그 값을 사용한다. **여행 설정 → 선호 기억 삭제 → 기억 지우기**는 이번 여행의 거절 이력만 지운다. 이미 승인한 일정과 직접 지정한 예산은 유지한다. 삭제한 제안은 식별자만 남겨 과거의 거절 요청이 다시 도착해도 기억을 복구하지 않는다.
 
@@ -60,7 +60,7 @@
 
 ## 연결 방법
 
-1. 전용 Supabase 프로젝트에서 [익명 로그인](https://supabase.com/docs/guides/auth/auth-anonymous)을 활성화한다. 익명으로 로그인한 사람도 DB 역할은 `authenticated`다. 공개 운영 전 로그인 남용 방지와 익명 계정 정리 정책을 정한다.
+1. 전용 Supabase 프로젝트에서 [익명 로그인](https://supabase.com/docs/guides/auth/auth-anonymous)을 활성화한다. 익명으로 로그인한 사람도 DB 역할은 `authenticated`다. 다른 기기에서 이어 보려면 [Google 로그인과 게스트 연결](google-login.md)을 설정한다. 공개 운영 전 로그인 남용 방지와 익명 계정 정리 정책을 정한다.
 2. 서버 배포 전에 Supabase Cron을 활성화하고 [여행 기억](../../supabase/migrations/202612160001_trip_memory.sql), [예약 확인과 온보딩](../../supabase/migrations/20261217043021_booking_review.sql), [공통 취향](../../supabase/migrations/20261217061426_travel_preferences.sql), [짐과 이동 수단 기본값](../../supabase/migrations/20261217072700_onboarding_defaults.sql), [여행 이력과 자동 삭제](../../supabase/migrations/20261217081115_persist_trip_history.sql) 순으로 아직 적용하지 않은 파일만 실행한다. [행 수준 보안](https://supabase.com/docs/guides/database/postgres/row-level-security)으로 로그인한 소유자의 행만 허용한다. PostgREST의 public 스키마 접근이 필요하다.
 3. 아래 설정을 각 환경의 변수 관리 화면에 넣고 API 서버를 재시작한 뒤 프런트엔드를 다시 빌드한다. 프런트와 서버에 같은 프로젝트의 [공개 키](https://supabase.com/docs/guides/api/api-keys)를 사용한다. 관리자 키와 DB 비밀번호는 사용하지 않는다.
 
