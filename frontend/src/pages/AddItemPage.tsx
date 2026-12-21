@@ -1,35 +1,87 @@
-import { ArrowLeft, Camera, Check, Coffee, Landmark, ShoppingBag, Users, Utensils, Waves } from 'lucide-react'
-import { useState, type FormEvent } from 'react'
+import { ArrowLeft, Camera, Check, Coffee, Landmark, MapPin, ShoppingBag, Users, Utensils, Waves } from 'lucide-react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { BottomBar, type PageProps } from '../components/common/ui'
-import { addItem, ApiError } from '../services/api'
+import { addItem, API_URL, ApiError, getPlaceRecommendations } from '../services/api'
 import { dayKey } from '../services/tripView'
+import type { PlaceCategory, PlaceRecommendation, PriceTier } from '../types/records'
 
-const KINDS = [
-  { label: '맛집', icon: Utensils }, { label: '카페', icon: Coffee }, { label: '바다', icon: Waves },
-  { label: '관광지', icon: Landmark }, { label: '사진 명소', icon: Camera }, { label: '쇼핑', icon: ShoppingBag }, { label: '약속', icon: Users },
+const KINDS: { label: string; icon: typeof Users; category?: PlaceCategory }[] = [
+  { label: '맛집', icon: Utensils, category: 'food' }, { label: '카페', icon: Coffee, category: 'cafe' }, { label: '바다', icon: Waves, category: 'sea' },
+  { label: '관광지', icon: Landmark, category: 'sightseeing' }, { label: '사진 명소', icon: Camera, category: 'photo' },
+  { label: '쇼핑', icon: ShoppingBag, category: 'shopping' }, { label: '약속', icon: Users }, // 약속은 추천하지 않는다
 ]
+const PRICE: Record<PriceTier, string> = { low: '1만 원 이하', mid: '3만 원 이하', high: '3만 원 넘게' }
+
+/** 추천 상태: 안 부름(null)·부르는 중·실패·받은 목록 */
+export type Recs = null | 'loading' | 'failed' | PlaceRecommendation[]
+
+/** 추천을 부른다. 종류·시각을 빨리 바꾸면 늦게 온 이전 응답은 버리고 마지막 부름만 보여 준다. at이 없으면 비운다 */
+export function placeLoader(show: (recs: Recs) => void) {
+  let last = 0
+  return (at: string | null, category?: PlaceCategory) => {
+    const mine = ++last
+    if (!at) return show(null)
+    show('loading')
+    getPlaceRecommendations(at, category).then((r) => r.places, () => 'failed' as const)
+      .then((recs) => { if (mine === last) show(recs) })
+  }
+}
+
+/** 추천 카드 최대 3장. 이동시간이 가정값이면 꼭 '(가정)'을 붙인다 */
+export function PlaceList({ recs, picked, onPick }: { recs: Recs; picked?: string; onPick: (p: PlaceRecommendation) => void }) {
+  if (!recs) return null
+  if (recs === 'loading') return <p className="sub mt-4 text-sm">추천 장소를 찾고 있어요</p>
+  if (recs === 'failed') return <p role="status" className="mt-4 text-sm text-warn">추천을 불러오지 못했어요</p>
+  if (!recs.length) return <p role="status" className="sub mt-4 text-sm">자료 없음 · 직접 입력해서 넣을 수 있어요</p>
+  return (
+    <div role="group" aria-label="추천 장소" className="mt-4 grid gap-2">
+      {recs.slice(0, 3).map((p) => {
+        const on = p.id === picked
+        const travel = p.travel_min == null ? '이동시간 미확인' : `예상 이동 ${p.travel_min}분${p.travel_assumed ? '(가정)' : ''}`
+        return (
+          <button key={p.id} type="button" aria-pressed={on} onClick={() => onPick(p)}
+            className={`relative flex flex-col items-start rounded-2xl p-4 text-left ${on ? 'bg-chosen-bg text-chosen ring-2 ring-chosen' : 'bg-choice text-ink'}`}>
+            {on && <Check size={18} strokeWidth={3} className="absolute top-4 right-4" aria-hidden />}
+            <b className="text-base break-keep">{p.name}</b>
+            <small className="mt-0.5 flex items-center gap-1 text-xs text-sub"><MapPin size={12} aria-hidden />{p.location}</small>
+            <small className="mt-1 text-xs text-sub">머무는 시간 {p.duration_min}분 · {travel} · {p.price_tier ? PRICE[p.price_tier] : '가격 정보 없음'}</small>
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
 const field = 'min-h-[52px] w-full min-w-0 rounded-2xl border border-field bg-white px-4 text-base'
 
 /** 예약이 없을 때 일정을 직접 넣는다(#167). 겹치거나 지난 시각은 서버가 막고 이유를 알려 준다 */
 export function AddItemPage({ r, go, onDone }: PageProps & { onDone: (p: 'chat' | 'itinerary') => void }) {
   const v = r.view!
   const days = v.items.flatMap((i) => i.arrive ?? i.pickup_at ?? i.at ?? i.checkin_until ?? []).map((at) => dayKey(at, v.tz)).sort()
-  const [name, setName] = useState('')
+  const [kind, setKind] = useState('')
+  const [entry, setEntry] = useState<{ name: string; place_id?: string }>({ name: '' }) // 이름을 직접 고치면 place_id는 풀린다
+  const name = entry.name
+  const [recs, setRecs] = useState<Recs>(null)
+  const load = useMemo(() => placeLoader(setRecs), [])
   const [day, setDay] = useState(days.at(-1) ?? '')
   const [time, setTime] = useState('10:00')
   const [added, setAdded] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const category = KINDS.find((k) => k.label === kind)?.category
+
+  // 시연 모드(API_URL 없음)와 약속은 추천을 부르지 않는다
+  useEffect(() => { load(API_URL && day && time && kind !== '약속' ? `${day}T${time}` : null, category) }, [load, day, time, kind, category])
 
   async function add(e: FormEvent) {
     e.preventDefault()
     setBusy(true)
     setError(null)
     try {
-      const res = await addItem(name, `${day}T${time}`)
+      const res = await addItem(name, `${day}T${time}`, entry.place_id)
       r.sync(res.trip)
       setAdded([...added, res.message])
-      setName('')
+      setEntry({ name: '' })
     } catch (err) {
       setError(err instanceof ApiError && err.status === 400 ? err.message : '일정을 추가하지 못했어요. 잠시 뒤 다시 시도해 주세요.')
     } finally {
@@ -47,17 +99,18 @@ export function AddItemPage({ r, go, onDone }: PageProps & { onDone: (p: 'chat' 
         <form onSubmit={add}>
           <div role="group" aria-label="일정 종류" className="mt-5 grid grid-cols-4 gap-2">
             {KINDS.map(({ label, icon: Icon }) => {
-              const on = name === label
+              const on = kind === label
               return (
-                <button key={label} type="button" aria-pressed={on} onClick={() => setName(on ? '' : label)}
+                <button key={label} type="button" aria-pressed={on} onClick={() => { setKind(on ? '' : label); setEntry({ name: on ? '' : label }) }}
                   className={`flex min-h-[68px] flex-col items-center justify-center gap-1.5 rounded-2xl text-[13px] ${on ? 'bg-chosen-bg text-chosen ring-2 ring-chosen' : 'bg-choice text-ink'}`}>
                   <Icon size={22} strokeWidth={1.8} aria-hidden />{label}
                 </button>
               )
             })}
           </div>
+          <PlaceList recs={recs} picked={entry.place_id} onPick={(p) => setEntry({ name: p.name, place_id: p.id })} />
           <label className="mt-4 block text-sm font-bold">일정 이름
-            <input required maxLength={50} value={name} onChange={(e) => setName(e.target.value)} placeholder="예: 협재해변 산책" className={`${field} mt-2 font-normal`} />
+            <input required maxLength={50} value={name} onChange={(e) => setEntry({ name: e.target.value })} placeholder="예: 협재해변 산책" className={`${field} mt-2 font-normal`} />
           </label>
           <div className="mt-4 grid grid-cols-2 gap-2.5">
             <label className="text-sm font-bold">날짜

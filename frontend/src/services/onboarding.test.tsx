@@ -7,11 +7,12 @@ import { changedOptions, GROUP_TITLES, personality, pickedOptions, SCREENS, togg
 
 afterEach(() => vi.unstubAllGlobals())
 
-it('두 화면에서 고른 7개 기본값을 함께 저장한다', () => {
+it('세 화면에서 고른 10개 기본값을 함께 저장한다', () => {
   const keys = SCREENS.map(screen => [...new Set(screen.cards.flatMap(c => Object.keys(c.set)))].sort())
   expect(keys).toEqual([
     ['allow_flight_change', 'buffer_min', 'decide_style', 'max_extra_cost'],
     ['checked_bag', 'heavy_luggage', 'preferred_transport'],
+    ['pace', 'place_budget', 'place_interests'],
   ])
   expect(pickedOptions(['save', 'tight', 'compare', 'fixed', 'light', 'taxi'])).toEqual({
     max_extra_cost: 10000, buffer_min: 0, decide_style: 'compare', allow_flight_change: false,
@@ -58,4 +59,24 @@ it('저장이 400이면 서버가 준 이유로 실패한다', async () => {
 it('changedOptions: 같은 값과 순서만 다른 목록은 빼고, 모름(null)으로 바꾼 것은 넣는다', () => {
   expect(changedOptions({ max_extra_cost: 10000, must_keep: ['A', 'B'], checked_bag: true },
     { max_extra_cost: 10000, must_keep: ['B', 'A'], checked_bag: null })).toEqual([['checked_bag', null]])
+})
+
+it('가고 싶은 곳은 여러 개 고르고 다시 누르면 풀리며, 카드 순서대로 한 배열로 저장한다', () => {
+  const picked = ['shopping', 'food', 'sea', 'pace_slow'].reduce(toggleCard, [] as string[])
+  expect(picked).toEqual(['shopping', 'food', 'sea', 'pace_slow'])
+  expect(pickedOptions(picked)).toEqual({ place_interests: ['food', 'sea', 'shopping'], pace: 'slow' })
+  expect(pickedOptions(toggleCard(picked, 'sea')).place_interests).toEqual(['food', 'shopping'])
+  expect(pickedOptions(['pace_slow'])).toEqual({ pace: 'slow' }) // 안 고르면 보내지 않는다
+})
+
+it('여행 속도와 장소 예산은 하나만 고른다', () => {
+  const picked = ['pace_slow', 'budget_low', 'cafe', 'pace_fast', 'budget_any'].reduce(toggleCard, [] as string[])
+  expect(pickedOptions(picked)).toEqual({ place_interests: ['cafe'], pace: 'fast', place_budget: 'any' })
+  expect(SCREENS[2].cards.filter((c) => c.multi).map((c) => c.id)).toEqual(['food', 'cafe', 'sea', 'sightseeing', 'photo', 'shopping'])
+  expect(personality(pickedOptions(picked))).toEqual(personality({})) // 성향은 그대로
+})
+
+it('진행률은 세 화면 기준이다', () => {
+  const html = renderToStaticMarkup(<OnboardingPage r={{ openChat: vi.fn() }} base={{}} onDone={() => undefined} />)
+  expect(html).toContain('>1/3</small>')
 })
