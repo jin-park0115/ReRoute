@@ -1,0 +1,156 @@
+"""여행 기간이 아직 없는 여행의 Slack 기획 대화 기록.
+
+일정 항목(날짜)이 하나도 없으면 "여행 기간 밖" 판단도, 기존 일정 변경 판단도 할 수 없다. 그때 동행자가 나눈
+"1월 15일에 제주 가자", "첫날 저녁 7시에 흑돼지 먹자" 같은 말을 버리지 않고 기획 기록으로 남긴다.
+남기는 것: 날짜·시각·무엇(장소·활동 낱말)·제안한 사람·동의/반대한 사람. 원문은 남기지 않는다(#119).
+일정은 바꾸지 않는다. 나중에 사용자가 여행 일정을 만들 때 이 기록을 보고 고른다.
+기록은 이 프로세스 메모리에만 둔다(감지 연결과 같은 수명): 서버를 다시 켜면 이전 대화를 다시 읽어 채운다.
+"""
+
+import re
+import threading
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from reroute.gates import local_slack, schedule_change
+from reroute.tools.timeutil import parse_aware
+from reroute.types import Decision, Event, TripState
+
+REPLY_WINDOW = timedelta(minutes=30)  # 제안 뒤 이 시간 안의 짧은 대답만 그 제안에 대한 말로 본다
+REPLY_MAX_LEN = 30
+MAX_PLANS = 100
+LABEL = "여행 기획 기록"
+
+# 기획하는 말: 함께 하자는 말·예정·질문형 제안
+PLANNING = re.compile(r"(?:하|가|먹|보|타|자|만나|묵|들르|잡|미루|당기|바꾸|옮기|늦추|정하)자(?![가-힣])|예정|ㄱㄱ|고고|"
+                      r"(?:할|갈|먹을|볼|탈|잘|묵을)까|어때|어떠|숙박|예약하|로\s*하자|걸로|"
+                      r"(?:하|가|먹|보|타)고\s*싶")
+# 무엇: 장소(이름 + 종류)와 활동·예약 낱말. 원문 대신 이 낱말만 남긴다
+PLACE = re.compile(r"[가-힣A-Za-z]{1,12}\s?(?:호텔|리조트|펜션|게스트하우스|스테이|해변|해수욕장|박물관|미술관|뮤지엄|공항|시장|"
+                   r"오름|폭포|카페|식당|맛집|공원|섬|항|역|터미널)")
+TOPICS = ("숙소", "숙박", "호텔", "렌터카", "렌트카", "비행기", "항공", "배", "페리", "아침", "점심", "저녁", "브런치", "야식",
+          "흑돼지", "회", "고기국수", "해산물", "카페", "서핑", "수영", "스노클링", "낚시", "등산", "산책", "드라이브", "쇼핑",
+          "전시", "공연", "투어", "체험", "캠핑", "수상스키", "빙수", "야끼니쿠", "출발", "도착", "체크인", "체크아웃", "약속")
+DAY_LABEL = re.compile(r"(첫|첫째|둘째|셋째|넷째|마지막)\s*날|(\d{1,2})\s*일\s*차")
+_ORDINAL = {"첫": 1, "첫째": 1, "둘째": 2, "셋째": 3, "넷째": 4}
+PAST = re.compile(r"어제|그제|그저께|지난번|지난주|갔다\s*온|갔었|먹었|했었|리뷰")
+AGREE = re.compile(r"ㅇㅋ|ㅇㅇ|오키|오케이|(?<![A-Za-z])ok(?![A-Za-z])|(?<![가-힣])콜(?![가-힣])|ㄱㄱ|고고|찬성|좋아|좋다|좋지|좋음|"
+                   r"좋네|굿|그래|그러자|그렇게\s*(?:하자|해)|괜찮아|괜찮음|👍", re.IGNORECASE)
+DISAGREE = re.compile(r"싫어|싫다|별로|반대|안\s*돼|안\s*될|노노|ㄴㄴ|최악|글쎄|지겨워")
+
+_plans: dict[str, list[dict]] = {}
+_lock = threading.Lock()
+
+
+def plans(state: TripState) -> list[dict]:
+    """이 여행의 기획 기록(오래된 것부터, 원문 없음)."""
+    with _lock:
+        return [dict(p, agreed=list(p["agreed"]), objected=list(p["objected"])) for p in _plans.get(state.trip_id, [])]
+
+
+def forget(trip_id: str) -> None:
+    with _lock:
+        _plans.pop(trip_id, None)
+
+
+def note(event: Event, state: TripState, lines: list[tuple[str, str]] | None = None) -> Decision | None:
+    """기획 대화면 기록하고 Decision을, 아니면 None(기존 판정으로 넘긴다).
+    lines: Gemma에게 줄 앞 대화(번호 붙은 줄, event_id). 대답이 어느 제안에 대한 것인지 읽을 때 쓴다."""
+    text = (getattr(event, "text", None) or "").strip()
+    if event.source != "slack" or not text:
+        return None
+    try:
+        sent = parse_aware(event.occurred_at).astimezone(ZoneInfo(state.tz))
+    except (TypeError, ValueError):
+        return None
+    if _bare_answer(text):
+        return _answer(event, state, text, sent, lines or [])
+    if PAST.search(text) or not PLANNING.search(text):
+        return None
+    fields = _fields(text, sent)
+    if not (fields["day"] or fields["day_label"] or fields["time"] or fields["topic"]):
+        return None
+    record = {"event_id": event.event_id, "at": sent.isoformat(), "who": getattr(event, "author", None),
+              "thread": getattr(event, "thread", None), "root": event.source_record_id,
+              **fields, "agreed": [], "objected": []}
+    with _lock:
+        rows = _plans.setdefault(state.trip_id, [])
+        if any(r["event_id"] == event.event_id for r in rows):
+            return Decision(decision="silent_duplicate", reason=f"{LABEL} · 이미 읽은 메시지")
+        rows.append(record)
+        del rows[:-MAX_PLANS]
+    return Decision(decision="silent_no_impact", reason=f"{LABEL} · {summary(record)} · 여행 기간이 없어 일정은 그대로")
+
+
+def summary(record: dict) -> str:
+    """사람이 읽는 한 줄: "1월 15일 19:00 · 흑돼지 · 저녁". 원문이 아니라 뽑은 값만 쓴다."""
+    day = record.get("day")
+    # 날짜를 말하지 않았으면 보낸 날로 채우지 않고 "날짜 미정"으로 둔다("저녁 7시에 흑돼지" → 날짜 미정 19:00)
+    when = " ".join(x for x in (
+        f"{int(day[5:7])}월 {int(day[8:10])}일" if day else record.get("day_label") or "날짜 미정", record.get("time")) if x)
+    return " · ".join(x for x in (when, record.get("topic")) if x)
+
+
+_FILLER = re.compile(r"[\s~!?.,ㅋㅎㅠㅜ^]|나는|나도|난|나|저도|저는|좀|완전|진짜|너무|그럼|이다|해요|해|요|임|음|지")
+
+
+def _bare_answer(text: str) -> bool:
+    """동의·반대 낱말만 있는 짧은 대답인지("좋아", "ㅇㅋ", "난 반대"). "난 걷는거 싫어해"처럼 다른 내용이 붙으면 아니다."""
+    if len(text) > REPLY_MAX_LEN or not (AGREE.search(text) or DISAGREE.search(text)):
+        return False
+    rest = _FILLER.sub("", DISAGREE.sub("", AGREE.sub("", text)))
+    return len(rest) <= 1
+
+
+def _fields(text: str, sent: datetime) -> dict:
+    label_text = DAY_LABEL.sub(" ", text)  # "2일차"의 "2일"을 날짜(2일)로 읽지 않게
+    try:
+        day = schedule_change._day_rules(label_text, sent)
+    except (ValueError, OverflowError):
+        day = None
+    label = None
+    if m := DAY_LABEL.search(text):
+        n = _ORDINAL.get(m.group(1)) if m.group(1) else int(m.group(2))
+        label = "마지막 날" if m.group(1) == "마지막" else f"{n}일차"
+    time = None
+    clock, part, unsure = schedule_change._pick_clock(text, text)
+    if clock and not unsure:
+        at = schedule_change._clock_rules(clock, (day or sent.date()), sent.tzinfo, None, part, sent)
+        time = at.strftime("%H:%M") if at else None
+    found = [m.group(0).replace(" ", "") for m in PLACE.finditer(text)]
+    found += [w for w in TOPICS if w in text and not any(w in f for f in found)]
+    topic = " · ".join(dict.fromkeys(found[:3])) or None
+    return {"day": day.isoformat() if day else None, "day_label": label, "time": time, "topic": topic}
+
+
+def _answer(event: Event, state: TripState, text: str, sent: datetime, lines: list[tuple[str, str]]) -> Decision | None:
+    """짧은 동의·반대("좋아", "싫어")를 같은 대화의 최근 기획에 붙인다. Gemma가 켜져 있으면 어느 줄에 답했는지 읽는다."""
+    who = getattr(event, "author", None)
+    thread = getattr(event, "thread", None)
+    with _lock:
+        rows = _plans.get(state.trip_id, [])
+        open_ = [r for r in rows if timedelta(0) <= sent - parse_aware(r["at"]) <= REPLY_WINDOW
+                 and r["who"] != who and (thread in (r["thread"], r["root"]) if thread else r["thread"] is None)]
+    if not open_:
+        return None
+    target, stance = open_[-1], ("agree" if AGREE.search(text) and not DISAGREE.search(text) else "disagree")
+    if local_slack.enabled():
+        got = local_slack.stance(text, who or "누군가", f"{target['who'] or '누군가'}가 제안: {summary(target)}",
+                                 [line for line, _ in lines], sent)
+        if got is None:
+            return None  # Gemma가 답하지 않으면 규칙으로 붙이지 않는다(누구 말에 답했는지 모름)
+        stance, answers = got
+        by_id = {r["event_id"]: r for r in open_}
+        picked = lines[answers - 1][1] if answers and 0 < answers <= len(lines) else None
+        if stance == "unrelated" or picked not in by_id:
+            return None
+        target = by_id[picked]
+    key = "agreed" if stance == "agree" else "objected"
+    with _lock:
+        if who and who not in target[key]:
+            target[key].append(who)
+            other = target["objected" if key == "agreed" else "agreed"]
+            if who in other:
+                other.remove(who)
+    verb = "동의" if key == "agreed" else "반대"
+    return Decision(decision="silent_no_impact", reason=f"{LABEL} · {summary(target)}에 {verb} · 일정은 그대로")

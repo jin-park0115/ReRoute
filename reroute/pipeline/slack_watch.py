@@ -1,5 +1,6 @@
 """루티의 Slack 감지 제어. 여행마다 별도 작업 한 개만 유지한다."""
 
+import logging
 import re
 from copy import deepcopy
 from datetime import UTC, date, datetime, timedelta
@@ -8,11 +9,15 @@ from time import monotonic
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from reroute.gates import channel_filter
+from reroute.gates import channel_filter, trip_plan
 from reroute.pipeline import slack_events
 from reroute.pipeline import slack_evidence as evidence
 from reroute.pipeline import slack_source as source
 from reroute.pipeline.slack_oauth import Account
+
+logger = logging.getLogger("uvicorn.error").getChild("slack_watch")
+# 읽은 메시지가 멈춘 곳: 여행 기간 밖이라 건너뜀 · 일정 이야기 아님 · 일정 변경을 찾음 · 그 밖(따르지 않는 지시 등)
+TALLY = {"skipped": 0, "ignored": 0, "found": 0, "planned": 0, "other": 0}
 
 _PRESETS = {"24h": (1, "최근 24시간"), "3d": (3, "최근 3일"), "7d": (7, "최근 7일")}
 
@@ -71,6 +76,7 @@ class Watch:
         self.channel = self.ticket = self.signal = None
         self.error = self.last_ok = None
         self.count = self.history_count = 0
+        self.tally = dict(TALLY)
         self.range_label = None
         self.changes = []
         self.proofs = {}
@@ -98,7 +104,11 @@ class Watch:
                 "events_enabled": self.push if active else slack_events.enabled(), "last_push": self.last_push,
                 "live": self.channel.live if self.channel else source.live_enabled(),
                 "last_ok": self.last_ok, "received": self.count,
-                "history_count": self.history_count, "range_label": self.range_label,
+                "history_count": self.history_count, "range_label": self.range_label, "tally": dict(self.tally),
+                # 여행 기간이 없는 여행의 기획 기록(trip_plan). 원문 없이 뽑은 값만
+                "plans": [{"summary": trip_plan.summary(p), "who": p["who"], "at": p["at"],
+                           "agreed": p["agreed"], "objected": p["objected"]}
+                          for p in trip_plan.plans(session["state"])] if session else [],
             }
 
     def prepare(self, target):
@@ -107,6 +117,7 @@ class Watch:
         self.stop()
         self.channel = None
         self.count = self.history_count = 0
+        self.tally = dict(TALLY)
         self.range_label = None
         self.last_ok = None
         try:
@@ -149,6 +160,7 @@ class Watch:
             signal = self.signal = Event()
             self.ticket = None
             self.started_at, self.since = start, since
+            trip_plan.forget(state.trip_id)  # 시작 범위의 대화를 다시 읽어 기획 기록을 새로 채운다
             self.update(state)
             self.push = slack_events.subscribe(self)
             args = (signal, self.channel, self.latest, start, since)
@@ -168,6 +180,7 @@ class Watch:
         changes[:] = deepcopy(rows)
         incoming = proofs.copy()
         added = history = 0
+        tally = dict(TALLY)
         span = channel_filter.trip_span(batch) if self.channel.live else None
         for event in events:
             if (event.event_id in incoming or event.trip_id != batch.trip_id or event.channel != self.channel.id
@@ -175,11 +188,16 @@ class Watch:
                 continue
             evidence.invalidate_edit(changes, incoming, event)
             skip = (span and event.occurred_at <= start and not channel_filter.history_matches_trip(event, batch, span))
+            before = len(changes)
             decision = None if skip else channel_filter.handle(event, batch)
             incoming[event.event_id] = evidence.evidence(event, decision, changes)
             if event.event_id not in self.pending:
                 added += 1
                 history += event.occurred_at <= start
+                # 읽은 메시지가 어디서 멈췄는지 센다(원문 없이): 화면이 "찾은 일정 없음"과 그 이유를 말할 수 있게
+                tally["skipped" if skip else "found" if len(changes) > before
+                      else "planned" if decision.reason.startswith(trip_plan.LABEL)
+                      else "ignored" if decision.decision.startswith("ignore") else "other"] += 1
         records = changes[-100:]
         retained = {r[key] for r in records for key in ("event_id", "settled_by") if key in r}
         recent = set(list(incoming)[-200:])
@@ -187,6 +205,11 @@ class Watch:
         self.changes = records
         self.count += added
         self.history_count += history
+        for key, n in tally.items():
+            self.tally[key] += n
+        if added:
+            logger.info("slack_watch read=%d history=%d skipped=%d ignored=%d found=%d planned=%d other=%d",
+                        added, history, tally["skipped"], tally["ignored"], tally["found"], tally["planned"], tally["other"])
 
     def receive(self, signal, msg):
         """서명 확인 후의 작업. 이벤트는 복구 조회의 커서를 앞당기지 않는다."""
@@ -362,8 +385,13 @@ def control(session, action, value="", scenario_time=None, lookback="now"):
     if status["error"]:
         return status["error"]
     if status["active"]:
+        t = status["tally"]
+        found = f"찾은 일정 변경 {t['found']}건" if t["found"] else "찾은 일정 변경은 없어요"
+        if t["planned"]:
+            found += f", 여행 기획 기록 {t['planned']}건"
         return (f"{watch.channel.label} 감지 중이에요. {status['range_label']} · 이전 대화 {status['history_count']}건, "
-                f"새 메시지 {status['received'] - status['history_count']}건을 확인했어요.")
+                f"새 메시지 {status['received'] - status['history_count']}건을 확인했어요. {found}"
+                f"(여행 기간 밖 {t['skipped']}건 · 일정 이야기 아님 {t['ignored']}건).")
     if status["ticket"]:
         return f"{watch.channel.label} 시작 확인을 기다리고 있어요. 화면에서 감지 시작을 눌러 주세요."
     if watch.account.connected:

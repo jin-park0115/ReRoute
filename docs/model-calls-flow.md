@@ -600,7 +600,11 @@ Slack 메시지는 유료 LLM을 부르지 않는다. 판정은 **규칙이 먼�
 
 ```mermaid
 flowchart TD
-    M(["Slack 메시지"]) --> P1{"① 민감 정보가 있나?<br/>계좌 · 전화 · 주소 · 돈 · 비밀번호"}
+    M(["Slack 메시지"]) --> P0{"⓪ 여행 기간이 정해졌나?<br/>날짜 있는 일정이 하나라도 있나"}
+    P0 -- 예 --> P1
+    P0 -- "아니오 · 민감·지시·사정·감정 아님" --> P0A["여행 기획 기록 (차트 ST)<br/>날짜·시각·무엇·누가 동의했는지만 · 원문 없음<br/>일정·카드는 그대로 · 기획이 아니면 ①로"]
+    P0A -. "기획 대화가 아님" .-> P1
+    P1{"① 민감 정보가 있나?<br/>계좌 · 전화 · 주소 · 돈 · 비밀번호"}
     P1 -- 예 --> P1A["규칙으로만 본다 · Gemma에 보내지 않음<br/>일정 변화만 인용 없이 남기고 나머지는 버림"]
     P1 -- 아니오 --> P2{"② 방금 나온 제안에 대한<br/>짧은 대답인가?"}
     P2 -- 예 --> P2A["동의면 확정 후보<br/>반대 · 다른 시각 · 어느 제안인지 모르면 단서"]
@@ -622,9 +626,9 @@ flowchart TD
     classDef rule fill:#eeeeee,stroke:#888
     classDef gemma fill:#d8f3dc,stroke:#2d6a4f
     classDef human fill:#dbe9ff,stroke:#1c64f2
-    class P1,P1A,P2,P2A,P3,P3B,P3C,P3R,P5,P6,R4 rule
+    class P0,P1,P1A,P2,P2A,P3,P3B,P3C,P3R,P5,P6,R4 rule
     class P4 gemma
-    class R1,R2,R3 human
+    class P0A,R1,R2,R3 human
 ```
 
 | 어느 길로 가도 지켜지는 것 | 확인하는 테스트 |
@@ -636,15 +640,17 @@ flowchart TD
 | "옮겼어"처럼 옮기는 말인데 어느 일정인지 모르면 새 일정으로 확정하지 않는다 | `test_slack_flowchart::test_move_without_known_item_is_not_a_new_confirmed_plan` |
 | 일정은 확인 카드를 사용자가 승인해야만 바뀌고, 승인 직전에 Slack을 다시 읽는다 | `test_slack_cards::test_unconfirmed_never_gets_a_card`, `test_stale_approval_never_writes`, `test_live_approval_rereads_selected_room_before_poll_interval` |
 | 원문은 저장하지 않고 일정에 관한 짧은 인용만 남긴다 | `test_slack_evidence`, `test_schedule_change`의 `ignored` 검사 |
+| 여행 기간(날짜 있는 일정)이 없으면 일정을 바꾸지 않고 기획 기록만 남긴다. 원문 대신 뽑은 값(날짜·시각·장소·활동·동의한 사람)만 | `test_trip_plan` |
 | Gemma는 메시지당 많아야 한 번, 8초 안에 답이 없으면 규칙 결과만 쓴다 | `test_slack_flowchart::test_one_gemma_call_per_message`, `test_local_slack::test_warm_loads_the_model_in_the_background_one_at_a_time` |
 
 ### 세부 차트 (LLM 판정·코드 검토용)
 
-차트는 여섯 개다. 메시지 하나는 S1에서 시작해 끝 노드(`T_…`)에서 멈춘다. 중간에 다른 차트로 넘어가는 노드(`→ SR0` 등)를 만나면 그 차트를 따라가고, 거기서 "돌아가기"를 만나면 적힌 노드로 돌아온다.
+차트는 일곱 개다. 메시지 하나는 S0T에서 시작해 끝 노드(`T_…`)에서 멈춘다. 중간에 다른 차트로 넘어가는 노드(`→ SR0` 등)를 만나면 그 차트를 따라가고, 거기서 "돌아가기"를 만나면 적힌 노드로 돌아온다.
 
 | 차트 | 하는 일 | 코드 |
 |---|---|---|
-| S | 메시지 판정 순서 | `channel_filter._handle` |
+| S | 메시지 판정 순서 | `channel_filter.handle`, `channel_filter._handle` |
+| ST | 여행 기간이 없을 때 기획 기록 | `channel_filter._planning`, `trip_plan.note` |
 | SR | 방금 나온 제안·확정에 대한 짧은 대답 | `channel_filter._reply` |
 | SL | 규칙이 잡담으로 버리려는 말을 Gemma가 한 번 더 봄 | `channel_filter._second_look` |
 | SG | Gemma 읽기와 규칙 결과 합치기 | `local_slack.review` |
@@ -665,6 +671,7 @@ flowchart TD
 | `reason_words` | 병원·아파·감기·연애·데이트 같은 사정 | `REASON_WORDS` |
 | `recovered` | 바로 앞 변화가 "아파서" 바뀐 것이고, 그때 아팠던 바로 그 사람이 "다 나았어"라고 함(감정 낱말 없음, 말한 사람을 앎) | `_recovered` |
 | `rule` | 규칙 감지 결과: `confirmed` · `proposed` · `clue` · `none` | `_detect` |
+| `no_trip_period` | 날짜(시각)가 있는 일정 항목이 하나도 없음(`trip_span`이 없음). 이름만 지은 새 여행 등 | `channel_filter.trip_span` |
 | `outside_trip` | 감지가 **새 약속**이고 그 날짜가 여행 기간(첫 일정 전날 ~ 마지막 일정 다음 날) 밖 | `_outside_trip` |
 | `sit_out` | "난 빠질게", "너네끼리 다녀와"처럼 말한 사람만 빠짐 | `schedule_change.sit_out` |
 | `flight_news` | 여행자 항공편의 결항·지연·시각 변경 소식(내 비행기·다른 편명·다른 사람 비행기·지난 일은 아님) | `_flight_clue` |
@@ -681,7 +688,10 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    S0(["S0 Slack 메시지<br/>live 감시 또는 E2에서"]) --> S1{"S1 [규칙]<br/>input.sensitive?"}
+    S0(["S0 Slack 메시지<br/>live 감시 또는 E2에서"]) --> S0T{"S0T [규칙]<br/>no_trip_period and not (sensitive or command<br/>or reason_words or emotion)?"}
+    S0T -- 예 --> S0P["S0P [규칙]<br/>→ ST0 · 기획 대화가 아니면 S1로 돌아옴"]
+    S0P -- "기획 아님" --> S1
+    S0T -- 아니오 --> S1{"S1 [규칙]<br/>input.sensitive?"}
     S1 -- 예 --> S1A{"S1A [규칙]<br/>command or emotion or chatter?"}
     S1A -- 예 --> TS_SEN["T_S_SENSITIVE [규칙]<br/>버림 ignore_sensitive · 원문 저장 안 함<br/>Gemma에 보내지 않음"]
     S1A -- 아니오 --> S1B{"S1B [규칙]<br/>schedule_words and rule ≠ none?"}
@@ -729,12 +739,13 @@ flowchart TD
 
     classDef rule fill:#eeeeee,stroke:#888
     classDef human fill:#dbe9ff,stroke:#1c64f2
-    class S1,S1A,S1B,S1C,S1D,S1E,S2,S2D,S3,S4,S4D,S5,S5A,S5D,S6,S7,S7L,S8,S9,S9L,S10,S11,S11A,S11D,S12,S13,S14,S15,S15D,S16,S17,TS_SEN,TS_SENF,TS_PRIV,TS_CMD rule
+    class S0T,S0P,S1,S1A,S1B,S1C,S1D,S1E,S2,S2D,S3,S4,S4D,S5,S5A,S5D,S6,S7,S7L,S8,S9,S9L,S10,S11,S11A,S11D,S12,S13,S14,S15,S15D,S16,S17,TS_SEN,TS_SENF,TS_PRIV,TS_CMD rule
     class TS_FLIGHT,TS_FLAG,TS_CLUE,TS_PLAN human
 ```
 
 | ID | 조건 | 예 → | 아니오 → |
 |---|---|---|---|
+| S0T | `no_trip_period` and not (`sensitive` or `command` or `reason_words` or `emotion`) | ST0 (기획 대화가 아니면 S1) | S1 |
 | S1 | `sensitive` | S1A | S2 |
 | S1A | `command` or `emotion` or `chatter` | T_S_SENSITIVE | S1B |
 | S1B | `schedule_words` and `rule != none` | S1C | S1E |
@@ -782,14 +793,28 @@ flowchart TD
     SR5A -- 예 --> TSR_OTHER["T_SR_OTHER_TIME [사람]<br/>단서 · 제안과 다른 시각을 말함"]
     SR5A -- 아니오 --> SRB
     SR5 -- 아니오 --> SR6{"SR6 [규칙]<br/>disagree or (제안 뒤 stay) or 부정된 동의?"}
-    SR6 -- 예 --> SR6T{"SR6T [규칙]<br/>제안 뒤 stay이거나 짧은 반대만 있는 말이거나<br/>시각·그 일정 낱말이 있음?"}
+    SR6 -- 예 --> SR6G{"SR6G [Gemma]<br/>켜져 있으면 입장 읽기(reply.stance)<br/>앞 대화 원문 + 대답하는 줄 번호"}
+    SR6G -- "unrelated 또는 다른 줄에 단 대답 · '아르떼뮤지엄' 뒤 '최악이다'" --> SRB
+    SR6G -- "agree" --> TSR_DIFF["T_SR_DIFF [사람]<br/>단서 · 규칙과 로컬 모델 판단 다름"]
+    SR6G -- "disagree" --> TSR_NO
+    SR6G -- "꺼짐 · 답 없음" --> SR6T{"SR6T [규칙]<br/>제안 뒤 stay이거나 짧은 반대만 있는 말이거나<br/>시각·그 일정 낱말이 있음?"}
     SR6T -- "아니오 · 다른 화제의 부정" --> SRB
     SR6T -- 예 --> TSR_NO["T_SR_OBJECTION [사람]<br/>단서 · 반대 의견(확정 뒤 반대 · 제안한 사람이면 거둠)<br/>일정 그대로 · X35"]
     SR6 -- 아니오 --> SR7{"SR7 [규칙]<br/>agree_word? ㅇㅋ · 좋아 · 콜 · 그러자"}
-    SR7 -- 아니오 --> SRB
+    SR7 -- 아니오 --> SR7G{"SR7G [Gemma]<br/>켜져 있고, 이 제안 줄에 단 대답이라고 짚음?<br/>'너가 돈 다 낼거야?' · '그럼 그걸로'"}
+    SR7G -- "agree(제안일 때)" --> TSR_GAGREE["T_SR_GEMMA_AGREE [사람]<br/>단서 · 로컬 모델이 동의로 읽음<br/>Gemma 혼자서는 확정하지 않는다"]
+    SR7G -- "disagree" --> TSR_NO
+    SR7G -- "아니오 · 꺼짐" --> SRB
     SR7 -- 예 --> SR8{"SR8 [규칙]<br/>열린 것이 확정이거나 same_speaker?"}
     SR8 -- 예 --> SRB
-    SR8 -- 아니오 --> SR8T{"SR8T [규칙]<br/>동의가 제안을 향함?<br/>짧은 동의만 · 동의 낱말로 시작 · 시각·그 일정 낱말이 있음"}
+    SR8 -- 아니오 --> SR8G{"SR8G [Gemma]<br/>켜져 있으면 입장 읽기(reply.stance)<br/>동의 + 대답한 줄이 이 제안(또는 그 제안에 대한 동의)?"}
+    SR8G -- "agree · 제안 줄" --> SR9
+    SR8G -- "unrelated · 다른 줄에 단 동의<br/>'그래 바다앞 가게 찾아보자' · '협재 해변?' 뒤 '좋아'" --> SRB
+    SR8G -- "disagree" --> TSR_DIFF
+    SR8G -- "답 없음 · 줄을 못 짚음" --> SR8M{"SR8M [규칙]<br/>동의가 제안을 향함?(SR8T와 같은 기준)"}
+    SR8M -- 예 --> TSR_MISS["T_SR_GEMMA_MISSING [사람]<br/>단서 · 로컬 모델이 동의를 확인하지 못함<br/>켜져 있는데 답이 없으면 규칙만으로 확정하지 않는다"]
+    SR8M -- 아니오 --> SRB
+    SR8G -- 꺼짐 --> SR8T{"SR8T [규칙]<br/>동의가 제안을 향함?<br/>짧은 동의만 · 동의 낱말로 시작(뒤에 다른 새 제안이 없을 때) · 시각·그 일정 낱말이 있음"}
     SR8T -- "아니오 · '오늘 날씨 좋다'" --> SRB
     SR8T -- 예 --> SR9{"SR9 [규칙]<br/>rival_open and 시각 없이 동의만?"}
     SR9 -- 예 --> TSR_WHICH["T_SR_WHICH [사람]<br/>단서 · 어느 제안에 동의했는지 모름"]
@@ -799,8 +824,10 @@ flowchart TD
 
     classDef rule fill:#eeeeee,stroke:#888
     classDef human fill:#dbe9ff,stroke:#1c64f2
-    class SR0,SR1,SR2,SR2A,SR3,SR4,SR4D,SR5,SR5A,SR6,SR6T,SR7,SR8,SR8T,SR9,SRA,SRB,SRC rule
-    class TSR_GIVE,TSR_OTHER,TSR_NO,TSR_WHICH,TSR_HOLD human
+    classDef gemma fill:#fff4d6,stroke:#c28a00
+    class SR0,SR1,SR2,SR2A,SR3,SR4,SR4D,SR5,SR5A,SR6,SR6T,SR7,SR8,SR8T,SR8M,SR9,SRA,SRB,SRC rule
+    class SR6G,SR7G,SR8G gemma
+    class TSR_GIVE,TSR_OTHER,TSR_NO,TSR_WHICH,TSR_HOLD,TSR_DIFF,TSR_GAGREE,TSR_MISS human
 ```
 
 | ID | 조건 (`reply.*`) | 예 → | 아니오 → |
@@ -852,7 +879,7 @@ Gemma가 꺼져 있으면 SG0에서 결과가 없고 SL3도 거짓이라 늘 T_S
 flowchart TD
     SG0{"SG0 [규칙]<br/>Gemma 켜짐?<br/>REROUTE_LOCAL_SLACK=1 · CI·공개 서버·Render 아님<br/>주소가 https 또는 이 컴퓨터·사설망·Tailscale"}
     SG0 -- "아니오 · X17" --> SGR["결과 = 규칙 그대로"]
-    SG0 -- 예 --> SG1["SG1 [Gemma]<br/>읽기 · 8초 · gemma_calls +1<br/>일정 · 끝난 일·제안·단서·무관 · 근거 구절"]
+    SG0 -- 예 --> SG1["SG1 [Gemma]<br/>읽기 · 8초 · gemma_calls +1<br/>판정할 메시지 + 앞 대화(sg.context)<br/>일정 · 끝난 일·제안·단서·무관 · 근거 구절"]
     SG1 --> SG1X{"SG1X outcomes.gemma"}
     SG1X -- "timeout · X18" --> SGW["결과 = 규칙 그대로<br/>+ 뒤에서 모델 올리기"]
     SG1X -- "error · quote_missing · unknown_item · X19" --> SGR
@@ -939,6 +966,14 @@ flowchart TD
 - not `revert`
 - 새 시각이 6번(규칙의 단서 시각)에서 오지 않음
 - "~시로"라는 목표 시각 표현이 원문에 많아야 하나
+- 앞 대화가 있으면, Gemma가 고른 일정의 이름이 이 메시지 원문에 있음(앞 대화로만 고른 일정 "거기 8시로 바꿈"은 제안까지)
+
+**앞 대화(`sg.context`, `channel_filter.recent`).** 누가 무엇에 답했는지, 화제가 바뀌었는지는 규칙(낱말 목록)으로 가리지 않고 Gemma가 앞 대화 원문을 보고 읽는다(12/21 테스트방에서 규칙이 "그래 바다앞 가게 찾아보자", "협재 해변?" 뒤의 "좋아"를 숙소 확정으로 읽음).
+- 만드는 법: 같은 대화(같은 스레드, 또는 채널 본문끼리)에서 30분(`REPLY_WINDOW`) 안의 최근 원문, 오래된 것부터 많아야 10줄. 한 줄: `[3] 이상재 (14:37): 내일 저녁 9시 30분에 …`.
+- **원문은 서버 프로세스 메모리에만 둔다**(`channel_filter._recent`). 감지 기록·여행 기록·Supabase에는 넣지 않고, 서버를 다시 켜면 사라진다. 민감한 말·사정("병원 가야 해서")·감정이 담긴 말은 넣지 않는다(`test_raw_lines_stay_in_memory_only`).
+- SG1(메시지 읽기)은 이 줄들을 참고만 하고 판정할 메시지 하나만 판정한다. 근거 구절·시각 구절·끝난 일 구절은 여전히 판정할 메시지 원문에 있어야 하고, 새 시각은 코드가 그 원문에서 계산한다.
+- 차트 SR의 짧은 대답은 Gemma가 따로 읽는다(`local_slack.stance`): 열린 제안에 대해 agree·disagree·unrelated와 **대답하는 줄 번호**. 코드는 그 줄이 그 제안(또는 그 제안에 대한 동의)인지 확인한다. 다른 줄에 단 대답이면 무관, 줄을 못 짚은 동의는 확정하지 않는다(`test_gemma_reads_what_a_reply_answers`).
+- Gemma가 꺼져 있으면(CI·공개 서버·Render) 지금처럼 규칙이 읽는다.
 
 ### 7.5 차트 SD: 감지 기록과 결과 종류
 
@@ -1018,6 +1053,52 @@ flowchart TD
 ```
 
 **어디에서도 Gemma가 일정을 바꾸지 않는다.** 확정(T_SD_CONFIRMED)도 SP의 카드를 사용자가 승인해야 반영되고, 승인 직전에 Slack을 다시 읽어 그새 바뀐 것이 없는지 본다.
+
+### 7.7 차트 ST: 여행 기간이 없을 때 기획 기록
+
+이름만 지은 새 여행처럼 날짜 있는 일정이 하나도 없으면, "여행 기간 밖"인지도 어느 일정을 바꾸는지도 정할 수 없다. 그때 동행자의 기획 대화("1월 15일에 제주 가자", "첫날 저녁 7시에 흑돼지 먹자")를 버리지 않고 **여행 기획 기록**으로 모은다. 일정과 확인 카드는 만들지 않는다. 사용자가 나중에 일정을 만들 때 Slack 칸의 목록을 보고 고른다. 일정에 날짜가 하나라도 생기면 이 차트를 거치지 않고 S1부터 판정한다.
+
+```mermaid
+flowchart TD
+    ST0(["ST0 기간 없는 여행의 Slack 메시지<br/>민감·지시·사정·감정은 이미 S1로 보냄"]) --> ST1{"ST1 [규칙]<br/>동의·반대 낱말만 있는 짧은 대답?<br/>30자 이하 · '좋아' '난 반대'는 예 · '난 걷는거 싫어해'는 아니오"}
+    ST1 -- 예 --> ST2{"ST2 [규칙]<br/>30분 안, 같은 대화(스레드면 그 스레드)에<br/>다른 사람이 낸 기획이 있나?"}
+    ST2 -- 아니오 --> ST_BACK["ST_BACK [규칙]<br/>→ S1 기존 판정"]
+    ST2 -- 예 --> ST3{"ST3 [규칙]<br/>Gemma 켜짐?"}
+    ST3 -- 아니오 --> ST4R["ST4R [규칙]<br/>가장 최근 기획에 붙임"]
+    ST3 -- 예 --> ST4G["ST4G [Gemma]<br/>앞 대화(번호 붙은 원문 줄, 메모리에만)를 보고<br/>동의·반대·무관 + 몇 번 줄에 답했나"]
+    ST4G --> ST5{"ST5 [규칙]<br/>답이 있고 무관이 아니며<br/>짚은 줄이 열린 기획인가?"}
+    ST5 -- 아니오 --> ST_BACK
+    ST5 -- 예 --> ST4C["ST4C [규칙]<br/>짚은 기획에 붙임"]
+    ST4R & ST4C --> T_ST_ANS["T_ST_ANSWER [사람]<br/>그 기획에 동의·반대한 사람 추가<br/>(제안한 사람 자신은 세지 않음)"]
+    ST1 -- 아니오 --> ST6{"ST6 [규칙]<br/>지난 일(어제·갔었·리뷰)이거나<br/>기획하는 말(하자·가자·예정·할까·어때)이 없나?"}
+    ST6 -- 예 --> ST_BACK
+    ST6 -- 아니오 --> ST7["ST7 [규칙] 뽑기<br/>날짜(1월 15일·내일·23일) · N일차·첫날<br/>시각(저녁 7시 → 19:00) · 무엇(장소 이름·활동 낱말)"]
+    ST7 --> ST8{"ST8 [규칙]<br/>하나라도 뽑혔나?"}
+    ST8 -- 아니오 --> ST_BACK
+    ST8 -- 예 --> T_ST_PLAN["T_ST_PLAN [사람]<br/>여행 기획 기록 한 줄 · 일정·카드 그대로<br/>원문 없이 뽑은 값만 · Slack 칸 '여행 기획 기록'"]
+
+    classDef rule fill:#eeeeee,stroke:#888
+    classDef gemma fill:#d8f3dc,stroke:#2d6a4f
+    classDef human fill:#dbe9ff,stroke:#1c64f2
+    class ST1,ST2,ST3,ST4R,ST5,ST4C,ST6,ST7,ST8,ST_BACK rule
+    class ST4G gemma
+    class T_ST_ANS,T_ST_PLAN human
+```
+
+| ID | 조건 | 예 → | 아니오 → |
+|---|---|---|---|
+| ST1 | 30자 이하이고 동의·반대 낱말을 빼면 남는 말이 거의 없음(`trip_plan._bare_answer`) | ST2 | ST6 |
+| ST2 | 30분 안, 같은 대화에 다른 사람이 낸 기획이 있음 | ST3 | ST_BACK |
+| ST3 | Gemma 켜짐(`local_slack.enabled`) | ST4G | ST4R |
+| ST4G | Gemma `stance`: 동의·반대·무관과 답한 줄 번호. 답이 없으면(시간 초과 포함) 규칙으로 붙이지 않음 | ST5 | — |
+| ST5 | 답이 있고 무관이 아니며 짚은 줄이 열린 기획 | ST4C | ST_BACK |
+| ST6 | 지난 일 낱말이 있거나 기획하는 말이 없음 | ST_BACK | ST7 |
+| ST8 | 날짜·N일차·시각·무엇 중 하나라도 뽑힘 | T_ST_PLAN | ST_BACK |
+
+- 날짜는 일정 판정과 같은 해석기(`schedule_change._day_rules`)로 보낸 날 기준으로 읽는다. 이미 지난 달이면 다음 해다("12월 21일에 말한 1월 15일" → 2027-01-15). "2일차"의 "2일"은 날짜로 읽지 않는다.
+- 날짜를 말하지 않았으면 보낸 날로 채우지 않고 **날짜 미정**으로 둔다("저녁 7시에 흑돼지 먹자" → 날짜 미정 19:00 · 저녁 · 흑돼지). "내일"·"23일"처럼 말한 날짜만 보낸 날 기준으로 계산한다.
+- 기록은 서버 메모리에만 둔다. 감지를 시작하면 비우고 시작 범위의 대화를 다시 읽어 채운다. 시연 초기화(`policy.clear_memory`)도 비운다.
+- 실행 기록에는 원문을 남기지 않는다(`channel_filter.ignored`가 참).
 
 ## 8. 추적 예시
 
