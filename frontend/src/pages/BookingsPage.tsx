@@ -52,6 +52,7 @@ export function BookingsPage({ go, onCreate, legacyId }: { legacyId?: string; on
       <section className="box mb-4">
         <h2 className="mt-0">Gmail 연결은 선택이에요</h2>
         <p className="mt-2 text-sub">Google에서 메일함 전체를 읽을 수 있는 권한을 요청해요. 루티는 예약과 일정 변경 메일을 찾고, 직접 고른 예약만 일정에 넣어요.</p>
+        <p className="mt-2 text-sub">예약을 고르기 전에 검색된 메일의 제목과 새 본문 최대 4,000자를 OpenAI 또는 Anthropic에 보내 예약 정보를 찾을 수 있어요. 여행과 무관한 내용이나 개인정보도 포함될 수 있어요.</p>
         <p className="mt-2 text-sub">메일을 보내거나 삭제하지 않아요. 연결하지 않아도 직접 일정을 추가할 수 있어요.</p>
         <a className="link inline-block py-3 underline" href="/privacy.html" target="_blank" rel="noopener noreferrer">개인정보처리방침</a>
       </section>
