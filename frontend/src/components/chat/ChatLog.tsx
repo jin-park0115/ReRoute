@@ -107,6 +107,7 @@ export function ChatLog({ animateLatest, chat, tz, heldAt, busy, onConfirm, onCh
             {reply.notes.map((note, k) => <p key={k}>{note}</p>)}
           </div>
         )}
+        {m.did && <p className="mt-2 text-xs text-sub">{m.did}</p>}
         {!!m.citations?.length && (
           <Evidence summary={`출처 ${m.citations.length}개`} quotes={m.citations} steps={body.steps}
             sources={Object.fromEntries(m.citations.map((c) => [c.source_record_id, { label: c.label.replace(/^ReRoute 예제 데이터 가정\(.*\)$/, 'ReRoute 예제 데이터 가정') }]))} />
