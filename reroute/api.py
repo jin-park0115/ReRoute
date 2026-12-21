@@ -45,6 +45,7 @@ from reroute.agent import (
     travel_choices,
     user_events,
 )
+from reroute.agent.cache import CacheMiss
 from reroute.config import resolve_mode
 from reroute.gates import channel_filter
 from reroute.gates.prefilter import _impacts, gate_in, no_impact
@@ -195,11 +196,35 @@ def _assess_weather(s: dict, event: Event) -> Decision:
     return decision
 
 
+def _decide(s: dict, event: Event, state: TripState, gate: dict) -> Decision:
+    """관문 뒤 판정: 규칙 또는 에이전트(모델). 모델 오류는 _process가 이 이벤트의 보류로 바꾼다."""
+    if not gate["pass"]:
+        return Decision(decision=gate["decision"], reason=gate["reason"])
+    if event.type == "user_answer" and s["mode"] == "cached":
+        return agent.run(event, state, "cached", fallback_ground=True)
+    if s.get("restoring"):
+        d = agent.ask_if_needed(event, state) if isinstance(s.get("saved_question"), trip_history.BaggageQuestion) else None
+        if not d:
+            tools_read.register_event(event)
+            d = agent.personalized_ground(event, state) or Decision(decision="hold", reason="최신 항공편 확인 필요")
+            if not d.proposal:
+                s.setdefault("unavailable", set()).add(event.event_id)
+        return d
+    if s.get("gmail") and event.type == "flight_arrival_changed" and event.source in ("email", "kac"):
+        return decide(event, state, s["mode"])
+    if s.get("personalized") and s["mode"] == "cached" and event.type == "flight_arrival_changed":
+        d = agent.run(event, state, "cached", personalize_ground=True)
+        if d.decision == "hold" and d.alternatives and not any(a.passed for a in d.alternatives):
+            s.setdefault("unavailable", set()).add(event.event_id)
+        return d
+    return agent.run(event, state, s["mode"])
+
+
 def _process(s: dict, event: Event) -> Decision:
     """runner.replay의 이벤트 한 건 처리와 같은 순서: 동행 채널 필터 / 관문 → 에이전트."""
     # shortcut: runner.replay 루프 안의 분기를 옮겨 둠, runner에 '이벤트 한 건 처리' 함수가 생기면 그걸 부른다
     state = s["state"]
-    paid = s["mode"] != "cached" and event.source != "weather"
+    paid = s["mode"] != "cached" and event.source not in ("weather", "slack")  # 날씨·Slack은 유료 모델을 부르지 않는다(X4c)
     if paid and _used_today() >= DAILY_LLM_CALLS:  # 이벤트마다 호출 전에 본다: 넘쳐도 이벤트 하나(최대 12회)까지
         raise HTTPException(429, f"오늘 실제 모델 호출 상한({DAILY_LLM_CALLS}회)에 닿았습니다. 시연 암호 없이 부르면 녹화 재생으로 동작합니다.")
     if event.source == "weather":
@@ -247,25 +272,12 @@ def _process(s: dict, event: Event) -> Decision:
                 s.setdefault("cancelled_arrivals", set()).add(flight.id)
             for p in pending_for_flight(event, state):
                 withdraw(state, p.proposal_id)
-        if not gate["pass"]:
-            d = Decision(decision=gate["decision"], reason=gate["reason"])
-        elif event.type == "user_answer" and s["mode"] == "cached":
-            d = agent.run(event, state, "cached", fallback_ground=True)
-        elif s.get("restoring"):
-            d = agent.ask_if_needed(event, state) if isinstance(s.get("saved_question"), trip_history.BaggageQuestion) else None
-            if not d:
-                tools_read.register_event(event)
-                d = agent.personalized_ground(event, state) or Decision(decision="hold", reason="최신 항공편 확인 필요")
-                if not d.proposal:
-                    s.setdefault("unavailable", set()).add(event.event_id)
-        elif s.get("gmail") and event.type == "flight_arrival_changed" and event.source in ("email", "kac"):
-            d = decide(event, state, s["mode"])
-        elif s.get("personalized") and s["mode"] == "cached" and event.type == "flight_arrival_changed":
-            d = agent.run(event, state, "cached", personalize_ground=True)
-            if d.decision == "hold" and d.alternatives and not any(a.passed for a in d.alternatives):
-                s.setdefault("unavailable", set()).add(event.event_id)
-        else:
-            d = agent.run(event, state, s["mode"])
+        try:
+            d = _decide(s, event, state, gate)
+        except CacheMiss:  # 녹화 재생인데 이 이벤트의 녹화가 없다(X3d): 요청 전체를 실패시키지 않고 이 이벤트만 보류
+            d = Decision(decision="hold", reason="녹화된 모델 응답이 없어 보류해요(유료 호출 없음)")
+        except agent.provider_errors():  # 모델 제공자 오류·시간 초과(X8): 이 이벤트만 보류
+            d = Decision(decision="hold", reason="모델 호출이 실패해 보류해요. 같은 편의 다음 소식이 오면 다시 판정해요")
     if d.decision == "intervene" and not d.proposal and no_meeting_route(d.alternatives):
         s.setdefault("unavailable", set()).add(event.event_id)
         s.setdefault("events", {})[event.event_id] = event

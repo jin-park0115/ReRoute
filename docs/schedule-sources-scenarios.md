@@ -2,6 +2,8 @@
 
 > 같은 일정에 대해 **예약 메일·변경 메일·공항 운항 정보·업체 회신·사용자 직접 입력·Slack 대화**가 서로 다른 순서로, 서로 다른 값을 말할 때 앱 일정을 무엇으로 둘지 정한다.
 > 판정은 Conflict Resolver(#209, `reroute/gates/resolver.py`)가 한다. LLM은 쓰지 않는다. 앱 일정을 바꾸는 일은 지금처럼 **사용자 확인 카드를 거친다.**
+> 단계 번호·조건·카드 문구·입출력 JSON까지 적은 실행 규칙(LLM에 그대로 넘길 수 있는 판정서)은 [schedule-sources-llm-rules.md](schedule-sources-llm-rules.md)에 있다.
+> 앱 전체에서 Gemma·유료 LLM·파이썬 규칙이 어디서 쓰이는지와 모델 예외 시나리오는 [model-calls-flow.md](model-calls-flow.md)에 있다.
 
 ## 0. 한눈에 보기
 
