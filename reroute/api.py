@@ -343,6 +343,8 @@ def _initialize(s: dict, scenario_id: str, demo_key: str | None, memory: trip_me
             archive.restore(state)
         except (ValueError, KeyError, TypeError):
             raise HTTPException(503, "저장된 일정 형식을 확인해 주세요.") from None
+        if archive.place_taxi:
+            s["place_taxi"] = archive.place_taxi
         if archive.airport_taxi:
             s["airport_taxi"] = archive.airport_taxi
             if archive.taxi_arrival and archive.taxi_arrival.flight_id == archive.airport_taxi.flight_id:
@@ -549,6 +551,8 @@ def _trip(s: dict) -> dict:
             extra["airport_taxi"] = receipt.model_dump(mode="json")
     if airport_taxi.available(s):
         extra["taxi_airports"] = airport_taxi.airports(s)
+        if s.get("place_taxi"):
+            extra["has_place_taxi"] = True
     if "delay_impact" in s:
         extra["delay_impact"] = s["delay_impact"]
     if "slack_watch" in s or "slack_replay" in s:
@@ -1110,7 +1114,7 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
             return _slack(request, s, "ask", body.text, request_id=request_id)
         s["mode"] = _mode(demo_key)
         button = (body.card_id, body.choice) if body.choice is not None else None
-        out = taxi_chat.reply(s, body.text, button)
+        out = taxi_chat.reply(s, body.text, button, now=_now(s))
         taxi_reply = out is not None
         if not out:
             out = (indoor_chat.reply(s, body.text, _now(s), button)
@@ -1141,7 +1145,7 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
         taxi_chat.dismiss(s)
         s["cards"] = {k: v for k, v in s["cards"].items()
                       if v.get("action", {}).get("type") not in (indoor_chat.ACTION, taxi_chat.ACTION)}
-        _say(s, "user", body.text, request_id=request_id)
+        _say(s, "user", body.text, request_id=request_id, external=taxi_reply)
         if not out.pop("_retry_schedule", False):
             s["chat_options"] = out.get("options", [])
         if out.pop("_delay_impact", None) is not None:
@@ -1203,7 +1207,7 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
         if card["action"]["type"] == taxi_chat.ACTION:
             if not s["chat"] or (s["chat"][-1].get("card") or {}).get("card_id") != body.card_id:
                 raise HTTPException(409, "최신 카드에서 다시 선택해 주세요.")
-            if "ok" not in body.model_fields_set or (body.ok and card["choices"]):
+            if "ok" not in body.model_fields_set or (body.ok and not card["buttons"]):
                 raise HTTPException(422, "항목을 고르고 버튼으로 확인해 주세요.")
             ctx = card["_context"]
             if body.ok and "bag" in ctx:

@@ -2,25 +2,16 @@
 
 import re
 from datetime import timedelta
-from zoneinfo import ZoneInfo
 
+from reroute.agent import place_taxi
+from reroute.agent.taxi_common import ACTION, _answer, _local, _summary
 from reroute.pipeline import airport_taxi as taxi
 from reroute.pipeline import routes
 from reroute.tools import schedule
 from reroute.tools.indoor import place_coords
-from reroute.tools.timeutil import as_utc
 
-ACTION = "airport_taxi"
 NAMES = {"CJU": "제주", "GMP": "김포", "ICN": "인천"}
 STALE = "항공편이나 목적지가 바뀌었어요. 공항 택시 견적을 다시 요청해 주세요."
-
-
-def _answer(text, *, button=None, choices=None, **context):
-    card = None
-    if button or choices:
-        card = {"text": text, "action": {"type": ACTION}, "_context": context,
-                "buttons": [button, "취소"] if button else [], "choices": choices or []}
-    return {"reply": text, "card": card, "action": None, "llm_calls": 0, "options": []}
 
 
 def dismiss(s):
@@ -29,10 +20,6 @@ def dismiss(s):
     if pending and any((card.get("_context") or {}).get("ref") == pending["id"]
                        for card in s["cards"].values() if card["action"]["type"] == ACTION):
         s.pop("pending_taxi")
-
-
-def _local(state, value):
-    return as_utc(value).astimezone(ZoneInfo(state.tz))
 
 
 def _segments(s):
@@ -81,17 +68,6 @@ def _route_card(row, place=None):
                    button="예상 요금 조회", row=row, destination=point)
 
 
-def _summary(state, e):
-    depart = _local(state, e.depart)
-    arrive = _local(state, e.arrive)
-    checked = _local(state, e.checked_at)
-    basis = "출발 시각 교통 예측" if e.traffic_basis == "forecast" else "조회 당시 교통 기준"
-    return (f"약 {e.minutes}분 · 편도 {e.cost:,}원 예상\n"
-            f"{depart:%m/%d %H:%M} 출발 → {arrive:%m/%d %H:%M} 도착 예상\n"
-            f"택시비 {e.taxi:,}원 + 통행료 {e.toll:,}원\n"
-            f"카카오모빌리티 · {checked:%m/%d %H:%M} 조회 · {basis}")
-
-
 def _saved(s):
     e = s.get("airport_taxi")
     if not e:
@@ -106,6 +82,8 @@ def _saved(s):
 
 
 def _pick(s, ctx, index):
+    if "ride" in ctx:
+        return place_taxi.pick(s, ctx, index)
     if "bag_question" in ctx and index in (0, 1):
         label = "있음" if index == 0 else "없음"
         return _answer(f"이번 여행의 위탁 수하물을 ‘{label}’으로 설정하고 견적을 계속 확인할까요?",
@@ -119,7 +97,7 @@ def _pick(s, ctx, index):
     return _route_card(row, options[index] if "places" in ctx else None)
 
 
-def reply(s, text, button=None):
+def reply(s, text, button=None, *, now=None):
     compact = re.sub(r"\s+", "", text).rstrip(".?!")
     last = (s["chat"][-1].get("card") or {}) if s["chat"] else {}
     current = s["cards"].get(last.get("card_id"), {})
@@ -135,16 +113,26 @@ def reply(s, text, button=None):
             return _pick(s, ctx, int(m[1]) - 1) if taxi.available(s) else _answer(STALE)
         if "bag_question" in ctx and (m := re.fullmatch(r"(?:위탁)?(?:수하물|짐)(?:이)?(있|없)어(?:요)?", compact)):
             return _pick(s, ctx, int(m[1] == "없"))
-    if button or "택시" not in compact or re.search("버스|대중교통|리무진|말고|거절|취소|승인", compact):
+    entering = current.get("_context", {}).get("input_route")
+    if button or re.search("버스|대중교통|리무진|말고|거절|취소|승인", compact):
         return None
-    if "저장" in compact and "견적" in compact and s["scenario_id"] == "custom":
+    if "택시" not in compact and not (entering and "까지" in compact):
+        return None
+    if "저장" in compact and "택시" in compact and "견적" in compact and s["scenario_id"] == "custom":
+        saved = s.get("place_taxi")
+        if "장소간" in compact or (saved and "공항" not in compact and
+                               (not s.get("airport_taxi") or saved.checked_at >= s["airport_taxi"].checked_at)):
+            return place_taxi.saved(s, saved)
         return _saved(s)
-    if not taxi.available(s) or not re.search(r"공항(?:에서|택시)|택시(?:비|요금|견적)", compact):
+    if not taxi.available(s) or not (entering or re.search(r"공항(?:에서|택시)|택시(?:비|요금|견적)", compact)):
         return None
-    if re.search(r"공항(?:으로|까지|가는|갈)|택시(?:비|요금)?(?:가|는)?(?:비싸|싫)|부르|불러|예약해", compact):
+    if re.search(r"공항(?:으로|까지|가는|갈)|택시(?:비|요금)?(?:가|는)?(?:비싸|싫)|부르|불러|예약해|호출해", compact):
         return None
-    if "공항" not in compact and "택시견적" not in compact and not re.fullmatch(r"택시(?:비|요금)(?:얼마.*|알려.*|보여.*)?", compact):
-        return None
+    if "공항" not in compact:
+        if "장소간" in compact or "까지" in compact or not taxi.airports(s):
+            return place_taxi.start(s, text, now)
+        if "택시견적" not in compact and not re.fullmatch(r"택시(?:비|요금)(?:얼마.*|알려.*|보여.*)?", compact):
+            return None
     if not taxi.airports(s):
         if "공항" not in compact:
             return None
@@ -174,6 +162,8 @@ def confirm(s, card, now):
     ctx = card["_context"]
     if not taxi.available(s):
         return _answer(STALE), 409
+    if "ride" in ctx:
+        return place_taxi.confirm(s, ctx, now)
     if "ref" in ctx:
         result = taxi.review(s, now, ref=ctx["ref"])
     else:

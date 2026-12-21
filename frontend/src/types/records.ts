@@ -242,6 +242,7 @@ export interface TaxiEstimate {
 
 export interface ServerTrip extends Snapshot {
   taxi_airports?: Record<string, string>
+  has_place_taxi?: boolean
   airport_taxi?: TaxiEstimate
   airport_taxi_notice?: string
   label?: string

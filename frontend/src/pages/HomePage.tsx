@@ -84,7 +84,7 @@ export function HomePage({ r, trip, go }: PageProps) {
       ? ['확인이 필요한\n일정이 있어요', v.items.some((i) => ['hotel', 'appointment'].includes(i.type) && i.status !== 'cancelled')
         ? '루티에게 “공항 택시 견적 보여줘”라고 물어보세요. 숙소나 약속에 맞춰 도착할 수 있는지 확인해요.'
         // 견적에는 목적지(숙소·약속)와 수하물 여부가 필요하다: 없으면 그것부터 안내
-        : '추천할 이동편을 정하지 못했어요. 공항 택시 견적을 보려면 먼저 숙소나 약속 장소와 위탁 수하물 여부를 확인해 주세요.']
+        : '추천할 이동편을 정하지 못했어요. 루티에게 “서울역에서 경복궁까지 택시비 얼마야?”처럼 출발지와 목적지를 알려 주세요.']
     : HEAD[v.stage](v, trip)
   const run = r.run!
   const alerts = openAlerts(deriveAlerts(run, r.pos, v.tz))

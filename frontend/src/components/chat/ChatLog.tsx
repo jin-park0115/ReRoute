@@ -69,7 +69,7 @@ export function ChatLog({ chat, tz, heldAt, busy, onConfirm, onChoose, taxiCard 
         )}
         {open && (
           <div className={rejectId ? 'mt-3 grid gap-2' : 'mt-3 flex gap-2'}>
-            {taxi && !!card.choices?.length && <button type="button" disabled={busy} onClick={() => onConfirm(card.card_id, false)}
+            {taxi && !card.buttons.length && <button type="button" disabled={busy} onClick={() => onConfirm(card.card_id, false)}
               className="min-h-11 flex-1 rounded-xl border border-field bg-white">취소</button>}
             {card.buttons.map((label, k) => (
               <button key={label} type="button" disabled={busy || (k === 0 && card.action.type === 'weather_choice' && card.action.index == null)} onClick={() => onConfirm(card.card_id, k === 0)}

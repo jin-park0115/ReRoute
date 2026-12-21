@@ -634,6 +634,76 @@ def test_chat_taxi_cannot_afford_or_lost_flight(room):
     assert not api._S.get("airport_taxi") and len(requests) == 2
 
 
+def test_general_taxi_without_flights_or_saved_items(room, monkeypatch):
+    c, _, requests, summary, state = room
+    api._S.update(gmail=False, clock="live")
+    state.items.clear()
+    state.plan.clear()
+    state.traveler["checked_bag"] = None
+    calls = []
+
+    def search(query):
+        calls.append(query)
+        return [(query, {"latitude": 37.55, "longitude": 126.97 if query == "서울역" else 126.98})]
+
+    monkeypatch.setattr(routes, "taxi_places", search)
+    prompt = _ask(c, "장소 간 택시 견적")
+    assert "출발" in prompt["text"] and not prompt["card"]["buttons"]
+    start = _ask(c, "서울역에서 경복궁까지")
+    assert "서울역" in start["text"] and not calls
+    end = _confirm(c, start)
+    assert calls == ["서울역"]
+    ready = _confirm(c, end)
+    assert calls == ["서울역", "경복궁"] and not requests
+    assert "서울역 → 경복궁" in ready["text"]
+    quote = _confirm(c, ready)
+    assert "10,000원" in quote["text"] and "31분" in quote["text"]
+    assert requests[0][1]["params"]["origin"] == "126.97,37.55"
+    summary["fare"]["taxi"] -= 500
+    changed = _confirm(c, quote, status=409)
+    assert "9,500원" in changed["text"] and not api._S.get("place_taxi")
+    assert "저장했어요" in _confirm(c, changed)["text"]
+    assert len(requests) == 3
+    data = trip_history.Itinerary.capture(api._S).model_dump_json()
+    assert "서울역" not in data and "경복궁" not in data and "126.97" not in data
+    assert "서울역" not in str(trip_history.transcript(api._S["chat"]))
+    api._S["place_taxi"] = trip_history.Itinerary.model_validate_json(data).place_taxi
+    assert "9,500원" in _ask(c, "저장한 택시 견적 보여줘")["text"]
+
+
+def test_origin_precedes_flight_and_baggage_and_handles_choice(room, monkeypatch):
+    c, _, requests, _, state = room
+    state.traveler["checked_bag"] = None
+    hotel = next(i for i in state.items if i.type == "hotel")
+    hotel.place_coords = {"latitude": 33.48, "longitude": 126.53}
+    monkeypatch.setattr(routes, "taxi_places", lambda q: [
+        (q + str(i), {"latitude": 33.46, "longitude": 126.8 + i / 100}) for i in range(2)])
+    choice = _confirm(c, _ask(c, "지금 성산일출봉인데 숙소까지 택시비 얼마야?"))
+    assert choice["card"]["choices"] == ["성산일출봉0", "성산일출봉1"]
+    chosen = _ask(c, "2번")
+    assert "성산일출봉1" in chosen["text"] and not requests
+    quote = _confirm(c, chosen)
+    assert "10,000원" in quote["text"]
+    hotel.revision += 1
+    assert "바뀌었어요" in _confirm(c, quote, status=409)["text"]
+    assert len(requests) == 1 and not api._S.get("place_taxi")
+
+
+def test_general_taxi_recent_place_requires_confirmation_and_budget(room):
+    c, _, requests, _, state = room
+    state.items = [i for i in state.items if i.type in ("appointment", "hotel")]
+    meeting, hotel = state.items
+    meeting.place_coords = {"latitude": 33.46, "longitude": 126.82}
+    hotel.place_coords = {"latitude": 33.48, "longitude": 126.53}
+    assert "출발" in _ask(c, "숙소까지 택시비 얼마야?")["text"]
+    meeting.at = NOW.isoformat()
+    state.traveler["max_extra_cost"] = 9999
+    ready = _ask(c, "숙소까지 택시비 얼마야?")
+    assert "최근 일정" in ready["text"] and not requests
+    assert "예산" in _confirm(c, ready, status=409)["text"]
+    assert not api._S.get("place_taxi")
+
+
 def test_chat_taxi_no_guess_or_paid_calls(room, monkeypatch):
     c, _, requests, _, state = room
     monkeypatch.setattr(routes, "taxi_places", lambda _: [])

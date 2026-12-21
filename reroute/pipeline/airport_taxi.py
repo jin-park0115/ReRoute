@@ -81,6 +81,22 @@ class Receipt(BaseModel, extra="forbid"):
     cost: int
 
 
+class PlaceReceipt(BaseModel, extra="forbid"):
+    """직접 입력한 장소와 검색 결과, 좌표는 여행 기록에 남기지 않는다."""
+    origin_id: str | None
+    destination_id: str | None
+    origin_revision: int | None
+    destination_revision: int | None
+    checked_at: AwareDatetime
+    depart: AwareDatetime
+    arrive: AwareDatetime
+    traffic_basis: Literal["current"] = "current"
+    minutes: int
+    taxi: int
+    toll: int
+    cost: int
+
+
 class Unavailable(ValueError):
     pass
 
@@ -167,14 +183,12 @@ def _context(state: TripState, route: Route, now: datetime, restored: TaxiArriva
     return flight, target, segment, impact
 
 
-def _fare(route: Route, forecast: datetime | None) -> tuple[int, int, int]:
+def fare_between(origin: Point, destination: Point, forecast: datetime | None = None) -> tuple[int, int, int]:
     if not os.getenv("REROUTE_KAKAO_REST_KEY", "").strip():
         raise Unavailable("경로 조회가 설정되지 않아 택시 시간과 요금 확인이 필요해요.")
-    lat, lon = AIRPORTS[route.airport]
     if external.limited():
         raise Unavailable("오늘의 경로 조회 한도에 도달했어요. 요금을 다시 확인해 주세요.")
-    summary = routes.taxi_summary({"latitude": lat, "longitude": lon}, route.destination.model_dump(),
-                                  forecast=forecast)
+    summary = routes.taxi_summary(origin.model_dump(), destination.model_dump(), forecast=forecast)
     try:
         seconds, taxi, toll = summary["duration"], summary["fare"]["taxi"], summary["fare"]["toll"]
     except (KeyError, TypeError):
@@ -222,7 +236,8 @@ def quote(state: TripState, route: Route, now: datetime, restored: TaxiArrival |
     flight, target, segment, impact = _context(state, route, now, restored)
     depart = impact.new_times["airport_exit"]
     forecast = depart if routes.future(depart) else None
-    minutes, taxi, toll = _fare(route, forecast)
+    lat, lon = AIRPORTS[route.airport]
+    minutes, taxi, toll = fare_between(Point(latitude=lat, longitude=lon), route.destination, forecast)
     segment.alternatives = [{"id": "ALT-TAXI", "mode": "taxi", "travel_min": minutes,
                              "cost": taxi + toll, "transfers": 0}]
     direct = target.type == "appointment"

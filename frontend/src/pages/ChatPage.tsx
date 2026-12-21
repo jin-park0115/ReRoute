@@ -142,7 +142,9 @@ export function ChatPage({ r, go, askBooking, onReselect, onConnect, onAdd, onRe
   const last = trip?.chat.at(-1)
   const taxiQuestions = trip?.scenario_id === 'custom' ? [
     ...(Object.keys(trip.taxi_airports ?? {}).length ? ['공항 택시 견적 보여줘'] : []),
-    ...(trip.airport_taxi ? ['저장한 택시 견적 보여줘'] : []),
+    ...(trip.taxi_airports ? ['장소 간 택시 견적'] : []),
+    ...(trip.airport_taxi ? ['저장한 공항 택시 견적 보여줘'] : []),
+    ...(trip.has_place_taxi ? ['저장한 장소 간 택시 견적 보여줘'] : []),
   ] : []
   const waiting = !!last?.card && last.role === 'assistant' // 확인 카드에 답을 기다리는 중
   return (

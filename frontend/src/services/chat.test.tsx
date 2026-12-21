@@ -249,9 +249,9 @@ describe('mergeTrip: 챗봇이 바꾼 것을 다른 화면에', () => {
     expect(home(gmailHeld)).toContain('루티에서 확인하기')
     expect(home(gmailHeld)).not.toContain('내 일정에서 공항 택시')
     expect(home({ ...gmailHeld, taxi_airports: {} })).not.toContain('공항 택시 견적')
-    // 목적지(숙소·약속)가 없으면 견적보다 필요한 정보부터 안내한다
+    // 항공편에 연결할 목적지가 없어도 직접 입력하는 방법을 안내한다
     const noTarget = { ...gmailHeld, items: gmailHeld.items.filter((i) => !['hotel', 'appointment'].includes(i.type)) }
-    expect(home(noTarget)).toContain('먼저 숙소나 약속 장소와 위탁 수하물 여부')
+    expect(home(noTarget)).toContain('출발지와 목적지')
   })
 
   it('녹화 파일 없는 Slack 여행의 내 일정에는 서버가 승인한 시각만 보인다', () => {
