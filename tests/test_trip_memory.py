@@ -952,7 +952,7 @@ def test_personal_gmail_monitor_error_stays_in_request(db, personal_inbox, accou
 @pytest.fixture
 def booking_fixture(monkeypatch):
     """기존 예약 선택·복원 검사는 네트워크 경계에 예제 카드만 공급한다."""
-    def bookings(request, store, period):
+    def bookings(request, store, period, ai=None):
         return api._bookings(None)
     monkeypatch.setattr(api.personal_gmail, "bookings", bookings)
 

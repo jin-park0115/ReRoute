@@ -38,6 +38,7 @@ from reroute import (
 from reroute import travel_preferences as prefs
 from reroute.agent import (
     agent,
+    booking_extract,
     chat,
     chat_sequence,
     chat_undo,
@@ -1734,6 +1735,24 @@ def post_onboarding_done(request: Request, body: OnboardingIn | None = None,
         return _trip(s)
 
 
+def _booking_ai():
+    """로그인 사용자 예약 메일을 AI로 읽는 함수. 실제 모델을 못 쓰면(녹화 재생 모드) None → 규칙으로 읽는다.
+    호출마다 하루 상한(DAILY_LLM_CALLS)을 하나 잡고, 다 쓰면 그 메일은 규칙으로 읽는다. 같은 메일은 다시 부르지 않는다."""
+    mode = _gmail_mode(None)
+    if mode == "cached":
+        return None
+    reader = None
+
+    def read(mail):
+        nonlocal reader
+        if _used_today() >= DAILY_LLM_CALLS:
+            return None
+        reader = reader or booking_extract.structured(agent.make_model(mode))
+        _USED["calls"] += 1
+        return booking_extract.read_mail(mail, reader)
+    return read
+
+
 def _review_key(card: dict) -> tuple[str, str]:
     """메일 ID는 이미 해시다. Slack은 방·메시지 식별자를 그대로 저장하지 않는다."""
     if card.get("source") == "slack":
@@ -1750,7 +1769,7 @@ def get_bookings(request: Request, demo_key: str | None = DemoKey, start: date |
     if store:
         row = store.load(trip_memory.requested_trip(request))
     period = _period(start, end)
-    cards, _ = personal_gmail.bookings(request, store, period) if store else _bookings(demo_key, period)
+    cards, _ = personal_gmail.bookings(request, store, period, _booking_ai()) if store else _bookings(demo_key, period)
     data = {"source": "gmail", "trip_id": None, "tz": load_trip_state().tz, "cards": cards}
     if store:
         choices = store.booking_choices(row.id)
@@ -1780,7 +1799,7 @@ def create_trip(request: Request, body: CreateTripIn, demo_key: str | None = Dem
 
     store = trip_memory.connect(request)
     period = _period(body.start, body.end)
-    cards, mails = personal_gmail.bookings(request, store, period) if store else _bookings(demo_key, period)
+    cards, mails = personal_gmail.bookings(request, store, period, _booking_ai()) if store else _bookings(demo_key, period)
     with _LOCK:
         template = load_trip_state()
         current = None

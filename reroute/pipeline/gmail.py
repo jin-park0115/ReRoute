@@ -47,7 +47,9 @@ _CANCEL = [  # 편명. 이미 일어난 결항만("결항 시"·"결항 없이"�
     re.compile(rf"{_FLIGHT_NO}\s*편.*?(?:결항\s*(?:되었|됐|되어|이\s*확정|확정|처리)|운항\s*(?:이\s*)?취소\s*(?:되었|됐|되어))"),
     re.compile(rf"[Ff]light\s+{_FLIGHT_NO}.*?\b(?:has\s+been|was|is)\s+cancell?ed\b", re.IGNORECASE),
 ]
-_BOOKING = re.compile(r"예약\s*(?:이\s*)?(?:확정|완료)|예매\s*(?:가\s*)?완료|e-?티켓|booking\s+confirm", re.IGNORECASE)
+# 예약 확정 메일. 시연 수신함(to_event)과 로그인 사용자 메일함(personal_gmail)이 같이 쓴다
+_BOOKING = re.compile(r"예약\s*(?:이\s*)?(?:확정|완료)|예매\s*(?:가\s*)?완료|e-?(?:티켓|ticket)|이티켓|(?:reservation|booking)\s+confirm",
+                      re.IGNORECASE)
 _MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun",
                                        "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
 
