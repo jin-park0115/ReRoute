@@ -992,12 +992,40 @@ def test_gmail_token_stays_on_server_behind_httponly_cookie(db, personal_inbox, 
     assert a.get("/gmail/session").json()["expires_at"] == 0
     assert a.get("/bookings").status_code == 403
 
-    # 로그아웃하면 지운다
+    # 로그아웃하면 지운다. 지운 쿠키의 복사본도 다시 쓰지 못한다
     gmail(a, "fake-A")
     sid = a.cookies[gmail_session.COOKIE]
     gmail(a, None)
-    assert gmail_session._key(sid) not in gmail_session._SESSIONS and gmail_session.COOKIE not in a.cookies
+    assert gmail_session.COOKIE not in a.cookies
     assert a.get("/bookings").status_code == 403
+    a.cookies.set(gmail_session.COOKIE, sid)
+    assert a.get("/gmail/session").json()["expires_at"] == 0
+
+
+def test_gmail_session_survives_server_restart(db, personal_inbox, monkeypatch):
+    """배포·Render 잠들기로 서버가 다시 시작해도 남은 55분 동안은 끊기지 않는다(메모리에 두면 끊겼다)."""
+    from cryptography.fernet import Fernet
+
+    from reroute import gmail_session
+
+    monkeypatch.setenv("GMAIL_WATCH_KEY", Fernet.generate_key().decode())
+    gmail_session._fernet.cache_clear()
+    a = start()
+    until = a.post("/gmail/session", json={"token": "fake-A"}).json()["expires_at"]
+    value = a.cookies[gmail_session.COOKIE]
+    assert "fake-A" not in value  # 쿠키에는 암호문만
+    gmail_session._CLOSED.clear()  # 재시작: 프로세스 메모리가 비고 키를 환경변수에서 다시 읽어도
+    gmail_session._fernet.cache_clear()
+    assert a.get("/gmail/session").json()["expires_at"] == until
+    assert a.get("/bookings").status_code == 200
+    # 다른 키로 만든 쿠키나 망가진 값은 받지 않는다
+    assert "=" not in value and '"' not in value  # 따옴표 없이 그대로 오가는 값
+    other = Fernet(Fernet.generate_key()).encrypt(gmail_session._fernet().decrypt(value + "=" * (-len(value) % 4))).decode().rstrip("=")
+    for bad in (other, value[:20] + ("A" if value[20] != "A" else "B") + value[21:], "garbage"):
+        a.cookies.clear()
+        a.cookies.set(gmail_session.COOKIE, bad)
+        assert a.get("/gmail/session").json()["expires_at"] == 0
+    gmail_session._fernet.cache_clear()
 
 
 @pytest.fixture
