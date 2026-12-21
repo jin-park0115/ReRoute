@@ -10,7 +10,7 @@ from urllib.parse import quote
 import httpx
 from fastapi import HTTPException, Request
 
-from reroute import flight_monitor
+from reroute import flight_monitor, gmail_session
 from reroute.agent import booking_extract as bx
 from reroute.pipeline import gmail
 from reroute.tools.loader import load_trip_state
@@ -22,6 +22,10 @@ _NEWS = "in:inbox smaller:5M newer_than:30d {지연 결항 변경 취소 delayed
 _RECONNECT = "로그인한 계정으로 Gmail 읽기를 다시 허용해 주세요."
 
 
+def record_id(owner, mid):
+    return "mail-" + hashlib.sha256(f"{owner}:{mid}".encode()).hexdigest()[:24]
+
+
 def _get(client, path, **params):
     response = client.get(path, params=params)
     if response.status_code in (401, 403):
@@ -30,13 +34,19 @@ def _get(client, path, **params):
     return response.json()
 
 
+def token(request: Request, store) -> str:
+    """이 로그인 사용자의 Gmail 세션 쿠키에 묶인 토큰. 없거나 끝났거나 주인이 다르면 빈 값"""
+    found = gmail_session.lookup(request.cookies.get(gmail_session.COOKIE), store.owner)
+    return found[0] if found else ""
+
+
 def inbox(request: Request, store, *, news=False) -> list[gmail.Mail]:
-    """개인 토큰은 이 요청에만 사용한다. 메일을 찾기 전에 Supabase 계정과 실제 메일함을 대조한다."""
-    token = request.headers.get("X-Gmail-Access", "")
-    if not token or not token.isascii() or any(c.isspace() for c in token) or not store.google_email:
+    """서버 세션의 토큰을 이 요청에만 쓴다. 메일을 찾기 전에 Supabase 계정과 실제 메일함을 대조한다."""
+    access = token(request, store)
+    if not access or not access.isascii() or any(c.isspace() for c in access) or not store.google_email:
         raise HTTPException(403, _RECONNECT)
     try:
-        with httpx.Client(base_url=_BASE, headers={"Authorization": f"Bearer {token}"},
+        with httpx.Client(base_url=_BASE, headers={"Authorization": f"Bearer {access}"},
                           timeout=5, follow_redirects=False) as client:
             address = _get(client, "profile")["emailAddress"]
             if not isinstance(address, str) or address.casefold() != store.google_email.casefold():
@@ -58,7 +68,7 @@ def inbox(request: Request, store, *, news=False) -> list[gmail.Mail]:
                 except (ValueError, LookupError, OverflowError, TypeError, AttributeError, OSError):
                     continue
                 # 메일 헤더의 Message-ID가 같아도 다른 계정의 선택과 섞지 않는다.
-                mail.record_id = "mail-" + hashlib.sha256(f"{store.owner}:{mid}".encode()).hexdigest()[:24]
+                mail.record_id = record_id(store.owner, mid)
                 if mail.signed and (not news or mail.verified):
                     mails.append(mail)
             return sorted(mails, key=lambda m: m.received_at)

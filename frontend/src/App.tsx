@@ -17,7 +17,7 @@ import { SettingsPage } from './pages/SettingsPage'
 import { API_URL, chooseTrip, getTrip, keepSlackTab, type OnboardingTrip, type TripSummary } from './services/api'
 import { TripMenu } from './components/common/TripMenu'
 import { personal } from './services/session'
-import { resumeBookings, resumeLegacyId } from './services/googleAuth'
+import { loadGmail, resumeBookings, resumeLegacyId } from './services/googleAuth'
 import type { Traveler } from './services/onboarding'
 
 // 시연 모드: 주소에 ?demo가 있을 때만 시나리오 전환·기록 정보가 보인다
@@ -39,9 +39,10 @@ function FirstScreen() {
   useEffect(() => {
     if (!API_URL) return
     let active = true
-    Promise.race([getTrip(), new Promise<null>((done) => { window.setTimeout(() => done(null), 5000) })]).then((t) => {
+    // 새로고침해도 서버의 Gmail 세션(처음 연결부터 55분)을 이어 받는다
+    const mail = personal ? loadGmail().catch(() => undefined) : undefined
+    Promise.all([Promise.race([getTrip(), new Promise<null>((done) => { window.setTimeout(() => done(null), 5000) })]), mail]).then(([t]) => {
       if (!active) return
-      // 전체 새로고침 없이 이동해야 동의한 탭의 Gmail 연결이 유지된다.
       setOnboarding(t?.onboarded === false && !t.chat.length)
       setChecked(true)
     }, () => { if (active) setChecked(true) })
@@ -66,7 +67,11 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
   const [filling, setFilling] = useState<'connect' | 'add' | null>(null) // 루티 탭 안에서 일정을 채우는 중: 읽을 곳 고르기·직접 추가
   const [addFrom, setAddFrom] = useState<'chat' | 'itinerary'>('chat') // 직접 추가를 연 곳: '나중에 할게요'로 돌아간다
   const { toast, node: toastNode } = useToast()
+  const canLeave = () => page !== 'settings' || window.dispatchEvent(new Event('settings-leave', { cancelable: true }))
   const go = (p: Page) => {
+    if (p === page || canLeave()) navigate(p)
+  }
+  const navigate = (p: Page) => {
     setPage(p)
     setLegacyId(undefined)
     setFilling(null)
@@ -125,14 +130,15 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
 
   // 햄버거 메뉴에서 고른 여행으로 바꾼다. 예전 버전 여행은 예약을 다시 골라 새로 만든다
   const pickTrip = async (t: TripSummary) => {
+    if (!canLeave()) return
     if (t.needs_reselection) {
-      go('bookings')
+      navigate('bookings')
       setLegacyId(t.id)
       return
     }
     try {
       r.sync(await chooseTrip(t))
-      go('home')
+      navigate('home')
     } catch (e) {
       toast(e instanceof Error ? e.message : '여행을 열지 못했어요.')
     }
@@ -182,7 +188,8 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
       <Header onMenu={personal && API_URL ? () => setMenu(true) : undefined} onSettings={trip ? () => go('settings') : undefined}
         onBookings={() => go('bookings')} />
       {personal && !demo && page !== 'bookings' && page !== 'chat' && r.personalTrip?.gmail_monitor &&
-        <GmailNotice key={r.personalTrip.instance_id} monitor={r.personalTrip.gmail_monitor} />}
+        <GmailNotice key={r.personalTrip.instance_id} monitor={r.personalTrip.gmail_monitor}
+          compact={page === 'settings'} tripId={r.personalTrip.instance_id} onUpdate={r.busy ? undefined : r.sync} />}
       {r.connectionError && <p role="alert" className="box text-warn">{r.connectionError}</p>}
       {body}
       {bare && <BottomBar page={page} go={go} />}

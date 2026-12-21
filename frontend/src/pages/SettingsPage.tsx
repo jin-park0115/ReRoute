@@ -1,13 +1,11 @@
-import { ArrowLeft } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { BottomBar, Busy, ErrorState, type PageProps } from '../components/common/ui'
 import { Choice, Field, Toggle } from '../components/settings/controls'
 import { TravelMemory } from '../components/settings/TravelMemory'
-import { API_URL, clearMemory, finishOnboarding, saveOptions, setOption, type OnboardingTrip } from '../services/api'
+import { API_URL, finishOnboarding, saveOptions, setOption, type OnboardingTrip } from '../services/api'
 import { changedOptions, type Traveler } from '../services/onboarding'
 import { altArrival, altCost, altName, deriveView, optionVariants, ro, sameOptions, won, type Trip } from '../services/tripView'
 import { personal } from '../services/session'
-import { accountEmail } from '../services/googleAuth'
 import type { Run, UserOptions } from '../types/records'
 
 const TRANSPORT = [
@@ -58,45 +56,27 @@ export function SettingsPage(props: Props) {
     props.r.openChat().then(setServer, () => setServer('failed'))
   }
   useEffect(() => { if (live) load() }, []) // 화면을 열 때 한 번만 읽는다
-  if (server === 'loading') return <><AccountLink /><Busy text="여행 설정을 불러오고 있어요." /><BottomBar page="settings" go={props.go} /></>
-  if (server === 'failed') return <><AccountLink /><ErrorState onRetry={load} /><BottomBar page="settings" go={props.go} /></>
+  if (server === 'loading') return <><Busy text="여행 설정을 불러오고 있어요." /><BottomBar page="settings" go={props.go} /></>
+  if (server === 'failed') return <><ErrorState onRetry={load} /><BottomBar page="settings" go={props.go} /></>
+  if (server?.instance_id) return <TravelMemory key={server.instance_id} trip={server} go={props.go}
+    onSaved={t => {
+      props.r.sync(t)
+      setServer(t)
+      props.toast('저장했어요.')
+    }} />
   return <SettingsForm {...props} server={server} onSaved={setServer} />
 }
 
-function AccountLink() {
-  if (!personal) return null
-  const email = accountEmail()
-  return <a href="?account" className="mt-4 flex min-h-16 items-center gap-3 rounded-2xl bg-chosen-bg p-4">
-    <span className="min-w-0 flex-1">
-      <b className="block truncate">{email || 'Google 로그인 필요'}</b>
-      <span className="text-sm text-sub">{email ? '계정 관리 및 로그아웃' : 'Google로 로그인'}</span>
-    </span>
-    <ArrowLeft className="rotate-180 text-primary" size={18} aria-hidden />
-  </a>
-}
-
 function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server: OnboardingTrip | null; onSaved: (t: OnboardingTrip) => void }) {
-  const v = r.view!
   const recorded = r.run?.entry.options
   const current: Draft | undefined = recorded && server ? settingsFor(recorded, server) : recorded
   const [draft, setDraft] = useState<Draft | undefined>(current)
   const [saving, setSaving] = useState<'saving' | 'failed' | null>(null)
-  const [askClear, setAskClear] = useState(false)
   const unsaved = !!(current && draft && changedOptions(current, draft).length)
-  const memory = server?.instance_id && <TravelMemory trip={server} disabled={saving === 'saving' || unsaved}
-    onSaved={t => {
-      onSaved(t)
-      r.sync(t)
-      if (recorded) setDraft(settingsFor(recorded, t))
-      toast('저장했어요.')
-    }} />
-  if (server?.expires_at) return <><h1>여행 설정</h1><AccountLink />{memory}<BottomBar page="settings" go={go} /></>
   if (!current || !draft) {
     return (
       <>
-        <h1>여행 설정</h1>
-        <AccountLink />
-        {memory}
+        <h1 className="mb-4">여행 설정</h1>
         <p className="sub">이 장면에는 설정 정보가 없어요.</p>
         <BottomBar page="settings" go={go} />
       </>
@@ -118,20 +98,18 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
   }
 
   /** 저장하면 승인 전인 추천을 서버가 다시 계산한다. 여행을 초기화하지 않아 대화와 넣은 일정은 남는다 */
-  const save = async (clear = false) => {
+  const save = async () => {
     setSaving('saving')
     try {
       let t: OnboardingTrip
-      if (clear) t = await clearMemory()
-      else if (personal) t = await saveOptions(Object.fromEntries(edits))
+      if (personal) t = await saveOptions(Object.fromEntries(edits))
       else {
         for (const [name, value] of edits) await setOption(name, value)
         t = await finishOnboarding()
       }
-      setAskClear(false)
       const { label, name } = nowText(t, trip)
       const synced = r.sync(t)
-      toast(clear ? '이번 여행의 선호 기억을 지웠어요.' : synced ? `저장했어요 · ${label}: ${name}` : '저장했어요 · 지금 보는 화면의 추천은 그대로예요')
+      toast(synced ? `저장했어요 · ${label}: ${name}` : '저장했어요 · 지금 보는 화면의 추천은 그대로예요')
       onSaved(t)
       setSaving(null)
     } catch {
@@ -141,27 +119,8 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
 
   return (
     <>
-      <button type="button" className="link flex items-center gap-1" onClick={() => go('home')}>
-        <ArrowLeft size={18} aria-hidden /> 홈으로
-      </button>
-      <h1>여행 설정</h1>
-      <AccountLink />
+      <h1 className="mb-4">여행 설정</h1>
       {server && <a className="link inline-flex min-h-11 items-center" href="?view=onboarding">여행 취향 다시 고르기</a>}
-      {memory}
-      {server?.instance_id && <h2 className="mt-6">이번 여행에만 적용</h2>}
-      {server?.instance_id && unsaved && <p className="sub">여행별 변경을 저장한 뒤 공통 취향을 바꿀 수 있어요.</p>}
-      {server?.instance_id && (
-        <section className="box">
-          <h2>이번 여행의 선호 기억</h2>
-          <p className="sub">거절 기록 {server.preferences_log.length}건 · 같은 이유로 두 번 거절하면 선택한 대안을 먼저 추천해요.</p>
-          {askClear ? <>
-            <p className="mt-3 text-sm">거절 기록만 지울까요? 예산과 환승 설정, 승인한 일정은 유지돼요.</p>
-            <button className="link mr-5" disabled={saving === 'saving'} onClick={() => save(true)}>기억 지우기</button>
-            <button className="link" disabled={saving === 'saving'} onClick={() => setAskClear(false)}>취소</button>
-          </> : !!server.preferences_log.length &&
-            <button className="link mt-2" disabled={saving === 'saving'} onClick={() => setAskClear(true)}>선호 기억 삭제</button>}
-        </section>
-      )}
       {!server && <p className="sub">바꾸기 전에 추천이 어떻게 달라지는지 먼저 보여 드려요.</p>}
       {now && (
         <div className="mt-3 rounded-[18px] bg-chosen-bg p-4">
@@ -211,19 +170,8 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
             <Field label="일정 사이 여유" hint="일정을 넣거나 옮길 때 이보다 빠듯하면 알려 드려요.">
               <Choice name="일정 사이 여유" value={draft.buffer_min!} items={BUFFER} onChange={(n) => set('buffer_min', n)} />
             </Field>
-            {server.instance_id && <Toggle label="운전할 수 있어요" checked={draft.can_drive ?? false} onChange={b => set('can_drive', b)} />}
           </>
         )}
-        <Field label="꼭 지킬 일정">
-          {v.items.filter((i) => i.type !== 'flight').map((i) => (
-            <label key={i.id} className="flex min-h-11 items-center gap-2.5 text-[15px]">
-              <input type="checkbox" className="size-5 accent-[var(--color-primary)]" checked={draft.must_keep.includes(i.id)}
-                onChange={(e) => set('must_keep', e.target.checked
-                  ? [...draft.must_keep, i.id] : draft.must_keep.filter((x) => x !== i.id))} />
-              {i.name ?? i.id}
-            </label>
-          ))}
-        </Field>
         <Field label="알림 방식">
           <Choice name="알림 방식" value={draft.notify_by} items={[...NOTIFY]} onChange={(n) => set('notify_by', n)} />
         </Field>
@@ -253,16 +201,16 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
         </section>
       )}
 
-      <BottomBar page="settings" go={go} cta={server ? (
+      <BottomBar page="settings" go={go} cta={!changed ? null : server ? (
         <>
           {saving === 'failed' && <p role="alert" className="mb-2 text-center text-sm text-warn">저장하지 못했어요. 다시 눌러 주세요.</p>}
           <button type="button" className="primary" disabled={!changed || saving === 'saving'} onClick={() => save()}>
-            {saving === 'saving' ? '저장하고 있어요' : changed ? personal ? '이번 여행에만 저장' : '저장하기' : '저장된 설정이에요'}
+            {saving === 'saving' ? '저장하고 있어요' : '저장하기'}
           </button>
         </>
       ) : (
         <button type="button" className="primary" disabled={!match || !!r.busy} onClick={apply}>
-          {!changed ? '바뀐 설정이 없어요' : match ? '이대로 바꾸기　→' : '시연 기록에 없는 조합이에요'}
+          {match ? '이대로 바꾸기　→' : '시연 기록에 없는 조합이에요'}
         </button>
       )} />
     </>

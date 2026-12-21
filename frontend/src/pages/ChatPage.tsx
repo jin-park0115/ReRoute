@@ -9,6 +9,7 @@ import { API_URL, ApiError, confirmCard, controlSlack, getTrip, replayReply, res
 import { VendorReplies } from '../components/chat/VendorReplies'
 import { SlackPanel } from '../components/chat/SlackPanel'
 import { TripPicker } from '../components/chat/TripPicker'
+import { Connections, connectionStatus } from '../components/chat/Connections'
 import { chooseTrip, type TripSummary } from '../services/api'
 import { otherTopic } from '../services/tripTopic'
 import { WeatherPanel } from '../components/chat/WeatherPanel'
@@ -148,6 +149,17 @@ export function ChatPage({ r, go, askBooking, onReselect, onConnect, onAdd, onRe
     ...(trip.has_place_taxi ? ['저장한 장소 간 택시 견적 보여줘'] : []),
   ] : []
   const waiting = !!last?.card && last.role === 'assistant' // 확인 카드에 답을 기다리는 중
+  const quick = API_URL && trip && !trip.expires_at && !asking && last?.card?.action.type !== 'airport_taxi' && (
+    <div className="mb-2 flex w-full min-w-0 gap-2 overflow-x-auto overscroll-x-contain py-1 whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>button]:shrink-0" aria-label="빠른 질문" role="group">
+      {lastChange?.after && !lastChange.undo && !trip.chat.at(-1)?.card && (
+        <button disabled={busy} type="button" className="min-h-11 rounded-3xl border border-field px-4 text-sm font-normal"
+          onClick={() => say('마지막 일정 변경 되돌리기')}>마지막 일정 변경 되돌리기</button>
+      )}
+      {[...taxiQuestions, ...QUICK].map((q) => (
+        <button disabled={busy} key={q} type="button" onClick={() => say(q)} className="min-h-11 rounded-3xl border border-field px-4 text-sm font-normal">{q}</button>
+      ))}
+    </div>
+  )
   return (
     <>
       <div className="fade-in">
@@ -158,13 +170,14 @@ export function ChatPage({ r, go, askBooking, onReselect, onConnect, onAdd, onRe
               <RotateCcw size={15} aria-hidden /> 시연 초기화
             </button>
           )}
+          {trip && !trip.expires_at && <Connections status={connectionStatus(trip)} />}
           <Routie sheet={sheet} pose={error ? 'failed' : busy ? 'running' : waiting ? 'waiting' : 'idle'} burstKey={replies} />
           <h1 className="-mt-0.5 rounded-full border border-field bg-white px-3 py-0.5 text-[13px] leading-normal tracking-normal text-primary">
             <span className="sr-only">루티 </span><span lang="en">Routie</span>
           </h1>
           {trip?.instance_id && <TripPicker trip={trip} suggestion={suggestion} busy={busy} onPick={pick} onReselect={onReselect}
             onClose={() => setSuggestion('')} onList={setLabels} />}
-          {trip?.gmail_monitor && <GmailNotice compact key={trip.instance_id} monitor={trip.gmail_monitor} />}
+          {trip?.gmail_monitor && <GmailNotice compact key={trip.instance_id} monitor={trip.gmail_monitor} tripId={trip.instance_id} onUpdate={busy ? undefined : show} />}
         </div>
         <p className="sub text-center">{trip?.expires_at ? '종료된 여행이에요. ' + new Date(trip.expires_at).toLocaleDateString('ko-KR') + '에 삭제돼요.'
           : trip?.instance_id ? '선택한 여행에 대화가 저장돼요. 설정에서 이 여행의 대화만 지울 수 있어요.'
@@ -227,29 +240,21 @@ export function ChatPage({ r, go, askBooking, onReselect, onConnect, onAdd, onRe
             ))}
           </details>
         )}
-        {trip && !trip.expires_at && !busy && !asking && last?.card?.action.type !== 'airport_taxi' && (
-          <div className="mt-4 flex flex-wrap gap-2" aria-label="빠른 질문" role="group">
-            {lastChange?.after && !lastChange.undo && !trip.chat.at(-1)?.card && (
-              <button type="button" className="min-h-11 rounded-3xl border border-field px-4 text-sm font-normal"
-                onClick={() => say('마지막 일정 변경 되돌리기')}>마지막 일정 변경 되돌리기</button>
-            )}
-            {[...taxiQuestions, ...QUICK].map((q) => (
-              <button key={q} type="button" onClick={() => say(q)} className="min-h-11 rounded-3xl border border-field px-4 text-sm font-normal">{q}</button>
-            ))}
-          </div>
-        )}
-        <div ref={end} className="scroll-mb-[184px]" />
+        <div ref={end} className={quick ? 'h-[60px] scroll-mb-[184px]' : 'scroll-mb-[184px]'} />
       </div>
       <BottomBar page="chat" go={go} cta={API_URL && !trip?.expires_at && (
-        <form className="flex items-center gap-2" onSubmit={(e: FormEvent) => { e.preventDefault(); void say(text) }}>
-          <input value={text} onChange={(e) => setText(e.target.value)} maxLength={500} disabled={!trip} enterKeyHint="send"
-            aria-label="루티에게 보낼 말" placeholder="루티에게 물어보세요"
-            className="min-h-[52px] min-w-0 flex-1 rounded-2xl border border-field bg-white px-4 text-base" />
-          <button type="submit" aria-label="보내기" disabled={busy || !trip || !text.trim()}
-            className="grid size-[52px] flex-none place-items-center rounded-2xl bg-primary text-white disabled:bg-[#b8c7c9]">
-            <SendHorizontal size={22} aria-hidden />
-          </button>
-        </form>
+        <>
+          {quick}
+          <form className="flex items-center gap-2" onSubmit={(e: FormEvent) => { e.preventDefault(); void say(text) }}>
+            <input value={text} onChange={(e) => setText(e.target.value)} maxLength={500} disabled={!trip} enterKeyHint="send"
+              aria-label="루티에게 보낼 말" placeholder="루티에게 물어보세요"
+              className="min-h-[52px] min-w-0 flex-1 rounded-2xl border border-field bg-white px-4 text-base" />
+            <button type="submit" aria-label="보내기" disabled={busy || !trip || !text.trim()}
+              className="grid size-[52px] flex-none place-items-center rounded-2xl bg-primary text-white disabled:bg-[#b8c7c9]">
+              <SendHorizontal size={22} aria-hidden />
+            </button>
+          </form>
+        </>
       )} />
     </>
   )

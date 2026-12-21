@@ -10,7 +10,7 @@ import { RouteMap } from '../components/itinerary/RouteMap'
 import { TimeGrid } from '../components/itinerary/TimeGrid'
 import { AIRPORTS, placePoint } from '../services/places'
 import { Timeline, type TimelineDay, type TimelineRow } from '../components/itinerary/Timeline'
-import { API_URL, ApiError, deleteItem, roadPaths } from '../services/api'
+import { API_URL, ApiError, deleteItem, roadPaths, type RoadLeg } from '../services/api'
 import { allMissCheckin, altCost, altName, altTravelMin, dayKey, dayLabel, delayWarning, hhmm, minutesBetween, won } from '../services/tripView'
 
 type Row = LineProps & { at: string; key: string; delayed?: boolean }
@@ -63,7 +63,7 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
     const top0 = el.getBoundingClientRect().top + lift // lift 0일 때 시트 윗변
     const bar = document.querySelector('header')?.getBoundingClientRect().bottom ?? 0
     const next = {
-      up: Math.max(0, Math.min(260 - 200, Math.round(top0 - bar))),
+      up: Math.max(0, Math.min(260 - 80, Math.round(top0 - bar))), // 끝까지 올리면 지도는 80px만 남긴다
       down: Math.max(0, Math.min(MAP_MAX - 260, Math.round(window.innerHeight - 150 - top0))), // 아래 탭바 위로 시트 손잡이가 보이게
     }
     setRange(next)
@@ -71,12 +71,21 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
   }
   const [lift, setLift] = useState(0)
   const [dragging, setDragging] = useState(false)
-  const drag = useRef<{ y: number; from: number; moved: boolean; up: number; down: number } | null>(null)
+  const drag = useRef<{ y: number; from: number; moved: boolean; up: number; down: number; last: number; at: number; v: number } | null>(null)
+  const [dir, setDir] = useState(1) // 손잡이를 누를 때 갈 쪽: 1 목록 올리기, -1 지도 펼치기
+  // 세 높이(지도 크게 · 기본 · 목록 크게). 누를 때마다 한 칸씩, 끝에 닿으면 반대로
+  const step = (from: number, r: { up: number; down: number }) => {
+    const stops = [-r.down, 0, r.up]
+    const i = stops.reduce((a, b, k) => (Math.abs(b - from) < Math.abs(stops[a] - from) ? k : a), 0)
+    const d = i + dir < 0 || i + dir > 2 ? -dir : dir
+    setDir(i + 2 * d < 0 || i + 2 * d > 2 ? -d : d)
+    setLift(stops[i + d])
+  }
   const onDown = (e: React.PointerEvent) => {
     e.currentTarget.setPointerCapture(e.pointerId)
     e.preventDefault() // 끄는 동안 글자가 선택되지 않게
     window.getSelection()?.removeAllRanges()
-    drag.current = { y: e.clientY, from: lift, moved: false, ...measure() }
+    drag.current = { y: e.clientY, from: lift, moved: false, last: e.clientY, at: e.timeStamp, v: 0, ...measure() }
     setDragging(true)
   }
   const onMove = (e: React.PointerEvent) => {
@@ -84,15 +93,22 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
     if (!d) return
     const dy = e.clientY - d.y
     if (Math.abs(dy) > 4) d.moved = true
-    if (d.moved) setLift(Math.max(-d.down, Math.min(d.up, d.from - dy)))
+    d.v = (e.clientY - d.last) / Math.max(1, e.timeStamp - d.at) // 손을 뗄 때 튕긴 속도(px/ms, 아래가 +)
+    d.last = e.clientY
+    d.at = e.timeStamp
+    const raw = d.from - dy // 끝을 넘으면 30%만 따라온다
+    if (d.moved) setLift(raw > d.up ? d.up + (raw - d.up) * 0.3 : raw < -d.down ? -d.down + (raw + d.down) * 0.3 : raw)
   }
   const onUp = () => {
     const d = drag.current
     drag.current = null
     setDragging(false)
     if (!d) return
-    if (!d.moved) setLift(d.from !== 0 ? 0 : d.up) // 누르기만 하면 기본 ↔ 끝까지 올림
-    else setLift((l) => [-d.down, 0, d.up].reduce((a, b) => (Math.abs(b - l) < Math.abs(a - l) ? b : a)))
+    if (!d.moved) return step(d.from, d)
+    setLift((l) => { // 놓은 자리 + 튕긴 속도로 갈 높이를 고른다
+      const aim = l - d.v * 180
+      return [-d.down, 0, d.up].reduce((a, b) => (Math.abs(b - aim) < Math.abs(a - aim) ? b : a))
+    })
   }
   const canDelete = !!API_URL && !demo && !r.personalTrip?.expires_at
   const remove = async (id: string) => {
@@ -216,8 +232,15 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
     const item = itemOf(x.key)
     return { ...x, category: x.key === 'move' ? '이동' : item ? itemKind(item.type, item.name).category : '일정' }
   })
+  const [clock, setClock] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = window.setInterval(() => setClock(Date.now()), 60000)
+    return () => window.clearInterval(timer)
+  }, [])
   const reference = (demo ? r.run?.record.steps[Math.max(0, r.pos - 1)]?.event.occurred_at : undefined)
-    ?? (r.weather?.linked ? r.weather.data?.now : undefined) ?? new Date().toISOString()
+    ?? (r.weather?.linked ? r.weather.data?.now : undefined) ?? new Date(clock).toISOString()
+  const now = Date.parse(reference)
+  const nextKey = timeline.find(row => !row.muted && Date.parse(row.at) >= now)?.key
   const today = dayKey(reference, tz)
   const tomorrow = new Date(Date.parse(today) + 86_400_000).toISOString().slice(0, 10)
   const days: TimelineDay[] = [...new Set(rows.map((x) => dayKey(x.at, tz)))].map((d) => {
@@ -239,14 +262,26 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
   })
   // 일정 사이 선은 실제 도로 경로. 서버가 길을 못 찾은 구간은 선을 긋지 않는다
   const pathKey = JSON.stringify(pins.slice(0, 12).map((p) => [p.lat, p.lng]))
-  const [road, setRoad] = useState<{ key: string; paths: MapProps['paths'] }>()
+  const [road, setRoad] = useState<{ key: string; paths: MapProps['paths']; legs?: (RoadLeg | null)[] }>()
   useEffect(() => {
     const points: [number, number][] = JSON.parse(pathKey)
     if (points.length < 2) return
     let live = true
-    roadPaths(points).then((r) => { if (live) setRoad({ key: pathKey, paths: r.paths }) }, () => {})
+    roadPaths(points).then((r) => { if (live) setRoad({ key: pathKey, ...r }) }, () => {})
     return () => { live = false }
   }, [pathKey])
+  // 지도에서 좌표 없는 일정을 건너뛰더라도 목록에서는 이웃한 두 장소만 연결한다.
+  const legs = new Map<string, RoadLeg>()
+  if (road?.key === pathKey) {
+    road.legs?.forEach((leg, i) => {
+      const a = pins[i], b = pins[i + 1]
+      if (!leg || !a || !b || b.n !== a.n + 1) return
+      const from = itemOf(a.key), to = itemOf(b.key)
+      if (!from || !to || from.type === 'flight' || to.type === 'flight' || from.type === 'hotel') return
+      if (ride?.meeting_ids.includes(a.key) || ride?.meeting_ids.includes(b.key)) return
+      legs.set(a.key, leg)
+    })
+  }
   const plan = status === 'approved' ? '변경한 이동 계획' : status === 'pending_approval' ? '이동편 승인 전' : '내 일정'
   const route = day && !grid ? groundRoute(v, day, trip) : undefined
   const showMap = !grid && (route ? route.display === 'map' : pins.length > 0)
@@ -314,9 +349,9 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
             : showMap && <DayMap {...map} key={day?.key} />}
         </div>
         <div ref={sheet} className={`relative -mx-[21px] rounded-t-3xl bg-white px-[21px] pb-2 ${dragging ? 'select-none' : ''}`}>
-          {showMap && <button type="button" aria-label={lift > 0 ? '지도 펼치기' : '목록 올리기'} aria-expanded={lift <= 0}
+          {showMap && <button type="button" aria-label={dir > 0 ? '목록 올리기' : '지도 펼치기'} aria-expanded={lift <= 0}
             onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
-            onClick={(e) => { if (e.detail === 0) setLift((l) => (l !== 0 ? 0 : measure().up)) }}
+            onClick={(e) => { if (e.detail === 0) step(lift, measure()) }}
             className="-mx-[21px] flex h-7 w-[calc(100%+42px)] cursor-grab touch-none items-end justify-center active:cursor-grabbing">
             <span className="block h-1 w-10 rounded-full bg-field" aria-hidden />
           </button>}
@@ -334,7 +369,7 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
               </label>}
             <button type="button" className="min-h-11 text-[14px] text-sub" onClick={() => setGrid(!grid)}>{grid ? '하루씩 보기' : '전체 시간표'}</button>
           </div>
-        {grid ? <TimeGrid days={days} tz={tz} open={openRow} /> : day && <Timeline single days={[day]} renderRow={(row) => asking === row.key ? (
+        {grid ? <TimeGrid days={days} tz={tz} open={openRow} /> : day && <Timeline single now={now} nextKey={nextKey} legs={legs} days={[day]} renderRow={(row) => asking === row.key ? (
           <div role="group" aria-label="일정 지우기" className="ml-[60px] flex items-center gap-2 rounded-2xl bg-white p-3 shadow-[0_2px_10px_rgb(21_44_54/0.07)]">
             <b className="min-w-0 flex-1 truncate text-sm">{row.title} 일정을 지울까요?</b>
             <button type="button" disabled={deleting} onClick={() => setAsking(null)} className="min-h-11 rounded-xl border border-field px-3.5 text-sm">취소</button>

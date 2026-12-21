@@ -285,8 +285,8 @@ def leg_for_mode(origin: dict, destination: dict, departure: datetime, now: date
     return external.cached(key, fetch, spend_once=False)
 
 
-def road_path(origin: dict, destination: dict) -> list[list[float]] | None:
-    """두 지점 사이 자동차 도로를 따라가는 좌표 [[위도, 경도], ...]. 찾지 못하면 None(직선으로 대신하지 않는다)."""
+def road_segment(origin: dict, destination: dict) -> dict | None:
+    """자동차 경로 좌표와 같은 응답에서 얻은 예상 시간·거리. 찾지 못하면 None(직선으로 대신하지 않는다)."""
     key = os.getenv("REROUTE_KAKAO_REST_KEY")
     if not key or not key.strip() or not allowed():
         return None
@@ -301,8 +301,19 @@ def road_path(origin: dict, destination: dict) -> list[list[float]] | None:
             if route.get("result_code", 0) != 0:
                 return None
             xy = [v for section in route["sections"] for road in section["roads"] for v in road["vertexes"]]
-            return [[round(xy[i + 1], 5), round(xy[i], 5)] for i in range(0, len(xy) - 1, 2)] or None
+            path = [[round(xy[i + 1], 5), round(xy[i], 5)] for i in range(0, len(xy) - 1, 2)]
+            if not path:
+                return None
+            summary = route.get("summary") or {}
+            leg = None
+            if isinstance(summary, dict):
+                seconds, meters = summary.get("duration"), summary.get("distance")
+                if type(seconds) is int and 0 < seconds <= 86400:
+                    leg = {"minutes": _minutes(seconds)}
+                    if type(meters) is int and meters > 0:
+                        leg["meters"] = meters
+            return {"path": path, "leg": leg}
         except ERRORS:
             return None
 
-    return external.cached(("road", tuple(origin.values()), tuple(destination.values())), fetch)
+    return external.cached(("road_segment", tuple(origin.values()), tuple(destination.values())), fetch)

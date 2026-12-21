@@ -229,7 +229,7 @@ def _settle(event: Event, state: TripState, decision: Decision, pending: list[di
     who = getattr(event, "author", None)
     sc = decision.schedule_change
     for rec in pending:
-        if rec["status"] != "proposed":
+        if rec["status"] != "proposed" or (decision.reason == _OUTSIDE_PLAN and _same_talk(event, rec)):
             rec.pop("open", None)
             continue
         if not _same_talk(event, rec):
@@ -250,6 +250,7 @@ def _settle(event: Event, state: TripState, decision: Decision, pending: list[di
         rec.pop("open", None)
 
 
+_FULL_DATE = re.compile(r"(?<!\d)(\d{4})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})(?!\d)")
 _CANCEL_QUESTION = re.compile(
     r"(?:취소|캔슬)\s*(?:(?:된|한)\s*(?:거|것)\s*(?:야|지|예요|에요|니|맞아)?|(?:됐|했)(?:어|나요|어요|나|니)?)\s*[?？]"
 )
@@ -439,44 +440,77 @@ def trip_span(state: TripState) -> tuple[datetime, datetime] | None:
     return (min(times), max(times)) if times else None
 
 
-_FULL_DATE = re.compile(r"(?<!\d)(\d{4})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})(?!\d)")
-
-
-def history_matches_trip(event: Event, state: TripState, span) -> bool:
-    """여행 기간 밖의 과거 대화는 날짜·편명이나 그에 이어진 짧은 답이 있어야 연결한다."""
-    if not span:
-        return True
-    zone = ZoneInfo(state.tz)
-    first, last = (t.astimezone(zone).date() for t in span)
-    sent = event.occurred_at.astimezone(zone)
-    text = (event.text or "").strip()
-    if date := _FULL_DATE.search(text):
-        try:
-            day = datetime(*map(int, date.groups())).date()
-        except ValueError:
-            return False
-    else:
-        day = schedule_change._day_rules(text, sent)
-    if day is not None:
-        return first - TRIP_MARGIN <= day <= last + TRIP_MARGIN
-    if first - TRIP_MARGIN <= sent.date() <= last + TRIP_MARGIN:
-        return True
-    flights = (getattr(item, "flight", None) for item in state.items if item.type == "flight")
-    if any(isinstance(code, str) and code.strip() and
-           re.search(rf"(?<![A-Z0-9]){re.escape(code.strip())}(?![A-Z0-9])", text, re.IGNORECASE) for code in flights):
-        return True
-    return (len(text) <= REPLY_MAX_LEN and bool(_AGREE.search(text) or _DISAGREE.search(text) or _gave_up(text))
-            and _open_talk(event, state) is not None)
+def _trip_dates(state: TripState):
+    span = trip_span(state)
+    if span:
+        zone = ZoneInfo(state.tz)
+        return tuple(t.astimezone(zone).date() for t in span)
 
 
 def _outside_trip(change: ScheduleChange, state: TripState) -> bool:
-    """여행 기간 밖의 새 일정("다음 주 수요일 7시에 보자")인지. 기존 항목을 옮기는 말은 기간 밖이어도 그대로 감지한다."""
-    span = trip_span(state)
-    if change.change != "new" or change.after is None or span is None:
+    """새 약속은 기간 밖이면 제외하고 기존 항목 변경은 _schedule에서 단서로 남긴다."""
+    if change.change != "new" or not change.after or not (dates := _trip_dates(state)):
         return False
-    zone = change.after.tzinfo
-    first, last = (t.astimezone(zone).date() for t in span)
-    return not first - TRIP_MARGIN <= change.after.date() <= last + TRIP_MARGIN
+    first, last = dates
+    return not first - TRIP_MARGIN <= change.after.astimezone(ZoneInfo(state.tz)).date() <= last + TRIP_MARGIN
+
+
+def _mentions_flight(text: str, state: TripState) -> bool:
+    for item in state.items:
+        code = getattr(item, "flight", None)
+        if item.type == "flight" and isinstance(code, str) and code.strip() and re.search(
+                rf"(?<![A-Z0-9]){re.escape(code.strip())}(?![A-Z0-9])", text, re.IGNORECASE):
+            return True
+    return False
+
+
+_OUTSIDE_PLAN = "여행 기간 밖의 별도 계획"
+_PAST_DATE = "이미 지난 날짜만 언급해 일정에서 제외"
+OUT_OF_TRIP = (_OUTSIDE_PLAN, _PAST_DATE)  # 감지 화면이 "여행 기간 밖이라 건너뜀"으로 세는 결정 이유
+
+
+def _separate_plan(text: str, sent: datetime, dates: tuple, change: ScheduleChange, state: TripState) -> bool:
+    """보낸 날 기준으로 날짜가 분명한 별도 계획만 제외한다. 모델이 추정한 변경 시각만으로 버리지 않는다."""
+    if change.change != "changed" or not (schedule_change._STANDALONE_DAY.search(text)
+                                          or schedule_change.MONTH_DAY.search(text) or _FULL_DATE.search(text)):
+        return False
+    if (schedule_change.MOVE.search(text) or schedule_change.CANCEL.search(text) or schedule_change.STAY.search(text)
+            or schedule_change.DAY_TO.search(text) or schedule_change.relative_shift(text) is not None
+            or re.search(r"기존|원래|예약한|잡아\s*둔|연장|변동", text)
+            or change.item in text or _mentions_flight(text, state)):
+        return False
+    day = schedule_change._day(text, sent, single=True)
+    first, last = dates
+    return day is not None and not first - TRIP_MARGIN <= day <= last + TRIP_MARGIN
+
+
+def _trip_check(event: Event, state: TripState, change: ScheduleChange, tier: dict | None) -> str | None:
+    """조회 시작일과 별개로, 이 여행에 연결할 근거가 부족한 변경은 단서로만 표시한다."""
+    if event.source != "slack" or not (dates := _trip_dates(state)):
+        return None
+    first, last = dates
+    zone = ZoneInfo(state.tz)
+    sent = parse_aware(event.occurred_at).astimezone(zone)
+    text = event.text or ""
+    reply = tier and tier.get("proposal_event_id")
+    if not reply and _separate_plan(text, sent, dates, change, state):
+        return _OUTSIDE_PLAN
+    if change.after and not first - TRIP_MARGIN <= change.after.astimezone(zone).date() <= last + TRIP_MARGIN:
+        return "변경 시각이 여행 기간을 벗어나요"
+    if sent.date() >= first or reply:
+        return None  # 짧은 동의는 이미 확인한 제안에만 연결한다.
+    if match := _FULL_DATE.search(text):
+        try:
+            day = datetime(*map(int, match.groups())).date()
+        except ValueError:
+            return "여행 날짜를 확인해 주세요"
+    else:
+        day = schedule_change._day_rules(text, sent)
+    if day is not None:
+        return None if first <= day <= last else "대화에서 말한 날짜가 여행 기간과 달라요"
+    if _mentions_flight(text, state):
+        return None
+    return "이 여행에 관한 대화인지 확인해 주세요"
 
 
 REPLY_WINDOW = timedelta(minutes=30)  # 제안·확정 뒤 이 시간 안의 짧은 대답만 그 제안에 대한 말로 본다
@@ -505,6 +539,11 @@ def _open_talk(event: Event, state: TripState) -> dict | None:
             continue
         if not timedelta(0) <= now - parse_aware(rec["at"]) <= REPLY_WINDOW:
             return None
+        if getattr(event, "thread", None) in rec.get("closed_replies", ()) and _same_talk(event, rec):
+            return None
+        if rec.get("trip_check") and _same_talk(event, rec):
+            # 불명확한 대화 뒤의 맞장구가 그보다 앞선 별도 제안에 붙지 않게 한다.
+            return rec if rec["item_id"] and _DISAGREE.search(event.text or "") else None
         if rec["status"] in ("proposed", "confirmed") and rec["item_id"] and _same_talk(event, rec):
             return rec  # 단서(반대 의견·빠짐·못 읽은 말)는 건너뛰고 그 앞의 제안·확정을 본다
     return None
@@ -990,6 +1029,23 @@ def _schedule(event: Event, state: TripState, change: ScheduleChange, cite: list
               tier: dict | None = None) -> Decision:
     """감지만 기록한다. 일정 반영은 #33 확인 카드(edit_item·add_item)가 changes(state)를 읽어 처리한다.
     tier: 어느 단계가 판단했는지(local_slack.tier). 없으면 규칙."""
+    # 판정 후에도 시각을 못 정한 단서가 명시적으로 지난 날짜만 가리키면 다음 해의 예약에 붙이지 않는다.
+    if event.source == "slack" and change.status == "clue" and change.after is None:
+        dates = _FULL_DATE.findall(event.text or "")
+        if dates:
+            sent = parse_aware(event.occurred_at).astimezone(ZoneInfo(state.tz)).date()
+            if all(tuple(map(int, parts)) < (sent.year, sent.month, sent.day) for parts in dates):
+                state.ignored_log.append({"event_id": event.event_id, "reason": "past_date"})
+                return _raw_dropped(Decision(decision="silent_no_impact", reason=_PAST_DATE))
+    check = _trip_check(event, state, change, tier)
+    if check == _OUTSIDE_PLAN:
+        state.ignored_log.append({"event_id": event.event_id, "reason": "outside_trip"})
+        # 별도 계획 뒤의 짧은 동의를 이전 제안에 붙이지 않는다. 원글의 개별 스레드는 독립적이다.
+        if prev := _open_talk(event, state):
+            prev.setdefault("closed_replies", []).append(getattr(event, "thread", None))
+        return _raw_dropped(Decision(decision="silent_no_impact", reason=check))
+    if check:
+        change = change.model_copy(update={"status": "clue"})
     seen = changes(state)
     after = change.after.isoformat() if change.after else None
     rank = STATUS_RANK[change.status]
@@ -1003,7 +1059,8 @@ def _schedule(event: Event, state: TripState, change: ScheduleChange, cite: list
         return duplicate(prev)  # 같은 메시지를 다시 읽음(커서 저장 전에 멈춘 뒤 다시 실행 등)
     if rel is not None and change.item_id:  # "30분 더 늦게" 맞장구: 바로 앞 감지가 같은 이동이면 반복
         last = next((c for c in reversed(seen) if c["item_id"] == change.item_id), None)
-        if last is not None and last.get("rel") == rel and STATUS_RANK[last["status"]] >= rank:
+        if (last is not None and last.get("trip_check") == check and last.get("rel") == rel
+                and STATUS_RANK[last["status"]] >= rank):
             return duplicate(last)
     # 같은 변화 반복만 1건으로: 시각을 못 읽은 단서·대상을 모르는 단서는 서로 같은지 알 수 없어 합치지 않는다
     if (after is not None or change.change == "cancelled") and (change.item_id or change.change == "new"):
@@ -1018,7 +1075,7 @@ def _schedule(event: Event, state: TripState, change: ScheduleChange, cite: list
                          and STATUS_RANK[c["status"]] >= rank), None)
             if prev is not None and (prev["change"], prev["after"]) != (change.change, after):
                 prev = None
-        if prev is not None:
+        if prev is not None and prev.get("trip_check") == check:
             return duplicate(prev)
     waits = change.status == "proposed" and schedule_change.suggestion(event.text or "")
     record = {"event_id": event.event_id, "at": str(event.occurred_at), **_talk(event), **change.model_dump(mode="json", exclude={"quote"}),
@@ -1027,8 +1084,13 @@ def _schedule(event: Event, state: TripState, change: ScheduleChange, cite: list
               # 감지 때의 앱 일정 버전: 합의 뒤 앱에서 따로 바꿨는지 Conflict Resolver(#209)가 본다
               **({"revision": found.revision} if (found := next((i for i in state.items if i.id == change.item_id), None))
                  else {}),
-              **(local_slack.asking(event) if tier and tier.get("tier") == "local" else {})}  # 시각 후보: 루티가 사용자에게 묻는다
+              **({"trip_check": check} if check else {})}
+    if not check and tier and tier.get("tier") == "local":
+        record.update(local_slack.asking(event))  # 여행이 불명확하면 시각 선택만으로 확정할 수 없다.
     seen.append(record)
+    if check:
+        return Decision(decision="clue_only_unverified", citations=cite, schedule_change=change,
+                        reason=f"{change.item} · {check} · 단서만 표시, 일정 그대로")
 
     when = " → ".join(_hm_day(t) for t in (change.before, change.after) if t) or "시각 미상"
     if change.why == schedule_change.SIT_OUT:
