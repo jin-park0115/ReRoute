@@ -86,8 +86,8 @@ export function BottomBar({ page, go, cta, showChat = true }: {
           <button key={p} type="button" onClick={() => go(p)} aria-current={page === p ? 'page' : undefined}
             className={`min-h-11 flex-1 p-1 text-xs transition-colors duration-200 ${page === p ? 'text-link' : 'text-mute'}`}>
             {p === 'chat' ? (
-              // 가운데 챗봇만 바 위로 솟은 둥근 버튼
-              <span className={`mx-auto mb-0.5 grid size-[58px] place-items-center rounded-full border-4 border-white text-white shadow-[0_3px_10px_#12333340] ${page === p ? 'bg-ink' : 'bg-primary'}`}>
+              // 가운데 챗봇만 바 위로 솟은 둥근 버튼. 색은 늘 루티 초록, 지금 탭이면 바깥 테두리로 표시
+              <span className={`mx-auto mb-0.5 grid size-[58px] place-items-center rounded-full border-4 border-white bg-primary text-white shadow-[0_3px_10px_#12333340] ${page === p ? 'ring-2 ring-primary' : ''}`}>
                 <Icon size={26} strokeWidth={2} aria-hidden />
               </span>
             ) : <Icon size={22} strokeWidth={1.8} className="mx-auto mb-[3px] block" aria-hidden />}
