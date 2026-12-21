@@ -170,7 +170,7 @@ export function ChatPage({ r, go, askBooking, onReselect, onConnect, onAdd, onRe
               <RotateCcw size={15} aria-hidden /> 시연 초기화
             </button>
           )}
-          {trip && !trip.expires_at && <Connections status={connectionStatus(trip)} />}
+          {trip && !trip.expires_at && <Connections status={connectionStatus(trip)} trip={trip} onUpdate={busy ? undefined : show} />}
           <Routie sheet={sheet} pose={error ? 'failed' : busy ? 'running' : waiting ? 'waiting' : 'idle'} burstKey={replies} />
           <h1 className="-mt-0.5 rounded-full border border-field bg-white px-3 py-0.5 text-[13px] leading-normal tracking-normal text-primary">
             <span className="sr-only">루티 </span><span lang="en">Routie</span>
