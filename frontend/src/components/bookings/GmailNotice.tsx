@@ -44,11 +44,5 @@ export function GmailNotice({ monitor, compact = false }: { monitor: Monitor; co
       <button type="button" disabled={busy} className="link min-h-11" onClick={reconnect}>Gmail 다시 연결</button>
     </section> : monitor.error === 'unavailable' &&
       <p role="status" className="box text-warn">새 메일을 확인하지 못했어요. 잠시 후 여행을 다시 열어 주세요.</p>}
-    {/* 한 줄로 접어 두고, 누르면 무엇이 빠졌는지 펼친다 */}
-    {!compact && monitor.missing.length > 0 && <details className="mb-3 rounded-2xl bg-choice px-4 text-sm leading-6">
-      <summary className="min-h-11 cursor-pointer py-2.5 text-sub">메일에 없는 이동 정보 {monitor.missing.length}개 · 일부 이동은 판단을 미뤄요</summary>
-      <p className="pb-3">{monitor.missing.join(' · ')}
-        <span className="block text-sub">이 정보가 필요한 일정은 이동 가능 여부를 아직 판단할 수 없어요.</span></p>
-    </details>}
   </>
 }

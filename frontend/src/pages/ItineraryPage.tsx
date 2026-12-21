@@ -10,7 +10,7 @@ import { RouteMap } from '../components/itinerary/RouteMap'
 import { TimeGrid } from '../components/itinerary/TimeGrid'
 import { AIRPORTS, placePoint } from '../services/places'
 import { Timeline, type TimelineDay, type TimelineRow } from '../components/itinerary/Timeline'
-import { API_URL, ApiError, deleteItem, roadPaths } from '../services/api'
+import { API_URL, ApiError, deleteItem, roadPaths, saveOptions } from '../services/api'
 import { allMissCheckin, altCost, altName, altTravelMin, dayKey, dayLabel, delayWarning, hhmm, minutesBetween, won } from '../services/tripView'
 
 type Row = LineProps & { at: string; key: string; delayed?: boolean }
@@ -42,6 +42,7 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
     document.getElementById('day-map')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
   }
   const [deleting, setDeleting] = useState(false)
+  const [savingKeep, setSavingKeep] = useState(false)
   const [selectedKey, setSelectedKey] = useState<string | null>(null) // 지도와 목록에 보일 날
   const [grid, setGrid] = useState(false) // 전체 시간표(지도·시트 없이 격자만)
   const openRow = (row: TimelineRow) => { // 시간표 블록을 누르면 그날 목록에서 그 일정으로
@@ -111,6 +112,20 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
     })
   }
   const canDelete = !!API_URL && !demo && !r.personalTrip?.expires_at
+  const kept = r.personalTrip?.options?.must_keep ?? r.run?.entry.options?.must_keep ?? []
+  const toggleKeep = async (id: string, checked: boolean) => {
+    setSavingKeep(true)
+    try {
+      const must_keep = checked ? [...kept, id] : kept.filter(key => key !== id)
+      const updated = await saveOptions({ must_keep })
+      r.sync(updated)
+      toast('꼭 지킬 일정을 저장했어요.')
+    } catch (e) {
+      toast(e instanceof ApiError && e.status === 400 ? e.message : '저장하지 못했어요. 다시 시도해 주세요.')
+    } finally {
+      setSavingKeep(false)
+    }
+  }
   const remove = async (id: string) => {
     setDeleting(true)
     try {
@@ -125,6 +140,8 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
     }
   }
   const v = r.view!
+  const keepable = canDelete && r.personalTrip?.instance_id
+    ? v.items.filter(i => i.type !== 'flight' && i.status !== 'cancelled') : []
   const tz = v.tz
   const offer = v.offer?.proposal?.status === 'expired' ? null : v.offer
   const ride = !offer || offer.proposal?.proposal_id === v.ride?.proposal_id ? v.ride : undefined
@@ -279,6 +296,19 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
       <div className="fade-in max-[370px]:-mx-3.5 max-[370px]:overflow-x-clip max-[370px]:px-3.5">
         <h1>{tripTitle(r.personalTrip?.scenario_id === 'custom' ? r.personalTrip.label : null, v.flight?.flight, airport(v.flight?.location))}</h1>
         <p className="sub">{rows.length ? tripDates(rows[0].at, rows.at(-1)!.at, tz) + ' · ' : ''}{plan}</p>
+        {!!keepable.length && <details key={r.personalTrip?.instance_id} className="group mt-2">
+          <summary className="flex min-h-11 cursor-pointer items-center gap-2 font-semibold text-primary">
+            꼭 지킬 일정 · {keepable.filter(i => kept.includes(i.id)).length}개
+            <ChevronDown size={16} aria-hidden className="group-open:rotate-180" />
+          </summary>
+          <fieldset disabled={savingKeep || deleting} aria-busy={savingKeep} className="divide-y divide-black/5">
+            {keepable.map(i => <label key={i.id} className="flex min-h-11 items-center gap-3 text-[15px]">
+              <input type="checkbox" className="size-5 shrink-0 accent-[var(--color-primary)]"
+                checked={kept.includes(i.id)} onChange={e => void toggleKeep(i.id, e.target.checked)} />
+              {i.name ?? i.id}
+            </label>)}
+          </fieldset>
+        </details>}
         {!days.length && <p className="box">아직 일정이 없어요. 루티에게 “내일 오후 3시 카페 약속 추가해 줘”처럼 말해 보세요.</p>}
 
         {(offer || ride) && hotel && (!route || route.approved) && (
@@ -354,7 +384,7 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
           <div role="group" aria-label="일정 지우기" className="ml-[60px] flex items-center gap-2 rounded-2xl bg-white p-3 shadow-[0_2px_10px_rgb(21_44_54/0.07)]">
             <b className="min-w-0 flex-1 truncate text-sm">{row.title} 일정을 지울까요?</b>
             <button type="button" disabled={deleting} onClick={() => setAsking(null)} className="min-h-11 rounded-xl border border-field px-3.5 text-sm">취소</button>
-            <button type="button" disabled={deleting} onClick={() => remove(row.key)} className="min-h-11 rounded-xl bg-primary px-3.5 text-sm text-white disabled:opacity-45">지우기</button>
+            <button type="button" disabled={deleting || savingKeep} onClick={() => remove(row.key)} className="min-h-11 rounded-xl bg-primary px-3.5 text-sm text-white disabled:opacity-45">지우기</button>
           </div>
         ) : undefined} onNumber={(row) => showMap && pins.some((p) => p.key === row.key) ? () => toMap(row.key) : undefined} />}
         </div>
