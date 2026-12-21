@@ -1,9 +1,9 @@
 import { ArrowLeft, Camera, Check, Coffee, Landmark, MapPin, ShoppingBag, Users, Utensils, Waves } from 'lucide-react'
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { BottomBar, type PageProps } from '../components/common/ui'
-import { addItem, API_URL, ApiError, getPlaceRecommendations } from '../services/api'
+import { addItem, API_URL, ApiError, getPlaceRecommendations, setOption } from '../services/api'
 import { dayKey } from '../services/tripView'
-import type { PlaceCategory, PlaceRecommendation, PriceTier } from '../types/records'
+import type { PlaceCategory, PlaceRecommendation, PlaceTaste, PriceTier } from '../types/records'
 
 const KINDS: { label: string; icon: typeof Users; category?: PlaceCategory }[] = [
   { label: '맛집', icon: Utensils, category: 'food' }, { label: '카페', icon: Coffee, category: 'cafe' }, { label: '바다', icon: Waves, category: 'sea' },
@@ -11,20 +11,51 @@ const KINDS: { label: string; icon: typeof Users; category?: PlaceCategory }[] =
   { label: '쇼핑', icon: ShoppingBag, category: 'shopping' }, { label: '약속', icon: Users }, // 약속은 추천하지 않는다
 ]
 const PRICE: Record<PriceTier, string> = { low: '1만 원 이하', mid: '3만 원 이하', high: '3만 원 넘게' }
+// 장소 취향(#297)은 온보딩이 아니라 장소를 고르는 이 화면에서 묻는다. 머무는 시간 90·60·30분
+const PACES: [PlaceTaste['pace'], string][] = [['slow', '느긋하게 90분'], ['normal', '보통 60분'], ['fast', '알차게 30분']]
+const BUDGETS: [PlaceTaste['place_budget'], string][] = [['low', '1만 원 이하'], ['mid', '3만 원 이하'], ['high', '더 써도 돼요'], ['any', '상관없어요']]
 
 /** 추천 상태: 안 부름(null)·부르는 중·실패·받은 목록 */
 export type Recs = null | 'loading' | 'failed' | PlaceRecommendation[]
 
 /** 추천을 부른다. 종류·시각을 빨리 바꾸면 늦게 온 이전 응답은 버리고 마지막 부름만 보여 준다. at이 없으면 비운다 */
-export function placeLoader(show: (recs: Recs) => void) {
+export function placeLoader(show: (recs: Recs) => void, taste?: (t: PlaceTaste) => void) {
   let last = 0
   return (at: string | null, category?: PlaceCategory) => {
     const mine = ++last
     if (!at) return show(null)
     show('loading')
-    getPlaceRecommendations(at, category).then((r) => r.places, () => 'failed' as const)
-      .then((recs) => { if (mine === last) show(recs) })
+    getPlaceRecommendations(at, category).then((r) => r, () => 'failed' as const)
+      .then((r) => {
+        if (mine !== last) return
+        if (r === 'failed') return show(r)
+        show(r.places)
+        taste?.({ pace: r.pace, place_budget: r.place_budget })
+      })
   }
+}
+
+/** 속도·예산 고르기. 누르면 서버에 저장하고 추천을 다시 부른다 */
+export function TasteRow({ taste, busy, onPick }: {
+  taste: PlaceTaste | null; busy: boolean; onPick: (name: keyof PlaceTaste, value: string) => void
+}) {
+  const row = (name: keyof PlaceTaste, label: string, items: [string, string][]) => (
+    <div role="group" aria-label={label} className="mt-3">
+      <p className="mb-1.5 text-xs font-bold text-sub">{label}</p>
+      <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${items.length}, minmax(0, 1fr))` }}>
+        {items.map(([value, text]) => {
+          const on = taste?.[name] === value
+          return (
+            <button key={value} type="button" aria-pressed={on} disabled={busy} onClick={() => !on && onPick(name, value)}
+              className={`min-h-10 rounded-xl px-1 text-[13px] break-keep ${on ? 'bg-chosen-bg font-bold text-chosen ring-2 ring-chosen' : 'bg-choice text-ink'}`}>
+              {text}
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
+  return <>{row('pace', '여행 속도', PACES)}{row('place_budget', '장소 예산', BUDGETS)}</>
 }
 
 /** 추천 카드 최대 3장. 이동시간이 가정값이면 꼭 '(가정)'을 붙인다 */
@@ -62,7 +93,10 @@ export function AddItemPage({ r, go, onDone }: PageProps & { onDone: (p: 'chat' 
   const [entry, setEntry] = useState<{ name: string; place_id?: string }>({ name: '' }) // 이름을 직접 고치면 place_id는 풀린다
   const name = entry.name
   const [recs, setRecs] = useState<Recs>(null)
-  const load = useMemo(() => placeLoader(setRecs), [])
+  const [taste, setTaste] = useState<PlaceTaste | null>(null) // 첫 추천 응답에서 받은 지금 값
+  const [saving, setSaving] = useState(false)
+  const [reload, setReload] = useState(0)
+  const load = useMemo(() => placeLoader(setRecs, setTaste), [])
   const [day, setDay] = useState(days.at(-1) ?? '')
   const [time, setTime] = useState('10:00')
   const [added, setAdded] = useState<string[]>([])
@@ -74,7 +108,23 @@ export function AddItemPage({ r, go, onDone }: PageProps & { onDone: (p: 'chat' 
 
   // 시연 모드(API_URL 없음)와 약속은 추천을 부르지 않는다. 일정을 넣으면(added) 그 자리·장소가 빠지게 다시 부른다
   const count = added.length
-  useEffect(() => { load(API_URL && day && time && kind !== '약속' ? `${day}T${time}` : null, category) }, [load, day, time, kind, category, count])
+  const recommending = !!API_URL && kind !== '약속'
+  useEffect(() => { load(recommending && day && time ? `${day}T${time}` : null, category) }, [load, recommending, day, time, category, count, reload])
+
+  async function pickTaste(name: keyof PlaceTaste, value: string) {
+    setSaving(true)
+    setError(null)
+    try {
+      await setOption(name, value)
+      setTaste((t) => t && { ...t, [name]: value })
+      unpick() // 머무는 시간·예산이 바뀌면 고른 장소도 다시 고른다
+      setReload((n) => n + 1)
+    } catch {
+      setError('취향을 저장하지 못했어요. 잠시 뒤 다시 눌러 주세요.')
+    } finally {
+      setSaving(false)
+    }
+  }
 
   async function add(e: FormEvent) {
     e.preventDefault()
@@ -111,6 +161,7 @@ export function AddItemPage({ r, go, onDone }: PageProps & { onDone: (p: 'chat' 
               )
             })}
           </div>
+          {recommending && <TasteRow taste={taste} busy={saving} onPick={pickTaste} />}
           <PlaceList recs={recs} picked={entry.place_id} onPick={(p) => setEntry({ name: p.name, place_id: p.id })} />
           <label className="mt-4 block text-sm font-bold">일정 이름
             <input required maxLength={50} value={name} onChange={(e) => setEntry({ name: e.target.value })} placeholder="예: 협재해변 산책" className={`${field} mt-2 font-normal`} />

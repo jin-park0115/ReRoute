@@ -75,7 +75,8 @@ def test_travel_and_buffer_boundary(client):
     assert {p["duration_min"] for p in r.json()["places"]} == {90}
     # 여유 30분을 더하면 가장 가까운 곳(10분)도 40분이 필요해 들어갈 곳이 없다
     set_options(client, buffer_min=30)
-    assert client.get(URL, params={"at": "2027-05-25T12:00"}).json() == {"places": [], "reason": "자료 없음"}
+    assert client.get(URL, params={"at": "2027-05-25T12:00"}).json() == {"places": [], "reason": "자료 없음",
+                                                                          "pace": "slow", "place_budget": "any"}
 
 
 def test_overlap_past_and_hours_are_excluded(client):

@@ -302,7 +302,9 @@ export interface PlaceRecommendation {
   travel_assumed: boolean
   source: string
 }
-export interface PlaceRecommendations { places: PlaceRecommendation[]; reason: string | null }
+/** 추천 목록과 지금 고른 속도·예산(일정 추가 화면에서 바꾼다) */
+export interface PlaceTaste { pace: Pace; place_budget: PriceTier | 'any' }
+export interface PlaceRecommendations extends PlaceTaste { places: PlaceRecommendation[]; reason: string | null }
 
 export interface ScenarioEntry {
   id: string

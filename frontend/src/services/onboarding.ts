@@ -1,15 +1,13 @@
 // 온보딩(#167): 취향 카드와 성향 표. 모두 코드에 고정한 문장이고 모델을 부르지 않는다.
-import type { PlaceCategory, UserOptions } from '../types/records'
+import type { UserOptions } from '../types/records'
 
 /** 서버의 여행 설정(TripState.traveler). 건너뛴 값은 없을 수 있다 */
 export type Traveler = Partial<UserOptions> & { decide_style?: 'pick' | 'compare'; buffer_min?: number; can_drive?: boolean }
 export type OptionName = keyof Traveler
 
-/** 고를 수 있는 카드. 같은 group은 하나만 고를 수 있다(서로 반대이거나 하나만 되는 것). multi면 여러 개. 고르지 않으면 지금 값을 그대로 둔다 */
-export interface TasteCard { id: string; group: string; label: string; hint: string; set: Traveler; multi?: boolean }
+/** 고를 수 있는 카드. 같은 group은 하나만 고를 수 있다(서로 반대이거나 하나만 되는 것). 고르지 않으면 지금 값을 그대로 둔다 */
+export interface TasteCard { id: string; group: string; label: string; hint: string; set: Traveler }
 const card = (id: string, group: string, label: string, hint: string, set: Traveler): TasteCard => ({ id, group, label, hint, set })
-const interest = (id: PlaceCategory, label: string, hint: string): TasteCard =>
-  ({ ...card(id, 'interests', label, hint, { place_interests: [id] }), multi: true })
 
 export const SCREENS: { title: string; cards: TasteCard[] }[] = [
   { title: '어떤 여행이 좋아요?', cards: [
@@ -31,36 +29,18 @@ export const SCREENS: { title: string; cards: TasteCard[] }[] = [
     card('public', 'transport', '대중교통이 좋아요', '버스·지하철로', { preferred_transport: 'public' }),
     card('any', 'transport', '이동은 다 좋아요', '그때그때 골라요', { preferred_transport: 'any' }),
   ] },
-  // 장소 추천(#297): 머무는 시간 90·60·30분, 가격대는 1만·3만 원 기준
-  { title: '어떤 곳에 가고 싶어요?', cards: [
-    interest('food', '맛집', '제주 맛을 찾아요'),
-    interest('cafe', '카페', '쉬어 가는 자리'),
-    interest('sea', '바다', '해변과 바닷길'),
-    interest('sightseeing', '관광지', '꼭 가 볼 명소'),
-    interest('photo', '사진 명소', '남길 만한 풍경'),
-    interest('shopping', '쇼핑', '기념품과 시장'),
-    card('pace_slow', 'pace', '느긋하게', '한 곳에 90분쯤', { pace: 'slow' }),
-    card('pace_normal', 'pace', '보통', '한 곳에 60분쯤', { pace: 'normal' }),
-    card('pace_fast', 'pace', '알차게', '30분씩 여러 곳', { pace: 'fast' }),
-    card('budget_low', 'place_budget', '1만 원 이하', '가볍게 즐겨요', { place_budget: 'low' }),
-    card('budget_mid', 'place_budget', '3만 원 이하', '적당히 써요', { place_budget: 'mid' }),
-    card('budget_high', 'place_budget', '좋은 곳이면 더 써도 돼요', '3만 원이 넘어도 괜찮아요', { place_budget: 'high' }),
-    card('budget_any', 'place_budget', '상관없어요', '가격은 안 따져요', { place_budget: 'any' }),
-  ] },
 ]
 const CARDS = SCREENS.flatMap((s) => s.cards)
 
 /** 화면 안에서 카드 묶음 위에 붙이는 소제목 */
 export const GROUP_TITLES: Record<string, string> = {
   money: '비용', buffer: '여유 시간', style: '고르는 방식', flight: '비행기', bag: '짐', transport: '이동 수단',
-  interests: '가고 싶은 곳', pace: '여행 속도', place_budget: '장소 예산',
 }
 
-/** 카드를 누른 뒤의 선택: 다시 누르면 풀리고, 같은 group의 다른 카드는 풀린다(multi 카드는 그대로 둔다) */
+/** 카드를 누른 뒤의 선택: 다시 누르면 풀리고, 같은 group의 다른 카드는 풀린다 */
 export function toggleCard(picked: string[], id: string): string[] {
   if (picked.includes(id)) return picked.filter((x) => x !== id)
-  const { group, multi } = CARDS.find((c) => c.id === id) ?? {}
-  if (multi) return [...picked, id]
+  const group = CARDS.find((c) => c.id === id)?.group
   return [...picked.filter((x) => CARDS.find((c) => c.id === x)?.group !== group), id]
 }
 
@@ -70,14 +50,9 @@ export function changedOptions(before: Traveler, after: Traveler): [OptionName, 
   return (Object.entries(after) as [OptionName, unknown][]).filter(([k, v]) => norm(v) !== norm(before[k]))
 }
 
-/** 고른 카드가 바꾸는 설정만. multi 카드(관심 장소)는 카드 순서대로 한 배열로 합친다 */
-export function pickedOptions(picked: string[]): Traveler {
-  const cards = CARDS.filter((c) => picked.includes(c.id))
-  const options: Traveler = Object.assign({}, ...cards.filter((c) => !c.multi).map((c) => c.set))
-  const interests = cards.filter((c) => c.multi).flatMap((c) => c.set.place_interests ?? [])
-  if (interests.length) options.place_interests = [...new Set(interests)]
-  return options
-}
+/** 고른 카드가 바꾸는 설정만 */
+export const pickedOptions = (picked: string[]): Traveler =>
+  Object.assign({}, ...CARDS.filter((c) => picked.includes(c.id)).map((c) => c.set))
 
 // 돈·결정·여유·변경 순서. 설명은 답한 내용만 말한다
 const PERSONALITIES: Record<string, [name: string, line: string]> = {

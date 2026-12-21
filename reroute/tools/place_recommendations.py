@@ -119,7 +119,9 @@ def recommend_places(state: TripState, at: datetime, now: datetime, data: dict[s
                "price_tier": p.get("price_tier"), "duration_min": stay, "travel_min": travel,
                "travel_assumed": assumed and travel is not None, "source": p["source"]}
               for p, travel in picked[:LIMIT]]
-    return {"places": places, "reason": None if places else NO_DATA}
+    # 일정 추가 화면이 지금 고른 속도·예산을 같이 보여 준다(따로 묻지 않게)
+    return {"places": places, "reason": None if places else NO_DATA,
+            "pace": traveler.get("pace") or "normal", "place_budget": traveler.get("place_budget") or "any"}
 
 
 def find_place(data: dict[str, Any], place_id: str) -> dict | None:

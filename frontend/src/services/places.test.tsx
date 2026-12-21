@@ -1,7 +1,7 @@
 // 장소 추천(#297): 쿼리, 카드 문구, 선택한 장소 전송, 늦은 응답 무시. 서버는 fetch를 바꿔 끼운다.
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, expect, it, vi } from 'vitest'
-import { PlaceList, placeLoader, type Recs } from '../pages/AddItemPage'
+import { PlaceList, placeLoader, TasteRow, type Recs } from '../pages/AddItemPage'
 import type { PlaceRecommendation } from '../types/records'
 import { addItem, getPlaceRecommendations } from './api'
 
@@ -76,4 +76,29 @@ it('실패하면 실패로 보인다', async () => {
   const shown: Recs[] = []
   placeLoader((r) => shown.push(r))('2027-05-24T13:00')
   await vi.waitFor(() => expect(shown).toEqual(['loading', 'failed']))
+})
+
+it('속도·예산은 일정 추가 화면에서 고르고, 지금 값은 추천 응답에서 받는다', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => ok({ places: [place('a')], reason: null, pace: 'slow', place_budget: 'low' })))
+  const tastes: unknown[] = []
+  placeLoader(() => undefined, (t) => tastes.push(t))('2027-05-25T10:00')
+  await vi.waitFor(() => expect(tastes).toEqual([{ pace: 'slow', place_budget: 'low' }]))
+
+  const out = renderToStaticMarkup(<TasteRow taste={{ pace: 'slow', place_budget: 'low' }} busy={false} onPick={() => undefined} />)
+  expect(out).toContain('aria-label="여행 속도"')
+  expect(out).toContain('aria-label="장소 예산"')
+  expect(out.match(/aria-pressed="true"/g)).toHaveLength(2)
+  expect(out).toMatch(/aria-pressed="true"[^>]*>느긋하게 90분/)
+  expect(out).toMatch(/aria-pressed="true"[^>]*>1만 원 이하/)
+  // 응답 전에는 아무것도 고른 것으로 보이지 않는다
+  expect(renderToStaticMarkup(<TasteRow taste={null} busy={false} onPick={() => undefined} />)).not.toContain('aria-pressed="true"')
+})
+
+it('실패하면 지금 값을 바꾸지 않는다', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 500 })))
+  const tastes: unknown[] = []
+  const shown: Recs[] = []
+  placeLoader((r) => shown.push(r), (t) => tastes.push(t))('2027-05-25T10:00')
+  await vi.waitFor(() => expect(shown).toEqual(['loading', 'failed']))
+  expect(tastes).toEqual([])
 })
