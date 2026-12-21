@@ -246,3 +246,51 @@ describe('개인 여행 세션', () => {
     expect(network.mock.calls[2][1].method).toBe('DELETE')
   })
 })
+
+
+describe('개인 여행 위치 검색', () => {
+  beforeEach(() => {
+    memory.set('reroute.google.' + authUrl, JSON.stringify(identity('A')))
+    memory.set('reroute.active.custom.' + apiUrl, JSON.stringify({ owner: 'A', scenario: 'custom', id: 'jeju' }))
+    vi.stubGlobal('sessionStorage', {
+      getItem: (k: string) => memory.get(k) ?? null,
+      setItem: (k: string, value: string) => memory.set(k, value),
+    })
+  })
+
+  it('검색에는 여행과 일정 ID만 보내고 조회로 여행 버전을 변경하지 않는다', async () => {
+    const network = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ locations: {} }),
+      { headers: { 'X-Trip-Revision': '2' } })).mockResolvedValueOnce(result({ locations: {} }))
+    vi.stubGlobal('fetch', network)
+    const api = await import('./api')
+    await expect(api.locateItems('other', ['A'])).rejects.toMatchObject({ status: 412 })
+    await api.locateItems('jeju', ['A'])
+    await api.locateItems('jeju', ['B'])
+    expect(network.mock.calls.map(([url]) => url)).toEqual([apiUrl + '/trip/locations', apiUrl + '/trip/locations'])
+    expect(JSON.parse(network.mock.calls[0][1].body)).toEqual({ item_ids: ['A'] })
+    expect(network.mock.calls[1][1].headers['X-Trip-Id']).toBe('jeju')
+    expect(network.mock.calls[1][1].headers['X-Trip-Revision']).toBeUndefined()
+  })
+
+  it('해외 검색어의 특수문자를 Google 지도 링크의 검색어 한 개에만 넣는다', async () => {
+    const { googleMapsUrl } = await import('../components/itinerary/MapLocations')
+    const q = '도쿄 A&B #2'
+    const url = new URL(googleMapsUrl(q))
+    expect(url.origin + url.pathname).toBe('https://www.google.com/maps/search/')
+    expect(url.searchParams.get('query')).toBe(q)
+    expect(url.searchParams.get('api')).toBe('1')
+  })
+
+  it('여행을 바꾸기 전 요청한 지도 결과는 나중에 와도 화면에 반영하지 않는다', async () => {
+    let finish!: (r: Response) => void
+    const pending = new Promise<Response>(resolve => { finish = resolve })
+    const network = vi.fn().mockReturnValueOnce(pending)
+      .mockResolvedValueOnce(result({ instance_id: 'tokyo', scenario_id: 'custom' }))
+    vi.stubGlobal('fetch', network)
+    const api = await import('./api')
+    const first = api.locateItems('jeju', ['A'])
+    await api.chooseTrip({ id: 'tokyo', scenario_id: 'custom', label: '도쿄', finished_at: null })
+    finish(result({ trip: { instance_id: 'jeju' } }))
+    await expect(first).rejects.toMatchObject({ status: 412 })
+  })
+})

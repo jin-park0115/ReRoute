@@ -128,13 +128,15 @@ function LocatedMap(props: MapProps & { center: [number, number] }) {
     })
   }, [ready, pins, routes, paths, focus])
 
-  // 번호를 누르면 그 장소로, '전체 보기'면 처음 화면으로
+  // 비동기 검색·후보 선택으로 위치가 바뀌면 새 핀까지 보이게 한다.
+  // 경로만 갱신되거나 상위 화면이 다시 그려질 때 사용자의 확대·이동은 유지한다.
+  const locationKey = JSON.stringify(pins.map(p => [p.lat, p.lng]))
   useEffect(() => {
     if (!ready || !map.current || !box.current) return
     const v = initialView(pins, box.current.clientWidth, height, center, focus)
     map.current.flyTo(v.center, v.zoom, { duration: 0.6 })
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focus, ready])
+  }, [focus, ready, locationKey])
   useEffect(() => { map.current?.invalidateSize() }, [height])
 
   return (
