@@ -139,6 +139,52 @@ def test_latest_eligible_and_incomplete(tmp_path, write_run):
     assert group["skipped"]["선택 기능 미실행"] >= 1
 
 
+# #268: replay 모드라도 응답을 기록에서 꺼냈으면 실측이 아니다. 실제 응답 출처(model_origin)로 가른다
+@pytest.mark.parametrize(("marks", "origin", "excluded"), [
+    ([{"provider": 2, "cache": 0}, {"provider": 1, "cache": 0}], "live", None),
+    ([{"provider": 0, "cache": 2}, {"provider": 0, "cache": 1}], "cached", "녹화 재생"),
+    ([{"provider": 1, "cache": 0}, {"provider": 0, "cache": 1}], "mixed", "녹화·실측 혼합"),
+    (None, None, None),  # 출처를 남기기 전의 기록: 모드 이름으로만 판단(예전과 같음)
+])
+def test_response_origin_separates_measured_runs(tmp_path, write_run, marks, origin, excluded):
+    write_run("S1", "S1-1", lambda lines: lines[0].update(llm_calls=3))
+    if marks is not None:
+        steps = [{"after_event": eid, "model_origin": m} for eid, m in zip(["EVT-101", "EVT-102"], marks)]
+        (tmp_path / "S1-1.state.json").write_text(json.dumps({"steps": steps}), encoding="utf-8")
+    group = summarize(load_results(tmp_path))["sets"]["dev"]
+    row = next(r for r in group["rows"] if r["run_id"] == "S1-1")
+    assert row["origin"] == origin and row.get("excluded_reason") == excluded
+    assert group["measured_runs"] == (["S1-1"] if origin == "live" else [])
+    assert group["metrics"]["accuracy"]["denominator"] == (0 if excluded else 1)
+    assert "응답 출처: 실측" in markdown(summarize(load_results(tmp_path)))
+
+
+def test_rules_only_run_counts_as_measured_without_model(tmp_path, write_run):
+    write_run("S1", "S1-1")  # 모델을 부르지 않은 실행(규칙 침묵·차단): 재생·실측과 무관하게 채점
+    row = next(r for r in summarize(load_results(tmp_path))["sets"]["dev"]["rows"] if r["run_id"] == "S1-1")
+    assert row["origin"] == "rules" and "excluded_reason" not in row
+
+
+def test_runner_records_where_each_answer_came_from(monkeypatch, tmp_path):
+    from reroute.agent import cache
+    from reroute.pipeline import runner
+
+    monkeypatch.setitem(cache.ORIGIN, "cache", 0)
+    seen = iter([("provider", 2), ("cache", 1)])
+
+    def fake(event, state, mode):
+        kind, n = next(seen, ("cache", 0))
+        cache.ORIGIN["cache"] += n if kind == "cache" else 0
+        from reroute.types import Decision
+        return Decision(decision="silent_no_impact", reason="", llm_calls=n)
+
+    monkeypatch.setattr(runner.agent, "run", fake)
+    monkeypatch.setattr(runner, "gate_in", lambda e, s: {"pass": True})
+    out = runner.replay("S1", "replay", tmp_path)
+    steps = read(out["path"].with_suffix(".state.json"))["steps"]
+    assert [s["model_origin"] for s in steps[:2]] == [{"cache": 0, "provider": 2}, {"cache": 1, "provider": 0}]
+
+
 @pytest.mark.parametrize("prefix", [True, False])
 def test_synthetic_and_silent(tmp_path, write_run, prefix):
     write_run("E08", "E08-1")

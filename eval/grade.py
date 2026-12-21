@@ -54,6 +54,23 @@ def compare_weather(expected, cards):
     return reasons
 
 
+ORIGIN_EXCLUDED = {"cached": "녹화 재생", "mixed": "녹화·실측 혼합"}
+
+
+def origin(log: list[dict[str, Any]], steps: list[dict[str, Any]] | None) -> str | None:
+    """실제 응답 출처(#268). live: 모델 응답을 모두 공급자에서 받음, cached: 모두 기록 재생, mixed: 섞임,
+    rules: 모델을 부르지 않음(규칙 기반 침묵·차단). 출처를 기록하지 않은 예전 실행은 None(모드 이름으로만 판단)."""
+    if sum(line.get("llm_calls", 0) for line in log) == 0:
+        return "rules"
+    marks = [s.get("model_origin") for s in steps or []]
+    if not marks or any(m is None for m in marks):
+        return None
+    provider, cached = sum(m["provider"] for m in marks), sum(m["cache"] for m in marks)
+    if provider == cached == 0:
+        return "rules"
+    return "live" if cached == 0 else "cached" if provider == 0 else "mixed"
+
+
 def grade(scenario: dict[str, Any], log: list[dict[str, Any]],
           steps: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     expected = scenario["expected"]
@@ -142,6 +159,7 @@ def grade(scenario: dict[str, Any], log: list[dict[str, Any]],
         "unsupported_claims_list": unsupported,
         "missing_required_citations": [s for s in expected["citations_required"] if s not in cited],
         "mode": modes[0] if len(modes) == 1 else modes,
+        "origin": origin(log, steps),
         "synthetic": any(line.get("synthetic") is True for line in log),
     }
 
@@ -198,15 +216,18 @@ def summarize(results, include_synthetic=False):
         rows = sorted((dict(r) for r in results if r["set"] == group),
                       key=lambda r: (r["scenario_id"], r["run_id"] or ""))
         latest = {}
-        skipped, excluded = Counter(), Counter()
+        skipped, excluded, origins = Counter(), Counter(), Counter()
         for row in rows:
             if row["run_id"] is None:
                 skipped[row["skip_reason"]] += 1
                 continue
             reasons = []
             modes = row["mode"]
+            origins[row.get("origin") or "unknown"] += 1
             if modes == "cached" or isinstance(modes, list) and "cached" in modes:
                 reasons.append("cached")
+            elif row.get("origin") in ORIGIN_EXCLUDED:  # replay 모드라도 실제로는 기록을 재생한 실행
+                reasons.append(ORIGIN_EXCLUDED[row["origin"]])
             if row["synthetic"] and not include_synthetic:
                 reasons.append("synthetic")
             if reasons:
@@ -222,6 +243,8 @@ def summarize(results, include_synthetic=False):
         selected = latest.values()
         report["sets"][group] = {
             "rows": rows, "excluded": dict(excluded), "skipped": dict(skipped),
+            "origins": dict(origins),
+            "measured_runs": sorted(r["run_id"] for r in selected if r.get("origin") == "live"),
             "incomplete": sum(r["correct"] is None for r in selected),
             "metrics": {
                 "accuracy": ratio(selected, "correct"),
@@ -234,6 +257,9 @@ def summarize(results, include_synthetic=False):
             },
         }
     return report
+
+
+ORIGIN_KO = {"live": "실측", "cached": "재생", "mixed": "혼합", "rules": "규칙만"}
 
 
 def ratio(rows, key):
@@ -264,7 +290,10 @@ def markdown(report):
                 reasons.append(f"위험 항목 불일치(정답 [{expected}] / 실제 [{actual}])")
             reasons.extend(row["weather_mismatches"])
             mode = row.get("mode", "")
-            cells = [row["run_id"], row["scenario_id"], ", ".join(mode) if isinstance(mode, list) else mode,
+            mode = ", ".join(mode) if isinstance(mode, list) else mode
+            if row.get("origin"):
+                mode += f" ({ORIGIN_KO[row['origin']]})"
+            cells = [row["run_id"], row["scenario_id"], mode,
                      " → ".join(row["expected_decisions"]), " → ".join(row.get("actual_decisions", [])),
                      status, ", ".join(reasons), ", ".join(row.get("missing_required_citations", []))]
             lines.append("| " + " | ".join((c or "—").replace("|", r"\|").replace("\n", " ")
@@ -279,6 +308,9 @@ def markdown(report):
         lines.extend([f"- 중복 경고 수 {metrics['duplicate']}",
                       f"- 근거 없는 주장 수 {metrics['unsupported_claims']} (전체 인용 {metrics['claims']})",
                       f"- 미완료 {data['incomplete']}건"])
+        origins = data.get("origins", {})
+        lines.append("- 응답 출처: " + " · ".join(f"{ORIGIN_KO[k]} {origins.get(k, 0)}건" for k in ORIGIN_KO)
+                     + (f" · 출처 기록 없음 {origins['unknown']}건" if origins.get("unknown") else ""))
         for label, key in [("집계 제외", "excluded"), ("건너뜀", "skipped")]:
             counts = data[key]
             detail = ", ".join(f"{reason} {n}건" for reason, n in counts.items())
