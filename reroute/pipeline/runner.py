@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from reroute.agent import agent, tools_read
+from reroute.agent import agent, cache, tools_read
 from reroute.gates import channel_filter
 from reroute.gates.prefilter import gate_in
 from reroute.tools import weather
@@ -40,6 +40,7 @@ def replay(scenario_id: str, mode: Mode = "replay", runs_dir: Path | None = None
     initial = snapshot(state)
     timeline: list[dict] = []
     for event in events:
+        before = dict(cache.ORIGIN)
         if getattr(event, "restart_before", False):
             # 시나리오에서 재시작을 모의한다. 저장 가능한 여행 상태만 복구하며 원문은 복원하지 않는다.
             state = TripState.model_validate_json(state.model_dump_json())
@@ -68,6 +69,8 @@ def replay(scenario_id: str, mode: Mode = "replay", runs_dir: Path | None = None
             # 원문(body)까지. 단 버린 동행 메시지(#28)는 원문 없이 남긴다
             "event": event.model_dump(mode="json", exclude={"text", "body"} if channel_filter.ignored(d) else None),
             "shown": shown(state, event, d),
+            # 이 이벤트의 모델 응답 출처(#268): 공급자 실제 호출 수와 기록 재생 수. 채점기가 실측·재생·혼합을 가른다
+            "model_origin": _origin(d.llm_calls, cache.ORIGIN["cache"] - before["cache"]),
             **snapshot(state),
         })
 
@@ -99,6 +102,11 @@ def _answered(event: Event, change: dict | None) -> Event:
     if change.get("value", event.value) != event.value and "body" not in change:
         raise ValueError(f"{event.event_id}: 값을 바꾸면 답 본문도 함께 바꾼다(원래 본문과 값이 어긋남)")
     return type(event).model_validate({**event.model_dump(), **change})
+
+
+def _origin(calls: int, cached: int) -> dict:
+    """모델 호출 중 기록 재생(cache)과 실제 호출(provider) 수(#268)."""
+    return {"provider": max(calls - cached, 0), "cache": cached}
 
 
 def snapshot(state: TripState) -> dict:

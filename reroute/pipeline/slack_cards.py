@@ -5,6 +5,7 @@ from datetime import datetime
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+from reroute.gates import channel_filter
 from reroute.pipeline import slack_watch
 from reroute.tools import resolve, schedule, weather
 from reroute.tools.timeutil import as_utc, parse_aware
@@ -142,7 +143,17 @@ def answer(session, choice_id, now):
     if key is None:
         return "이미 지난 질문이에요. 최신 알림을 확인해 주세요.", 404
     _, _, event_id, value = key
-    session.setdefault("slack_answers", {})[event_id] = value
+    watch = session.get("slack_watch")
+    with watch.lock if watch else nullcontext():
+        # 감지 기록 자체에 고른 시각을 넣는다: 뒤이은 대답("원래대로 하자", "싫어")도 이 시각에 대한 말로 이어 읽어
+        # 철회·반대면 카드가 사라지고 승인은 409가 된다(#288 리뷰). 화면용 사본만 바꾸면 후속 판정이 이 시각을 모른다
+        rows = watch.changes if watch else channel_filter.changes(session["state"])
+        row = next((r for r in rows if r["event_id"] == event_id and value in r.get("options", ())), None)
+        if row is None:
+            return "이미 지난 질문이에요. 최신 알림을 확인해 주세요.", 404
+        for name in ("question", "options"):
+            row.pop(name, None)
+        row.update(after=value, answered=True, status="confirmed" if row.get("confirm") else row["status"])
     at = parse_aware(value).astimezone(ZoneInfo(session["state"].tz))
     return f"{at:%m/%d %H:%M}로 볼게요. 확정된 변경이면 반영 전 확인 카드를 띄워 드릴게요. 앱 일정은 아직 그대로예요.", 200
 

@@ -90,3 +90,15 @@ def test_export_refuses_answer_sentence_but_allows_decision_words(dirs):
 def test_cached_run_log_says_cached(tmp_path):
     out = runner.replay("S1", "cached", tmp_path)
     assert {line["mode"] for line in out["log"]} == {"cached"}
+
+
+def test_replayed_answers_are_counted(tmp_path, monkeypatch):
+    """#268: 기록에서 꺼낸 응답만 센다. 처음 녹화한 응답(실제 호출)은 세지 않는다."""
+    from reroute.agent import cache
+
+    monkeypatch.setitem(cache.ORIGIN, "cache", 0)
+    local, shipped = tmp_path / "local", tmp_path / "shipped"
+    record(local, "녹화")
+    assert cache.ORIGIN["cache"] == 0
+    replayer(local, shipped).invoke("S1 질문")
+    assert cache.ORIGIN["cache"] == 1

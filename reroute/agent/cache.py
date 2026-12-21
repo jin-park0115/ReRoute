@@ -50,6 +50,11 @@ def _normalize(prompt: str) -> str:
     return json.dumps(out, ensure_ascii=False, sort_keys=True)
 
 
+# 실제 응답 출처(#268): 기록에서 꺼낸 응답 수. 모델 호출 수에서 이것을 뺀 나머지가 실제로 모델을 부른 응답이다
+# (캐시 없는 로컬 모델 포함). 모드 이름(replay)만으로는 캐시를 채운 뒤 다시 돌린 실행을 실측과 구분할 수 없다
+ORIGIN = {"cache": 0}
+
+
 class CacheMiss(LookupError):
     """cached 모드에서 같은 입력의 기록이 없을 때."""
 
@@ -73,6 +78,7 @@ class FileLLMCache(BaseCache):
                 raise CacheMiss(f"기록된 응답 없음: {path.name} (입력·모델·프롬프트가 기록 때와 다름)")
         if not path.exists():
             return None
+        ORIGIN["cache"] += 1
         return [load(g, allowed_objects=_ALLOWED) for g in json.loads(path.read_text(encoding="utf-8"))]
 
     def update(self, prompt: str, llm_string: str, return_val) -> None:

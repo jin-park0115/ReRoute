@@ -75,8 +75,8 @@ def test_same_change_twice_is_one_change_but_confirmation_upgrades_a_proposal():
 def test_sensitive_message_keeps_only_the_change():
     # 로컬 판정이라 실제 일정 변화는 버리지 않는다. 번호는 인용·감지 결과에 남지 않는다
     d = channel_filter.handle(_msg("내 번호 010-1234-5678로 연락해 저녁 8시에 보자"), _state())
-    assert d.decision == "change_proposed" and [c.quote for c in d.citations] == ["저녁 8시에 보자"]
-    assert "010" not in d.schedule_change.quote
+    assert d.decision == "change_proposed" and d.citations == []  # 민감한 메시지는 자유 인용 없이 일정·시각만
+    assert "010" not in d.schedule_change.quote and "20:00" in d.schedule_change.quote
     d = channel_filter.handle(_msg("내 번호 010-1234-5678로 연락해"), _state())
     assert d.decision == "ignore_sensitive" and d.schedule_change is None and d.citations == []
 

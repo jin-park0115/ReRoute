@@ -4,7 +4,7 @@ from typing import Any
 
 from reroute.gates.recheck import expire_cancelled_questions, pending_for_flight
 from reroute.gates.recurrence import preserve_pickups, review_pickups
-from reroute.pipeline.dedupe import dedupe
+from reroute.pipeline.dedupe import RECHECK, dedupe
 from reroute.pipeline.normalize import normalize
 from reroute.tools import calc
 from reroute.types import Event, Impact, TripState
@@ -23,7 +23,8 @@ def gate_in(event: Event, state: TripState) -> dict[str, Any]:
     if n.status == "unrelated":
         return {"pass": False, "decision": "silent_no_impact", "reason": n.reason}
     if reason := dedupe(n, state):
-        return {"pass": False, "decision": "silent_duplicate", "reason": reason}
+        # 같은 시각에 크게 다른 두 소식(#209): 조용히 넘기지 않고 보류해 공식 정보로 다시 확인한다
+        return {"pass": False, "decision": "hold" if reason.startswith(RECHECK) else "silent_duplicate", "reason": reason}
     impacts = _impacts(event, state) if n.key else []
     if blocked := _pickup_gate(event, state, impacts):
         return blocked

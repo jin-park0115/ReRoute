@@ -246,19 +246,15 @@ def _sensitive(text: str) -> bool:
 
 
 def _sensitive_change(event: Event, state: TripState, text: str) -> Decision | None:
-    """민감한 말이 섞인 메시지에서 실제 일정 변화만 잡는다(보통 메시지와 같은 길: 규칙 → 로컬 모델 → 항공 소식).
-    지시·감정이면 None(버림). 확정 조건은 같고, 인용·quote에서는 민감한 말을 뺀다. 변화가 없으면 None."""
-    if COMMAND.search(text) or any(w in text for w in EMOTION_WORDS):
+    """민감한 말이 섞인 메시지에서 실제 일정 변화만 잡는다. 규칙만 쓴다: 로컬 모델(원격 서버일 수 있다)에 원문을 보내지 않는다(#288 리뷰).
+    지시·감정·잡담이면 None(버림). 인용은 남기지 않고 일정·시각만 남긴다. 변화가 없으면 None."""
+    if COMMAND.search(text) or any(w in text for w in EMOTION_WORDS) or _chatter(text):
         return None
-    if _chatter(text) or not schedule_change.has_schedule_words(text):
-        found = _second_look(event, state)  # "비행기 한시간 미뤘음 수수료 3만원": 규칙 낱말이 없어도 로컬 모델이 본다
-    else:
-        rule = _detect(event, state)
-        change = local_slack.review(event, state, rule)
-        if change is not None and _outside_trip(change, state):
+    found = None
+    if schedule_change.has_schedule_words(text) and (rule := _detect(event, state)) is not None:
+        if _outside_trip(rule, state):
             return None
-        found = (_schedule(event, state, change, _cite(event, change.quote), local_slack.tier(rule, change))
-                 if change is not None else None)
+        found = _schedule(event, state, rule, [])
     found = found or _flight_clue(event, state)  # 항공편 소식은 단서로(일정은 항공사 메일이 정한다)
     if found is None or found.decision.startswith("ignore_"):
         return None
@@ -266,17 +262,13 @@ def _sensitive_change(event: Event, state: TripState, text: str) -> Decision | N
 
 
 def _unidentified(decision: Decision) -> Decision:
-    """결정에 남는 인용·quote에서 번호·돈·주소를 뺀다: 민감한 인용은 버리고, quote는 그 부분만 가린다."""
-    cites = [c for c in decision.citations if not _sensitive(c.quote)]
+    """민감한 메시지의 결정: 자유 인용은 모두 빼고 quote는 일정·시각 요약으로 바꾼다(발췌만 다시 검사하면 앞의 '비번' 같은
+    말이 빠진 값이 남을 수 있다). 원문은 어디에도 남기지 않는다."""
     change = decision.schedule_change
-    if change is not None and _sensitive(change.quote):
-        quote = change.quote
-        for pattern in SENSITIVE_PATTERNS:
-            quote = re.sub(pattern, "…", quote)
-        for word in SENSITIVE_WORDS:
-            quote = quote.replace(word, "…")
-        change = change.model_copy(update={"quote": quote})
-    return _raw_dropped(decision.model_copy(update={"citations": cites, "schedule_change": change}))  # 원문은 어디에도 남기지 않는다
+    if change is not None:
+        when = "취소" if change.change == "cancelled" else (f"{change.after:%m/%d %H:%M}" if change.after else "시각 미상")
+        change = change.model_copy(update={"quote": f"{change.item} {when}"})
+    return _raw_dropped(decision.model_copy(update={"citations": [], "schedule_change": change}))
 
 
 def _flight_clue(event: Event, state: TripState) -> Decision | None:

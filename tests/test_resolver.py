@@ -1,0 +1,123 @@
+"""#209 Conflict Resolver 1단계: 출처가 다른 소식의 채택 규칙(권한 → 확정 수준 → 최신성 → 동점 처리)."""
+
+import itertools
+from datetime import datetime, timedelta
+
+import pytest
+from test_dedupe import gate_all, raw
+
+from reroute.gates import resolver
+from reroute.gates.resolver import Claim
+
+AT = datetime.fromisoformat("2027-05-24T14:05:00+09:00")
+FLIGHT = ("flight", "KE1207@2027-05-24", "arrival")
+
+
+def t(hhmm: str) -> datetime:
+    return datetime.fromisoformat(f"2027-05-24T{hhmm}:00+09:00")
+
+
+def claim(source, value, at=AT, level="confirmed", verified=False, eid=None, subject=FLIGHT):
+    return Claim(subject, value, source, at, eid or f"{source}-{value}", level, verified)
+
+
+def every_order(claims):
+    rulings = [resolver.resolve(list(p)) for p in itertools.permutations(claims)]
+    assert len({(r.outcome, r.chosen, r.rule) for r in rulings}) == 1, "넣는 순서에 따라 판정이 달라요"
+    return rulings[0]
+
+
+def test_same_time_mail_and_sms_do_not_depend_on_order():
+    # 상재님 재현: 같은 시각에 온 항공사 메일 19:05와 문자 19:06 → 순서와 무관하게 메일(발신 확인)
+    r = every_order([claim("email", t("19:05"), verified=True), claim("sms", t("19:06"))])
+    assert (r.outcome, r.chosen.value, r.rule) == ("adopt", t("19:05"), "authority")
+    assert "메일" in r.reason
+
+
+def test_airport_api_beats_mail_and_mail_is_used_without_it():
+    r = every_order([claim("kac", t("19:20")), claim("email", t("19:05"), verified=True), claim("sms", t("19:06"))])
+    assert (r.chosen.source, r.rule) == ("kac", "authority")
+    r = every_order([claim("email", t("19:05"), verified=True), claim("sms", t("19:06"))])
+    assert r.chosen.source == "email"
+
+
+def test_verified_mail_beats_unverified_mail():
+    r = every_order([claim("email", t("19:05"), verified=True), claim("email", t("19:40"))])
+    assert (r.chosen.value, r.rule) == (t("19:05"), "authority")
+
+
+def test_later_correction_from_the_same_source_is_adopted():
+    r = every_order([claim("email", t("20:30"), at=t("14:05")), claim("email", t("18:30"), at=t("14:40"))])
+    assert (r.chosen.value, r.rule) == (t("18:30"), "recency")
+
+
+def test_confirmed_beats_estimated_at_the_same_authority():
+    r = every_order([claim("kac", t("19:30"), level="estimated", at=t("14:10")), claim("kac", t("19:10"))])
+    assert (r.chosen.value, r.rule) == (t("19:10"), "level")
+
+
+def test_small_tie_takes_the_later_time_and_big_tie_rechecks():
+    r = every_order([claim("email", t("19:05"), eid="a"), claim("email", t("19:08"), eid="b")])
+    assert (r.outcome, r.chosen.value, r.rule) == ("adopt", t("19:08"), "tie_conservative") and "차이 있음" in r.reason
+    r = every_order([claim("email", t("19:05"), eid="a"), claim("email", t("20:30"), eid="b")])
+    assert (r.outcome, r.chosen, r.rule) == ("recheck", None, "tie_recheck")
+
+
+def test_chat_alone_never_sets_a_flight_time():
+    r = every_order([claim("slack", t("21:00")), claim("user", t("20:00"))])
+    assert (r.outcome, r.chosen, r.rule) == ("keep", None, "untrusted")
+    r = every_order([claim("slack", t("21:00")), claim("email", t("20:30"))])
+    assert r.chosen.source == "email"
+
+
+def test_appointment_needs_a_confirmed_agreement_and_bookings_ask_when_tied():
+    appt = ("appointment", "APT-1", "at")
+    r = every_order([claim("slack_confirmed", t("20:00"), subject=appt), claim("user", t("19:00"), subject=appt)])
+    assert r.chosen.source == "slack_confirmed"
+    car = ("booking", "CAR-1", "pickup")
+    r = every_order([claim("user", t("19:30"), subject=car, eid="a"), claim("user", t("20:00"), subject=car, eid="b")])
+    assert (r.outcome, r.rule) == ("ask_user", "tie_ask")
+
+
+def test_same_values_and_bad_input():
+    r = every_order([claim("email", t("19:05")), claim("sms", t("19:05"))])
+    assert (r.outcome, r.rule) == ("adopt", "same")
+    with pytest.raises(ValueError):
+        resolver.resolve([])
+    with pytest.raises(ValueError):
+        resolver.resolve([claim("email", t("19:05")), claim("email", t("19:05"), subject=("flight", "X@1", "arrival"))])
+
+
+def test_record_is_one_line_with_rules_version():
+    r = resolver.resolve([claim("sms", t("19:06")), claim("email", t("19:05"), verified=True)])
+    row = r.record("TRIP-1", AT + timedelta(minutes=1))
+    assert row["rules_version"] == resolver.RULES_VERSION and row["rule"] == "authority"
+    assert [c["source"] for c in row["claims"]] == ["email_verified", "sms"] and row["chosen"].startswith("2027-05-24T19:05")
+
+
+# ---- dedupe 연결: 같은 시각에 온 두 소식은 들어온 순서와 무관하게 같은 값을 채택한다 ----
+def _same_time(after, source="sms", verified=False, eid="EVT-T"):
+    return {**raw("EVT-201"), "event_id": eid, "source": source, "source_record_id": f"{eid}-rec",
+            "after": after, "sender_verified": verified}
+
+
+def _adopted(state):
+    return state.notified[-1]["key"]["after"]
+
+
+@pytest.mark.parametrize(("other", "want"), [
+    (_same_time("2027-05-24T20:35:00+09:00", verified=True), "2027-05-24T11:30:00Z"),  # 문자 vs 메일 → 메일이 이긴다
+    (_same_time("2027-05-24T20:33:00+09:00", "email", True), "2027-05-24T11:33:00Z"),  # 같은 권한, 3분 차이 → 늦은 시각
+])
+def test_dedupe_same_time_is_order_independent(other, want):
+    mail = raw("EVT-201")
+    first, a = gate_all(mail, other)
+    second, b = gate_all(other, mail)
+    assert _adopted(a) == _adopted(b) == want
+    assert first[0] is None and second[0] is None
+    assert sorted([first[1], second[1]], key=str) == [None, "silent_duplicate"]  # 진 쪽만 조용히 넘긴다
+
+
+def test_dedupe_big_same_time_difference_is_held_for_recheck():
+    out, state = gate_all(raw("EVT-201"), _same_time("2027-05-24T22:00:00+09:00", "email", True))
+    assert out == [None, "hold"] and len(state.notified) == 1
