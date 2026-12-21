@@ -191,10 +191,11 @@ def run_event(agent, event_text: str, metadata: dict | None = None, *, counter=N
     """이벤트 하나를 처리. 결정이 안 나오면(호출·토큰 상한 등) hold로 끝낸다."""
     counter = counter or _CallCounter()
     try:
-        result = agent.invoke(
-            {"messages": [{"role": "user", "content": event_text}]},
-            config={"callbacks": [*config.trace_callbacks(), counter], "tags": config.trace_tags(), "metadata": metadata or {}},
-        )
+        with config.trace_scope():
+            result = agent.invoke(
+                {"messages": [{"role": "user", "content": event_text}]},
+                config={"callbacks": [*config.trace_callbacks(), counter], "tags": config.trace_tags(), "metadata": metadata or {}},
+            )
     except StructuredOutputError:  # 모델이 깨진 JSON을 내도 요청 전체(예: GET /trip)를 500으로 만들지 않고 보류
         return {"decision": "hold", "reason": "bad_output", "detail": "모델 응답 형식 오류", "messages": [],
                 "llm_calls": counter.n}

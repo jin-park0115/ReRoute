@@ -4,26 +4,6 @@ import type { GroundRoute } from './groundRoute'
 
 type Stop = GroundRoute['origin']
 
-// 위치가 없는 가상 숙소를 실제 지도에 찍지 않고 이동 순서만 보여 준다.
-function Diagram({ compare, transport, original, missing }: { compare: boolean; transport: string; original: boolean; missing: boolean }) {
-  return <div className="rounded-2xl bg-[#f5f8fc] px-3 py-1.5 text-center text-xs">
-    <div className="grid grid-cols-[auto_1fr_auto] items-center gap-2" aria-hidden>
-      <b>공항</b>
-      <div className="relative">
-        <svg viewBox="0 0 200 76" preserveAspectRatio="none" className={compare ? "h-14 w-full" : "h-7 w-full"} fill="none" strokeLinecap="round">
-          {compare && <path d="M4 38 Q16 12 40 12 H160 Q184 12 196 38" stroke="#475569" strokeDasharray="5 5" strokeWidth={original ? 3 : 2} />}
-          <path d={compare ? 'M4 38 Q16 64 40 64 H160 Q184 64 196 38' : 'M4 38 H196'} stroke="#1765d9" strokeWidth={original ? 2 : 3} />
-          <circle cx="4" cy="38" r="4" fill="#1765d9" /><circle cx="196" cy="38" r="4" fill="#1765d9" />
-        </svg>
-        {compare && <b className="absolute top-0 left-1/2 -translate-x-1/2 rounded-full bg-[#ffe6e1] px-2 py-0.5 whitespace-nowrap text-[#ac3426]">렌터카 인수 위험</b>}
-        <b className={`absolute left-1/2 -translate-x-1/2 rounded-full bg-[#deedff] px-2 py-0.5 whitespace-nowrap text-[#1558b9] ${compare ? 'bottom-0' : 'top-1/2 -translate-y-1/2'}`}>{transport}</b>
-      </div>
-      <b>숙소</b>
-    </div>
-    <p className="mt-1 text-sub">{missing ? '위치 미확인' : '같은 위치의 장소가 있어요'} · 장소 순서만 표시해요.</p>
-  </div>
-}
-
 export function RouteMap({ route, pins, onOptions, ...map }: MapProps & { route: GroundRoute; onOptions: () => void }) {
   const [original, setOriginal] = useState(false)
   const { origin, pickup, destination, approved, transport, detail } = route
@@ -43,7 +23,7 @@ export function RouteMap({ route, pins, onOptions, ...map }: MapProps & { route:
   }
   const label = approved ? '승인한 경로' : '루티 추천'
   const place = (stop: Stop) => <span className="inline-flex items-center gap-1">
-    {available && <span className={`inline-grid size-5 shrink-0 place-items-center rounded-full text-xs text-white ${
+    {stop.point && <span className={`inline-grid size-5 shrink-0 place-items-center rounded-full text-xs text-white ${
       routePins.find(p => p.key === stop.key)?.tone === 'warn' ? 'bg-[#cc433c]' : 'bg-[#1765d9]'}`}>{stop.n}</span>}
     {stop.label}
   </span>
@@ -65,9 +45,10 @@ export function RouteMap({ route, pins, onOptions, ...map }: MapProps & { route:
       <span className="text-sub">{route.budget}</span>
       <button type="button" className="link" onClick={onOptions}>이동 방법 선택 →</button>
     </div>}
-    {available ? <>
-      <p className="text-xs text-sub">일정 번호와 이동 순서예요. 실제 도로와 다를 수 있어요.</p>
-      <DayMap {...map} pins={all} routes={routes} />
-    </> : <Diagram compare={!!pickup} transport={transport} original={original} missing={route.display === 'missing'} />}
+    <p className="text-xs text-sub">{!all.length ? '위치가 확인된 장소가 없어 목록만 표시해요.'
+      : available ? '일정 번호와 이동 순서예요. 실제 도로와 다를 수 있어요.'
+        : route.display === 'overlap' ? '같은 위치의 장소가 있어 경로선은 생략했어요.'
+          : `위치 미확인 · ${stops.filter(s => !s.point).map(s => s.label).join(', ')}. 확인된 장소만 지도에 표시해요.`}</p>
+    {!!all.length && <DayMap {...map} pins={all} routes={routes} />}
   </section>
 }
