@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, expect, it, vi } from 'vitest'
 import { OnboardingPage } from '../pages/OnboardingPage'
 import { ApiError, setOption } from './api'
-import { changedOptions, personality, pickedOptions, SCREENS, toggleCard, type Traveler } from './onboarding'
+import { changedOptions, GROUP_TITLES, personality, pickedOptions, SCREENS, toggleCard, type Traveler } from './onboarding'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -45,6 +45,9 @@ it('첫 화면은 큰 카드 8개와 건너뛰기, 고르기 전에는 다음을
   expect(html.match(/aria-pressed="false"/g)).toHaveLength(SCREENS[0].cards.length)
   expect(html).toContain('건너뛰기')
   expect(html).toMatch(/disabled=""[^>]*>하나 이상 골라 주세요/)
+  // 카테고리마다 소제목이 붙는다
+  for (const t of ['비용', '여유 시간', '고르는 방식', '비행기']) expect(html).toContain(`>${t}</h2>`)
+  expect(SCREENS.flatMap((s) => s.cards).every((c) => GROUP_TITLES[c.group])).toBe(true)
 })
 
 it('저장이 400이면 서버가 준 이유로 실패한다', async () => {

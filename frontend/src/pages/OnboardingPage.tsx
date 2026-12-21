@@ -4,7 +4,7 @@ import { chooseRoutie, myRoutie, Routie, ROUTIE_NAMES, type RoutieSheet } from '
 import type { Replay } from '../hooks/useReplay'
 import { personal } from '../services/session'
 import { finishOnboarding, setOption } from '../services/api'
-import { personality, pickedOptions, SCREENS, toggleCard, type OptionName, type Traveler } from '../services/onboarding'
+import { GROUP_TITLES, personality, pickedOptions, SCREENS, toggleCard, type OptionName, type Traveler } from '../services/onboarding'
 
 const ICON: Record<string, LucideIcon> = {
   fast: Zap, save: PiggyBank, relaxed: Coffee, tight: Timer, pick: Sparkles, compare: Scale, flex: ArrowLeftRight, fixed: Plane,
@@ -120,20 +120,27 @@ export function OnboardingPage({ r, base, sharedRevision, onDone }: Props) {
       <p className="sub">{personal
         ? '모든 여행에 쓸 기본 취향이에요. 여행마다 따로 바꿀 수 있어요.'
         : '마음에 드는 걸 모두 골라 주세요'}</p>
-      <div role="group" aria-label={screen.title} className="mt-5 mb-4 grid grid-cols-2 gap-3">
-        {screen.cards.map((c) => {
-          const on = picked.includes(c.id)
-          const Icon = ICON[c.id]
-          return (
-            <button key={c.id} type="button" aria-pressed={on} onClick={() => setPicked(toggleCard(picked, c.id))}
-              className={`relative flex min-h-[124px] flex-col items-start rounded-3xl p-4 text-left transition-colors duration-200 ${on ? 'bg-chosen-bg text-chosen ring-2 ring-chosen' : 'bg-choice text-ink'}`}>
-              <Icon size={28} strokeWidth={1.8} aria-hidden />
-              {on && <Check size={20} strokeWidth={3} className="absolute top-4 right-4" aria-hidden />}
-              <b className="mt-auto pt-3 text-base break-keep">{c.label}</b>
-              <small className="mt-0.5 text-xs font-normal break-keep text-sub">{c.hint}</small>
-            </button>
-          )
-        })}
+      <div className="mt-2 mb-4">
+        {[...new Set(screen.cards.map((c) => c.group))].map((group) => (
+          <section key={group} role="group" aria-labelledby={`taste-${group}`} className="mt-5">
+            <h2 id={`taste-${group}`} className="mb-2 text-sm font-bold text-sub">{GROUP_TITLES[group]}</h2>
+            <div className="grid grid-cols-2 gap-3">
+              {screen.cards.filter((c) => c.group === group).map((c) => {
+                const on = picked.includes(c.id)
+                const Icon = ICON[c.id]
+                return (
+                  <button key={c.id} type="button" aria-pressed={on} onClick={() => setPicked(toggleCard(picked, c.id))}
+                    className={`relative flex min-h-[124px] flex-col items-start rounded-3xl p-4 text-left transition-colors duration-200 ${on ? 'bg-chosen-bg text-chosen ring-2 ring-chosen' : 'bg-choice text-ink'}`}>
+                    <Icon size={28} strokeWidth={1.8} aria-hidden />
+                    {on && <Check size={20} strokeWidth={3} className="absolute top-4 right-4" aria-hidden />}
+                    <b className="mt-auto pt-3 text-base break-keep">{c.label}</b>
+                    <small className="mt-0.5 text-xs font-normal break-keep text-sub">{c.hint}</small>
+                  </button>
+                )
+              })}
+            </div>
+          </section>
+        ))}
       </div>
       <div className={foot}>
         <button type="button" className="primary" disabled={!mine.length} onClick={() => move(step + 1)}>
