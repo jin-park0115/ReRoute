@@ -917,6 +917,13 @@ class SlackIn(BaseModel, extra="forbid"):
 
 
 def _check_slack_access(request: Request) -> None:
+    if slack_source.live_enabled() and slack_source.deployed():
+        # 실제 소유권은 _session → journey에서 Supabase 사용자와 여행을 모두 대조한다.
+        if not slack_oauth.allowed_origin(request.headers.get("origin")):
+            raise HTTPException(403, "운영 ReRoute 화면에서 Slack을 연결해 주세요.")
+        if not request.headers.get("X-Trip-Id") or not request.headers.get("Authorization"):
+            raise HTTPException(401, "개인 여행을 열고 Slack을 연결해 주세요.")
+        return
     if slack_source.live_enabled() and (not request.client or request.client.host not in ("127.0.0.1", "::1")
                                         or request.headers.get("origin") not in
                                         (None, *slack_oauth.ORIGINS)):
@@ -973,6 +980,8 @@ def _check_local_owner(request: Request):
 
 @app.post("/slack/heartbeat")
 def keep_slack_tab(request: Request):
+    if slack_source.deployed():
+        return {"connected": False}
     _check_slack_access(request)
     with _LOCK:
         _check_local_owner(request)
@@ -987,9 +996,11 @@ class SlackCallback(BaseModel, extra="forbid"):
 @contextmanager
 def _slack_account(request: Request):
     _check_slack_access(request)
-    if not slack_source.live_enabled() or request.headers.get("origin") not in slack_oauth.ORIGINS:
-        raise HTTPException(403, "개인 Slack 연결은 로컬 HTTPS 화면에서만 가능해요.")
+    if not slack_source.live_enabled() or not slack_oauth.allowed_origin(request.headers.get("origin")):
+        raise HTTPException(403, "개인 Slack 연결이 설정된 ReRoute 화면에서 시도해 주세요.")
     with _session(request, None, require_open=True) as s:
+        if slack_source.deployed() and (s is _S or not s.get("instance_id")):
+            raise HTTPException(403, "본인의 여행에서만 Slack을 연결할 수 있어요.")
         key = request.headers.get("X-Slack-Session", "")
         if s is _S and not (len(key) == 32 and key.isascii() and key.isalnum()):
             raise HTTPException(403, "연결을 시작한 탭을 확인해 주세요.")
