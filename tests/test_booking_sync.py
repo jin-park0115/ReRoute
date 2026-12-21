@@ -333,6 +333,21 @@ def _gmail_mail(rid, subject, text, sent="11:00"):
     return Mail(record_id=rid, sender="제주 카약", verified=True, subject=subject, text=text, received_at=t(sent))
 
 
+def test_personal_booking_notice_uses_only_this_request(monkeypatch):
+    from reroute import gmail_api
+
+    mail = _gmail_mail("personal-test", "예약 확정", "장소: 해변 카약\n이용 일시: 5월 25일 16:30")
+    other = _gmail_mail("personal-unknown", "예약 확정", "첨부 파일 확인")
+    s = {"state": trip(), "instance_id": "test"}
+    monkeypatch.setattr(gmail_api, "_airport", lambda s: [])
+    monkeypatch.setattr(gmail_api, "_readings", {})
+    monkeypatch.setattr(gmail_api.agent, "make_model", lambda *a: pytest.fail("개인 메일 모델 호출"))
+    list(gmail_api.news(s, mails=[mail, other]))
+    notices = gmail_api.booking_notices(s, "live")
+    assert [(n.title, n.at) for n in notices] == [("해변 카약", t("16:30", 25))]
+    assert not gmail_api._readings and not s.get("booking_inbox")
+
+
 def test_new_booking_mail_during_trip_becomes_a_notice(monkeypatch):
     """여행 중 온 새 예약 메일은 예약 카드(#113)와 같은 읽기 결과로 소식이 된다(이미 읽은 메일은 모델을 다시 부르지 않는다)."""
     from reroute import gmail_api

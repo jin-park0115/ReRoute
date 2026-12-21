@@ -122,6 +122,11 @@ class Store:
         data = self._request("GET", "/auth/v1/user")
         try:
             self.owner = UUID(data["id"])
+            # 브라우저의 프로필이나 user_metadata 대신 인증 서버가 확인한 기본 주소만 사용한다.
+            self.google_email = data.get("email") if data.get("email_confirmed_at") else None
+            # 공급자는 Supabase가 관리하는 필드로만 확인한다. 이용자 입력 프로필은 신뢰하지 않는다.
+            if data.get("is_anonymous") is not False or data["app_metadata"]["provider"] != "google":
+                raise HTTPException(401, "Google 로그인이 필요해요.")
         except (KeyError, ValueError, TypeError, AttributeError):
             raise HTTPException(401, "사용자를 확인할 수 없어요.") from None
 
@@ -322,6 +327,19 @@ def start_custom(store: Store, session: dict, previous: str | None, reviews: lis
     session.update(instance_id=str(row.id), records={})
     _close_other_cards(store, row.id)
     _remember(store, row, session)
+
+
+def reserve_gmail_poll(store: Store, request: Request, now: float) -> bool:
+    """잠금 안에서 조회 차례만 정한다. 메일은 잠금을 풀고 읽는다."""
+    if request.method != "GET" or request.url.path != "/trip" or not request.headers.get("X-Gmail-Access"):
+        return False
+    current = _active.get((store.url, store.owner, requested_trip(request)))
+    if not current or not current.get("gmail") or current.get("finished_at"):
+        return False
+    if now < current.get("gmail_next_poll", 0):
+        return False
+    current["gmail_next_poll"] = now + 60
+    return True
 
 
 def requested_trip(request: Request) -> UUID:

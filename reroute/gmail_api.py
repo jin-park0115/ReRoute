@@ -13,6 +13,7 @@ from googleapiclient.errors import Error as GmailError
 from httplib2 import HttpLib2Error
 
 from reroute import flight_monitor as monitor
+from reroute import personal_gmail
 from reroute.agent import agent, booking_extract
 from reroute.pipeline import booking_sync, gmail
 from reroute.tools import schedule
@@ -124,27 +125,30 @@ def accept(event: Event, state: TripState) -> bool:
             and any(word in event.body.lower() for word in ("도착", "arrival", "arrive")))
 
 
-def news(s: dict) -> Iterator[Event]:
+def news(s: dict, *, mails: list[gmail.Mail] | None = None) -> Iterator[Event]:
     """Gmail로 만든 여행이 아직 처리하지 않은 소식 메일 → 이벤트. 처리한 메일 ID는 api가 s["gmail_seen"]에 남긴다.
     한 건씩 내준다: 앞 메일(10:40→12:40)을 처리한 뒤에 다음 메일(12:40→20:40)을 읽어야 연속 지연으로 알아본다."""
     state, seen = s["state"], s.setdefault("gmail_seen", set())
-    for mail in received():
+    if mails is None and "instance_id" in s:
+        mails = []  # 개인 여행은 인증한 요청에서 받은 메일만 사용한다.
+    for mail in received() if mails is None else mails:
         if mail.record_id in seen:
             continue
         if mail.item:
             mail = mail.model_copy(update={"text": gmail.reply_text(mail.text)})
         try:
-            event, why = gmail.to_event(mail, state, read=_read)
+            event, why = gmail.to_event(mail, state, read=_read if mails is None else None)
         except (ValueError, OverflowError):
             event, why = None, ""
         if event is None and mail.verified:
-            _booking_mail(s, mail, why)  # 여행 중 예약 메일·예약 변경 메일은 일정 맞추기로(docs/schedule-sources-scenarios.md)
+            _booking_mail(s, mail, why, personal=mails is not None)
         elif event is not None and event.type == "flight_rebooked" and (notice := _rebooked(mail, state)):
             s.setdefault("booking_notices", []).append(notice)
         elif event is not None and mail.verified and (
                 event.type == "booking_cancelled" or (event.type == "vendor_reply" and not accept(event, state))):
             # 모델이 읽은 예약 취소·문의하지 않은 업체의 변경 안내도 일정 맞추기로 본다(관문 판단은 그대로)
-            _booking_mail(s, mail, why, source="vendor_reply" if event.type == "vendor_reply" else "email")
+            _booking_mail(s, mail, why, source="vendor_reply" if event.type == "vendor_reply" else "email",
+                          personal=mails is not None)
         if not event or not accept(event, state):
             seen.add(mail.record_id)
             continue
@@ -165,7 +169,7 @@ def news(s: dict) -> Iterator[Event]:
     yield from _timeouts(state, seen)
 
 
-def _booking_mail(s: dict, mail: gmail.Mail, why: str, source: str = "email") -> None:
+def _booking_mail(s: dict, mail: gmail.Mail, why: str, source: str = "email", *, personal: bool) -> None:
     """확인된 메일 중 일정 맞추기 대상: 예약 변경·취소·철회·장소 변경 메일(규칙)을 먼저 보고, 아니면 새 예약 메일(나중에 모델로 읽음).
     취소 메일에도 '예약'이란 말이 있어 새 예약으로 읽히지 않게 변경 규칙을 먼저 본다."""
     notice = booking_sync.update_notice(f"{mail.subject}\n{mail.text}", s["state"], s.setdefault("provenance", {}),
@@ -173,7 +177,25 @@ def _booking_mail(s: dict, mail: gmail.Mail, why: str, source: str = "email") ->
     if notice is not None:
         s.setdefault("booking_notices", []).append(notice)
     elif why.startswith("예약 메일"):
-        s.setdefault("booking_inbox", []).append(mail)
+        if personal:
+            # 개인 메일은 시연 모델·공용 캐시·재시도 큐로 보내지 않는다.
+            try:
+                reading = personal_gmail.read_booking(mail)
+            except (ValueError, OverflowError):
+                return
+            if reading:
+                _append_booking(s.setdefault("booking_notices", []), mail, reading, s["state"])
+        else:
+            s.setdefault("booking_inbox", []).append(mail)
+
+
+def _append_booking(notices, mail, reading, state):
+    try:
+        card = booking_extract.classify(mail, reading, state)
+    except (ValueError, OverflowError, StopIteration):
+        return
+    if notice := booking_sync.from_card(card, mail.received_at, "EVT-" + mail.record_id.upper()):
+        notices.append(dataclasses.replace(notice, note=booking_sync.multi_note(f"{mail.subject}\n{mail.text}")))
 
 
 def booking_notices(s: dict, mode: str) -> list[booking_sync.Notice]:
@@ -193,12 +215,7 @@ def booking_notices(s: dict, mode: str) -> list[booking_sync.Notice]:
                 if tries[mail.record_id] < 3:
                     s.setdefault("booking_inbox", []).append(mail)
                 continue
-        try:
-            card = booking_extract.classify(mail, _readings[mail.record_id], s["state"])
-        except (ValueError, StopIteration):
-            continue
-        if notice := booking_sync.from_card(card, mail.received_at, "EVT-" + mail.record_id.upper()):
-            notices.append(dataclasses.replace(notice, note=booking_sync.multi_note(f"{mail.subject}\n{mail.text}")))
+        _append_booking(notices, mail, _readings[mail.record_id], s["state"])
     return notices
 
 

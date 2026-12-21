@@ -2,7 +2,9 @@ import { ArrowLeft, LoaderCircle } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { BookingCard } from '../components/bookings/BookingCard'
 import { BottomBar, Centered, ErrorState, type Page } from '../components/common/ui'
-import { createTrip, getBookings, type OnboardingTrip } from '../services/api'
+import { accountEmail, googleRedirect } from '../services/googleAuth'
+import { personal } from '../services/session'
+import { ApiError, createTrip, getBookings, type OnboardingTrip } from '../services/api'
 import type { BookingRecord, Snapshot } from '../types/records'
 
 /** 예약 확인(#113). Gmail 예약 메일에서 읽은 카드를 고른다. 서버가 없으면 예제로 대신하지 않고 오류를 보인다 */
@@ -21,10 +23,25 @@ export function BookingsPage({ go, onCreate, legacyId }: { legacyId?: string; on
       if (!live) return
       setData(d)
       setPicked(Object.fromEntries(d.cards.map((c) => [c.id, (!legacyId && c.status === 'sure') || !!d.picked?.includes(c.id)])))
-    }, () => { if (live) setData('error') })
+    }, (e) => {
+      if (!live) return
+      if (personal && e instanceof ApiError) setError(e.message)
+      setData('error')
+    })
     return () => { live = false }
   }, [attempt, legacyId])
 
+  if (data === 'error' && personal) return <>
+    <button className="link min-h-11" onClick={() => go('home')}>홈으로</button>
+    <h1>내 Gmail에서 예약 불러오기</h1>
+    <p className="sub break-all">{accountEmail()}</p>
+    <p className="box" role="alert">{error || '예약을 불러오지 못했어요.'}</p>
+    <button className="primary" onClick={async () => {
+      try { location.assign(await googleRedirect(location.origin, true)) }
+      catch { setError('계정 설정을 확인해 주세요.') }
+    }}>이 계정으로 Gmail 읽기 연결</button>
+    <button className="link min-h-11" onClick={() => { setError(''); setData(null); setAttempt(attempt + 1) }}>다시 시도</button>
+  </>
   if (data === 'error') return <ErrorState onRetry={() => { setData(null); setAttempt(attempt + 1) }} />
   if (!data) return <Centered><LoaderCircle size={36} className="animate-spin text-primary" aria-hidden /></Centered>
   if (created) return <>
@@ -61,6 +78,7 @@ export function BookingsPage({ go, onCreate, legacyId }: { legacyId?: string; on
       setCreated(trip)
       onCreate(trip)
     } catch (e) {
+      if (personal && e instanceof ApiError && e.status === 403) setData('error')
       setError(e instanceof Error ? e.message : '여행을 만들지 못했어요.')
     } finally {
       setBusy(false)
@@ -76,6 +94,8 @@ export function BookingsPage({ go, onCreate, legacyId }: { legacyId?: string; on
       {legacyId && <p className="box">이전 버전에는 일정이 저장되지 않았어요. 남아 있는 예약을 다시 선택하면 새 여행을 만들어요. 기존 여행은 그대로 유지돼요.</p>}
       <p className="sub">메일에서 읽은 예약이에요. 원문에서 근거를 찾은 값만 채웠어요.</p>
 
+      {personal && <p className="sub break-all">{accountEmail()} · 최근 1년 예약 검색 결과 최대 25통</p>}
+      {personal && !data.cards.length && <p className="box">날짜와 시각을 확인할 수 있는 예약이 없어요. 일정은 직접 추가할 수 있어요.</p>}
       <section className="box">{sure.map(card)}</section>
       {check.length > 0 && (
         <section>

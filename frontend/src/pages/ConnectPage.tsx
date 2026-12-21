@@ -32,7 +32,7 @@ export function ConnectPage({ go, onGmail }: Props) {
           <Mail size={28} strokeWidth={1.8} aria-hidden />
           <span className="min-w-0 flex-1">
             <b className="block">Gmail에서 예약 불러오기</b>
-            <small className="text-[13px] font-normal text-sub">{ready ? '이 기간의 예약 메일을 찾아 여행을 만들어요.' : '여행 기간을 먼저 골라 주세요.'}</small>
+            <small className="text-[13px] font-normal text-sub">{ready ? '내 Gmail에서 이 기간의 예약을 찾아요. 직접 고른 예약만 일정에 넣어요.' : '여행 기간을 먼저 골라 주세요.'}</small>
           </span>
           <ChevronRight size={20} aria-hidden />
         </button>

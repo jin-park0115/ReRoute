@@ -241,6 +241,7 @@ export interface TaxiEstimate {
 }
 
 export interface ServerTrip extends Snapshot {
+  gmail_monitor?: { missing: string[]; error?: 'reconnect' | 'unavailable' }
   taxi_airports?: Record<string, string>
   has_place_taxi?: boolean
   airport_taxi?: TaxiEstimate

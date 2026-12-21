@@ -26,6 +26,9 @@ def gate_in(event: Event, state: TripState) -> dict[str, Any]:
         # 같은 시각에 크게 다른 두 소식(#209): 조용히 넘기지 않고 보류해 공식 정보로 다시 확인한다
         return {"pass": False, "decision": "hold" if reason.startswith(RECHECK) else "silent_duplicate", "reason": reason}
     impacts = _impacts(event, state) if n.key else []
+    for impact in impacts:
+        if impact.unconfirmed:
+            return {"pass": False, "decision": "hold", "reason": impact.calc_steps[0]}
     if blocked := _pickup_gate(event, state, impacts):
         return blocked
     if reason := no_impact(n.kind, event, state, impacts):

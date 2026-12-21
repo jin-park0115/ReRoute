@@ -1,6 +1,7 @@
 // 서버(#110, Render #125) 연결. 주소는 빌드 환경변수 VITE_API_URL로 받는다. 없거나 꺼져 있으면 화면은 기록 재생만 한다.
 // 시연 암호(X-Demo-Key)는 화면 코드에 넣지 않는다: 화면에서 부르는 서버는 항상 녹화 재생(cached)이다.
-import { authHeaders, forget, personal, remember, withTripScope, type Scope } from './session'
+import { authHeaders, forget, personal, readSession, remember, withTripScope, type Scope } from './session'
+import { clearGmail, gmailHeaders } from './googleAuth'
 import type { OptionName, Traveler } from './onboarding'
 import { loadPeriod, periodQuery } from './tripPeriod'
 import type { BookingRecord, Proposal, Run, RunLogLine, ServerStep, ServerTrip, Step, TripEvent, WeatherPanelStatus } from '../types/records'
@@ -32,14 +33,22 @@ async function send<T>(path: string, init?: RequestInit, ms = 15000, scope = act
   if (personal && !API_URL) throw new ApiError(503, 'API 주소를 확인해 주세요.')
   const secure = personal && path !== '/openapi.json'
   if (secure && !scope) throw new ApiError(412, '먼저 여행을 열어 주세요.')
+  if (secure) {
+    const target = new URL(API_URL, globalThis.location?.origin)
+    if (target.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(target.hostname))
+      throw new ApiError(503, '개인 여행은 보안 연결이 필요해요.')
+  }
   const version = scope?.id ? revisions.get(scope.id) : undefined
   const headers = secure ? await authHeaders(scope!) : {}
   const check: Record<string, string> = secure && init?.method && version !== undefined
     ? { 'X-Trip-Revision': String(version) } : {}
+  const gmail = secure && scope ? gmailHeaders(scope.owner, path) : {}
   const res = await fetch(API_URL + path, {
     cache: 'no-store', redirect: 'error',
-    ...init, headers: { ...localTab(), ...headers, ...check, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(ms),
+    ...init, headers: { ...localTab(), ...headers, ...check,
+      ...gmail, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(ms),
   })
+  if (res.status === 403 && gmail['X-Gmail-Access'] && scope?.owner === readSession()?.user.id) clearGmail()
   if (!res.ok && res.status !== 409) {
     if (secure && scope?.id && path === '/trip' && !init && [404, 410].includes(res.status)) {
       forget(scope)
@@ -52,6 +61,8 @@ async function send<T>(path: string, init?: RequestInit, ms = 15000, scope = act
     throw new ApiError(res.status, typeof detail === 'string' ? detail : `${path}: ${res.status}`)
   }
   const body = await res.json()
+  if (secure && readSession()?.user.id !== scope?.owner) throw new ApiError(412, '계정이 변경됐어요.')
+  if (path === '/trip' && gmail['X-Gmail-Access'] && body.gmail_monitor?.error === 'reconnect') clearGmail()
   const revision = res.headers?.get?.('X-Trip-Revision')
   const id = body.instance_id ?? body.trip?.instance_id ?? scope?.id
   if (secure && id && revision != null && (init?.method || path === '/trip')) {
@@ -82,7 +93,7 @@ function bookingScope(legacyId?: string) {
   return { owner: active.owner, scenario: 'custom', id: legacyId }
 }
 
-// Gmail 모드: 서버가 새로 켜진 뒤 첫 조회는 예약 메일을 모델로 읽어 15초를 넘는다(메일당 한 번). 그래서 60초
+// Gmail에서 후보 메일을 한 통씩 확인하므로 조회와 생성 모두 최대 60초를 기다린다.
 export async function getBookings(legacyId?: string) {
   if (personal && !active) await getTrip()
   const scope = active
@@ -318,6 +329,29 @@ export interface OnboardingTrip extends ServerTrip {
   shared?: Traveler; shared_revision?: number; overrides?: string[]
 }
 export interface TripSummary { needs_reselection?: boolean; id: string; label: string | null; scenario_id: string; finished_at: string | null }
+
+/** 계정이 바뀐 탭은 이전 여행과 승인 요청을 재사용하지 않는다. */
+export function clearAccountTab() {
+  active = undefined
+  lastOpen++
+  opening.clear()
+  revisions.clear()
+  for (const name of [customKey, 'reroute.slack.tab', 'reroute.slack.connected']) sessionStorage.removeItem(name)
+}
+
+/** 새 기기에서는 /reset으로 빈 여행을 만들기 전에 본인의 최신 진행 중 여행을 찾는다. */
+export async function resumeAccount() {
+  const user = readSession()?.user
+  if (active && active.owner !== user?.id) clearAccountTab()
+  if (!user || active?.id) return
+  const { body } = await send<TripSummary[]>('/trips', undefined, 30000, { owner: user.id, scenario: 'S1' })
+  const current = body.find(t => !t.finished_at && !t.needs_reselection)
+  if (!current) return
+  active = { owner: user.id, id: current.id, scenario: current.scenario_id }
+  sessionStorage.setItem(customKey, JSON.stringify(active))
+  if (current.scenario_id !== 'custom') remember(active, current.id)
+}
+
 export const listTrips = () => call<TripSummary[]>('/trips')
 export const clearChat = () => call<OnboardingTrip>('/chat', { method: 'DELETE' })
 export const finishTrip = () => call('/trip/finish', postBody({})).then(() => getTrip())
