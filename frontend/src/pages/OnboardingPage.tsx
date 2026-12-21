@@ -66,7 +66,7 @@ export function OnboardingPage({ r, base, sharedRevision, onDone }: Props) {
       <div key="period" className="fade-in flex min-h-dvh flex-col pt-3">
         <div className="h-11">{back}</div>
         <h1>언제 여행을 떠나요?</h1>
-        <p className="sub">이 기간의 예약만 메일에서 골라 일정으로 만들어요</p>
+        <p className="sub">나중에 Gmail을 연결하면 이 기간의 예약을 찾을 수 있어요. 일정은 직접 추가해도 돼요.</p>
         <div className="mt-6 mb-4"><PeriodFields value={period} onChange={setPeriod} /></div>
         <div className={foot}>
           {state === 'failed' && (

@@ -2,7 +2,7 @@ import { ArrowLeft, LoaderCircle } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { BookingCard } from '../components/bookings/BookingCard'
 import { BottomBar, Centered, ErrorState, type Page } from '../components/common/ui'
-import { accountEmail, googleRedirect } from '../services/googleAuth'
+import { accountEmail, gmailExpiresAt, googleRedirect } from '../services/googleAuth'
 import { personal } from '../services/session'
 import { ApiError, createTrip, getBookings, type OnboardingTrip } from '../services/api'
 import type { BookingRecord, Snapshot } from '../types/records'
@@ -16,8 +16,10 @@ export function BookingsPage({ go, onCreate, legacyId }: { legacyId?: string; on
   const [created, setCreated] = useState<(Snapshot & { tz: string }) | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const needsConsent = personal && gmailExpiresAt() <= Date.now()
 
   useEffect(() => {
+    if (needsConsent) return
     let live = true
     getBookings(legacyId).then((d) => {
       if (!live) return
@@ -29,18 +31,30 @@ export function BookingsPage({ go, onCreate, legacyId }: { legacyId?: string; on
       setData('error')
     })
     return () => { live = false }
-  }, [attempt, legacyId])
+  }, [attempt, legacyId, needsConsent])
 
-  if (data === 'error' && personal) return <>
-    <button className="link min-h-11" onClick={() => go('home')}>홈으로</button>
+  if (personal && !created && (needsConsent || data === 'error')) return <>
+    <button className="link min-h-11" onClick={() => go('chat')}>루티로 돌아가기</button>
     <h1>내 Gmail에서 예약 불러오기</h1>
     <p className="sub break-all">{accountEmail()}</p>
-    <p className="box" role="alert">{error || '예약을 불러오지 못했어요.'}</p>
-    <button className="primary" onClick={async () => {
-      try { location.assign(await googleRedirect(location.origin, true)) }
-      catch { setError('계정 설정을 확인해 주세요.') }
-    }}>이 계정으로 Gmail 읽기 연결</button>
-    <button className="link min-h-11" onClick={() => { setError(''); setData(null); setAttempt(attempt + 1) }}>다시 시도</button>
+    {error && <p className="box" role="alert">{error}</p>}
+    {needsConsent ? <>
+      <section className="box mb-4">
+        <h2 className="mt-0">Gmail 연결은 선택이에요</h2>
+        <p className="mt-2 text-sub">Google에서 메일함 전체를 읽을 수 있는 권한을 요청해요. 루티는 예약과 일정 변경 메일을 찾고, 직접 고른 예약만 일정에 넣어요.</p>
+        <p className="mt-2 text-sub">메일을 보내거나 삭제하지 않아요. 연결하지 않아도 직접 일정을 추가할 수 있어요.</p>
+        <a className="link inline-block py-3 underline" href="/privacy.html" target="_blank" rel="noopener noreferrer">개인정보처리방침</a>
+      </section>
+      <button className="primary" disabled={busy} onClick={async () => {
+        setBusy(true)
+        try { location.assign(await googleRedirect(location.origin, true, 'bookings', legacyId)) }
+        catch { setError('계정 설정을 확인해 주세요.'); setBusy(false) }
+      }}>이 계정으로 Gmail 읽기 연결</button>
+    </> : <>
+      {!error && <p className="box" role="alert">예약을 불러오지 못했어요.</p>}
+      <button className="primary" onClick={() => { setError(''); setData(null); setAttempt(attempt + 1) }}>다시 시도</button>
+    </>}
+    <button className="link min-h-11 w-full text-center" onClick={() => go('chat')}>{needsConsent ? 'Gmail 없이 계속하기' : '나중에 다시 할게요'}</button>
   </>
   if (data === 'error') return <ErrorState onRetry={() => { setData(null); setAttempt(attempt + 1) }} />
   if (!data) return <Centered><LoaderCircle size={36} className="animate-spin text-primary" aria-hidden /></Centered>
