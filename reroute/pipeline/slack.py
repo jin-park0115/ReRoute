@@ -175,7 +175,7 @@ def read_new(channel: str, token: str, state: TripState, cursor_path: Path | Non
     window = min(float(oldest), recent)
     since = keep_since = recent
     if history_floor is not None:
-        # 첫 조회의 커서는 선택한 시작일이다. 승인 때는 다시 그날부터 원글과 답글을 확인한다.
+        # 첫 조회의 커서는 선택한 시작일이다. 승인 때는 근거 원글부터 답글과 이후 대화를 확인한다.
         keep_since = history_floor.timestamp()
         window = keep_since if verified is not None else max(keep_since, window)
         since = window
@@ -184,7 +184,9 @@ def read_new(channel: str, token: str, state: TripState, cursor_path: Path | Non
     if verified is not None:
         verified.update(key for m in messages if m.get("user") and (key := _message_id(m)))
     # 정기 조회에서 빠진 이전 스레드도 승인 시 같은 답글을 새 글로 세지 않게 커서를 둔다.
-    known = {t: seen for t, seen in saved.get(f"{channel}#threads", {}).items() if float(t) >= keep_since}
+    # 특정 카드의 재확인 범위가 짧아져도 다른 카드의 답글 커서는 유지한다.
+    known = {t: seen for t, seen in saved.get(f"{channel}#threads", {}).items()
+             if verified is not None or float(t) >= keep_since}
     threads, replies = dict(known), []
     for m in messages:
         if not (m.get("reply_count") or m.get("thread_ts") == m["ts"]) or float(m["ts"]) < since:

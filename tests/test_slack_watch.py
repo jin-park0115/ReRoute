@@ -442,7 +442,8 @@ def test_selected_date_starts_at_local_midnight_even_before_trip(monkeypatch, da
     assert worker.history_count == worker.count == len(judged) == 102
     assert reviewed == [first["text"]]
     notice, = worker.status(session)["notices"]
-    assert notice["phase"] == "confirmed" and "렌터카" in notice["title"]
+    assert notice["phase"] == "clue" and "렌터카" in notice["title"]
+    assert "이 여행" in notice["summary"] and "card" not in notice
     assert state.model_dump() == original
     # 정기 조회는 짧은 범위로 돌아가지만 승인 때 쓰는 답글 커서는 보존한다.
     worker._poll(worker.signal, worker.channel, state, start, since)

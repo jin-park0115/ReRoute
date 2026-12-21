@@ -291,7 +291,22 @@ class Watch:
                     self.retry_at = monotonic() + error.retry
                 return error.retry
 
-    def refresh_before_approval(self, state, *, verified=None):
+    def _approval_since(self, sources):
+        """카드 근거의 첫 원글과 미처 읽지 못한 새 글을 모두 포함한다."""
+        with self.lock:
+            if not self.since or not sources or not self.cursor or self.pending:
+                return self.since
+            try:
+                stamps = [float(self.cursor["ts"])]
+                for key in sources:
+                    proof = self.proofs[key]
+                    root = proof.get("thread") or proof["source"]
+                    stamps.append(float(root.rsplit("/", 1)[-1]))
+                return max(self.since, datetime.fromtimestamp(min(stamps), UTC))
+            except (KeyError, ValueError, TypeError, OverflowError, OSError):
+                return self.since  # 경계를 모르면 기존 범위를 그대로 검증한다.
+
+    def refresh_before_approval(self, state, *, verified=None, sources=()):
         """실제 방을 다시 읽을 수 없으면 이전 합의로 실행하지 않는다."""
         if not self.channel or not self.channel.live:
             return True
@@ -302,7 +317,7 @@ class Watch:
             if self.error or not self.signal:
                 return False
             self.update(state)
-            delay = self._read(self.signal, self.channel, state, self.started_at, self.since,
+            delay = self._read(self.signal, self.channel, state, self.started_at, self._approval_since(sources),
                                approval=True, verified=verified)
             # 화면의 요청 제한(15초)을 넘긴 뒤 일정이 뒤늦게 바뀌지 않도록 한다.
             return delay is not None and not self.error and monotonic() - started < 10

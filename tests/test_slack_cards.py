@@ -3,7 +3,7 @@
 import io
 import json
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 from threading import Event
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
@@ -51,6 +51,55 @@ def notice(client):
 
 def confirm(client, card, ok=True):
     return client.post("/chat/confirm", json={"card_id": card, "ok": ok})
+
+
+@pytest.mark.parametrize("more_pages", [False, True])
+def test_long_range_approval_rechecks_from_thread_root_or_holds(room, monkeypatch, more_pages):
+    client, watch = room
+    state = api._S["state"]
+    watch.started_at = datetime.fromisoformat("2027-05-24T15:00:00+09:00")
+    watch.since = watch.started_at - timedelta(days=14)
+    account = SimpleNamespace(team="T-EXTERNAL", token_for=lambda cid: "fixture")
+    watch.channel = slack_source.Channel("C123", "그룹 DM", True, account)
+    monkeypatch.setattr(slack_source, "deployed", lambda: True)
+    monkeypatch.setattr(slack_source, "_slots", {})
+    monkeypatch.delenv("REROUTE_SLACK_HOME_TEAM_ID", raising=False)
+    root = "1811134700.000001"
+    first, second = "1811134800.000001", "1811134860.000002"
+    thread = {"ts": root, "user": "U0", "text": "얘들아", "reply_count": 2}
+    proposal = {"ts": first, "thread_ts": root, "user": "UA", "text": "저녁 9시로 미루자"}
+    agreement = {"ts": second, "thread_ts": root, "user": "UB", "text": "좋아"}
+    watch._apply(state, slack.to_events([thread, proposal, agreement], "C123", state), watch.started_at)
+    watch.cursor = {"ts": str(watch.started_at.timestamp()), "threads": {root: second, "1811034000": "1811034005"}}
+    calls = []
+
+    def page(request, **kwargs):
+        url = urlsplit(request.full_url)
+        params = parse_qs(url.query)
+        calls.append((url.path, params["oldest"][0]))
+        assert params["limit"] == ["15"]
+        if url.path.endswith(".history"):
+            messages = [thread]
+        else:
+            assert params["ts"] == [root]
+            messages = [thread, proposal, agreement]
+        data = {"ok": True, "messages": messages}
+        if more_pages:
+            data["response_metadata"] = {"next_cursor": "more"}
+        return io.BytesIO(json.dumps(data).encode())
+
+    monkeypatch.setattr(slack_source.urllib.request, "urlopen", page)
+    before = state.model_dump()
+    response = confirm(client, notice(client)["card"]["card_id"])
+    assert calls[0] == ("/api/conversations.history", "1811134700.000000")
+    assert watch.cursor["threads"]["1811034000"] == "1811034005"
+    assert watch.since == watch.started_at - timedelta(days=14)
+    if more_pages:
+        assert response.status_code == 409 and "한도" in watch.error
+        assert api._S["state"].model_dump() == before
+    else:
+        assert response.status_code == 200
+        assert calls[1:] == [("/api/conversations.replies", root)]
 
 
 @pytest.mark.parametrize("thread", [False, True])

@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from reroute import api
+from reroute.gates import channel_filter, local_slack
 from reroute.pipeline import (
     slack,
     slack_cards,
@@ -290,3 +291,64 @@ def test_disabled_keeps_existing_delays(client, create, monkeypatch):
     assert poll(monkeypatch, watch, []) == 90
     monkeypatch.setenv("REROUTE_SLACK_HOME_TEAM_ID", "TA")
     assert poll(monkeypatch, watch, []) == 30
+
+
+@pytest.mark.parametrize("text,reply,phase", [
+    ("다음주 부산 여행 숙소 체크인 3시로 바꾸자", "좋아", "clue"),
+    ("부산 렌터카 인수 11시로 당기자", "ㅇㅋ", "clue"),
+    ("렌터카 인수 1시간 늦추자", "좋아", "clue"),
+    ("렌터카 인수 1시간 늦추자", "렌터카 인수 1시간 늦추자", "clue"),
+    ("렌터카 예약 취소했어", "좋아", "clue"),
+    ("KE12070 렌터카 인수 1시간 늦추자", "좋아", "clue"),
+    ("5월 24일 렌터카 인수 1시간 늦추자", "좋아", "confirmed"),
+    ("KE1207 렌터카 인수 1시간 늦추자", "좋아", "confirmed"),
+])
+def test_pretrip_discussion_needs_trip_evidence(create, monkeypatch, text, reply, phase):
+    session, watch = create()
+    start = datetime(2026, 12, 21, tzinfo=UTC)
+    watch.started_at = start
+    watch.since, _ = slack_watch._history("2026-12-01", start, session["state"].tz)
+    first = str(start.timestamp() - 2 * 86400)
+    poll(monkeypatch, watch, [
+        {**PROPOSAL, "ts": first, "text": text},
+        {**AGREE, "ts": str(float(first) + 5), "thread_ts": first, "text": reply},
+    ])
+    assert watch.history_count == 2
+    notice, = slack_cards.panel(session, start)["notices"]
+    assert notice["phase"] == phase
+    if phase == "clue":
+        assert "card" not in notice and "여행" in notice["summary"]
+        assert all(row["status"] == "clue" for row in watch.changes)
+
+
+@pytest.mark.parametrize("text,kind,when", [
+    ("부산 렌터카 인수 11시로 당기자", "rental", "11시"),
+    ("내일 저녁 9시 30분에 제주도 신라 호텔 숙박", "hotel", "내일 저녁 9시 30분"),
+])
+def test_pretrip_local_proposal_stays_a_clue(monkeypatch, text, kind, when):
+    state, _ = load_scenario_inputs("S1")
+    item = next(i for i in state.items if i.type == kind)
+    label = local_slack.Label(decision="proposed", item=item.id, quote=text, after=when, when=when)
+    monkeypatch.setattr(local_slack, "enabled", lambda: True)
+    monkeypatch.setattr(local_slack, "ask", lambda message, *_: label if text == message else None)
+    ts = datetime(2026, 12, 21, tzinfo=UTC).timestamp()
+    first, reply = slack.to_events([{"user": "UA", "ts": str(ts), "text": text},
+                                    {"user": "UB", "ts": str(ts + 5), "text": "좋아"}], "C123", state)
+    result = channel_filter.handle(first, state)
+    assert result.schedule_change.status == "clue"
+    assert result.schedule_change.after is not None
+    if kind == "hotel":
+        assert result.schedule_change.after.date().isoformat() == "2026-12-22"
+        assert "여행 기간" in result.reason
+    channel_filter.handle(reply, state)
+    assert all(row["status"] == "clue" and not row.get("options") for row in channel_filter.changes(state))
+
+
+def test_slack_past_date_is_not_private_chat():
+    state, _ = load_scenario_inputs("S1")
+    event, = slack.to_events([{**PROPOSAL, "text": "2026년 5월 24일 저녁 약속 10시로 미루자",
+                              "ts": str(datetime(2026, 12, 19, tzinfo=UTC).timestamp())}], "C123", state)
+    decision = channel_filter.handle(event, state)
+    assert decision.decision == "silent_no_impact" and channel_filter.ignored(decision)
+    assert state.ignored_log[-1]["reason"] == "past_date"
+    assert not channel_filter.changes(state)
