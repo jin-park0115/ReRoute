@@ -1,8 +1,8 @@
 import { iconFor, VENDOR, rejectionSummary } from '../components/common/labels'
 import { BottomBar, Evidence, Line, type LineProps, type PageProps } from '../components/common/ui'
 import { HeroCarousel } from '../components/home/HeroCarousel'
-import { deriveAlerts, nextItem, openAlerts } from '../services/alerts'
-import { activeWeather, allMissCheckin, altName, dayLabel, delayWarning, hhmm, minutesBetween, when, type Trip, type TripView } from '../services/tripView'
+import { deriveAlerts, itemTime, nextItem, openAlerts } from '../services/alerts'
+import { activeWeather, allMissCheckin, altName, dayKey, dayLabel, delayWarning, hhmm, minutesBetween, when, type Trip, type TripView } from '../services/tripView'
 import type { Item } from '../types/records'
 import { WeatherNotice } from '../components/common/WeatherNotice'
 
@@ -63,7 +63,17 @@ function itemLine(i: Item, v: TripView, trip: Trip, base: string): LineProps | n
   return null // 오늘 일정이 아닌 항목(입장권 등)은 내 일정에서 보여 준다
 }
 
-export function HomePage({ r, trip, go }: PageProps) {
+/** 홈에 보일 하루. 내 일정과 같은 기준(시연은 장면 시각, 그 밖에는 실제 오늘)으로
+ *  여행 전이면 첫날을 '다가오는 일정'으로, 여행 중·후면 오늘만 */
+export function homeDay(items: Item[], ref: string, tz: string): { upcoming: boolean; day: string; anchor: string } {
+  const times = items.map(itemTime).filter((t): t is string => !!t)
+    .sort((a, b) => Date.parse(a) - Date.parse(b))
+  const today = dayKey(ref, tz)
+  const first = times[0]
+  return first && today < dayKey(first, tz) ? { upcoming: true, day: dayKey(first, tz), anchor: first } : { upcoming: false, day: today, anchor: ref }
+}
+
+export function HomePage({ r, trip, go, demo }: PageProps) {
   const v = r.view!
   const base = v.flight?.arrive ?? ''
   const live = r.weather.linked ? r.weather.data : undefined
@@ -90,7 +100,10 @@ export function HomePage({ r, trip, go }: PageProps) {
   const alerts = openAlerts(deriveAlerts(run, r.pos, v.tz))
   // 시연의 '지금'은 마지막으로 받은 소식의 시각(처음이면 첫 소식 직전)
   const now = (r.pos ? run.record.steps[r.pos - 1] : run.record.steps[0])?.event.occurred_at ?? live?.now ?? base
-  const lines = v.items.map((i) => itemLine(i, v, trip, base)).filter((l): l is LineProps => !!l)
+  const shown = homeDay(v.items, demo ? now : live?.now ?? new Date().toISOString(), v.tz)
+  const onDay = (i: Item) => { const at = i.at ?? i.pickup_at ?? i.checkin_until; return !!at && dayKey(at, v.tz) === shown.day }
+  const lines = (weatherOnly ? v.items : v.items.filter(onDay))
+    .map((i) => itemLine(i, v, trip, weatherOnly ? base : shown.anchor)).filter((l): l is LineProps => !!l)
   const q = v.question
   const answers = [true, false].map((value) => ({
     value, action: r.actions.find((a) => a.event.type === 'user_answer' && a.event.field === q?.field && a.event.value === value),
@@ -129,10 +142,11 @@ export function HomePage({ r, trip, go }: PageProps) {
         )}
 
         <div className="flex items-end justify-between gap-2.5">
-          <h2>{weatherOnly ? '여행 일정' : '오늘의 일정'}</h2>
-          {base && !weatherOnly && <small className="mb-1.5 text-[13px] text-sub">{dayLabel(base, v.tz)}</small>}
+          <h2>{weatherOnly ? '여행 일정' : shown.upcoming ? '다가오는 일정' : '오늘의 일정'}</h2>
+          {!weatherOnly && <small className="mb-1.5 text-[13px] text-sub">{dayLabel(shown.anchor, v.tz)}</small>}
         </div>
         {lines.map((l, k) => <Line key={k} {...l} />)}
+        {!lines.length && <p className="sub">{shown.upcoming ? '이날' : '오늘'}은 예정된 일정이 없어요. 전체 일정은 내 일정에서 볼 수 있어요.</p>}
 
         {v.vendor?.reply && (
           <div className="box">

@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useState } from 'react'
 import { GmailNotice } from './components/bookings/GmailNotice'
 import { DemoPanel } from './components/common/DemoPanel'
-import { airport, decisionToast } from './components/common/labels'
+import { decisionToast } from './components/common/labels'
 import { BottomBar, Busy, EmptyState, ErrorState, Header, useToast, type Page } from './components/common/ui'
 import { useReplay } from './hooks/useReplay'
 import { AddItemPage } from './pages/AddItemPage'
@@ -14,7 +14,8 @@ import { ItineraryPage } from './pages/ItineraryPage'
 import { MessagesPage } from './pages/MessagesPage'
 import { OnboardingPage } from './pages/OnboardingPage'
 import { SettingsPage } from './pages/SettingsPage'
-import { API_URL, getTrip, keepSlackTab, type OnboardingTrip } from './services/api'
+import { API_URL, chooseTrip, getTrip, keepSlackTab, type OnboardingTrip, type TripSummary } from './services/api'
+import { TripMenu } from './components/common/TripMenu'
 import { personal } from './services/session'
 import { resumeBookings } from './services/googleAuth'
 import type { Traveler } from './services/onboarding'
@@ -58,6 +59,7 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
   // 온보딩(#167): 서버가 처음이라고 하면 취향부터 고른다. 값은 고르기 전 설정
   const [taste, setTaste] = useState<Traveler | 'checking' | null>(startOnboarding ? (API_URL ? 'checking' : {}) : demo && API_URL ? 'checking' : null)
   const [legacyId, setLegacyId] = useState<string>()
+  const [menu, setMenu] = useState(false)
   const [askBooking, setAskBooking] = useState(false)
   const [sharedRevision, setSharedRevision] = useState<number>()
   const [filling, setFilling] = useState<'connect' | 'add' | null>(null) // 루티 탭 안에서 일정을 채우는 중: 읽을 곳 고르기·직접 추가
@@ -119,6 +121,21 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
     window.scrollTo(0, 0)
   }, [arrival])
 
+  // 햄버거 메뉴에서 고른 여행으로 바꾼다. 예전 버전 여행은 예약을 다시 골라 새로 만든다
+  const pickTrip = async (t: TripSummary) => {
+    if (t.needs_reselection) {
+      go('bookings')
+      setLegacyId(t.id)
+      return
+    }
+    try {
+      r.sync(await chooseTrip(t))
+      go('home')
+    } catch (e) {
+      toast(e instanceof Error ? e.message : '여행을 열지 못했어요.')
+    }
+  }
+
   const v = r.view
   const trip = r.load.status === 'ready' ? r.load.index.trip : null
   let body
@@ -160,13 +177,14 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
   return (
     <main className="mx-auto min-h-dvh max-w-[440px] bg-white px-[21px] pb-[calc(184px+env(safe-area-inset-bottom))] min-[600px]:shadow-[0_0_55px_#173c431a] max-[370px]:px-3.5">
       {demo && <DemoPanel r={r} />}
-      <Header trip={r.personalTrip?.label?.split(' · ')[0] || `${airport(v?.flight?.location) || '내'} 여행`} onTrip={() => go('itinerary')} onSettings={trip ? () => go('settings') : undefined}
+      <Header onMenu={personal && API_URL ? () => setMenu(true) : undefined} onSettings={trip ? () => go('settings') : undefined}
         onBookings={() => go('bookings')} />
       {personal && !demo && page !== 'bookings' && page !== 'chat' && r.personalTrip?.gmail_monitor &&
         <GmailNotice key={r.personalTrip.instance_id} monitor={r.personalTrip.gmail_monitor} />}
       {r.connectionError && <p role="alert" className="box text-warn">{r.connectionError}</p>}
       {body}
       {bare && <BottomBar page={page} go={go} />}
+      {menu && <TripMenu current={r.personalTrip?.instance_id} onClose={() => setMenu(false)} onPick={pickTrip} />}
       {toastNode}
     </main>
   )
