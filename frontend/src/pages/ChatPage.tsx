@@ -198,7 +198,7 @@ export function ChatPage({ r, go, askBooking, onReselect, onConnect, onAdd, onRe
           {sending && <UserBubble text={sending} />}
           {(busy || (API_URL && !trip && !error)) && (
             <p className="sub mt-4 flex items-center gap-2"><LoaderCircle size={16} className="animate-spin" aria-hidden />
-              {trip ? '확인하고 있어요' : '루티를 부르고 있어요. 서버가 쉬고 있었다면 1분쯤 걸려요.'}</p>
+              {trip ? '확인하고 있어요' : '루티를 부르고 있어요.'}</p>
           )}
         </div>
         {error && (

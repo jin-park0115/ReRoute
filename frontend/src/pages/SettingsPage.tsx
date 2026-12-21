@@ -58,7 +58,7 @@ export function SettingsPage(props: Props) {
     props.r.openChat().then(setServer, () => setServer('failed'))
   }
   useEffect(() => { if (live) load() }, []) // 화면을 열 때 한 번만 읽는다
-  if (server === 'loading') return <><AccountLink /><Busy text="여행 설정을 불러오고 있어요. 서버가 쉬고 있었다면 1분쯤 걸려요" /><BottomBar page="settings" go={props.go} /></>
+  if (server === 'loading') return <><AccountLink /><Busy text="여행 설정을 불러오고 있어요." /><BottomBar page="settings" go={props.go} /></>
   if (server === 'failed') return <><AccountLink /><ErrorState onRetry={load} /><BottomBar page="settings" go={props.go} /></>
   return <SettingsForm {...props} server={server} onSaved={setServer} />
 }
