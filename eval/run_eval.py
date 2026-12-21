@@ -5,6 +5,7 @@
 
 상한(12/15 결정): 시나리오 하나 30회, 전체 1회 150회. 상한에 닿으면 그 호출을 하기 전에 멈추고
 "상한 초과"로 기록한다(상한을 넘는 호출은 0회). 호출 수는 실행 기록의 llm_calls와 같은 기준(모델 호출 시작 수)이다.
+replay·live는 캐시를 읽지 않아 호출 수 = 실제 요청 수(#267). cached는 녹화 재생 단계 수라 유료 호출·비용은 0으로 따로 적는다.
 실행 폴더에 manifest.json(실행 ID·커밋·모드·모델·호출 수·토큰·추정 비용)과 report.md(채점표)를 쓴다.
 """
 
@@ -47,7 +48,7 @@ class CallMeter(BaseCallbackHandler):
 
     def __init__(self, scenario_cap: int = SCENARIO_CAP, run_cap: int = RUN_CAP):
         self.scenario_cap, self.run_cap = scenario_cap, run_cap
-        self.total = self.scenario = 0
+        self.total = self.scenario = self.ended = 0
         self.tokens: dict[str, Counter] = {}
 
     def start(self) -> None:
@@ -69,6 +70,7 @@ class CallMeter(BaseCallbackHandler):
 
     def on_llm_end(self, response, **kwargs) -> None:
         """토큰 수(모델별). 녹화 재생이면 녹화 당시 값이라 비용은 상한 추정이다."""
+        self.ended += 1  # 응답까지 온 호출. cached에서 녹화가 없어(CacheMiss) 멈춘 호출은 빠진다
         for gens in response.generations:
             for g in gens:
                 message = getattr(g, "message", None)
@@ -108,7 +110,7 @@ def run(ids: list[str], mode: str, out: Path, meter: CallMeter | None = None) ->
                              "llm_calls": 0})
                 continue
             meter.start()
-            before = dict(cache.ORIGIN)
+            before, ended = dict(cache.ORIGIN), meter.ended
             try:
                 res = runner.replay(sid, mode, out)
                 row = {"status": "ok", "reason": "", "path": Path(res["path"]).name,
@@ -117,8 +119,8 @@ def run(ids: list[str], mode: str, out: Path, meter: CallMeter | None = None) ->
                 row = {"status": "cap_exceeded", "reason": str(exc)}
             except Exception as exc:  # noqa: BLE001 — 녹화 없음·데이터 오류는 사유로 남기고 다음 시나리오로(run_many와 같음)
                 row = {"status": "failed", "reason": f"{type(exc).__name__}: {exc}"}
-            # 실제 응답 출처(#268): 공급자 호출 수와 기록 재생 수. AI 호출 수(llm_calls)는 재생도 센다
-            origin = runner._origin(meter.scenario, cache.ORIGIN["cache"] - before["cache"])
+            # 실제 응답 출처(#268): 응답까지 온 호출만 나눈다. 녹화가 없어 멈춘 시도는 공급자 응답이 아니다(#287 재리뷰)
+            origin = runner._origin(meter.ended - ended, cache.ORIGIN["cache"] - before["cache"])
             rows.append({"scenario_id": sid, **row, "llm_calls": meter.scenario, "model_origin": origin})
     finally:
         _METER.reset(token)
@@ -147,18 +149,22 @@ def estimate_cost(tokens: dict[str, Counter], prices: dict[str, Any]) -> dict[st
 
 def manifest(rows, meter: CallMeter, mode: str, out: Path, started: datetime, prices: dict) -> dict[str, Any]:
     small, large = config.models()
-    if mode == "cached" and not small:  # 키 없는 재생: 녹화한 모델 이름
+    cached = mode == "cached"
+    cost = ({"amount": 0.0, "currency": prices.get("currency"), "missing_prices": []} if cached
+            else estimate_cost(meter.tokens, prices))
+    if cached:  # cached는 .env와 상관없이 녹화한 모델로 재생한다(make_model과 같은 기준, #287 리뷰)
         small = large = agent_config.RECORDED_MODEL
     return {
         "run_id": out.name, "started_at": started.isoformat(), "finished_at": datetime.now(UTC).isoformat(),
         "commit": _git("rev-parse", "HEAD"), "dirty": bool(_git("status", "--porcelain", "--untracked-files=no")),
         "mode": mode, "models": {"small": small, "large": large},
         "caps": {"scenario": meter.scenario_cap, "run": meter.run_cap},
-        "llm_calls": meter.total,
+        "llm_calls": meter.total,  # 상한 기준(모델 호출 시작 수). 재생 실패한 시도도 들어간다
+        "paid_llm_calls": 0 if cached else meter.total, "replayed_calls": meter.ended if cached else 0,
         "model_origin": {k: sum(r.get("model_origin", {}).get(k, 0) for r in rows) for k in ("provider", "cache")},
         "cap_exceeded": [r["scenario_id"] for r in rows if r["status"] == "cap_exceeded"],
         "tokens": {m: dict(c) for m, c in meter.tokens.items()},
-        "cost_estimate": estimate_cost(meter.tokens, prices),
+        "cost_estimate": cost,
         "scenarios": rows,
     }
 
@@ -166,12 +172,20 @@ def manifest(rows, meter: CallMeter, mode: str, out: Path, started: datetime, pr
 STATUS_KO = {"ok": "완료", "failed": "실패", "skipped": "건너뜀", "cap_exceeded": "상한 초과", "not_run": "실행 안 함"}
 
 
+def _calls(m: dict[str, Any]) -> str:
+    if m["mode"] == "cached":
+        # 끝까지 재생된 단계만 센다. 녹화가 없어 멈춘 시도는 상한 집계(llm_calls)에만 남긴다(#287 리뷰)
+        tried = f" (시도 {m['llm_calls']}회)" if m["llm_calls"] != m["replayed_calls"] else ""
+        return f"유료 0회 · 녹화 재생 {m['replayed_calls']}단계{tried}"
+    return f"{m['llm_calls']}회"
+
+
 def report_md(m: dict[str, Any], report: dict[str, Any]) -> str:
     cost = m["cost_estimate"]
     lines = [f"# 평가 실행 {m['run_id']}", "",
              f"- 커밋 `{m['commit'][:7]}`" + (" (커밋 안 된 변경 있음)" if m["dirty"] else ""),
              f"- 모드 `{m['mode']}` · 모델 `{m['models']['small']}` / 애매한 판단 `{m['models']['large']}`",
-             (f"- AI 호출 {m['llm_calls']}회 (상한: 시나리오 {m['caps']['scenario']} · 전체 {m['caps']['run']})"
+             (f"- AI 호출 {_calls(m)} (상한: 시나리오 {m['caps']['scenario']} · 전체 {m['caps']['run']})"
              f" · 실제 공급자 응답 {m['model_origin']['provider']} · 기록 재생 {m['model_origin']['cache']}"),
              "- 실측으로 집계: " + _measured(report),
              "- 상한 초과: " + (", ".join(m["cap_exceeded"]) or "없음"),
@@ -201,7 +215,7 @@ def _rate(report, group, key):
 def log_row(m: dict[str, Any], report: dict[str, Any]) -> str:
     cost = m["cost_estimate"]
     cells = [m["run_id"], m["started_at"][:16].replace("T", " "), f"`{m['commit'][:7]}`" + ("*" if m["dirty"] else ""),
-             m["mode"], f"{m['llm_calls']} (실제 {m.get('model_origin', {}).get('provider', '?')})",
+             m["mode"], f"{_calls(m)} (실제 {m.get('model_origin', {}).get('provider', '?')})",
              ", ".join(m["cap_exceeded"]) or "0",
              _rate(report, "dev", "accuracy"), _rate(report, "eval", "accuracy"),
              f"{cost['amount']} {cost['currency']}" if cost["amount"] is not None else "가격 미입력"]

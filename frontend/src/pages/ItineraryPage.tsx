@@ -1,7 +1,7 @@
-import { MapPin, Trash2 } from 'lucide-react'
+import { MapPin, Plus, Trash2 } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { FlightBooking } from '../components/flight/FlightBooking'
-import { airport, iconFor, VENDOR, rejectionSummary } from '../components/common/labels'
+import { airport, itemKind, VENDOR, rejectionSummary } from '../components/common/labels'
 import { BottomBar, type LineProps, type PageProps } from '../components/common/ui'
 import { ChevronDown } from 'lucide-react'
 import { DayMap, MAP_MAX, type Pin } from '../components/itinerary/DayMap'
@@ -15,15 +15,32 @@ import { allMissCheckin, altCost, altName, altTravelMin, dayKey, dayLabel, delay
 
 type Row = LineProps & { at: string; key: string; delayed?: boolean }
 
-// 카드 둘째 줄의 분류. 항목 종류별, 공항→숙소 이동 줄은 '이동'
-const CATEGORY: Record<string, string> = { flight: '항공', rental: '렌터카', appointment: '약속', hotel: '숙소', ticket: '입장권' }
+
+/** 내 일정 제목. 여행 목록 이름("제주 RR901 · 2026.12.21")의 저장 날짜는 빼고,
+ *  자동으로 붙은 편명 이름이면 '도시 여행'으로. 사용자가 지은 이름은 그대로 */
+export function tripTitle(label: string | null | undefined, flight: string | undefined, city: string) {
+  const name = label?.split(' · ')[0]?.trim()
+  return name && !(flight && name.includes(flight)) ? name : `${city || '내'} 여행`
+}
+
+/** 여행 날짜: 하루면 "1월 15일(금)", 여러 날이면 "1월 15일(금) – 1월 16일(토)" */
+export function tripDates(first: string, last: string, tz: string) {
+  const short = (iso: string) => { const [md, weekday] = dayLabel(iso, tz).split(' · '); return `${md}(${weekday?.[0] ?? ''})` }
+  return dayKey(first, tz) === dayKey(last, tz) ? short(first) : `${short(first)} – ${short(last)}`
+}
 
 export function selectDay(days: TimelineDay[], key: string | null) {
   return days.find((day) => day.key === key) ?? days[0]
 }
 
-export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast: (t: string) => void }) {
+export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & { toast: (t: string) => void; onAdd?: () => void }) {
   const [asking, setAsking] = useState<string | null>(null) // 지울지 묻는 일정
+  const [focus, setFocus] = useState<string | null>(null) // 시간표 번호를 눌러 지도에서 가까이 볼 일정
+  const toMap = (key: string) => {
+    setFocus(key)
+    setLift(0)
+    document.getElementById('day-map')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }
   const [deleting, setDeleting] = useState(false)
   const [selectedKey, setSelectedKey] = useState<string | null>(null) // 지도와 목록에 보일 날
   const [grid, setGrid] = useState(false) // 전체 시간표(지도·시트 없이 격자만)
@@ -103,7 +120,6 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
   const missedCheckin = allMissCheckin(offer)
   const status = offer?.proposal?.status ?? (ride ? 'approved' : undefined)
   const hotel = v.items.find((i) => i.type === 'hotel' && i.status !== 'cancelled')
-  const base = v.flight?.arrive ?? ''
   const old = (iso: string) => <s className="font-normal text-sub">{hhmm(iso, tz)}</s>
   const appliedFlight = status === 'approved' && c?.kind === 'flight'
   // 미승인 추천은 상단 비교에만 남기고 목록·시간표에는 승인된 경로만 넣는다.
@@ -114,7 +130,7 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
   for (const i of v.items) {
     if (i.status === 'cancelled') continue
     const risk = v.openRisks.includes(i.id)
-    const icon = iconFor(i.type)
+    const icon = itemKind(i.type, i.name).icon
     const warning = delayWarning(v, i)
     const at = i.at ?? i.pickup_at ?? i.checkin_until
     const deleteAction = canDelete && i.type === 'appointment' && (
@@ -194,8 +210,12 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
   }
 
   rows.sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
-  const typeOf = (key: string) => v.items.find((i) => key === i.id || key.startsWith(i.id + '-'))?.type
-  const timeline: TimelineRow[] = rows.map((x) => ({ ...x, category: x.key === 'move' ? '이동' : CATEGORY[typeOf(x.key) ?? ''] ?? '일정' }))
+  const itemOf = (key: string) => v.items.find((i) => key === i.id || key.startsWith(i.id + '-'))
+  // 카드 둘째 줄의 분류: 항목 종류(약속은 이름으로 식당·카페 등), 공항→숙소 이동 줄은 '이동'
+  const timeline: TimelineRow[] = rows.map((x) => {
+    const item = itemOf(x.key)
+    return { ...x, category: x.key === 'move' ? '이동' : item ? itemKind(item.type, item.name).category : '일정' }
+  })
   const reference = (demo ? r.run?.record.steps[Math.max(0, r.pos - 1)]?.event.occurred_at : undefined)
     ?? (r.weather?.linked ? r.weather.data?.now : undefined) ?? new Date().toISOString()
   const today = dayKey(reference, tz)
@@ -223,14 +243,16 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
   const map = {
     pins, title: `day ${dayNumber} 일정 지도`, still: dragging, height: 260 - lift,
     onPin: (p: Pin) => { if (lift < 0) setLift(0); goRow(p.key, lift < 0 ? 340 : 0) },
+    focus, onClearFocus: () => setFocus(null),
   }
+  // 지도에 없는 번호: 메일 주소로도 좌표를 못 찾은 일정. 짐작해서 찍지 않고 알려 준다
+  const unplaced = (day?.rows ?? []).flatMap((x, k) => x.muted || x.key === 'move' || pins.some((p) => p.key === x.key) ? [] : [k + 1])
 
   return (
     <>
       <div className="fade-in max-[370px]:-mx-3.5 max-[370px]:overflow-x-clip max-[370px]:px-3.5">
-        <h1>{r.personalTrip?.scenario_id === 'custom' && r.personalTrip.label
-          ? r.personalTrip.label : airport(v.flight?.location) + ' 여행 일정'}</h1>
-        <p className="sub">{base && dayLabel(base, tz) + ' · '}{plan}</p>
+        <h1>{tripTitle(r.personalTrip?.scenario_id === 'custom' ? r.personalTrip.label : null, v.flight?.flight, airport(v.flight?.location))}</h1>
+        <p className="sub">{rows.length ? tripDates(rows[0].at, rows.at(-1)!.at, tz) + ' · ' : ''}{plan}</p>
         {!days.length && <p className="box">아직 일정이 없어요. 루티에게 “내일 오후 3시 카페 약속 추가해 줘”처럼 말해 보세요.</p>}
 
         {(offer || ride) && hotel && (!route || route.approved) && (
@@ -276,9 +298,11 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
           <FlightBooking card={c.booking_card} tz={tz} />
         )}
 
-        {route ? <RouteMap {...map} route={route} onOptions={() => go('alternatives')}
-          key={JSON.stringify([trip.trip_id, r.personalTrip?.trip_id, r.personalTrip?.instance_id, r.run?.entry.id, day?.key, route])} />
-          : showMap && <DayMap {...map} key={day?.key} />}
+        <div id="day-map" className="scroll-mt-20">
+          {route ? <RouteMap {...map} route={route} onOptions={() => go('alternatives')}
+            key={JSON.stringify([trip.trip_id, r.personalTrip?.trip_id, r.personalTrip?.instance_id, r.run?.entry.id, day?.key, route])} />
+            : showMap && <DayMap {...map} key={day?.key} />}
+        </div>
         <div ref={sheet} className={`relative -mx-[21px] rounded-t-3xl bg-white px-[21px] pb-2 ${dragging ? 'select-none' : ''}`}>
           {showMap && <button type="button" aria-label={lift > 0 ? '지도 펼치기' : '목록 올리기'} aria-expanded={lift <= 0}
             onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
@@ -286,12 +310,14 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
             className="-mx-[21px] flex h-7 w-[calc(100%+42px)] cursor-grab touch-none items-end justify-center active:cursor-grabbing">
             <span className="block h-1 w-10 rounded-full bg-field" aria-hidden />
           </button>}
-          {!grid && day && !route && <p className="pt-2 text-xs text-sub">{pins.length ? '위치가 확인된 장소만 지도에 표시해요.' : '위치가 확인된 장소가 없어 목록만 표시해요.'}</p>}
+          {!grid && day && !route && <p className="pt-2 text-xs text-sub">{!pins.length ? '위치가 확인된 장소가 없어 목록만 표시해요.'
+            : unplaced.length ? `번호를 누르면 지도에서 보여 드려요. ${unplaced.join(', ')}번은 위치를 찾지 못해 지도에 없어요.`
+              : '번호를 누르면 지도에서 그 장소를 보여 드려요.'}</p>}
           <div className={`flex min-h-11 items-center justify-between ${route && !showMap ? '' : 'mt-2'}`}>
             {grid ? <b className="text-[17px]">전체 시간표</b> : day && <label className="relative flex items-center gap-1 text-[17px] font-bold">
                 day {dayNumber} <span className="font-normal text-sub">{day?.date}</span>
                 <ChevronDown size={18} aria-hidden />
-                <select aria-label="날짜 고르기" value={day?.key ?? ''} onChange={(e) => setSelectedKey(e.target.value)}
+                <select aria-label="날짜 고르기" value={day?.key ?? ''} onChange={(e) => { setSelectedKey(e.target.value); setFocus(null) }}
                   className="absolute inset-0 cursor-pointer opacity-0">
                   {days.map((d, k) => <option key={d.key} value={d.key}>day {k + 1} {d.date}{d.label && ` · ${d.label}`}</option>)}
                 </select>
@@ -304,9 +330,15 @@ export function ItineraryPage({ r, trip, go, demo, toast }: PageProps & { toast:
             <button type="button" disabled={deleting} onClick={() => setAsking(null)} className="min-h-11 rounded-xl border border-field px-3.5 text-sm">취소</button>
             <button type="button" disabled={deleting} onClick={() => remove(row.key)} className="min-h-11 rounded-xl bg-primary px-3.5 text-sm text-white disabled:opacity-45">지우기</button>
           </div>
-        ) : undefined} />}
+        ) : undefined} onNumber={(row) => showMap && pins.some((p) => p.key === row.key) ? () => toMap(row.key) : undefined} />}
         </div>
-        {canDelete && <p className="sub mt-4">항공·숙소·렌터카·입장권은 실제 예약이라 여기서 지울 수 없어요. 취소는 예약한 곳에서 해 주세요.</p>}
+        {canDelete && onAdd && (
+          <button type="button" onClick={onAdd}
+            className="mt-3 flex min-h-[52px] w-full items-center justify-center gap-1.5 rounded-2xl border border-dashed border-primary text-primary">
+            <Plus size={18} aria-hidden /> 일정 추가
+          </button>
+        )}
+        {canDelete && <p className="sub mt-4">직접 넣은 일정은 휴지통 버튼으로 지울 수 있어요. 항공·숙소·렌터카·입장권은 실제 예약이라 여기서 지울 수 없어요. 취소는 예약한 곳에서 해 주세요.</p>}
         {status !== 'rejected' && c?.kind !== 'flight' && <p className="sub mt-4">앱 일정에만 반영돼요. 차량 예약 변경과 메시지 발송은 직접 진행해 주세요.</p>}
       </div>
       <BottomBar page="itinerary" go={go} cta={offer?.drafts.length ? (

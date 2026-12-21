@@ -1,8 +1,11 @@
 """Deep Agent 루프 (#5) + 호출 상한 (#10) + cached 모드 (#11)."""
 
+import functools
 import json
+import logging
 import os
 from typing import Literal
+from urllib.parse import urlsplit
 
 from deepagents import create_deep_agent
 from langchain.agents.middleware import (
@@ -26,6 +29,7 @@ from reroute.agent.cache import CacheMiss, FileLLMCache
 from reroute.agent.drafts import build_drafts
 from reroute.agent.prompts import SYSTEM_PROMPT
 from reroute.config import key_env
+from reroute.gates import local_slack
 from reroute.gates.citations import (
     check_model_citations,
     filter_drafts,
@@ -45,6 +49,7 @@ from reroute.types import (
 )
 
 Mode = Literal["replay", "live", "cached"]
+logger = logging.getLogger(__name__)
 
 
 def _chat_model(name: str, **kwargs) -> BaseChatModel:
@@ -57,27 +62,51 @@ def _chat_model(name: str, **kwargs) -> BaseChatModel:
     return ChatOpenAI(model=name, **kwargs)
 
 
+def local_url() -> str | None:
+    """LOCAL_MODEL_URL(비우면 이 컴퓨터의 Ollama). 대화 원문이 가는 곳이라 Slack 로컬 판정과 같은 주소만 받는다(X23):
+    https, 또는 http면 이 컴퓨터·사설망·Tailscale IP. 계정·쿼리가 붙었거나 그 밖의 주소면 None(로컬 모델 꺼짐)."""
+    raw = os.getenv("LOCAL_MODEL_URL", "").strip() or "http://localhost:11434/v1"
+    url = urlsplit(raw)
+    try:
+        url.port  # noqa: B018 — 포트가 숫자가 아니면 ValueError
+    except ValueError:
+        return _refused("포트가 잘못됨")
+    if url.scheme not in ("http", "https") or not url.hostname or url.username is not None or url.query or url.fragment:
+        return _refused("http(s)://호스트:포트/경로 형식이 아님(계정·쿼리는 넣지 않는다)")
+    if url.scheme == "http" and not local_slack.inside(url.hostname):
+        return _refused("http는 이 컴퓨터·사설망·Tailscale IP만 받고, 그 밖은 https만 받는다")
+    return raw
+
+
+@functools.cache
+def _refused(reason: str) -> None:
+    """받을 수 없는 주소는 한 번만 알린다. 주소 자체는 남기지 않는다."""
+    logger.warning("LOCAL_MODEL_URL을 쓸 수 없어 챗봇 로컬 모델을 끔: %s", reason)
+
+
 def local_model() -> BaseChatModel | None:
-    """챗봇 말 해석용 로컬 모델(Ollama 등 OpenAI 호환 주소, 비용 0원). LOCAL_MODEL이 없으면 꺼짐."""
+    """챗봇 말 해석용 로컬 모델(Ollama 등 OpenAI 호환 주소, 비용 0원). LOCAL_MODEL이 없거나 주소를 받을 수 없으면 꺼짐."""
     name = os.getenv("LOCAL_MODEL")
-    if not name:
+    if not name or (base := local_url()) is None:
         return None
     # 시간 제한: 작은 모델이 가끔 답을 끝내지 못한다(12/16 실측). 넘으면 상위 모델로 넘긴다
-    return ChatOpenAI(model=name, base_url=os.getenv("LOCAL_MODEL_URL", "http://localhost:11434/v1"),
+    return ChatOpenAI(model=name, base_url=base,
                       api_key="local", temperature=0, timeout=10, max_retries=0)
 
 
 def make_model(mode: Mode = "replay", ambiguous: bool = False, **limits) -> BaseChatModel:
     """limits: 유료 호출에만 붙는 timeout·max_retries (예: 서버 잠금 안에서 부르는 채팅 해석)."""
-    name = config.pick_model(ambiguous)
-    if not name and mode == "cached":  # 새 클론엔 .env가 없다: 예제를 녹화한 모델 이름으로 재생
-        name = config.RECORDED_MODEL
+    # cached는 .env와 상관없이 예제를 녹화한 모델 이름으로 재생한다: 녹화 키에 모델 이름이 들어가서
+    # .env의 애매한 판단 모델(예: Claude)로 찾으면 키가 있는 환경에서만 녹화를 못 찾는다(#269)
+    name = config.RECORDED_MODEL if mode == "cached" else config.pick_model(ambiguous)
     if not name:
         raise RuntimeError(".env에 LLM_MODEL(또는 OPENAI_MODEL)이 없습니다")
     if mode == "cached":
         # 기록만 재생: 키가 없어도 되고, 기록이 없으면 CacheMiss로 멈춘다(유료 호출 안 함)
         return _chat_model(name, api_key="cached-mode", cache=FileLLMCache(read_only=True))
-    # temperature는 지정하지 않음: 추론형 모델은 기본값(1) 외에는 400 에러
+    # replay·live: 캐시는 쓰기 전용(#267) → 호출 수 = 실제 요청 수. temperature는 지정하지 않음: 추론형 모델은 기본값(1) 외에는 400 에러
+    # shortcut: SDK 자동 재시도(일시 오류 때 최대 2번)는 콜백 없이 다시 요청해 호출 수·상한에서 빠진다.
+    # max_retries를 바꾸면 녹화 키(llm_string)도 바뀌어 cached 재생이 깨지므로 그대로 둔다. 정확히 세야 하면 HTTP 단에서 센다
     return _chat_model(name, cache=FileLLMCache(), **limits)
 
 
@@ -115,7 +144,8 @@ def _retry_limit(limit):
     return guard
 
 
-def _provider_errors():
+def provider_errors():
+    """모델 제공자 오류·시간 초과. api는 이 오류를 그 이벤트의 보류로 바꾼다(X8)."""
     try:
         from anthropic import APIError as AnthropicError
     except ImportError:
@@ -306,7 +336,7 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
         except _RetryBudgetExceeded:
             shown["llm_calls"] += counter.n
             return Decision(decision="hold", reason="재시도 입력 한도 부족", **shown)
-        except _provider_errors():
+        except provider_errors():
             shown["llm_calls"] += counter.n
             return Decision(decision="hold", reason="재시도 모델 호출 실패", **shown)
         called += [c["name"] for m in again["messages"] if isinstance(m, AIMessage)

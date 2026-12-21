@@ -85,9 +85,9 @@ def build_trip(template: TripState, cards: list[Card], selected: dict[str, dict[
             if not at:
                 raise ValueError("렌터카 픽업 시각이 필요해요.")
             item.name, item.pickup_at = title, at.isoformat()
-            if personal:
-                item.location = values.get("location")
-            elif not match_named:  # 로컬 시연에서만 마감 가정값 사용
+            # 개인 예약은 새 항목이므로 메일에서 확인한 지점 주소만 지도에 쓴다.
+            item.location = values.get("location") or getattr(item, "location", None)
+            if not personal and not match_named:  # 로컬 시연에서만 마감 가정값 사용
                 item.opens, item.closes = None, RENTAL_CLOSES
             if deadline:
                 item.closes = deadline.strftime("%H:%M")

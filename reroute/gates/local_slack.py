@@ -109,14 +109,14 @@ def server() -> tuple[bool, str, int, str] | None:
     if url.scheme not in ("http", "https") or not url.hostname or url.username is not None or url.query or url.fragment:
         return _rejected("http(s)://호스트:포트 형식이 아님(계정·쿼리는 넣지 않는다)")
     secure = url.scheme == "https"
-    if not secure and not _inside(url.hostname):
+    if not secure and not inside(url.hostname):
         return _rejected("http는 이 컴퓨터·사설망·Tailscale IP만 받고, 그 밖은 https만 받는다")
     # Windows는 localhost를 IPv6(::1)로 먼저 잇다가 IPv4로 넘어가 요청마다 약 2초를 쓴다(Ollama는 127.0.0.1에서 듣는다)
     host = "127.0.0.1" if url.hostname == "localhost" else url.hostname
     return secure, host, port or (443 if secure else 80), url.path.rstrip("/")
 
 
-def _inside(host: str) -> bool:
+def inside(host: str) -> bool:
     """이 컴퓨터·사설망·Tailscale 주소인가. 이름은 어디로 풀릴지 모르므로 localhost만 받는다."""
     if host == "localhost":
         return True

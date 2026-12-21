@@ -64,7 +64,7 @@ def inbox(request: Request, store, *, news=False) -> list[gmail.Mail]:
         raise HTTPException(503, "내 Gmail을 읽지 못했어요. 잠시 뒤 다시 시도해 주세요.") from None
 
 
-def _reading(mail: gmail.Mail) -> bx.Reading | None:
+def read_booking(mail: gmail.Mail) -> bx.Reading | None:
     """명시된 날짜와 시각만 추출한다. 본문이나 첨부 파일을 외부 모델로 보내지 않는다."""
     subject = mail.subject
     body = gmail.new_text(mail.text)
@@ -115,7 +115,7 @@ def bookings(request: Request, store, period=None):
     mails, readings = [], {}
     for mail in inbox(request, store):
         try:
-            if not (reading := _reading(mail)):
+            if not (reading := read_booking(mail)):
                 continue
             card = bx.classify(mail, reading, template, period)
         except (ValueError, OverflowError):

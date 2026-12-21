@@ -917,6 +917,7 @@ def test_personal_gmail_jeju_has_no_demo_operations_after_restore(db, personal_i
         assert flight["arrive"].startswith("2027-01-15T10:40")
         assert "baggage_min_checked" not in flight and "baggage_min_none" not in flight
         assert car["name"] == "새렌터카" and car["pickup_at"].startswith("2027-01-15T11:40")
+        assert car["location"] == "새렌터카"
         assert car.get("closes") == deadline and not car.get("opens") and not car.get("duration_min")
         assert not {flight["id"], car["id"]} & {"FLT-1", "CAR-1"}
     missing = restored["gmail_monitor"]["missing"]

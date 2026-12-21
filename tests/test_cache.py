@@ -6,6 +6,9 @@ import pytest
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
 
+from reroute.agent.agent import (
+    make_model as real_make_model,  # conftest가 바꿔 끼우기 전 원래 함수
+)
 from reroute.agent.cache import CacheMiss, FileLLMCache, export_cache
 from reroute.pipeline import runner
 
@@ -90,6 +93,26 @@ def test_export_refuses_answer_sentence_but_allows_decision_words(dirs):
 def test_cached_run_log_says_cached(tmp_path):
     out = runner.replay("S1", "cached", tmp_path)
     assert {line["mode"] for line in out["log"]} == {"cached"}
+
+
+def test_export_allows_key_shape_only_inside_encrypted_reasoning(dirs):
+    # 암호화된 추론 덩어리는 우연히 sk-로 시작하는 구간이 생긴다(재녹화에서 실제로 나옴). 그 밖의 키 모양은 계속 막는다
+    local, shipped, events = dirs
+    model = GenericFakeChatModel(messages=iter([AIMessage(content=[
+        {"type": "reasoning", "encrypted_content": "gAAA" + "sk-" + "a" * 40}, {"type": "text", "text": "답"}])]),
+        cache=FileLLMCache(local))
+    model.invoke("S1 질문")
+    assert len(export_cache(local, shipped, events)) == 1
+
+
+def test_cached_always_replays_with_the_recorded_model(monkeypatch):
+    # .env의 애매한 판단 모델(예: Claude)로 녹화를 찾으면 키가 있는 환경에서만 CacheMiss가 난다
+    from reroute.agent import agent, config
+
+    monkeypatch.setattr(config, "MODEL_LARGE", "claude-sonnet-5-5")
+    monkeypatch.setattr(agent, "_chat_model", lambda name, **kw: name)
+    assert real_make_model("cached", ambiguous=True) == config.RECORDED_MODEL
+    assert real_make_model("replay", ambiguous=True) == "claude-sonnet-5-5"
 
 
 def test_replayed_answers_are_counted(tmp_path, monkeypatch):
