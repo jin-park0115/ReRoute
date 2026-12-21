@@ -9,8 +9,8 @@ export type Page = 'home' | 'itinerary' | 'messages' | 'alternatives' | 'setting
 export type Tone = 'warn' | 'ok' | 'neutral'
 
 /** onMenu: 내 여행 목록(계정이 있을 때만) */
-export function Header({ onMenu, onSettings, onBookings }: {
-  onMenu?: () => void; onSettings?: () => void; onBookings?: () => void
+export function Header({ onHome, onMenu, onSettings, onBookings }: {
+  onHome: () => void; onMenu?: () => void; onSettings?: () => void; onBookings?: () => void
 }) {
   return (
     <header className="flex h-[66px] items-center justify-between gap-2.5">
@@ -20,9 +20,9 @@ export function Header({ onMenu, onSettings, onBookings }: {
             <Menu size={22} strokeWidth={2} aria-hidden />
           </button>
         )}
-        <span className="flex items-center gap-1 text-[22px] font-bold tracking-[-1px] text-primary">
+        <button type="button" onClick={onHome} aria-label="ReRoute 홈으로" className="flex min-h-11 items-center gap-1 text-[22px] font-bold tracking-[-1px] text-primary">
           <CornerUpRight size={22} strokeWidth={2.4} aria-hidden /> ReRoute
-        </span>
+        </button>
       </span>
       <span className="flex items-center gap-1">
         {onBookings && (

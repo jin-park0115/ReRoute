@@ -10,8 +10,6 @@ from pydantic import AwareDatetime, BaseModel, Field, field_validator
 
 from reroute.agent.chat import mask
 from reroute.gates.recheck import superseded_question
-from reroute.gates.trip_plan import MAX_PLANS, SavedPlan
-from reroute.pipeline import slack_watch
 from reroute.pipeline.airport_taxi import (
     PlaceReceipt,
     Receipt,
@@ -255,7 +253,6 @@ class Itinerary(BaseModel, extra="forbid"):
     approved: bool = False  # 초기 버전은 승인 여부만 저장했다.
     ride: ApprovedRide | None = Field(default=None, exclude_if=lambda v: v is None)
     schedule_log: list[Change] = []
-    slack_plans: list[SavedPlan] = Field(default_factory=list, max_length=MAX_PLANS, exclude_if=lambda v: not v)
     vendor_requests: list[RequestRecord] = []
     delay: Delay | None = None
     airport_taxi: Receipt | None = Field(default=None, exclude_if=lambda v: v is None)
@@ -304,7 +301,6 @@ class Itinerary(BaseModel, extra="forbid"):
             changes.append(row)
         return cls(
             schedule_log=changes,
-            slack_plans=slack_watch.saved_plans(session),
             ride=approved_ride(session),
             vendor_requests=[{"item_id": r["item_id"], "at": r["at"]} for r in getattr(state, "vendor_requests", [])],
             delay=session.get("active_delay"),

@@ -550,8 +550,6 @@ def _initialize(s: dict, scenario_id: str, demo_key: str | None, memory: trip_me
             archive.restore(state)
         except (ValueError, KeyError, TypeError):
             raise HTTPException(503, "저장된 일정 형식을 확인해 주세요.") from None
-        if s.get("restoring") and archive.slack_plans:
-            s["slack_plans"] = archive.slack_plans
         if archive.place_taxi:
             s["place_taxi"] = archive.place_taxi
         if archive.airport_taxi:
@@ -1376,7 +1374,7 @@ def slack_groups(request: Request):
 def _slack(request: Request, s: dict, action: str, value: str, lookback: str = "now", *, request_id=None) -> JSONResponse:
     _check_slack_access(request)
     try:
-        reply = slack_watch.control(s, action, value, _now(s), lookback)
+        reply = slack_watch.control(s, action, value, _now(s), lookback, getattr(request.state, "open_plans", None))
     except slack_source.ReadError as exc:
         raise HTTPException(412, str(exc)) from None
     if action == "ask" and (question := slack_evidence.display_question(value)):
@@ -1946,7 +1944,8 @@ def _review_key(card: dict) -> tuple[str, str]:
     return "gmail", card["id"]
 
 
-GmailToken = Annotated[str, StringConstraints(min_length=1, max_length=4096, pattern=r"^[\x21-\x7e]+$")]
+# Google 접근 토큰은 최대 2048바이트. 암호화해 쿠키(브라우저 한도 4KB)에 담으므로 그 이상은 받지 않는다
+GmailToken = Annotated[str, StringConstraints(min_length=1, max_length=2048, pattern=r"^[\x21-\x7e]+$")]
 
 
 class GmailIn(BaseModel):

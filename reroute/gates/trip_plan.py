@@ -13,7 +13,7 @@ from datetime import date, datetime, timedelta
 from typing import Annotated
 from zoneinfo import ZoneInfo
 
-from pydantic import AwareDatetime, BaseModel, Field, computed_field
+from pydantic import AwareDatetime, BaseModel, Field, ValidationError, computed_field
 
 from reroute.gates import local_slack, schedule_change
 from reroute.tools.timeutil import parse_aware
@@ -65,6 +65,21 @@ class SavedPlan(BaseModel):
 
     def display(self) -> dict:
         return self.model_dump(mode="json", include={"summary", "who", "at", "agreed", "objected"})
+
+
+def valid_rows(rows):
+    """실시간 판정과 복원에서 잘못된 한 줄만 제외한다."""
+    for row in rows if isinstance(rows, list) else []:
+        try:
+            yield row, SavedPlan.model_validate(row)
+        except ValidationError:
+            continue
+
+
+def validated(rows) -> list[SavedPlan]:
+    """원문과 임의의 요약을 버린다."""
+    valid = {plan.event_id: plan for _, plan in valid_rows(rows)}
+    return sorted(valid.values(), key=lambda p: p.at)[-MAX_PLANS:]
 
 
 def bind(state: TripState, rows: list[dict]) -> None:

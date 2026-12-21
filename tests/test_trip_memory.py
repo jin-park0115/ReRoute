@@ -1,12 +1,13 @@
 """Supabase 요청 경계만 대체한다. 사용자 상태, 카드, 추천·삭제는 실제 경로를 지난다."""
 
 import base64
+import hashlib
 import json
 from collections import OrderedDict
 from datetime import datetime, timedelta
 from email.message import EmailMessage
 from urllib.parse import parse_qs, urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -34,6 +35,18 @@ def db(monkeypatch, gmail_inbox):
 
     def request(method, url, *, headers, params=None, json=None, **kwargs):
         assert headers["apikey"] == "sb_publishable_test"
+        if url.endswith("/rest/v1/rpc/save_slack_plans"):
+            assert method == "POST" and "Authorization" not in headers
+            assert set(json) == {"p_trip", "p_owner", "p_key", "p_plans"}
+            row = rows.get(json["p_trip"])
+            if flags["fail"]:
+                raise httpx.ConnectError("private failure")
+            if (not row or row["user_id"] != json["p_owner"] or row.get("finished_at")
+                    or row.get("slack_plan_writer") != hashlib.sha256(json["p_key"].encode()).hexdigest()):
+                return httpx.Response(200, json=False)
+            row["slack_plans"] = json["p_plans"]
+            flags["plan_writes"] = flags.get("plan_writes", 0) + 1
+            return httpx.Response(200, json=True)
         owner = owners.get(headers["Authorization"])
         if not owner:
             return httpx.Response(401)
@@ -124,7 +137,8 @@ def db(monkeypatch, gmail_inbox):
                 raise httpx.ConnectError("private failure")
             if flags["conflict"] or params["revision"] != f"eq.{row['revision']}":
                 return httpx.Response(200, json=[])
-            assert json["revision"] == row["revision"] + 1
+            if set(json) != {"slack_plan_writer"}:
+                assert json["revision"] == row["revision"] + 1
             row.update(json)
         return httpx.Response(200, json=[row])
 
@@ -992,12 +1006,40 @@ def test_gmail_token_stays_on_server_behind_httponly_cookie(db, personal_inbox, 
     assert a.get("/gmail/session").json()["expires_at"] == 0
     assert a.get("/bookings").status_code == 403
 
-    # 로그아웃하면 지운다
+    # 로그아웃하면 지운다. 지운 쿠키의 복사본도 다시 쓰지 못한다
     gmail(a, "fake-A")
     sid = a.cookies[gmail_session.COOKIE]
     gmail(a, None)
-    assert gmail_session._key(sid) not in gmail_session._SESSIONS and gmail_session.COOKIE not in a.cookies
+    assert gmail_session.COOKIE not in a.cookies
     assert a.get("/bookings").status_code == 403
+    a.cookies.set(gmail_session.COOKIE, sid)
+    assert a.get("/gmail/session").json()["expires_at"] == 0
+
+
+def test_gmail_session_survives_server_restart(db, personal_inbox, monkeypatch):
+    """배포·Render 잠들기로 서버가 다시 시작해도 남은 55분 동안은 끊기지 않는다(메모리에 두면 끊겼다)."""
+    from cryptography.fernet import Fernet
+
+    from reroute import gmail_session
+
+    monkeypatch.setenv("GMAIL_WATCH_KEY", Fernet.generate_key().decode())
+    gmail_session._fernet.cache_clear()
+    a = start()
+    until = a.post("/gmail/session", json={"token": "fake-A"}).json()["expires_at"]
+    value = a.cookies[gmail_session.COOKIE]
+    assert "fake-A" not in value  # 쿠키에는 암호문만
+    gmail_session._CLOSED.clear()  # 재시작: 프로세스 메모리가 비고 키를 환경변수에서 다시 읽어도
+    gmail_session._fernet.cache_clear()
+    assert a.get("/gmail/session").json()["expires_at"] == until
+    assert a.get("/bookings").status_code == 200
+    # 다른 키로 만든 쿠키나 망가진 값은 받지 않는다
+    assert "=" not in value and '"' not in value  # 따옴표 없이 그대로 오가는 값
+    other = Fernet(Fernet.generate_key()).encrypt(gmail_session._fernet().decrypt(value + "=" * (-len(value) % 4))).decode().rstrip("=")
+    for bad in (other, value[:20] + ("A" if value[20] != "A" else "B") + value[21:], "garbage"):
+        a.cookies.clear()
+        a.cookies.set(gmail_session.COOKIE, bad)
+        assert a.get("/gmail/session").json()["expires_at"] == 0
+    gmail_session._fernet.cache_clear()
 
 
 @pytest.fixture
@@ -2580,7 +2622,15 @@ def _planning_trip():
     watch = session["slack_watch"] = api.slack_watch.Watch()
     watch.channel = api.slack_source.Channel("C_PRIVATE", "비공개")
     watch.generation = uuid4().hex
+    _bind_writer(session)
     return c, uid, session
+
+
+def _bind_writer(session):
+    store = trip_memory.Store("https://example.supabase.co", "sb_publishable_test", "Bearer A")
+    watch = session["slack_watch"]
+    watch.archive, watch.write_plans = store.open_plans(store.load(UUID(session["instance_id"])))
+    watch.persisted = watch.archive
 
 
 def _plan_message(session, text, minute=0, who="동행자-aaaa"):
@@ -2610,52 +2660,127 @@ def test_slack_plans_poll_restart_and_isolation(db, monkeypatch):
     assert "slack_plans" not in rows[other_id]["itinerary"]
     assert start("B").get("/trip", headers={"X-Trip-Id": uid}).status_code >= 400
     response = c.get("/slack/watch", headers={"X-Trip-Revision": "0"})
-    assert response.headers["X-Trip-Revision"] == "1"
+    assert response.headers["X-Trip-Revision"] == "0"
     plans = response.json()["plans"]
     assert plans[0] == {"summary": "날짜 미정 19:00 · 저녁 · 흑돼지", "who": "동행자-aaaa",
                         "at": "2026-12-21T14:00:00+09:00", "agreed": ["동행자-bbbb"], "objected": ["동행자-cccc"]}
     assert response.json()["notices"] == []
-    stored = rows[uid]["itinerary"]["slack_plans"]
+    stored = rows[uid]["slack_plans"]
     assert len(stored) == 3 and stored[0]["day"] is None
     assert stored[1]["day_label"] == "1일차" and stored[2]["day"] == "2027-01-15"
     assert set(stored[0]) == {"summary", "who", "at", "agreed", "objected", "event_id", "day", "day_label", "time", "topic"}
     assert not any(word in json.dumps(rows[uid], ensure_ascii=False) for word in ("먹자", "맛있대", "C_PRIVATE", "싫어"))
-    assert c.get("/slack/watch").headers["X-Trip-Revision"] == "1"
-    assert c.get("/slack/watch", headers={"X-Trip-Revision": "0"}).status_code == 412
+    assert c.get("/slack/watch").headers["X-Trip-Revision"] == "0"
+    assert c.get("/slack/watch", headers={"X-Trip-Revision": "99"}).is_success
     trip_memory._active.clear()
     restored = trip(c)
     assert restored["slack"]["plans"] == plans
     assert not restored["slack"]["active"] and not restored["slack"]["connected"]
     assert not restored["items"] and not restored["slack"]["notices"]
-    assert rows[uid]["revision"] == 1
+    assert rows[uid]["revision"] == 0
     # 여행 설정의 선호 기억 삭제는 거절 이력만 지운다.
     assert c.delete("/memory").is_success
     trip_memory._active.clear()
     assert trip(c)["slack"]["plans"] == plans
 
 
-def test_slack_plans_trip_read_retries_and_preserves_other_data(db):
+def test_slack_plans_retry_and_preserve_other_data(db):
     rows, flags = db
     c, uid, session = _planning_trip()
     previous = rows[uid]["itinerary"].copy()
-    _plan_message(session, "첫날 저녁 7시에 흑돼지 먹자")
     flags["fail"] = True
-    assert c.get("/trip").status_code == 503
+    _plan_message(session, "첫날 저녁 7시에 흑돼지 먹자")
+    assert "저장" in c.get("/slack/watch").json()["error"]
     assert rows[uid]["itinerary"] == previous
     flags["fail"] = False
+    _plan_message(session, "첫날 저녁 7시에 흑돼지 먹자")
     plans = trip(c)["slack"]["plans"]
-    assert len(plans) == 1
-    assert rows[uid]["itinerary"] == {**previous, "slack_plans": rows[uid]["itinerary"]["slack_plans"]}
+    assert len(plans) == 1 and flags["plan_writes"] == 1
+    assert rows[uid]["itinerary"] == previous
     assert c.post("/slack/watch", json={"action": "disconnect"}).is_success
+    assert rows[uid]["slack_plan_writer"] is None
     trip_memory._active.clear()
     assert trip(c)["slack"]["plans"] == plans
+
+
+def test_slack_detection_saves_before_first_get_and_skips_malformed_rows(db):
+    rows, flags = db
+    c, uid, session = _planning_trip()
+    _plan_message(session, "저녁 7시에 흑돼지 먹자")
+    session["slack_watch"].plans.append({"who": "잘못된 기록"})
+    assert len(c.get("/slack/watch").json()["plans"]) == 1
+    _plan_message(session, "1월 15일에 제주 가자", 1)
+    trip_memory._active.clear()  # 감지 직후, 다음 요청 전 재시작
+    assert flags["plan_writes"] == 2 and len(rows[uid]["slack_plans"]) == 2
+    rows[uid]["slack_plans"].insert(1, {"topic": "비정상"})
+    assert len(trip(c)["slack"]["plans"]) == 2
+    assert len(c.get("/slack/watch").json()["plans"]) == 2
+    assert flags["plan_writes"] == 2
+
+
+def test_slack_plan_does_not_expire_pending_card(db):
+    rows, _ = db
+    c, uid, session = _planning_trip()
+    card = c.post("/chat", json={"text": "예산 45000원으로 변경"}).json()["card"]["card_id"]
+    revision = str(rows[uid]["revision"])
+    _plan_message(session, "첫날 저녁 7시에 흑돼지 먹자")
+    assert c.get("/slack/watch").json()["plans"]
+    headers = {"X-Trip-Revision": revision}
+    assert c.post("/chat/confirm", json={"card_id": card}, headers=headers).is_success
+    assert trip(c)["options"]["max_extra_cost"] == 45000
+    assert len(rows[uid]["slack_plans"]) == 1
+    assert c.post("/chat/confirm", json={"card_id": card}, headers=headers).status_code == 412
+
+
+@pytest.mark.parametrize("push", [True, False])
+def test_slack_start_saves_without_a_followup_request(db, monkeypatch, push):
+    from types import SimpleNamespace
+
+    from reroute.pipeline import slack
+
+    rows, flags = db
+    monkeypatch.delenv("REROUTE_SLACK_LIVE", raising=False)
+    monkeypatch.setattr(api.slack_watch, "Thread", lambda **kw: SimpleNamespace(start=lambda: None))
+    c = start()
+    uid = c.post("/trips", json={"title": "기획 중"}).json()["instance_id"]
+    c.headers["X-Trip-Id"] = uid
+    url = "/slack/watch"
+    ticket = c.post(url, json={"action": "select", "value": "#제주여행"}).json()["trip"]["slack"]["ticket"]
+    assert c.post(url, json={"action": "start", "value": ticket}).is_success
+    session = next(s for s in trip_memory._active.values() if s["instance_id"] == uid)
+    watch = session["slack_watch"]
+    revision = rows[uid]["revision"]
+    msg = {"user": "UA", "ts": str(watch.started_at.timestamp() + 1), "text": "첫날 저녁 7시에 흑돼지 먹자"}
+    if push:
+        watch.push = True
+        monkeypatch.setattr(watch.account, "token_for", lambda _: "fixture")
+        watch.receive(watch.signal, msg)
+        watch.receive(watch.signal, msg)
+    else:
+        events = slack.to_events([msg], watch.channel.id, watch.latest)
+        monkeypatch.setattr(api.slack_source, "read", lambda *a, **kw: (events, {"ts": msg["ts"]}))
+        watch._poll(watch.signal, watch.channel, watch.latest, watch.started_at, watch.since)
+    trip_memory._active.clear()
+    assert rows[uid]["revision"] == revision and flags["plan_writes"] == 1
+    assert "먹자" not in str(rows[uid])
+    assert trip(c)["slack"]["plans"][0]["summary"] == "1일차 19:00 · 저녁 · 흑돼지"
+
+
+def test_slack_new_writer_excludes_old_watcher(db):
+    rows, _ = db
+    _, uid, session = _planning_trip()
+    _plan_message(session, "첫날 저녁 7시에 흑돼지 먹자")
+    old = session["slack_watch"].write_plans
+    _bind_writer(session)
+    assert not old([])
+    assert len(rows[uid]["slack_plans"]) == 1
 
 
 def test_slack_plans_demo_reset_deletes_archive(db):
     rows, _ = db
     c = start()
     uid = c.headers["X-Trip-Id"]
-    rows[uid]["itinerary"]["slack_plans"] = [{
+    rows[uid]["slack_plans"] = [{
         "event_id": "SLK-1", "day": None, "day_label": None, "time": "19:00", "topic": "저녁",
         "who": "동행자A", "at": "2026-12-21T14:00:00+09:00", "agreed": [], "objected": [],
         "summary": "저장된 문장은 그대로 쓰지 않음",
@@ -2663,7 +2788,7 @@ def test_slack_plans_demo_reset_deletes_archive(db):
     trip_memory._active.clear()
     assert trip(c)["slack"]["plans"][0]["summary"] == "날짜 미정 19:00 · 저녁"
     assert c.post("/reset", json={"scenario_id": "S5"}).is_success
-    assert "slack_plans" not in rows[uid]["itinerary"]
+    assert not rows[uid]["slack_plans"]
     trip_memory._active.clear()
     assert not trip(c).get("slack", {}).get("plans")
 
@@ -2681,6 +2806,7 @@ def test_slack_plans_reopen_does_not_attach_replies_or_keep_raw_text(db, monkeyp
     watch = restored["slack_watch"] = api.slack_watch.Watch()
     watch.channel = api.slack_source.Channel("C_PRIVATE", "비공개")
     watch.generation = uuid4().hex
+    _bind_writer(restored)
     seen = []
     original = channel_filter.handle
 
