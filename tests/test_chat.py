@@ -386,6 +386,15 @@ def test_quotes_are_verbatim_and_listed(s1):
     assert mail["quote"] == "KE1207편 제주 도착 예정 시각이 18:00에서 20:30으로 변경되었습니다." and mail["quote"] in out["reply"]
 
 
+def test_booking_answer_leads_with_schedule_and_keeps_other_topics_in_sources(s1):
+    out = chat.respond(Intent(kind="ask", query="호텔 체크인 마감"), s1["state"], bookings=s1["bookings"])
+    first = out["citations"][0]
+    assert out["reply"].startswith(first["quote"])
+    assert "## 예시 기준" in out["reply"] and "국내선" not in out["reply"]
+    assert "checkin_until" not in str(out["citations"])
+    assert first["label"] not in out["reply"]
+
+
 def test_no_source_no_answer(s1, monkeypatch):
     monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False, **_: _Fake(Intent(kind="ask", query="스노클링 장비")))
     out = chat.reply("스노클링 장비 빌릴 수 있어?", s1["state"], mode="replay")
