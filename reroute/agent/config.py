@@ -2,14 +2,19 @@
 
 import json
 import os
+import warnings
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 
 from dotenv import load_dotenv
 from langchain_core.tracers.base import BaseTracer
+from langsmith import tracing_context
+from langsmith.address import AgentAddress, EnvAddressError, resolve_destination
 from langsmith.run_helpers import get_tracing_context
+from langsmith.utils import get_tracer_project
 
-from reroute.config import models
+from reroute.config import ModeError, models
 from reroute.tools.calc import pickup_done
 from reroute.tools.timeutil import as_utc, local_time, parse_aware
 
@@ -96,11 +101,35 @@ def trace_tags() -> list[str]:
     return [f"member:{member}"] if member else []
 
 
+def trace_destination() -> tuple[str | None, AgentAddress | None]:
+    """SDK가 지정한 에이전트 또는 프로젝트를 쓰고, 둘 다 없을 때만 팀 기본값을 쓴다."""
+    try:
+        project, address = resolve_destination()
+    except EnvAddressError:
+        raise ModeError(
+            "LangSmith 기록 위치를 확인해 주세요. LANGSMITH_PROJECT 하나 또는 "
+            "LANGSMITH_AGENT_ID와 LANGSMITH_AGENT_ENVIRONMENT 한 쌍만 설정하세요."
+        ) from None
+    if address is None and not get_tracer_project(return_default_value=False):
+        project = LANGSMITH_PROJECT
+    return project, address
+
+
+def trace_scope():
+    """호출 범위에서만 기록 위치를 정한다. 상위 실행의 추적 금지와 목적지를 우선한다."""
+    ctx = get_tracing_context()
+    if not langsmith_enabled() or ctx["enabled"] is False or ctx["parent"] or ctx["project_name"] or ctx["address"]:
+        return nullcontext()
+    try:
+        project, address = trace_destination()
+    except ModeError as exc:
+        warnings.warn(str(exc), stacklevel=2)
+        return tracing_context(enabled=False)
+    return tracing_context(**(ctx | {"project_name": project, "address": address}))
+
+
 def trace_callbacks() -> list:
-    if get_tracing_context().get("enabled") is False:
-        return []  # 개인 여행은 로컬에도 남기지 않는다.
-    """LangSmith가 켜져 있으면 자동 추적되므로 추가 콜백 없음, 아니면 로컬 기록."""
-    if langsmith_enabled():
-        os.environ.setdefault("LANGSMITH_PROJECT", LANGSMITH_PROJECT)
+    """개인 여행은 로컬에도 남기지 않는다. LangSmith가 켜져 있으면 SDK가 자동 추적한다."""
+    if get_tracing_context().get("enabled") is False or langsmith_enabled():
         return []
     return [LocalTraceWriter()]

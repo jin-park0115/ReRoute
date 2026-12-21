@@ -34,7 +34,13 @@ S5의 예제 여행과 거절 입력을 사용해 별개의 제안 두 건을 �
 
 테스트 모델은 도구를 호출할 순서만 정해 둔다. 여행 상태와 현재 선호를 읽고 지연을 계산한 뒤, 이동 대안 도구가 반환한 통과 후보 중 첫 번째를 고른다. 도구가 제시한 이동편과 최종 제안, 초안까지 이어지는 과정을 검증한다. 모델이 스스로 도구를 선택하는 능력은 이 테스트로 평가할 수 없다.
 
-`--langsmith`를 쓸 때는 실행 환경에 `LANGSMITH_TRACING=true`와 `LANGSMITH_API_KEY`를 설정한다. 프로젝트는 `LANGSMITH_PROJECT`를 따르며 기본값은 `reroute-dev`다. 예제 입력과 도구 결과가 해당 프로젝트에 기록된다. `replay`는 OpenAI 키와 모델 설정이 필요하고 기존 로컬 응답을 재사용할 수도 있다.
+`--langsmith`를 쓸 때는 실행 환경에 `LANGSMITH_TRACING=true`와 `LANGSMITH_API_KEY`를 설정한다. 예제 입력과 도구 결과가 선택한 위치에 기록된다. 팀 APAC 키를 쓰면 `LANGSMITH_ENDPOINT=https://apac.api.smith.langchain.com`을 설정한다.
+
+- 에이전트에 기록하려면 `LANGSMITH_AGENT_ID=reroute`와 `LANGSMITH_AGENT_ENVIRONMENT=local`을 함께 설정하고 기존 `LANGSMITH_PROJECT`는 제거한다.
+- 프로젝트에 기록하려면 `LANGSMITH_PROJECT`만 지정한다. 두 방식을 모두 생략하면 `reroute-dev`를 사용한다.
+- 두 방식을 섞거나 에이전트 설정 중 하나만 넣으면 시연 전송을 시작하지 않는다. 환경변수를 바꾸면 실행 중인 프로세스를 다시 시작한다.
+
+`replay`는 OpenAI 키와 모델 설정이 필요하고 기존 로컬 응답을 재사용할 수도 있다.
 
 LangSmith에서 `memory-demo` 태그를 찾는다. 테스트 기록 이름에는 `TEST · scripted`가 표시된다. 상위 실행의 Outputs에서 이력 건수와 추천 결과를 확인한 뒤, 세 번째 단계의 `get_user_policy`와 `find_alternatives`를 펼치면 거절 두 건이 추천 순위에 반영된 과정을 볼 수 있다. 네 번째 단계에서는 비교 입력의 선호 이력이 비어 있다.
 
