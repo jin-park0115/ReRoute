@@ -198,7 +198,7 @@ export function ChatPage({ r, go, askBooking, onReselect, onConnect, onAdd, onRe
           {sending && <UserBubble text={sending} />}
           {(busy || (API_URL && !trip && !error)) && (
             <p className="sub mt-4 flex items-center gap-2"><LoaderCircle size={16} className="animate-spin" aria-hidden />
-              {trip ? '확인하고 있어요' : '루티를 부르고 있어요. 서버가 쉬고 있었다면 1분쯤 걸려요.'}</p>
+              {trip ? '확인하고 있어요' : '루티를 부르고 있어요.'}</p>
           )}
         </div>
         {error && (
@@ -228,7 +228,7 @@ export function ChatPage({ r, go, askBooking, onReselect, onConnect, onAdd, onRe
           </details>
         )}
         {trip && !trip.expires_at && !busy && !asking && last?.card?.action.type !== 'airport_taxi' && (
-          <div className="mt-4 flex flex-wrap gap-2" aria-label="빠른 질문" role="group">
+          <div className="mt-4 flex w-full min-w-0 gap-2 overflow-x-auto overscroll-x-contain py-1 whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>button]:shrink-0" aria-label="빠른 질문" role="group">
             {lastChange?.after && !lastChange.undo && !trip.chat.at(-1)?.card && (
               <button type="button" className="min-h-11 rounded-3xl border border-field px-4 text-sm font-normal"
                 onClick={() => say('마지막 일정 변경 되돌리기')}>마지막 일정 변경 되돌리기</button>

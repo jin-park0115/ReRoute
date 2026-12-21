@@ -18,13 +18,10 @@ describe('진행 중인 개인 Gmail 여행', () => {
     expect(chat).not.toContain('렌터카 영업 마감')
   })
 
-  it('메일에 없는 값만 표시하고 정상 권한에는 재연결을 요구하지 않는다', () => {
+  it('정상 연결 중에는 누락된 이동 정보가 있어도 안내를 표시하지 않는다', () => {
     vi.mocked(gmailExpiresAt).mockReturnValue(Date.now() + 60000)
     const html = renderToStaticMarkup(<GmailNotice monitor={{ missing: ['렌터카 영업 마감', '공항 수하물 소요 시간'] }} />)
-    expect(html).toContain('렌터카 영업 마감')
-    expect(html).toContain('메일에 없는 이동 정보 2개') // 한 줄로 접힘
-    expect(html).toContain('공항 수하물 소요 시간')
-    expect(html).not.toContain('Gmail 다시 연결')
+    expect(html).toBe('')
   })
 
   it('Google이 거부한 권한과 일시적인 장애를 구분한다', () => {
@@ -36,6 +33,15 @@ describe('진행 중인 개인 Gmail 여행', () => {
     expect(render('unavailable')).not.toContain('Gmail 다시 연결')
     expect(render()).toBe('')
   })
+})
+
+it('설정 화면에서는 재연결을 짧게 안내하고 여행별 감지 동의 버튼도 유지한다', () => {
+  vi.mocked(gmailExpiresAt).mockReturnValue(0)
+  const html = renderToStaticMarkup(<GmailNotice compact tripId="one" onUpdate={vi.fn()}
+    monitor={{ missing: [], watch: { status: 'off' } }} />)
+  expect(html).toContain('Gmail 다시 연결')
+  expect(html).not.toContain('저장된 일정은 그대로')
+  expect(html).toContain('앱을 닫아도 지연·결항 확인하기')
 })
 
 it('탭에 토큰이 없어도 서버 감지와 결항을 표시하고 중지할 수 있다', () => {

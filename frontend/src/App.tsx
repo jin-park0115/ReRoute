@@ -66,7 +66,11 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
   const [filling, setFilling] = useState<'connect' | 'add' | null>(null) // 루티 탭 안에서 일정을 채우는 중: 읽을 곳 고르기·직접 추가
   const [addFrom, setAddFrom] = useState<'chat' | 'itinerary'>('chat') // 직접 추가를 연 곳: '나중에 할게요'로 돌아간다
   const { toast, node: toastNode } = useToast()
+  const canLeave = () => page !== 'settings' || window.dispatchEvent(new Event('settings-leave', { cancelable: true }))
   const go = (p: Page) => {
+    if (p === page || canLeave()) navigate(p)
+  }
+  const navigate = (p: Page) => {
     setPage(p)
     setLegacyId(undefined)
     setFilling(null)
@@ -125,14 +129,15 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
 
   // 햄버거 메뉴에서 고른 여행으로 바꾼다. 예전 버전 여행은 예약을 다시 골라 새로 만든다
   const pickTrip = async (t: TripSummary) => {
+    if (!canLeave()) return
     if (t.needs_reselection) {
-      go('bookings')
+      navigate('bookings')
       setLegacyId(t.id)
       return
     }
     try {
       r.sync(await chooseTrip(t))
-      go('home')
+      navigate('home')
     } catch (e) {
       toast(e instanceof Error ? e.message : '여행을 열지 못했어요.')
     }
@@ -179,10 +184,11 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
   return (
     <main className="mx-auto min-h-dvh max-w-[440px] bg-white px-[21px] pb-[calc(184px+env(safe-area-inset-bottom))] min-[600px]:shadow-[0_0_55px_#173c431a] max-[370px]:px-3.5">
       {demo && <DemoPanel r={r} />}
-      <Header onMenu={personal && API_URL ? () => setMenu(true) : undefined} onSettings={trip ? () => go('settings') : undefined}
+      <Header onMenu={personal && API_URL ? () => setMenu(true) : undefined} onSettings={trip && page !== 'settings' ? () => go('settings') : undefined}
         onBookings={() => go('bookings')} />
       {personal && !demo && page !== 'bookings' && page !== 'chat' && r.personalTrip?.gmail_monitor &&
-        <GmailNotice key={r.personalTrip.instance_id} monitor={r.personalTrip.gmail_monitor} tripId={r.personalTrip.instance_id} onUpdate={r.busy ? undefined : r.sync} />}
+        <GmailNotice key={r.personalTrip.instance_id} monitor={r.personalTrip.gmail_monitor}
+          compact={page === 'settings'} tripId={r.personalTrip.instance_id} onUpdate={r.busy ? undefined : r.sync} />}
       {r.connectionError && <p role="alert" className="box text-warn">{r.connectionError}</p>}
       {body}
       {bare && <BottomBar page={page} go={go} />}
