@@ -629,6 +629,8 @@ def _reply(event: Event, state: TripState) -> Decision | None:
             return None
         if rec["status"] == "confirmed" or (who is not None and who == rec.get("who")):
             return None  # 이미 확정된 것에 대한 맞장구, 제안한 사람 자신의 "ㅇㅋ"는 새 결정이 아니다
+        if event.source == "slack" and not _addressed(text, yes, rec, state):
+            return None  # "오늘 날씨 좋다"의 "좋다"는 날씨 이야기다: 제안에 대한 동의로 읽지 않는다
         if _rival(event, state, rec) and not (_CLOCK.search(schedule_change._digits(text))):
             # 같은 대화에 같은 항목의 다른 제안이 함께 열려 있고 "ㅇㅋ"만 왔다 → 어느 쪽 동의인지 몰라 확정하지 않는다
             label = "어느 제안에 동의했는지 모름"
@@ -646,6 +648,29 @@ def _reply(event: Event, state: TripState) -> Decision | None:
     return Decision(decision="clue_only_unverified", citations=_cite(event, quote), schedule_change=shown,
                     reason=f"{rec['item']} · {label} · 일정 그대로, 사람이 확인")
 
+
+
+_SHORT_AGREE = re.compile(
+    r"(?:응|어|오|아|웅|엉|네|넹|예|음|그럼|난|나|나도|나는|저도|저는|전|우리|다들|완전|진짜|너무|넘|엄청|다|"
+    r"그거|그게|그것도|그렇게|ㅇㅇ|ㅇㅋ|ok|콜)*"
+    r"(?:ㅇㅋ|ㅇㅇ|오키|오케이|ok|콜|ㄱㄱ|고고|찬성|좋아|좋다|좋지|좋음|좋네|굿|그래|그러자|그렇게하자|그렇게해|그렇게ㄱ|"
+    r"괜찮아|괜찮음|괜찮지|괜춘|상관없|👍)"
+    r"(?:요|용|염|어|음|지|네|다|함|해|하자|ㅇ|ㅇㅇ|ㅇㅋ|좋아|그래|굿|콜|ㄱㄱ|👍){0,3}",
+    re.IGNORECASE)
+_AGREE_LEAD = re.compile(r"(?:응|어|오|아|웅|엉|네|넹|예|음|그럼|난|나도|저도)?$")
+
+
+def _addressed(text: str, yes: re.Match, rec: dict, state: TripState) -> bool:
+    """동의 낱말이 방금 제안을 향한 말인가. 짧은 동의만 있는 말("ㅇㅋ", "나도 좋아"), 동의 낱말로 시작하는 말
+    ("ㅇㅇ 근데 피곤해"), 제안의 시각이나 그 일정을 가리키는 말이 함께 있는 말("8시 괜찮아", "약속 좋다")만 동의로 본다.
+    "오늘 날씨 좋다"처럼 다른 대상을 두고 한 "좋다"는 동의가 아니다(반대 쪽 _SHORT_OBJECTION과 같은 기준)."""
+    if _SHORT_AGREE.fullmatch(re.sub(r"[\s.!?~ㅋㅎㅠㅜ,^]", "", text)):
+        return True
+    if _AGREE_LEAD.match(re.sub(r"[\s.!?~ㅋㅎㅠㅜ,^]", "", text[:yes.start()])):
+        return True
+    item = next((i for i in state.items if i.id == rec["item_id"]), None)
+    topic = schedule_change.REFERS.get(item.type) if item else None
+    return bool(_CLOCK.search(schedule_change._digits(text)) or (topic and topic.search(text)))  # "오늘"만으로는 제안을 가리키지 않는다
 
 def _detect(event: Event, state: TripState) -> ScheduleChange | None:
     seen = changes(state)

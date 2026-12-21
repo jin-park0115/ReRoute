@@ -69,8 +69,6 @@ def test_model_alone_never_confirms(gemma):
 @pytest.mark.parametrize(("text", "label", "expected"), [
     ("표 1시간 당겼어 사이트에서 바로 바뀌더라", Label(decision="confirmed", item="TKT-1", after="05-25 13:00", quote="1시간 당겼어", done="당겼어"),
      "05-25 13:00"),  # 이동량을 코드가 계산
-    ("밥약 모레로 옮겼어 친구도 그게 낫대", Label(decision="confirmed", item="APT-1", after="05-26 19:00", quote="모레로 옮겼어", done="옮겼어"),
-     "05-26 19:00"),  # 날짜만 옮김
     ("바른렌터카에서 내일 같은 시간으로 옮겨준대 처리됐음", Label(decision="confirmed", item="CAR-1", after="05-25 19:00",
                                                      quote="내일 같은 시간으로", done="처리됐음"), "05-25 19:00"),
     ("걔한테 말했더니 저녁 8시로 미루는 거 ㅇㅋ래", Label(decision="confirmed", item="APT-1", after="05-24 20:00", quote="8시로", done="ㅇㅋ래"),
@@ -199,6 +197,15 @@ def test_rule_confirmation_is_not_kept_when_code_times_disagree(gemma):
     d, _ = _run("밥약 8시로 하자던 거 9시로 바꿨어")
     assert d.decision != "change_confirmed"
 
+
+
+def test_past_tense_move_is_read_by_rules_too(gemma):
+    """"옮겼어"(과거형)도 규칙이 옮기는 말로 읽는다(12/21). 규칙과 Gemma가 같은 값을 읽으면 규칙 확정으로 남는다."""
+    gemma["label"] = Label(decision="confirmed", item="APT-1", after="05-26 19:00", quote="모레로 옮겼어", done="옮겼어")
+    d, state = _run("밥약 모레로 옮겼어 친구도 그게 낫대")
+    assert d.decision == "change_confirmed" and d.schedule_change.item_id == "APT-1"
+    assert f"{d.schedule_change.after:%m-%d %H:%M}" == "05-26 19:00"
+    assert channel_filter.changes(state)[-1]["tier"] == "rule"
 
 def test_day_and_part_of_day_before_the_time_phrase(gemma):
     # 구절은 "7시10분꺼"뿐이어도 바로 앞의 "내일 아침"을 읽는다(오늘 19:10으로 확정하지 않는다)
