@@ -186,3 +186,17 @@ def test_answer_override_runs_the_other_branch_without_touching_the_scenario(run
 def test_answer_override_only_changes_user_answers_with_valid_values(runs):
     with pytest.raises(ValueError, match="사용자 답이 아닌"):
         runner.replay("S3", "cached", runs, answers={"EVT-301": {"body": "다른 소식"}})
+
+
+@pytest.mark.parametrize("answers, message", [
+    ({"EVT-typo": {"value": True, "body": "네"}}, "없는 이벤트: EVT-typo"),
+    ({"EVT-302": {"value": "false", "body": "아니요"}}, "true/false만"),
+    ({"EVT-302": {"value": True}}, "본문도 함께"),
+    ({"EVT-302": {"event_id": "X", "value": True, "body": "네"}}, "value·body만"),
+    ({"EVT-302": {"type": "flight_cancelled"}}, "value·body만"),
+])
+def test_answer_override_rejects_bad_keys_before_saving(runs, answers, message):
+    # #286 리뷰: 잘못된 갈래가 대체 기록으로 저장되지 않게 실행 전에 멈춘다
+    with pytest.raises(ValueError, match=message):
+        runner.replay("S3", "cached", runs, answers=answers)
+    assert not list(runs.glob("S3*"))

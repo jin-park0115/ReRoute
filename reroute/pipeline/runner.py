@@ -29,6 +29,9 @@ def replay(scenario_id: str, mode: Mode = "replay", runs_dir: Path | None = None
     answers({이벤트 ID: 바꿀 필드})를 주면 사용자 답만 바꿔 다른 갈래를 돈다(#272 S3 수하물 있음·없음)."""
     runs_dir = runs_dir or RUNS  # 기본값을 정의 시점에 묶지 않음: 테스트가 RUNS를 바꾸면 그대로 따름
     state, events = load_scenario_inputs(scenario_id)
+    if unknown := sorted(set(answers or {}) - {e.event_id for e in events}):
+        # 오타 난 ID가 기본 답으로 조용히 돌아 잘못된 갈래가 저장되지 않게 실행 전에 멈춘다(#286 리뷰)
+        raise ValueError(f"{scenario_id}에 없는 이벤트: {', '.join(unknown)}")
     events = [_answered(e, (answers or {}).get(e.event_id)) for e in events]
     if budget is not None:
         state.traveler["max_extra_cost"] = budget
@@ -80,12 +83,21 @@ def replay(scenario_id: str, mode: Mode = "replay", runs_dir: Path | None = None
     return {"log": [l.model_dump(mode="json") for l in lines], "final_state": state, "path": out}
 
 
+ANSWER_FIELDS = {"value", "body"}  # 이벤트 ID·종류·필드는 바꾸지 않는다(Event가 extra="allow"라 직접 막는다)
+
+
 def _answered(event: Event, change: dict | None) -> Event:
     """사용자 답만 바꾸고 다시 검증한다(값 형식이 틀리면 여기서 멈춘다)."""
     if not change:
         return event
     if event.type != "user_answer":
         raise ValueError(f"{event.event_id}: 사용자 답이 아닌 소식은 바꾸지 않는다")
+    if extra := sorted(set(change) - ANSWER_FIELDS):
+        raise ValueError(f"{event.event_id}: 답의 value·body만 바꿀 수 있다({', '.join(extra)})")
+    if event.field == "traveler.checked_bag" and "value" in change and type(change["value"]) is not bool:
+        raise ValueError(f"{event.event_id}: 수하물 답은 true/false만 받는다")
+    if change.get("value", event.value) != event.value and "body" not in change:
+        raise ValueError(f"{event.event_id}: 값을 바꾸면 답 본문도 함께 바꾼다(원래 본문과 값이 어긋남)")
     return type(event).model_validate({**event.model_dump(), **change})
 
 
