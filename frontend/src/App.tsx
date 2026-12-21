@@ -61,6 +61,7 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
   // 온보딩(#167): 서버가 처음이라고 하면 취향부터 고른다. 값은 고르기 전 설정
   const [taste, setTaste] = useState<Traveler | 'checking' | null>(startOnboarding ? (API_URL ? 'checking' : {}) : demo && API_URL ? 'checking' : null)
   const [legacyId, setLegacyId] = useState(resumeLegacyId)
+  const [headerSlot, setHeaderSlot] = useState<HTMLSpanElement | null>(null)
   const [menu, setMenu] = useState(false)
   const [askBooking, setAskBooking] = useState(false)
   const [sharedRevision, setSharedRevision] = useState<number>()
@@ -159,7 +160,7 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
         : page === 'alternatives' ? <AlternativesPage key={r.session} {...props} />
           : page === 'chat' && filling === 'add' ? <AddItemPage {...props} onDone={(p) => { setAskBooking(false); go(p === 'chat' ? addFrom : p); setAddFrom('chat') }} />
           : page === 'chat' && filling === 'connect' ? <ConnectPage go={go} onGmail={() => { setAskBooking(false); go('bookings') }} />
-          : page === 'chat' ? <ChatPage key={r.session} {...props} askBooking={askBooking}
+          : page === 'chat' ? <ChatPage headerSlot={headerSlot} key={r.session} {...props} askBooking={askBooking}
             onReselect={id => { go('bookings'); setLegacyId(id) }} onConnect={() => { setFilling('connect'); window.scrollTo(0, 0) }}
             onAdd={() => { setFilling('add'); setAddFrom('chat'); window.scrollTo(0, 0) }}
             onRestart={(t) => { setAskBooking(false); setSharedRevision(t.shared_revision); setTaste(t.traveler) }} />
@@ -185,7 +186,7 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
   return (
     <main className="mx-auto min-h-dvh max-w-[440px] bg-white px-[21px] pb-[calc(184px+env(safe-area-inset-bottom))] min-[600px]:shadow-[0_0_55px_#173c431a] max-[370px]:px-3.5">
       {demo && <DemoPanel r={r} />}
-      <Header onHome={() => go('home')} onMenu={personal && API_URL ? () => setMenu(true) : undefined} onSettings={trip ? () => go('settings') : undefined}
+      <Header actionRef={setHeaderSlot} onHome={() => go('home')} onMenu={personal && API_URL ? () => setMenu(true) : undefined} onSettings={trip ? () => go('settings') : undefined}
         onBookings={() => go('bookings')} />
       {personal && !demo && page !== 'bookings' && page !== 'chat' && r.personalTrip?.gmail_monitor &&
         <GmailNotice key={r.personalTrip.instance_id} monitor={r.personalTrip.gmail_monitor}

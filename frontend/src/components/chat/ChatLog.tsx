@@ -2,15 +2,17 @@ import { useState, type Ref } from 'react'
 import { dayLabel, hhmm } from '../../services/tripView'
 import type { ChatMessage, HotelCheckin } from '../../types/records'
 import { splitReply, type Part } from '../../services/chatText'
+import { prepareReply, ReplyBody } from './ReplyBody'
 import { Badge, Evidence } from '../common/ui'
 import { FlightBooking } from '../flight/FlightBooking'
 
 interface Props {
+  animateLatest?: boolean
   chat: ChatMessage[]
   tz: string
   heldAt: number | null // 409로 바뀌지 않았다는 답의 위치
   busy: boolean
-  taxiCard?: Ref<HTMLDivElement>
+  replyAnchor?: Ref<HTMLDivElement>
   onChoose?: (text: string, pick: { card_id: string; choice: number }) => void
   onConfirm: (cardId: string, ok: boolean) => void
 }
@@ -25,7 +27,7 @@ function isSlackSetup(text: string) {
 
 
 /** 확인 카드는 서버 기록의 마지막 말일 때만 누를 수 있다 */
-export function ChatLog({ chat, tz, heldAt, busy, onConfirm, onChoose, taxiCard }: Props) {
+export function ChatLog({ animateLatest, chat, tz, heldAt, busy, onConfirm, onChoose, replyAnchor }: Props) {
   return chat.map((m, i) => {
     if (m.text === externalPlaceholder) return null
     if (m.role === 'user') return <UserBubble key={i} text={m.text} />
@@ -35,9 +37,10 @@ export function ChatLog({ chat, tz, heldAt, busy, onConfirm, onChoose, taxiCard 
     const rejectId = card?.action.type === 'user_approved' && card.reject_card_id
     const taxi = card?.action.type === 'airport_taxi'
     const choosing = open && !!onChoose && (taxi || card.action.type === 'weather_choice') && !!card.choices?.length
-    const reply = splitReply(m.text, choosing ? card.choices : undefined, card?.action.index)
+    const body = card ? { text: m.text } : prepareReply(m)
+    const reply = splitReply(body.text, choosing ? card.choices : undefined, card?.action.index)
     return (
-      <div key={i} ref={taxi && open ? taxiCard : undefined} className="box mr-8 scroll-mt-44 rounded-tl-md">
+      <div key={i} ref={((taxi && open) || (animateLatest && i === chat.length - 1)) ? replyAnchor : undefined} className={(animateLatest && i === chat.length - 1 ? 'fade-in motion-reduce:animate-none! ' : '') + (card ? 'box mr-8 scroll-mt-44 rounded-tl-md' : 'mt-3 scroll-mt-44 min-w-0 [&>details.box]:mt-2 [&>details.box]:bg-transparent [&>details.box]:p-0 [&>details.box>summary]:text-[13px] [&>details.box>summary]:py-2.5 [&>details.box>summary]:text-primary')}>
         {m.historical_card && <Badge tone="neutral">지난 카드 · 다시 실행할 수 없어요</Badge>}
         {m.card && (
           <div className="mb-2 flex flex-wrap gap-1.5">
@@ -46,11 +49,11 @@ export function ChatLog({ chat, tz, heldAt, busy, onConfirm, onChoose, taxiCard 
           </div>
         )}
         {i === heldAt && <div className="mb-2"><Badge>바뀌지 않음</Badge></div>}
-        <div className="space-y-1 break-words">
+        {!card ? <ReplyBody checkin={body.checkin} booking={body.booking} lines={reply.lines} /> : <div className="space-y-1 break-words">
           {reply.lines.map((parts, k) => (
-            <p key={k} className={k === 0 && card ? 'font-semibold' : undefined}><Line parts={parts} /></p>
+            <p key={k} className={k === 0 && card ? 'font-semibold' : undefined}><Line parts={parts} edit={k === 0 && card.action.type === 'edit_item'} /></p>
           ))}
-        </div>
+        </div>}
         {choosing && (
           <div role="group" aria-label={taxi ? '공항 택시 견적 선택' : '날씨 대안 선택'} className="mt-2 flex flex-col gap-2">
             {card!.choices!.map((label, n) => (
@@ -66,9 +69,12 @@ export function ChatLog({ chat, tz, heldAt, busy, onConfirm, onChoose, taxiCard 
         {!!m.card?.travel_options?.length && (
           <ol aria-label="이동 대안" className="mt-3 space-y-2 text-sm">
             {m.card.travel_options.map((option, index) => (
-              <li key={index} className="rounded-xl border border-field bg-white p-3">
+              <li key={index} className={`rounded-xl border bg-white p-3 ${option.recommended ? 'border-primary' : 'border-field'}`}>
                 <b>{index + 1}번 {option.name}</b> {option.recommended && <Badge>추천</Badge>}
-                <p>추가 비용 {option.cost.toLocaleString('ko-KR')}원 · {localTime(option.arrive, tz)} 도착 예상</p>
+                <dl className="my-2 grid grid-cols-[auto_1fr] gap-x-2 gap-y-1 tabular-nums [&_dd]:text-right [&_dd]:font-bold">
+                  <dt>추가 비용</dt><dd>{option.cost.toLocaleString('ko-KR')}원</dd>
+                  <dt>도착 예상</dt><dd>{localTime(option.arrive, tz)}</dd>
+                </dl>
                 <p className="sub">{option.reason}</p>
               </li>
             ))}
@@ -102,8 +108,8 @@ export function ChatLog({ chat, tz, heldAt, busy, onConfirm, onChoose, taxiCard 
           </div>
         )}
         {!!m.citations?.length && (
-          <Evidence summary={`출처 ${m.citations.length}개`} quotes={m.citations}
-            sources={Object.fromEntries(m.citations.map((c) => [c.source_record_id, { label: c.label }]))} />
+          <Evidence summary={`출처 ${m.citations.length}개`} quotes={m.citations} steps={body.steps}
+            sources={Object.fromEntries(m.citations.map((c) => [c.source_record_id, { label: c.label.replace(/^ReRoute 예제 데이터 가정\(.*\)$/, 'ReRoute 예제 데이터 가정') }]))} />
         )}
         {m.booking_card && <FlightBooking card={m.booking_card} tz={tz} />}
       </div>
@@ -111,7 +117,18 @@ export function ChatLog({ chat, tz, heldAt, busy, onConfirm, onChoose, taxiCard 
   })
 }
 
-function Line({ parts }: { parts: Part[] }) {
+function Line({ parts, edit }: { parts: Part[]; edit: boolean }) {
+  if (edit && parts.length === 1 && typeof parts[0] === 'string') {
+    const change = /^(.+): ((?:\d\d\/\d\d )?\d\d:\d\d) → ((?:\d\d\/\d\d )?\d\d:\d\d)\.(.*)$/.exec(parts[0])
+    if (change) return <>
+      {change[1]}
+      <span className="my-2 flex flex-wrap items-center gap-2 rounded-xl bg-white p-3 tabular-nums">
+        <span className="text-sub"><span className="sr-only">변경 전 </span>{change[2]}</span>
+        → <strong className="text-primary"><span className="sr-only">변경 제안 </span>{change[3]}</strong>
+      </span>
+      {change[4].trim()}
+    </>
+  }
   return parts.map((part, k) => typeof part === 'string' ? part : (
     <a key={k} href={part.href} target="_blank" rel="noopener noreferrer" className="text-primary underline">지도에서 보기</a>
   ))
@@ -153,6 +170,8 @@ function TravelDetails({ details, tz, open }: {
 
 function HotelCheckinDetails({ details, tz, open, busy }: { details: HotelCheckin; tz: string; open: boolean; busy: boolean }) {
   const [copyStatus, setCopyStatus] = useState('')
+  const late = open && details.deadline && details.estimated_arrival &&
+    Date.parse(details.estimated_arrival) > Date.parse(details.deadline)
   async function copyInquiry() {
     try {
       await navigator.clipboard.writeText(details.inquiry)
@@ -163,7 +182,8 @@ function HotelCheckinDetails({ details, tz, open, busy }: { details: HotelChecki
   }
 
   return (
-    <div className="mt-3 rounded-xl border border-field p-3">
+    <div className={`mt-3 rounded-xl border p-3 ${late ? 'border-orange-200 bg-orange-50' : 'border-field'}`}>
+      {late && <p className="mb-2 font-bold text-orange-900">체크인 마감 후 도착할 예정이에요. 숙소에 미리 문의해 주세요.</p>}
       <dl className="grid grid-cols-[1fr_auto] gap-x-2 gap-y-1">
         <dt>체크인 마감</dt><dd>{localTime(details.deadline, tz)}</dd>
         <dt>숙소 도착 예상</dt><dd>{localTime(details.estimated_arrival, tz)}</dd>
@@ -182,8 +202,8 @@ function HotelCheckinDetails({ details, tz, open, busy }: { details: HotelChecki
 
 export function UserBubble({ text }: { text: string }) {
   return (
-    <div className="mt-4 flex justify-end">
-      <p className="max-w-[85%] rounded-[18px] rounded-tr-md bg-primary px-4 py-3 break-words whitespace-pre-line text-white">
+    <div className="mt-7 flex justify-end">
+      <p className="max-w-[85%] rounded-[18px] rounded-tr-md bg-chosen-bg px-4 py-3 text-base leading-[1.65] break-keep whitespace-pre-line [overflow-wrap:anywhere]">
         <span className="sr-only">내 말: </span>{text}
       </p>
     </div>
