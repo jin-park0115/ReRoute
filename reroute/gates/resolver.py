@@ -1,17 +1,20 @@
-"""Conflict Resolver 1단계 (#209): 출처가 다른 정보가 서로 다를 때 무엇을 채택할지 한 곳에서 같은 규칙으로 정한다.
+"""Conflict Resolver (#209): 출처가 다른 정보가 서로 다를 때 무엇을 채택할지 한 곳에서 같은 규칙으로 정한다.
 
 LLM 없이 정해진 순서로만 비교한다(점수를 더하지 않는다).
   ① 같은 대상(subject)인지  ② 출처 권한(항목 종류별 표)  ③ 확정 수준  ④ 최신성(observed_at)
+     같은 출처 계열(항공사의 메일·문자처럼 같은 곳이 보낸 소식)은 먼저 늦게 말한 쪽만 남긴다: 늦은 소식이 정정이다.
+     계열이 다른데 권한이 높은 쪽이 더 오래된 소식이고 그 뒤에 낮은 출처가 다른 값을 말했으면 어느 쪽도 바로
+     믿지 않는다: 기존 값 유지 + 공식 재조회(항공) 또는 사용자 확인(2단계)
   ⑤ 그래도 못 가리면 들어온 순서로 정하지 않는다: 허용 범위 안이면 보수적인 값(더 늦은 시각),
      넘으면 기존 값 유지 + 공식 재조회(항공) 또는 사용자 확인.
-상태는 바꾸지 않고 판정(Ruling)만 돌려준다. 설계: ReRoute-notes/conflict-resolver-design.md (1단계는 항공 운항 시각).
+상태는 바꾸지 않고 판정(Ruling)만 돌려준다. 1단계 항공 운항 시각, 2단계 dedupe의 정정 판정 전부를 여기로 옮김.
 """
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
-RULES_VERSION = "cr-1"
+RULES_VERSION = "cr-2"
 
 # 항목 종류별 출처 권한(앞이 높다). 표에 없는 출처는 단서일 뿐 값으로 채택하지 않는다.
 # email_verified: 발신이 확인된 메일(sender_verified). 같은 메일이라도 확인 안 된 것보다 높다
@@ -20,13 +23,19 @@ AUTHORITY: dict[str, tuple[str, ...]] = {
     "booking": ("vendor_reply", "email_verified", "email", "user"),
     "appointment": ("slack_confirmed", "user"),
 }
+# 같은 곳이 보낸 소식의 계열. 계열 안에서는 늦게 말한 쪽이 정정이고, 권한표는 같은 시각 동점일 때만 쓴다
+FAMILY: dict[str, dict[str, str]] = {
+    "flight": {"kac": "airport", "email_verified": "airline", "email": "airline", "sms": "airline"},
+    "booking": {"vendor_reply": "vendor", "email_verified": "vendor", "email": "vendor", "user": "user"},
+}
 LEVEL = {"confirmed": 3, "estimated": 2, "proposed": 1, "clue": 0}
 TOLERANCE = {"flight": timedelta(minutes=5)}  # 같은 권한·시각에서 이만큼 차이면 늦은(보수적인) 값을 쓴다
 SOURCE_LABEL = {"kac": "공항 운항 정보", "email_verified": "항공사 메일(발신 확인)", "email": "메일", "sms": "문자",
                 "vendor_reply": "업체 회신", "user": "사용자 입력", "slack_confirmed": "Slack 확정 합의"}
 
 Outcome = Literal["adopt", "keep", "recheck", "ask_user"]
-Rule = Literal["single", "same", "authority", "level", "recency", "tie_conservative", "tie_recheck", "tie_ask", "untrusted"]
+Rule = Literal["single", "same", "authority", "authority_stale", "level", "recency", "tie_conservative", "tie_recheck",
+               "tie_ask", "untrusted"]
 
 
 @dataclass(frozen=True)
@@ -77,6 +86,10 @@ def _rank(kind: str, c: Claim) -> int | None:
     return table.index(c.authority) if c.authority in table else None
 
 
+def _family(kind: str, c: Claim) -> str:
+    return FAMILY.get(kind, {}).get(c.authority, c.authority)
+
+
 def _label(c: Claim) -> str:
     return SOURCE_LABEL.get(c.authority, c.authority)
 
@@ -92,8 +105,16 @@ def resolve(claims: list[Claim]) -> Ruling:
     trusted = [c for c in pool if _rank(kind, c) is not None]
     if not trusted:  # Slack·사용자 말만 있는 항공 시각: 단서로만 둔다
         return Ruling("keep", None, "untrusted", "공식 출처가 없는 소식이라 값으로 쓰지 않아요", tuple(pool))
+    # 같은 계열에서 더 늦게, 같거나 높은 확정 수준으로 말한 소식이 있으면 그것이 정정이다(늦은 '예상'은 확정을 못 덮는다)
+    corrected = [c for c in trusted if any(
+        _family(kind, d) == _family(kind, c) and d.observed_at > c.observed_at
+        and LEVEL.get(d.level, 0) >= LEVEL.get(c.level, 0) for d in trusted)]
+    trusted = [c for c in trusted if c not in corrected]
     if len({c.value for c in trusted}) == 1:
         chosen = trusted[-1]
+        if any(c.value != chosen.value for c in corrected):
+            return Ruling("adopt", chosen, "recency", f"{_label(chosen)}의 더 늦은 소식이에요",
+                          tuple(c for c in pool if c is not chosen))
         return Ruling("adopt", chosen, "single" if len(pool) == 1 else "same", "모두 같은 값이에요",
                       tuple(c for c in pool if c is not chosen))
 
@@ -105,6 +126,13 @@ def resolve(claims: list[Claim]) -> Ruling:
     best = [c for c in trusted if _rank(kind, c) == top]
     if len({c.value for c in best}) == 1:
         chosen = best[-1]
+        newer = [c for c in trusted if c.value != chosen.value and c.observed_at > chosen.observed_at]
+        if newer:  # 공식 값 뒤에 낮은 출처가 다른 값을 말했다: 정정일 수도, 잘못된 소식일 수도 있다
+            later = max(newer, key=_order)
+            reason = f"{_label(chosen)} 뒤에 온 {_label(later)}가 다른 값을 말해요"
+            if kind == "flight":
+                return Ruling("recheck", None, "authority_stale", f"{reason} · 공식 운항 정보로 다시 확인할게요", tuple(pool))
+            return Ruling("ask_user", None, "authority_stale", f"{reason} · 어느 쪽이 맞는지 확인해 주세요", tuple(pool))
         loser = next(c for c in trusted if c.value != chosen.value)
         return Ruling("adopt", chosen, "authority", f"{_label(chosen)}가 {_label(loser)}보다 우선해요", rest(chosen))
     # ③ 확정 수준

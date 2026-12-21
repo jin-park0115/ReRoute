@@ -121,3 +121,48 @@ def test_dedupe_same_time_is_order_independent(other, want):
 def test_dedupe_big_same_time_difference_is_held_for_recheck():
     out, state = gate_all(raw("EVT-201"), _same_time("2027-05-24T22:00:00+09:00", "email", True))
     assert out == [None, "hold"] and len(state.notified) == 1
+
+
+# 2단계: 시각이 다른 정정도 Resolver가 정한다(dedupe는 중복만)
+def test_airline_family_correction_is_adopted_but_a_late_estimate_does_not_cover_a_confirmation():
+    r = every_order([claim("email", t("18:30"), at=t("14:40"), verified=True), claim("sms", t("20:30"), at=t("16:00"))])
+    assert (r.outcome, r.chosen.source, r.rule) == ("adopt", "sms", "recency")  # 같은 항공사의 늦은 문자가 정정
+    r = every_order([claim("kac", t("19:10"), at=t("14:05")), claim("kac", t("19:30"), at=t("14:20"), level="estimated")])
+    assert (r.chosen.value, r.rule) == (t("19:10"), "level")
+
+
+def test_airline_news_after_an_airport_reading_is_rechecked():
+    r = every_order([claim("kac", t("19:05"), at=t("14:05")), claim("email", t("20:30"), at=t("14:30"), verified=True)])
+    assert (r.outcome, r.chosen, r.rule) == ("recheck", None, "authority_stale")
+    r = every_order([claim("kac", t("19:05"), at=t("14:30")), claim("email", t("20:30"), at=t("14:05"), verified=True)])
+    assert (r.outcome, r.chosen.source, r.rule) == ("adopt", "kac", "authority")  # 공식 정보가 더 늦으면 그대로 채택
+    car = ("booking", "CAR-1", "pickup")
+    r = every_order([claim("vendor_reply", t("19:00"), at=t("10:00"), subject=car),
+                     claim("user", t("21:00"), at=t("11:00"), subject=car)])
+    assert (r.outcome, r.rule) == ("ask_user", "authority_stale")  # 업체 회신 뒤 사용자가 바꾼 시각: 사용자 확인
+
+
+def _kac(after, at):
+    return {**raw("EVT-401"), "event_id": f"EVT-KAC-{at[:2]}", "source": "kac", "source_record_id": f"kac-{at}",
+            "after": f"2027-05-24T{after}:00+09:00", "occurred_at": f"2027-05-24T{at}:00+09:00"}
+
+
+def _mail(after, at):
+    return {**raw("EVT-401"), "event_id": f"EVT-ML-{at[:2]}", "source_record_id": f"mail-{at}",
+            "after": f"2027-05-24T{after}:00+09:00", "occurred_at": f"2027-05-24T{at}:00+09:00"}
+
+
+@pytest.mark.parametrize("airport_first", [True, False])
+def test_dedupe_holds_airline_news_that_contradicts_a_newer_or_older_airport_reading(airport_first):
+    airport, mail = _kac("19:05", "14:05"), _mail("20:30", "14:30")
+    out, state = gate_all(*((airport, mail) if airport_first else (mail, airport)))
+    # 공항 정보 뒤에 온 다른 항공사 메일도, 메일 뒤에 늦게 온 더 이른 공항 정보도 바로 믿지 않고 보류한다
+    assert out[0] != "hold" and out[1] == "hold"
+    first = (airport if airport_first else mail)["event_id"]
+    assert [r["event_id"] for r in state.notified if r.get("key")] == [first]  # 보류한 값은 최신 값으로 남기지 않는다
+
+
+def test_dedupe_keeps_ignoring_late_past_news_from_the_same_family():
+    out, _ = gate_all(raw("EVT-401"), raw("EVT-402"), {**raw("EVT-401"), "event_id": "EVT-OLD",
+                                                        "source_record_id": "old", "occurred_at": "2027-05-24T14:10:00+09:00"})
+    assert out == [None, None, "silent_duplicate"]
