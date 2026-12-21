@@ -12,7 +12,8 @@ from reroute.tools.timeutil import add_minutes, as_utc
 
 STALE = "일정이나 이동 조건이 바뀌었어요. 출발지와 목적지를 다시 알려 주세요."
 PROMPT = "지금 출발할 곳과 목적지를 알려 주세요. 예를 들어 ‘서울역에서 경복궁까지’라고 입력해 주세요."
-ALIASES = {"숙소": "hotel", "호텔": "hotel", "약속": "appointment", "약속장소": "appointment"}
+ALIASES = {"숙소": "hotel", "호텔": "hotel", "공항근처숙소": "hotel", "공항근처호텔": "hotel",
+           "약속": "appointment", "약속장소": "appointment"}
 
 
 def _items(state):
@@ -56,15 +57,21 @@ def _terms(state):
             [i.model_dump() for i in state.items], list(state.plan), [dict(leg) for leg in state.legs])
 
 
-def start(s, text, now):
-    state = s["state"]
+def route_names(text):
+    """출발지와 목적지를 먼저 나눠 ‘공항 근처 숙소’의 공항을 출발지로 읽지 않는다."""
     match = re.fullmatch(r"\s*(?:지금\s*)?(?:(.{1,100}?)(?:에서|인데|에\s*있어(?:요)?)[,. ]*)?(.{1,100}?)까지.*", text)
     if not match:
+        return "", ""
+    return (match[1] or "").strip(), match[2].strip()
+
+
+def start(s, origin, destination, now):
+    state = s["state"]
+    if not destination:
         return _answer(PROMPT, input_route=True)
-    origin, destination = match.groups()
-    recent = not origin or origin.strip() in ("여기", "현재 위치", "현위치")
-    starts = _recent(state, now) if recent else _options(state, origin.strip())
-    ends = _options(state, destination.strip())
+    recent = not origin or origin in ("여기", "현재 위치", "현위치")
+    starts = _recent(state, now) if recent else _options(state, origin)
+    ends = _options(state, destination)
     if not ends:
         return _answer("목적지를 특정할 수 없어요. " + PROMPT, input_route=True)
     if not starts:

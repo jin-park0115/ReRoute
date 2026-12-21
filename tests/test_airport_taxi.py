@@ -634,6 +634,61 @@ def test_chat_taxi_cannot_afford_or_lost_flight(room):
     assert not api._S.get("airport_taxi") and len(requests) == 2
 
 
+def test_airport_in_lodging_description_keeps_explicit_origin(room, monkeypatch):
+    c, body, requests, _, state = room
+    state.traveler["checked_bag"] = None
+    hotel = next(i for i in state.items if i.type == "hotel")
+    hotel.place_coords = body["destination"]
+    searches = []
+
+    def search(query):
+        searches.append(query)
+        return [(query, {"latitude": 33.46, "longitude": 126.94})]
+
+    monkeypatch.setattr(routes, "taxi_places", search)
+    first = _ask(c, "성산일출봉에서 공항 근처 숙소까지 택시비 얼마야?")
+    assert "출발지 ‘성산일출봉’" in first["text"] and not searches
+    ready = _confirm(c, first)
+    assert f"성산일출봉 → {hotel.display_name}" in ready["text"] and not requests
+    assert searches == ["성산일출봉"]
+    quote = _confirm(c, ready)
+    assert "10,000원" in quote["text"]
+    params = requests[0][1]["params"]
+    assert (params["origin"], params["destination"]) == ("126.94,33.46", "126.53,33.48")
+
+
+@pytest.mark.parametrize("with_flight", [False, True])
+def test_named_airport_as_destination_is_a_place_not_an_arrival(room, monkeypatch, with_flight):
+    c, _, requests, _, state = room
+    state.traveler["checked_bag"] = None
+    if not with_flight:
+        state.items.clear()
+        state.plan.clear()
+        api._S.update(gmail=False, clock="live")
+        _ask(c, "장소 간 택시 견적")
+    places = {"서울역": (37.55, 126.97), "김포공항": (37.56, 126.79)}
+    searches = []
+
+    def search(query):
+        searches.append(query)
+        lat, lon = places[query]
+        return [(query, {"latitude": lat, "longitude": lon})]
+
+    monkeypatch.setattr(routes, "taxi_places", search)
+    first = _ask(c, "서울역에서 김포공항까지 택시비 얼마야?" if with_flight else "서울역에서 김포공항까지")
+    assert "출발지 ‘서울역’" in first["text"] and not searches
+    second = _confirm(c, first)
+    assert "목적지 ‘김포공항’" in second["text"] and searches == ["서울역"]
+    ready = _confirm(c, second)
+    assert "서울역 → 김포공항" in ready["text"] and not requests
+    assert searches == ["서울역", "김포공항"]
+    quote = _confirm(c, ready)
+    params = requests[0][1]["params"]
+    assert (params["origin"], params["destination"]) == ("126.97,37.55", "126.79,37.56")
+    _confirm(c, quote)
+    assert api._S["place_taxi"].cost == 10000 and not api._S.get("airport_taxi")
+
+
 def test_general_taxi_without_flights_or_saved_items(room, monkeypatch):
     c, _, requests, summary, state = room
     api._S.update(gmail=False, clock="live")

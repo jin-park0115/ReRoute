@@ -127,11 +127,16 @@ def reply(s, text, button=None, *, now=None):
         return _saved(s)
     if not taxi.available(s) or not (entering or re.search(r"공항(?:에서|택시)|택시(?:비|요금|견적|로얼마)", compact)):
         return None
-    if re.search(r"공항(?:으로|까지|가는|갈)|택시(?:비|요금)?(?:가|는)?(?:비싸|싫)|부르|불러|예약해|호출해", compact):
+    if re.search(r"택시(?:비|요금)?(?:가|는)?(?:비싸|싫)|부르|불러|예약해|호출해", compact):
+        return None
+    origin, destination = place_taxi.route_names(text)
+    if origin and not origin.endswith("공항"):
+        return place_taxi.start(s, origin, destination, now)
+    if re.search(r"공항(?:으로|까지|가는|갈)", compact):
         return None
     if "공항" not in compact:
         if "장소간" in compact or "까지" in compact or not taxi.airports(s):
-            return place_taxi.start(s, text, now)
+            return place_taxi.start(s, origin, destination, now)
         if "택시견적" not in compact and not re.fullmatch(r"택시(?:비|요금)(?:얼마.*|알려.*|보여.*)?", compact):
             return None
     if not taxi.airports(s):
