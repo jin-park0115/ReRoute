@@ -12,6 +12,7 @@ const tokens = (id: string, guest = false) => ({
 })
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
 const network = vi.fn()
+const opened = () => json({ expires_at: Date.now() + 55 * 60_000 }) // 서버 Gmail 세션 응답
 function store() {
   const map = new Map<string, string>()
   return {
@@ -51,7 +52,7 @@ describe('개인 Gmail 동의', () => {
   })
 
   it.each(['취소', '토큰 없음'])('Gmail 동의 실패(%s)에도 기존 로그인과 여행 선택을 유지한다', async reason => {
-    const { googleRedirect, gmailHeaders, resumeBookings } = await import('./googleAuth')
+    const { googleRedirect, gmailExpiresAt, resumeBookings } = await import('./googleAuth')
     const { startAccount } = await import('../pages/AccountPage')
     const previous = JSON.stringify(tokens('A'))
     localStorage.setItem(storage, previous)
@@ -62,41 +63,54 @@ describe('개인 Gmail 동의', () => {
     expect((await startAccount())?.message).toContain('메일 연결 없이도')
     expect(localStorage.getItem(storage)).toBe(previous)
     expect(JSON.parse(sessionStorage.getItem(active)!).id).toBe('trip-A')
-    expect(gmailHeaders('A', '/trip')).toEqual({})
+    expect(gmailExpiresAt()).toBe(0)
     expect(resumeBookings()).toBeFalsy()
     expect(network).toHaveBeenCalledTimes(reason === '취소' ? 0 : 1)
   })
 
-  it('동의한 계정의 예약과 여행 요청만 같은 탭에서 한시적으로 허용한다', async () => {
-    const { googleRedirect, takeCallback, completeGoogle, gmailHeaders } = await import('./googleAuth')
+  it('동의한 토큰은 서버 세션에 한 번 넘기고 브라우저에는 남기지 않는다', async () => {
+    const { googleRedirect, takeCallback, completeGoogle, gmailExpiresAt } = await import('./googleAuth')
     await googleRedirect(origin)
     network.mockResolvedValueOnce(json(tokens('A')))
     await completeGoogle(takeCallback()!)
-    expect(gmailHeaders('A', '/bookings')).toEqual({})
+    expect(gmailExpiresAt()).toBe(0)
+    expect(network).toHaveBeenCalledTimes(1) // 로그인만 하면 Gmail 세션을 만들지 않는다
     const url = new URL(await googleRedirect(origin, true))
     expect(url.searchParams.get('login_hint')).toBe('A@example.test')
     expect(url.searchParams.get('scopes')).toContain('https://www.googleapis.com/auth/gmail.readonly')
-    network.mockResolvedValueOnce(json(tokens('A')))
+    network.mockResolvedValueOnce(json(tokens('A'))).mockResolvedValueOnce(opened())
     await completeGoogle(takeCallback()!)
+    const [endpoint, req] = network.mock.calls[2]
+    expect(endpoint).toBe(backend + '/gmail/session')
+    expect(req.method).toBe('POST')
+    expect(JSON.parse(req.body)).toEqual({ token: 'do-not-save' })
+    expect(req.headers.Authorization).toBe('Bearer access-A')
     expect(localStorage.getItem(storage)).not.toContain('do-not-save')
     expect(sessionStorage.getItem(storage + '.google.flow')).toBeNull()
-    expect(gmailHeaders('A', '/bookings?start=2027-01-15')).toEqual({ 'X-Gmail-Access': 'do-not-save' })
-    expect(gmailHeaders('A', '/trip')).toEqual({ 'X-Gmail-Access': 'do-not-save' })
-    expect(gmailHeaders('B', '/trip')).toEqual({})
-    for (const path of ['/chat', '/trips', '/trip/reset', '/slack/oauth/start']) {
-      expect(gmailHeaders('A', path)).toEqual({})
-    }
-    const now = Date.now()
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 56 * 60_000)
-    expect(gmailHeaders('A', '/trip')).toEqual({})
-    clock.mockRestore()
+    expect(gmailExpiresAt()).toBeGreaterThan(Date.now())
+  })
+
+  it('새로고침 뒤 같은 계정의 서버 Gmail 세션을 이어 받고 끝난 세션은 무시한다', async () => {
+    localStorage.setItem(storage, JSON.stringify(tokens('A')))
+    const until = Date.now() + 30 * 60_000
+    network.mockResolvedValueOnce(json({ expires_at: until }))
+    const a = await import('./googleAuth')
+    await a.loadGmail()
+    expect(network.mock.calls[0][0]).toBe(backend + '/gmail/session')
+    expect(network.mock.calls[0][1].method).toBe('GET')
+    expect(a.gmailExpiresAt()).toBe(until)
+    localStorage.setItem(storage, JSON.stringify(tokens('B')))
+    expect(a.gmailExpiresAt()).toBe(0) // 다른 계정이면 쓰지 않는다
+    network.mockResolvedValueOnce(json({ expires_at: 0 }))
+    await a.loadGmail()
+    expect(a.gmailExpiresAt()).toBe(0)
   })
 
   it('여행 기간은 계정별로 유지하고 조회에는 해당 Google 토큰과 Supabase 인증을 함께 쓴다', async () => {
     const { googleRedirect, completeGoogle, takeCallback } = await import('./googleAuth')
     localStorage.setItem(storage, JSON.stringify(tokens('A')))
     await googleRedirect(origin, true)
-    network.mockResolvedValueOnce(json(tokens('A')))
+    network.mockResolvedValueOnce(json(tokens('A'))).mockResolvedValueOnce(opened())
     await completeGoogle(takeCallback()!)
     const { savePeriod, loadPeriod } = await import('./tripPeriod')
     savePeriod({ start: '2027-01-14', end: '2027-01-16' })
@@ -104,11 +118,10 @@ describe('개인 Gmail 동의', () => {
     const { getBookings } = await import('./api')
     network.mockResolvedValueOnce(json({ cards: [] }))
     await getBookings()
-    const [url, req] = network.mock.calls[1]
+    const [url, req] = network.mock.calls[2]
     expect(url).toBe(backend + '/bookings?start=2027-01-14&end=2027-01-16')
-    expect(req.headers).toMatchObject({
-      'X-Trip-Id': 'trip-A', Authorization: 'Bearer access-A', 'X-Gmail-Access': 'do-not-save',
-    })
+    expect(req.headers).toMatchObject({ 'X-Trip-Id': 'trip-A', Authorization: 'Bearer access-A' })
+    expect(JSON.stringify(req)).not.toContain('do-not-save') // Gmail 토큰은 쿠키 세션으로만
     localStorage.setItem(storage, JSON.stringify(tokens('B')))
     expect(loadPeriod()).toBeNull()
   })
@@ -117,7 +130,7 @@ describe('개인 Gmail 동의', () => {
     const a = await import('./googleAuth')
     localStorage.setItem(storage, JSON.stringify(tokens('A')))
     await a.googleRedirect(origin, true, 'bookings', 'legacy')
-    network.mockResolvedValueOnce(json(tokens('A')))
+    network.mockResolvedValueOnce(json(tokens('A'))).mockResolvedValueOnce(opened())
     await a.completeGoogle(a.takeCallback()!)
     expect(a.resumeLegacyId()).toBe('legacy')
     localStorage.setItem(storage, JSON.stringify(tokens('B')))
@@ -129,7 +142,7 @@ describe('개인 Gmail 동의', () => {
     localStorage.setItem(storage, JSON.stringify(tokens('A')))
     sessionStorage.setItem(active, JSON.stringify({ owner: 'A', scenario: 'custom', id: 'trip-A' }))
     await a.googleRedirect(origin, true, 'bookings', 'legacy')
-    network.mockResolvedValueOnce(json(tokens('A')))
+    network.mockResolvedValueOnce(json(tokens('A'))).mockResolvedValueOnce(opened())
     const { startAccount } = await import('../pages/AccountPage')
     expect(await startAccount()).toBeNull()
     const { getTrip } = await import('./api')
@@ -143,12 +156,11 @@ describe('개인 Gmail 동의', () => {
       await getTrip()
     }
     expect(a.gmailExpiresAt()).toBe(0)
-    expect(a.gmailHeaders('A', '/bookings')).toEqual({})
     expect(a.resumeBookings()).toBe(true)
     expect(a.resumeLegacyId()).toBe('legacy')
     expect(JSON.parse(sessionStorage.getItem(active)!).id).toBe('trip-A')
     expect(JSON.parse(localStorage.getItem(storage)!).user.id).toBe('A')
-    network.mockResolvedValueOnce(json({}))
+    network.mockResolvedValueOnce(json({})).mockResolvedValueOnce(json({}))
     await a.signOut()
     localStorage.setItem(storage, JSON.stringify(tokens('A')))
     expect(a.resumeBookings()).toBeFalsy()
@@ -160,7 +172,7 @@ describe('개인 Gmail 동의', () => {
     localStorage.setItem(storage, JSON.stringify(tokens('A')))
     sessionStorage.setItem(active, JSON.stringify({ owner: 'A', scenario: 'custom', id: 'trip-A' }))
     await googleRedirect(origin, true, returnTo)
-    network.mockResolvedValueOnce(json(tokens('A')))
+    network.mockResolvedValueOnce(json(tokens('A'))).mockResolvedValueOnce(opened())
     await completeGoogle(takeCallback()!)
     expect(resumeBookings()).toBe(returnTo === 'bookings')
     expect(gmailExpiresAt()).toBeGreaterThan(Date.now())
@@ -176,16 +188,17 @@ describe('개인 Gmail 동의', () => {
   })
 
   it('로그인만 한 경우와 다른 계정으로 재연결한 경우 Gmail 토큰을 쓰지 않는다', async () => {
-    const { googleRedirect, takeCallback, completeGoogle, gmailHeaders } = await import('./googleAuth')
+    const { googleRedirect, takeCallback, completeGoogle, gmailExpiresAt } = await import('./googleAuth')
     await googleRedirect(origin)
     network.mockResolvedValueOnce(json(tokens('A')))
     await completeGoogle(takeCallback()!)
-    expect(gmailHeaders('A', '/trip')).toEqual({})
+    expect(gmailExpiresAt()).toBe(0)
     await googleRedirect(origin, true)
     network.mockResolvedValueOnce(json(tokens('B')))
     await expect(completeGoogle(takeCallback()!)).rejects.toThrow('현재 로그인한')
     expect(JSON.parse(localStorage.getItem(storage)!).user.id).toBe('A')
-    expect(gmailHeaders('A', '/trip')).toEqual({})
+    expect(gmailExpiresAt()).toBe(0)
+    expect(network.mock.calls.map(([url]) => url)).not.toContain(backend + '/gmail/session')
   })
 })
 
@@ -314,15 +327,17 @@ describe('Google 로그인 필수', () => {
     expect(sessionStorage.getItem(active)).toBeNull()
   })
 
-  it('로그아웃 뒤 게스트로 전환하지 않고 로그인 화면을 보여 준다', async () => {
+  it('로그아웃하면 서버 Gmail 세션도 지우고 게스트로 전환하지 않는다', async () => {
     localStorage.setItem(storage, JSON.stringify(tokens('A')))
-    network.mockResolvedValueOnce(json({}))
+    network.mockResolvedValueOnce(json({ expires_at: 0 })).mockResolvedValueOnce(json({}))
     const a = await import('./googleAuth')
     expect(await a.signOut()).toBe(true)
-    expect(network.mock.calls[0][0]).toBe(auth + '/auth/v1/logout?scope=local')
+    expect(network.mock.calls.map(([url, req]) => [url, req.method])).toEqual([
+      [backend + '/gmail/session', 'DELETE'], [auth + '/auth/v1/logout?scope=local', 'POST'],
+    ])
     location.search = ''
     expect(await (await import('../pages/AccountPage')).startAccount()).toEqual({})
-    expect(network).toHaveBeenCalledTimes(1)
+    expect(network).toHaveBeenCalledTimes(2)
   })
 
   it('서버가 응답하지 않아도 이 기기의 Google 세션은 지운다', async () => {
@@ -354,9 +369,12 @@ describe('여행별 Gmail 자동 감지', () => {
     expect(url.searchParams.get('prompt')).toContain('consent')
     const { startAccount } = await import('../pages/AccountPage')
     network.mockResolvedValueOnce(json({ ...tokens('A'), provider_refresh_token: 'test-watch-grant' }))
-      .mockResolvedValueOnce(json({ status: 'active' }))
+      .mockResolvedValueOnce(opened()).mockResolvedValueOnce(json({ status: 'active' }))
     expect(await startAccount()).toBeNull()
-    const [endpoint, req] = network.mock.calls[1]
+    // 일반 연결(55분 세션)에는 접근 토큰만, 갱신 권한은 감지 등록에만
+    expect(network.mock.calls[1][0]).toBe(backend + '/gmail/session')
+    expect(network.mock.calls[1][1].body).not.toContain('test-watch-grant')
+    const [endpoint, req] = network.mock.calls[2]
     expect(endpoint).toBe(backend + '/gmail/watch')
     expect(req.headers).toMatchObject({ 'X-Gmail-Refresh': 'test-watch-grant', 'X-Gmail-Consent': 'flight-watch-v1',
       'X-Trip-Id': 'trip-A', Authorization: 'Bearer access-A' })
@@ -367,8 +385,8 @@ describe('여행별 Gmail 자동 감지', () => {
     network.mockResolvedValueOnce(json({ status: 'active' })).mockResolvedValueOnce(json({ status: 'off' }))
     await gmailWatch('trip-A')
     await gmailWatch('trip-A', true)
-    expect(network.mock.calls[3][1].method).toBe('DELETE')
-    expect(JSON.stringify(network.mock.calls.slice(2))).not.toContain('test-watch-grant')
+    expect(network.mock.calls[4][1].method).toBe('DELETE')
+    expect(JSON.stringify(network.mock.calls.slice(3))).not.toContain('test-watch-grant')
   })
 
   it.each(['no-grant', 'other-trip', 'cancel'])('자동 감지 요청을 거절하고 로그인과 선택을 유지한다 (%s)', async cause => {

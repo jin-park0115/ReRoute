@@ -135,11 +135,18 @@ def db(monkeypatch, gmail_inbox):
 
 
 def start(user="A", scenario="S5"):
-    c = TestClient(api.app, headers={"Authorization": f"Bearer {user}"})
+    # https: Gmail 세션 쿠키는 Secure라 https에서만 돌려보낸다
+    c = TestClient(api.app, base_url="https://testserver", headers={"Authorization": f"Bearer {user}"})
     r = c.post("/reset", json={"scenario_id": scenario})
     assert r.status_code == 200, r.text
     c.headers["X-Trip-Id"] = r.json()["instance_id"]
     return c
+
+
+def gmail(c, token):
+    """화면처럼 토큰을 서버 세션에 한 번 넘기고 이후엔 쿠키만 보낸다. None이면 연결 끊기"""
+    r = c.delete("/gmail/session") if token is None else c.post("/gmail/session", json={"token": token})
+    assert r.status_code == 200, r.text
 
 
 def trip(c):
@@ -854,19 +861,20 @@ def test_personal_gmail_verifies_owner_before_listing(db, personal_inbox):
     assert a.get("/bookings").status_code == 403
     assert not personal_inbox
     for token in ("fake-B", "fake-expired"):
-        a.headers["X-Gmail-Access"] = token
+        gmail(a, token)
         for response in (a.get("/bookings"), a.post("/trip", json={"selected": {}})):
             assert response.status_code == 403
             assert "private error" not in response.text
     assert all(path == "profile" for _, path in personal_inbox)
     db[1]["auth"] = {"email_confirmed_at": None}
-    a.headers["X-Gmail-Access"] = "fake-A"
+    gmail(a, "fake-A")
     assert a.get("/bookings").status_code == 403
 
 
 def test_personal_gmail_period_isolation_create_restore(db, personal_inbox):
     a, b = start(), start("B")
-    a.headers["X-Gmail-Access"], b.headers["X-Gmail-Access"] = "fake-A", "fake-B"
+    gmail(a, "fake-A")
+    gmail(b, "fake-B")
     period = {"start": "2027-01-14", "end": "2027-01-16"}
 
     def card(client, dates):
@@ -887,10 +895,10 @@ def test_personal_gmail_period_isolation_create_restore(db, personal_inbox):
     assert created.status_code == 200, created.text
     a.headers["X-Trip-Id"] = created.json()["instance_id"]
     trip_memory._active.clear()
-    del a.headers["X-Gmail-Access"]
+    gmail(a, None)
     assert trip(a)["instance_id"] == created.json()["instance_id"]
     personal_inbox.clear()
-    a.headers["X-Gmail-Access"] = "fake-A"
+    gmail(a, "fake-A")
     trip(a)
     trip(a)
     assert personal_inbox.count(("A", "messages")) == 1
@@ -903,7 +911,7 @@ def test_personal_gmail_jeju_has_no_demo_operations_after_restore(db, personal_i
     flags["rental"] = f"인수 마감: {deadline}" if deadline else ""
     c = start()
     assert "gmail_monitor" not in trip(c)
-    c.headers["X-Gmail-Access"] = "fake-A"
+    gmail(c, "fake-A")
     dates = {"start": "2027-01-15", "end": "2027-01-16"}
     cards = c.get("/bookings", params=dates).json()["cards"]
     assert {card["kind"] for card in cards} == {"flight", "rental"}
@@ -913,7 +921,7 @@ def test_personal_gmail_jeju_has_no_demo_operations_after_restore(db, personal_i
     saved = rows[uid]["itinerary"]
     assert not saved["legs"] and not saved["plan"]
     trip_memory._active.clear()
-    del c.headers["X-Gmail-Access"]
+    gmail(c, None)
     restored = trip(c)
     assert restored["gmail_monitor"]["error"] == "reconnect"
     for data in (created, saved, restored):
@@ -941,17 +949,55 @@ def test_personal_gmail_jeju_has_no_demo_operations_after_restore(db, personal_i
 @pytest.mark.parametrize(("account", "error"), [("expired", "reconnect"), ("B", "reconnect"), ("down", "unavailable")])
 def test_personal_gmail_monitor_error_stays_in_request(db, personal_inbox, account, error):
     c = start()
-    c.headers["X-Gmail-Access"] = "fake-A"
+    gmail(c, "fake-A")
     card, = c.get("/bookings").json()["cards"]
     created = c.post("/trip", json={"selected": {card["id"]: {}}}).json()
     c.headers["X-Trip-Id"] = created["instance_id"]
-    c.headers["X-Gmail-Access"] = "fake-" + account
+    gmail(c, "fake-" + account)
     failed = trip(c)
     assert failed["gmail_monitor"]["error"] == error and failed["items"] == created["items"]
     assert "private error" not in str(failed)
-    c.headers["X-Gmail-Access"] = "fake-A"
+    gmail(c, "fake-A")
     assert "error" not in trip(c)["gmail_monitor"]
     assert "gmail_monitor" not in str(db[0])
+
+
+def test_gmail_token_stays_on_server_behind_httponly_cookie(db, personal_inbox, monkeypatch):
+    from reroute import gmail_session
+
+    a, b = start(), start("B")
+    now = [1000.0]
+    monkeypatch.setattr(gmail_session, "time", lambda: now[0])
+    opened = a.post("/gmail/session", json={"token": "fake-A"})
+    cookie = opened.headers["set-cookie"].lower()
+    assert all(flag in cookie for flag in ("httponly", "secure", "samesite=strict", "max-age=3300"))
+    assert "fake-A" not in opened.text and "fake-a" not in cookie
+    assert opened.json()["expires_at"] == (1000 + 55 * 60) * 1000
+    assert a.get("/bookings").status_code == 200
+
+    # 다른 계정이 같은 쿠키를 들고 와도 쓰지 못한다
+    b.cookies.set(gmail_session.COOKIE, a.cookies[gmail_session.COOKIE])
+    assert b.get("/gmail/session").json()["expires_at"] == 0
+    assert b.get("/bookings").status_code == 403
+
+    # 다른 사이트에서 쿠키를 실은 변경 요청은 거절
+    assert a.post("/gmail/session", json={"token": "x"}, headers={"Origin": "https://evil.example"}).status_code == 403
+    assert a.post("/gmail/session", json={"token": "fake-A"}, headers={"Origin": "https://reroute-demo.vercel.app"}).status_code == 200
+
+    # 처음 연 때부터 55분: 조회해도 늘지 않고, 지나면 끊긴다
+    until = a.get("/gmail/session").json()["expires_at"]
+    now[0] += 54 * 60
+    assert a.get("/gmail/session").json()["expires_at"] == until
+    now[0] += 2 * 60
+    assert a.get("/gmail/session").json()["expires_at"] == 0
+    assert a.get("/bookings").status_code == 403
+
+    # 로그아웃하면 지운다
+    gmail(a, "fake-A")
+    sid = a.cookies[gmail_session.COOKIE]
+    gmail(a, None)
+    assert gmail_session._key(sid) not in gmail_session._SESSIONS and gmail_session.COOKIE not in a.cookies
+    assert a.get("/bookings").status_code == 403
 
 
 @pytest.fixture
@@ -2010,11 +2056,11 @@ def background_mail(monkeypatch, personal_inbox, db):
 
     def create(account="A"):
         client = start(account)
-        client.headers["X-Gmail-Access"] = "fake-" + account
+        gmail(client, "fake-" + account)
         card, = client.get("/bookings").json()["cards"]
         new = client.post("/trip", json={"selected": {card["id"]: {}}}).json()
         client.headers["X-Trip-Id"] = new["instance_id"]
-        del client.headers["X-Gmail-Access"]
+        gmail(client, None)
         return client
 
     def add(mid, text, trusted=True):
@@ -2396,7 +2442,7 @@ def test_personal_gmail_priority_in_open_tab(background_mail, db, monkeypatch, m
     _add_gmail_appointment(background_mail.client, db)
     trip(background_mail.client)  # 저장된 여행을 연 뒤 탭에서 새 메일을 조회한다.
     c = background_mail.client
-    c.headers["X-Gmail-Access"] = "fake-A"
+    gmail(c, "fake-A")
     db[1]["delay"] = "2027년 1월 15일 RR901편 도착 시각 10:40에서 12:40으로 변경"
     calls = _priority_model(monkeypatch, "10:40에서 12:40")
     if mode == "budget":

@@ -20,7 +20,7 @@ from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StringConstraints
@@ -31,6 +31,7 @@ from reroute import (
     flight_monitor,
     gmail_api,
     gmail_push,
+    gmail_session,
     gmail_watch,
     personal_gmail,
     trip_history,
@@ -124,8 +125,13 @@ def _stop_slack():
 # 서버가 저장한 버전을 화면이 다음 변경 요청에 돌려보낸다.
 @app.middleware("http")
 async def trip_revision(request: Request, call_next):
+    gmail = request.url.path in ("/gmail/session", "/gmail/watch") or gmail_session.COOKIE in request.cookies
+    # Gmail 세션 쿠키가 실린 변경 요청은 우리 화면에서 온 것만 받는다(SameSite=Strict와 함께 CSRF 방지)
+    origin = request.headers.get("origin")
+    if gmail and request.method not in ("GET", "HEAD", "OPTIONS") and origin and origin not in _ORIGINS:
+        return JSONResponse({"detail": "허용되지 않은 출처예요."}, status_code=403)
     response = await call_next(request)
-    if request.url.path in ("/bookings", "/gmail/watch") or "X-Gmail-Access" in request.headers:
+    if request.url.path in ("/bookings", "/gmail/watch") or gmail:
         response.headers["Cache-Control"] = "no-store"
     if hasattr(request.state, "trip_revision"):
         response.headers["X-Trip-Revision"] = str(request.state.trip_revision)
@@ -133,7 +139,8 @@ async def trip_revision(request: Request, call_next):
     return response
 
 
-app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "https://reroute-demo.vercel.app"],
+_ORIGINS = ("http://localhost:5173", "http://127.0.0.1:5173", "https://reroute-demo.vercel.app")
+app.add_middleware(CORSMiddleware, allow_origins=list(_ORIGINS),
                    allow_methods=["*"], allow_headers=["*"], expose_headers=["X-Trip-Revision"])
 _S: dict[str, Any] = {}  # scenario_id, mode, state, steps, seq, scenario_time, started
 _weather: weather_monitor.Monitor | None = None
@@ -675,6 +682,7 @@ def _session_body(request: Request, demo_key: str | None, reset_id: str | None =
     updates = []
     watch, detected, plans = None, [], {}
     if store:
+        request.state.gmail_connected = bool(personal_gmail.token(request, store))
         if gmail_watch.enabled() and request.headers.get("X-Trip-Id"):
             watch, detected = gmail_watch.snapshot(gmail_watch.key(store, trip_memory.requested_trip(request)),
                                                    store.google_email, plans=plans)
@@ -888,7 +896,8 @@ def get_trip(request: Request, demo_key: str | None = DemoKey) -> dict:
         data = _trip(s)
         if "gmail_monitor" in data:
             error = getattr(request.state, "gmail_error", None)
-            if not request.headers.get("X-Gmail-Access") and s.get("gmail_watch", {}).get("status") not in ("active", "retry"):
+            if (not getattr(request.state, "gmail_connected", False)
+                    and s.get("gmail_watch", {}).get("status") not in ("active", "retry")):
                 error = "reconnect"
             if error:
                 data["gmail_monitor"]["error"] = error
@@ -1933,6 +1942,46 @@ def _review_key(card: dict) -> tuple[str, str]:
         raw = card.get("source_record_id") or card["id"]
         return "slack", sha256(raw.encode()).hexdigest()
     return "gmail", card["id"]
+
+
+GmailToken = Annotated[str, StringConstraints(min_length=1, max_length=4096, pattern=r"^[\x21-\x7e]+$")]
+
+
+class GmailIn(BaseModel):
+    token: GmailToken
+
+
+def _gmail_owner(request: Request) -> uuid.UUID:
+    store = trip_memory.connect(request)
+    if not store:
+        raise HTTPException(404, "개인 여행에서만 Gmail을 연결해요.")
+    return store.owner
+
+
+@app.post("/gmail/session")
+def open_gmail(request: Request, body: GmailIn, response: Response) -> dict:
+    """Google 동의 직후 화면이 한 번 넘긴 토큰을 서버에 두고, 브라우저에는 세션 쿠키만 준다.
+    메일함 주인 확인은 Gmail을 읽을 때마다 한다(personal_gmail.inbox)."""
+    gmail_session.close(request.cookies.get(gmail_session.COOKIE))
+    sid, until = gmail_session.open_session(_gmail_owner(request), body.token)
+    response.set_cookie(gmail_session.COOKIE, sid, max_age=gmail_session.TTL, httponly=True, secure=True,
+                        samesite="strict", path="/")
+    return {"expires_at": int(until * 1000)}
+
+
+@app.get("/gmail/session")
+def gmail_status(request: Request) -> dict:
+    """연결돼 있으면 끝나는 시각(ms). 새로고침해도 늘리지 않는다"""
+    found = gmail_session.lookup(request.cookies.get(gmail_session.COOKIE), _gmail_owner(request))
+    return {"expires_at": int(found[1] * 1000) if found else 0}
+
+
+@app.delete("/gmail/session")
+def close_gmail(request: Request, response: Response) -> dict:
+    """로그아웃·연결 끊기. 로그인 확인 없이도 이 브라우저의 세션은 지운다"""
+    gmail_session.close(request.cookies.get(gmail_session.COOKIE))
+    response.delete_cookie(gmail_session.COOKIE, path="/", secure=True, httponly=True, samesite="strict")
+    return {"expires_at": 0}
 
 
 @app.get("/bookings")

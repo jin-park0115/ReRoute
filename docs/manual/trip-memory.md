@@ -68,7 +68,7 @@
 | --- | --- | --- |
 | FastAPI / Render | `SUPABASE_URL` | 프로젝트 HTTPS 주소 |
 | FastAPI / Render | `SUPABASE_PUBLISHABLE_KEY` | `sb_publishable_`로 시작하는 공개 키 |
-| Vite / Vercel | `VITE_API_URL` | ReRoute API 주소. 로컬 기본값은 http://127.0.0.1:8000 |
+| Vite / Vercel | `VITE_API_URL` | ReRoute API 주소. 개인 여행(Gmail 세션 쿠키)은 같은 출처 `/api`를 쓴다: Vercel은 `frontend/vercel.json` rewrites, 로컬은 Vite 프록시(`REROUTE_API_PROXY`, 기본 http://127.0.0.1:8000) |
 | Vite / Vercel | `VITE_SUPABASE_URL` | 같은 프로젝트 HTTPS 주소 |
 | Vite / Vercel | `VITE_SUPABASE_PUBLISHABLE_KEY` | 같은 공개 키 |
 

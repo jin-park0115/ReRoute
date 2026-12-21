@@ -1,7 +1,7 @@
 // 서버(#110, Render #125) 연결. 주소는 빌드 환경변수 VITE_API_URL로 받는다. 없거나 꺼져 있으면 화면은 기록 재생만 한다.
 // 시연 암호(X-Demo-Key)는 화면 코드에 넣지 않는다: 화면에서 부르는 서버는 항상 녹화 재생(cached)이다.
 import { authHeaders, forget, personal, readSession, remember, withTripScope, type Scope } from './session'
-import { discardGmailToken, gmailHeaders } from './googleAuth'
+import { forgetGmail } from './googleAuth'
 import type { OptionName, Traveler } from './onboarding'
 import { loadPeriod, periodQuery } from './tripPeriod'
 import type { BookingRecord, GmailWatch, Proposal, Run, RunLogLine, ServerStep, ServerTrip, Step, TripEvent, WeatherPanelStatus } from '../types/records'
@@ -42,13 +42,14 @@ async function send<T>(path: string, init?: RequestInit, ms = 15000, scope = act
   const headers = secure ? await authHeaders(scope!) : {}
   const check: Record<string, string> = secure && init?.method && version !== undefined
     ? { 'X-Trip-Revision': String(version) } : {}
-  const gmail = secure && scope ? gmailHeaders(scope.owner, path) : {}
   const res = await fetch(API_URL + path, {
     cache: 'no-store', redirect: 'error',
     ...init, headers: { ...(path === '/gmail/watch' ? init?.headers : {}), ...localTab(), ...headers, ...check,
-      ...gmail, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(ms),
+      'Content-Type': 'application/json' }, signal: AbortSignal.timeout(ms),
   })
-  if (res.status === 403 && gmail['X-Gmail-Access'] && scope?.owner === readSession()?.user.id) discardGmailToken()
+  // Gmail 세션은 HttpOnly 쿠키로 같은 출처(/api) 요청에 실린다. 예약·여행 조회가 권한 거부면 연결 표시를 끈다
+  const mail = secure && /^\/(bookings|trip)(\?|$)/.test(path)
+  if (res.status === 403 && mail && scope?.owner === readSession()?.user.id) forgetGmail()
   if (!res.ok && res.status !== 409) {
     if (secure && scope?.id && path === '/trip' && !init && [404, 410].includes(res.status)) {
       forget(scope)
@@ -62,7 +63,7 @@ async function send<T>(path: string, init?: RequestInit, ms = 15000, scope = act
   }
   const body = await res.json()
   if (secure && readSession()?.user.id !== scope?.owner) throw new ApiError(412, '계정이 변경됐어요.')
-  if (path === '/trip' && gmail['X-Gmail-Access'] && body.gmail_monitor?.error === 'reconnect') discardGmailToken()
+  if (path === '/trip' && mail && body.gmail_monitor?.error === 'reconnect') forgetGmail()
   const revision = res.headers?.get?.('X-Trip-Revision')
   const id = body.instance_id ?? body.trip?.instance_id ?? scope?.id
   if (secure && id && revision != null && (init?.method || path === '/trip')) {

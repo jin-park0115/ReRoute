@@ -5,7 +5,7 @@ import type { ServerTrip } from '../../types/records'
 
 type Monitor = NonNullable<ServerTrip['gmail_monitor']>
 
-/** 탭에서만 유효한 권한이다. 여행 데이터를 다시 요청하지 않아도 만료를 알린다. */
+/** 서버 Gmail 세션(처음 연결부터 55분)이다. 여행 데이터를 다시 요청하지 않아도 만료를 알린다. */
 export function GmailNotice({ monitor, compact = false, tripId, onUpdate }: {
   monitor: Monitor; compact?: boolean; tripId?: string; onUpdate?: (trip: OnboardingTrip) => void
 }) {
