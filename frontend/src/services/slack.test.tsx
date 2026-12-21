@@ -13,14 +13,17 @@ const render = (initial: SlackStatus) =>
 
 afterEach(() => vi.unstubAllGlobals())
 
-it('이벤트 수신 전에는 대기로 표시하고 조회 전용 연결과 구별한다', () => {
-  const running: SlackStatus = { ...pending, live: true, active: true, ticket: null, phase: 'running' }
-  expect(render(running)).not.toContain('Slack 이벤트')
-  const enabled = { ...running, events_enabled: true }
-  expect(render(enabled)).toContain('Slack 이벤트 대기 중')
-  expect(render(enabled)).toContain('누락 확인 5분 간격')
-  expect(render({ ...enabled, last_push: '2027-05-24T14:00:02+09:00' })).toContain('Slack 이벤트 수신 확인')
-  expect(render({ ...pending, live: true, events_enabled: true })).toContain('새 글과 답글')
+it('감지 중에는 연결 상태와 조작 버튼을 남기고 조회 정보는 숨긴다', () => {
+  const running: SlackStatus = { ...pending, live: true, connected: true, active: true, ticket: null,
+    phase: 'running', events_enabled: true, range_label: '최근 7일', received: 4, history_count: 3 }
+  for (const last_push of [null, '2027-05-24T14:00:02+09:00']) {
+    const html = render({ ...running, last_push })
+    expect(html).toContain('감지 중')
+    expect(html).toContain('중지 및 해제')
+    expect(html).toContain('내 Slack 계정 연결됨')
+    expect(html).not.toMatch(/마지막 확인|Slack 이벤트|누락 확인|시작 범위|이전 대화|새 메시지|조회 제한|절전/)
+  }
+  expect(render({ ...pending, live: true, events_enabled: true })).not.toContain('5분 간격')
 })
 
 it('시작 전에 채널과 읽기 범위를 보여 주고 확인값을 노출하지 않는다', () => {
@@ -36,11 +39,12 @@ it('시작 전에 채널과 읽기 범위를 보여 주고 확인값을 노출�
   expect(preview).not.toContain('동의를 받았어요')
 })
 
-it('실행 중에는 확인 시각과 중지 버튼이 보이고 다시 시작할 수 없다', () => {
+it('실행 중에는 중지 버튼이 보이고 다시 시작할 수 없다', () => {
   const running = render({ ...pending, phase: 'running', active: true, ticket: null,
     received: 2, last_ok: '2027-05-24T14:00:02+09:00' })
+  expect(running).toContain('aria-expanded="true"')
   expect(running).toContain('중지')
-  expect(running).toContain('새 메시지 2건')
+  expect(running).not.toContain('새 메시지')
   expect(running).not.toContain('기록 없음')
   expect(running).not.toContain('감지 시작')
 })
@@ -142,17 +146,12 @@ it('일정 변경 명령을 보내지 않고 카드 ID와 사용자 선택만 �
   }
 })
 
-it('새 확인 화면은 지금부터가 기본이고 선택한 과거 대화 수는 따로 표시한다', () => {
+it('감지 시작 전에는 기간을 선택할 수 있고 지금부터가 기본이다', () => {
   const preview = render(pending)
   for (const option of ['지금부터', '최근 24시간', '최근 3일', '최근 7일', '날짜 직접 지정']) {
     expect(preview).toContain(option)
   }
   expect(preview).toMatch(/<input[^>]*checked=""[^>]*value="now"/)
-  const active = render({ ...pending, active: true, phase: 'running', ticket: null, received: 4,
-    history_count: 3, range_label: '최근 7일' })
-  expect(active).toContain('시작 범위 최근 7일')
-  expect(active).toContain('이전 대화 3건')
-  expect(active).toContain('새 메시지 1건')
 })
 
 it('기간과 직접 지정한 시작일은 감지 시작 요청에만 포함한다', async () => {

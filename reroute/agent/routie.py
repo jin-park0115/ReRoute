@@ -479,10 +479,11 @@ def turn(s: dict, text: str, now: datetime, mode: str, reserve: Callable[[], boo
     try:
         llm = model or make_model(mode)
         graph = build_chat_agent(make_tools(ctx), llm, budget)
-        result = graph.invoke({"messages": [{"role": "user", "content": _ask_text(ctx)}]},
-                              config={"callbacks": [*config.trace_callbacks(), count],
-                                      "tags": [*config.trace_tags(), "routie"],
-                                      "metadata": {"routie": True}})
+        with config.trace_scope():  # LangSmith 기록 위치(에이전트 주소 또는 프로젝트)는 다른 호출과 같은 규칙으로
+            result = graph.invoke({"messages": [{"role": "user", "content": _ask_text(ctx)}]},
+                                  config={"callbacks": [*config.trace_callbacks(), count],
+                                          "tags": [*config.trace_tags(), "routie"],
+                                          "metadata": {"routie": True}})
     except agent.CacheMiss:
         return done(None, "cache_miss")
     except Exception as exc:  # noqa: BLE001 — 제공자 오류·시간 초과·형식 오류: 규칙 경로로(유료 재호출 없음)

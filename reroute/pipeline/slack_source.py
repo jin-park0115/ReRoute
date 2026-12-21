@@ -5,7 +5,7 @@ import re
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
@@ -194,10 +194,8 @@ def read(channel: Channel, state, cursor, start: datetime, stopped, since: datet
         options["verified"] = verified
     if limited:
         options["limit"] = 15
-    if cursor is None and since is not None:
-        # #141은 now - FIRST_LOOKBACK으로 스레드 원글의 하한만 정한다.
-        # 첫 조회에서만 그 하한을 넓히고 이후에는 기본 24시간을 사용한다.
-        options["now"] = min(datetime.now(UTC), floor + slack.FIRST_LOOKBACK)
+    if since is not None:
+        options["history_floor"] = floor
     with TemporaryDirectory() as folder:
         path = Path(folder) / "cursor.json"
         slack.commit_cursor(channel.id, cursor or initial, path)

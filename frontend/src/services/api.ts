@@ -1,10 +1,10 @@
 // 서버(#110, Render #125) 연결. 주소는 빌드 환경변수 VITE_API_URL로 받는다. 없거나 꺼져 있으면 화면은 기록 재생만 한다.
 // 시연 암호(X-Demo-Key)는 화면 코드에 넣지 않는다: 화면에서 부르는 서버는 항상 녹화 재생(cached)이다.
 import { authHeaders, forget, personal, readSession, remember, withTripScope, type Scope } from './session'
-import { discardGmailToken, gmailHeaders } from './googleAuth'
+import { forgetGmail } from './googleAuth'
 import type { OptionName, Traveler } from './onboarding'
 import { loadPeriod, periodQuery } from './tripPeriod'
-import type { BookingRecord, Proposal, Run, RunLogLine, ServerStep, ServerTrip, Step, TripEvent, WeatherPanelStatus } from '../types/records'
+import type { BookingRecord, GmailWatch, Proposal, Run, RunLogLine, ServerStep, ServerTrip, Step, TripEvent, WeatherPanelStatus } from '../types/records'
 
 export const API_URL = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '')
 
@@ -42,13 +42,14 @@ async function send<T>(path: string, init?: RequestInit, ms = 15000, scope = act
   const headers = secure ? await authHeaders(scope!) : {}
   const check: Record<string, string> = secure && init?.method && version !== undefined
     ? { 'X-Trip-Revision': String(version) } : {}
-  const gmail = secure && scope ? gmailHeaders(scope.owner, path) : {}
   const res = await fetch(API_URL + path, {
     cache: 'no-store', redirect: 'error',
-    ...init, headers: { ...localTab(), ...headers, ...check,
-      ...gmail, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(ms),
+    ...init, headers: { ...(path === '/gmail/watch' ? init?.headers : {}), ...localTab(), ...headers, ...check,
+      'Content-Type': 'application/json' }, signal: AbortSignal.timeout(ms),
   })
-  if (res.status === 403 && gmail['X-Gmail-Access'] && scope?.owner === readSession()?.user.id) discardGmailToken()
+  // Gmail 세션은 HttpOnly 쿠키로 같은 출처(/api) 요청에 실린다. 예약·여행 조회가 권한 거부면 연결 표시를 끈다
+  const mail = secure && /^\/(bookings|trip)(\?|$)/.test(path)
+  if (res.status === 403 && mail && scope?.owner === readSession()?.user.id) forgetGmail()
   if (!res.ok && res.status !== 409) {
     if (secure && scope?.id && path === '/trip' && !init && [404, 410].includes(res.status)) {
       forget(scope)
@@ -62,7 +63,7 @@ async function send<T>(path: string, init?: RequestInit, ms = 15000, scope = act
   }
   const body = await res.json()
   if (secure && readSession()?.user.id !== scope?.owner) throw new ApiError(412, '계정이 변경됐어요.')
-  if (path === '/trip' && gmail['X-Gmail-Access'] && body.gmail_monitor?.error === 'reconnect') discardGmailToken()
+  if (path === '/trip' && mail && body.gmail_monitor?.error === 'reconnect') forgetGmail()
   const revision = res.headers?.get?.('X-Trip-Revision')
   const id = body.instance_id ?? body.trip?.instance_id ?? scope?.id
   if (secure && id && revision != null && (init?.method || path === '/trip')) {
@@ -71,6 +72,23 @@ async function send<T>(path: string, init?: RequestInit, ms = 15000, scope = act
   return { held: res.status === 409, body: body as T }
 }
 const call = async <T,>(path: string, init?: RequestInit, ms?: number) => (await send<T>(path, init, ms)).body
+export async function enableGmailWatch(owner: string, trip: string, refresh: string) {
+  if (!personal || active?.owner !== owner || active.id !== trip || active.scenario !== 'custom')
+    throw new Error('여행이 바뀌어 자동 감지를 시작하지 않았어요.')
+  const status = await call<GmailWatch>('/gmail/watch', { method: 'POST', headers: {
+    'X-Gmail-Refresh': refresh, 'X-Gmail-Consent': 'flight-watch-v1',
+  } }, 30000)
+  if (status.status !== 'active') throw new Error('자동 감지를 시작하지 못했어요.')
+}
+
+export async function gmailWatch(id: string, stop = false) {
+  const current = active
+  if (!personal || !current || current.id !== id) throw new Error('여행이 바뀌었어요.')
+  const status = await call<GmailWatch>('/gmail/watch', stop ? { method: 'DELETE' } : undefined)
+  if (current.id !== active?.id || current.owner !== active.owner) throw new Error('여행이 바뀌었어요.')
+  return status
+}
+
 const postBody = (body: object): RequestInit => ({ method: 'POST', body: JSON.stringify(body) })
 
 // 단일 여행 모드에서 연결한 탭만 살아 있음을 알린다. Slack 메시지는 읽지 않는다.
@@ -440,8 +458,9 @@ export const followCommon = (name: string) => call<OnboardingTrip>('/options/' +
 export const addItem = (name: string, at: string) => call<{ message: string; trip: OnboardingTrip }>('/items', postBody({ name, at }))
 
 /** 내 일정 지도: 이어진 장소 사이 도로 경로. 길을 못 찾은 구간은 null */
+export interface RoadLeg { minutes: number; meters?: number }
 export const roadPaths = (points: [number, number][]) =>
-  call<{ paths: ([number, number][] | null)[] }>('/trip/paths', postBody({ points }))
+  call<{ paths: ([number, number][] | null)[]; legs?: (RoadLeg | null)[] }>('/trip/paths', postBody({ points }))
 
 export const deleteItem = (id: string) => call<{ message: string; trip: OnboardingTrip }>(`/items/${encodeURIComponent(id)}`, { method: 'DELETE' })
 

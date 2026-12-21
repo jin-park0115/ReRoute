@@ -196,6 +196,7 @@ export interface ChatCard {
   hotel_checkin?: HotelCheckin
 }
 export interface ChatMessage {
+  id?: string
   historical_card?: boolean
   role: 'user' | 'assistant'
   text: string
@@ -242,8 +243,10 @@ export interface TaxiEstimate {
   cost: number
 }
 
+export interface GmailWatch { status: 'off' | 'active' | 'retry' | 'reconnect' | 'unavailable'; version?: string; until?: number }
+
 export interface ServerTrip extends Snapshot {
-  gmail_monitor?: { missing: string[]; error?: 'reconnect' | 'unavailable' }
+  gmail_monitor?: { missing: string[]; watch?: GmailWatch; notice?: { flight: string; priority?: string; cancelled?: boolean; unclear?: boolean; after?: string }; error?: 'reconnect' | 'unavailable' }
   taxi_airports?: Record<string, string>
   has_place_taxi?: boolean
   airport_taxi?: TaxiEstimate

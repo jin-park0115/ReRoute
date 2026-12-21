@@ -395,6 +395,22 @@ describe('ChatLog', () => {
     role: 'assistant', text: '문자를 보낼게요', at: AT,
     card: { card_id: 'CARD-1', text: '문자를 보낼게요', buttons: ['바꾸기', '취소'], action: { type: 'vendor_request' } },
   }
+  it('Slack 감지 설정 안내만 숨기고 사용자 발화와 카드는 유지한다', () => {
+    const setup = [
+      'Slack 계정이 연결됐어요. 그룹 DM을 선택하고 감지 시작을 눌러 주세요.',
+      '그룹 DM (C123)에서 읽을 범위를 선택하고 감지 시작을 눌러 주세요. 기본값은 지금부터예요.',
+      '그룹 DM (C123) 감지를 시작했어요. 조회 범위는 ‘지금부터’예요.',
+    ].map(text => ({ ...card, card: undefined, text }))
+    expect(draw([user, ...setup])).toBe(draw([user]))
+    expect(draw([{ ...user, text: setup[0].text }])).toContain(setup[0].text)
+    expect(draw([{ ...card, text: setup[0].text }])).toContain('바꾸기')
+  })
+  it('외부 자료 대체 문구는 양쪽 말풍선과 지난 카드 표시까지 숨긴다', () => {
+    const text = '외부 자료를 확인했어요. 자세한 내용은 원본에서 다시 확인해 주세요.'
+    const hidden = { ...card, card: undefined, historical_card: true, text }
+    expect(draw([user, { ...user, text }, hidden, hidden])).toBe(draw([user]))
+    expect(draw([card, hidden])).not.toContain('확인 필요')
+  })
   it('이동 제안의 현지 시각, 비용, 일정과 현재 카드의 지도만 표시한다', () => {
     const travel = { arrive: '2027-05-24T15:15:00Z', cost: 12000, kept: ['저녁 약속'], deadline: null, destination: 'A & B' }
     const proposal = { ...card, card: { ...card.card!, action: { type: 'user_approved' }, travel } }
@@ -481,6 +497,8 @@ describe('ChatLog', () => {
     for (const s of ['체크인 마감', '5월 24일 23:00', '숙소 도착 예상', '5월 25일 00:15', '체크인 문의 문구 복사']) {
       expect(open).toContain(s)
     }
+    expect(open).toContain('숙소에 미리 문의해 주세요')
+    expect(draw([user, hotel, done])).not.toContain('숙소에 미리 문의해 주세요')
     expect(draw([user, hotel, done])).not.toContain('체크인 문의 문구 복사')
     expect(draw([user, card])).not.toContain('체크인 문의 문구 복사')
     hotel.card!.hotel_checkin!.deadline = null
@@ -620,9 +638,43 @@ describe('루티 답변 가독성(1단계)', () => {
     expect(hrefs('https://www.google.com/mapsXYZ https://maps.google.com.evil.test/ https://maps.google.comx/')).toEqual([])
   })
 
-  it('카드 없는 짧은 답과 내 말은 전처럼 그대로 보인다', () => {
+  it('소제목, 목록, 강조만 해석하고 임의 HTML과 링크는 활성화하지 않는다', () => {
+    const html = draw([say('## 참고 사항\n- **체크인** 15:00~23:00\n- <img src=x> [보기](javascript:test)')])
+    for (const part of ['<h3', '<ul', '<li>', '<strong>체크인</strong>', '<strong>15:00~23:00</strong>', '&lt;img']) expect(html).toContain(part)
+    expect(html).not.toMatch(/<img|<a /)
+  })
+
+  it('예전 근거 답변은 원문과 일치할 때만 정리하고 출처는 접어 둔다', () => {
+    const label = 'ReRoute 예제 데이터 가정(HTL-1 checkin_until 23:00)'
+    const quote = '미연락 시 위약금이 생길 수 있어요.'
+    const text = '여행 자료에서 찾은 근거예요. 이 일정에 맞는 판단은 화면의 계산 결과를 따라 주세요.\n• "' + quote + '" (' + label + ')'
+    const citations = [{ source_record_id: 'fk', label, quote }]
+    const html = draw([{ ...say(text), citations }])
+    expect(html).not.toContain('checkin_until')
+    expect(html).toContain('예시 기준')
+    expect(html).toContain('<li>' + quote + '</li>')
+    expect(html).toContain('출처 1개')
+    expect(html).not.toContain('<details open')
+    expect(draw([{ ...say(text.replace(quote, '다른 내용')), citations }])).toContain('다른 내용')
+  })
+
+  it('예약 원문과 일치하는 마감만 요약하고 최신 일정 안내는 출처 안에 둔다', () => {
+    const quote = '체크인: 5월 24일 15:00~23:00 (23:00 이후 체크인 불가)'
+    const text = quote + '\n\n예약 메일은 예약할 때 기준이에요. 최신 일정은 내 일정에서 확인해 주세요.'
+    const citations = [{ source_record_id: 'mail', label: '해솔 스테이 예약 메일, 예약 당시 기준', quote }]
+    const html = draw([{ ...say(text), citations }])
+    const [body, sources] = html.split('<details')
+    expect(body).toContain('예약 당시 기준')
+    expect(body).toContain('해솔 스테이 체크인은 <strong>밤 11시까지</strong>')
+    expect(body).not.toContain('최신 일정')
+    expect(sources).toContain('최신 일정')
+    expect(sources).toContain(quote)
+    expect(draw([{ ...say(text.replace('15:00', '16:00')), citations }])).not.toContain('밤 11시까지')
+  })
+
+  it('짧은 답은 시간만 강조하고 내 말의 줄바꿈은 유지한다', () => {
     const html = draw([{ role: 'user', text: '안녕\n둘째 줄' } as ChatMessage, say('바른렌터카: 예약대로, 19:00 픽업이에요.')])
-    expect(html).toContain('<p>바른렌터카: 예약대로, 19:00 픽업이에요.</p>')
+    expect(html).toContain('<p>바른렌터카: 예약대로, <strong>19:00</strong> 픽업이에요.</p>')
     expect(html).not.toContain('font-semibold')
     expect(html).toContain('안녕\n둘째 줄')
   })

@@ -9,22 +9,24 @@ export type Page = 'home' | 'itinerary' | 'messages' | 'alternatives' | 'setting
 export type Tone = 'warn' | 'ok' | 'neutral'
 
 /** onMenu: 내 여행 목록(계정이 있을 때만) */
-export function Header({ onMenu, onSettings, onBookings }: {
-  onMenu?: () => void; onSettings?: () => void; onBookings?: () => void
+export function Header({ actionRef, onHome, onMenu, onSettings, onBookings }: {
+  actionRef?: (node: HTMLSpanElement | null) => void
+  onHome: () => void; onMenu?: () => void; onSettings?: () => void; onBookings?: () => void
 }) {
   return (
-    <header className="flex h-[66px] items-center justify-between gap-2.5">
+    <header className="flex h-[66px] items-center justify-between gap-1">
       <span className="flex items-center gap-1">
         {onMenu && (
           <button type="button" onClick={onMenu} aria-label="내 여행 목록" className="-ml-2.5 grid size-11 place-items-center rounded-full text-icon">
             <Menu size={22} strokeWidth={2} aria-hidden />
           </button>
         )}
-        <span className="flex items-center gap-1 text-[22px] font-bold tracking-[-1px] text-primary">
+        <button type="button" onClick={onHome} aria-label="ReRoute 홈으로" className="flex min-h-11 items-center gap-1 text-[22px] max-[350px]:text-lg font-bold tracking-[-1px] text-primary">
           <CornerUpRight size={22} strokeWidth={2.4} aria-hidden /> ReRoute
-        </span>
+        </button>
       </span>
       <span className="flex items-center gap-1">
+        <span ref={actionRef} className="contents" />
         {onBookings && (
           <button type="button" onClick={onBookings} aria-label="예약 확인" className="grid size-11 place-items-center rounded-full text-icon">
             <Ticket size={20} strokeWidth={2} aria-hidden />
@@ -86,8 +88,8 @@ export function BottomBar({ page, go, cta, showChat = true }: {
           <button key={p} type="button" onClick={() => go(p)} aria-current={page === p ? 'page' : undefined}
             className={`min-h-11 flex-1 p-1 text-xs transition-colors duration-200 ${page === p ? 'text-link' : 'text-mute'}`}>
             {p === 'chat' ? (
-              // 가운데 챗봇만 바 위로 솟은 둥근 버튼
-              <span className={`mx-auto mb-0.5 grid size-[58px] place-items-center rounded-full border-4 border-white text-white shadow-[0_3px_10px_#12333340] ${page === p ? 'bg-ink' : 'bg-primary'}`}>
+              // 가운데 챗봇만 바 위로 솟은 둥근 버튼. 색은 늘 루티 초록, 지금 탭이면 바깥 테두리로 표시
+              <span className={`mx-auto mb-0.5 grid size-[58px] place-items-center rounded-full border-4 border-white bg-primary text-white shadow-[0_3px_10px_#12333340] ${page === p ? 'ring-2 ring-primary' : ''}`}>
                 <Icon size={26} strokeWidth={2} aria-hidden />
               </span>
             ) : <Icon size={22} strokeWidth={1.8} className="mx-auto mb-[3px] block" aria-hidden />}

@@ -13,6 +13,7 @@ from fastapi import HTTPException, Request
 from langsmith import tracing_context
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
+from reroute import personal_gmail
 from reroute import travel_preferences as prefs
 from reroute import trip_history as history
 from reroute.agent import tools_read
@@ -329,16 +330,16 @@ def start_custom(store: Store, session: dict, previous: str | None, reviews: lis
     _remember(store, row, session)
 
 
-def reserve_gmail_poll(store: Store, request: Request, now: float) -> bool:
+def reserve_gmail_poll(store: Store, request: Request, now: float, *, interval=60) -> bool:
     """잠금 안에서 조회 차례만 정한다. 메일은 잠금을 풀고 읽는다."""
-    if request.method != "GET" or request.url.path != "/trip" or not request.headers.get("X-Gmail-Access"):
+    if request.method != "GET" or request.url.path != "/trip" or not personal_gmail.token(request, store):
         return False
     current = _active.get((store.url, store.owner, requested_trip(request)))
     if not current or not current.get("gmail") or current.get("finished_at"):
         return False
     if now < current.get("gmail_next_poll", 0):
         return False
-    current["gmail_next_poll"] = now + 60
+    current["gmail_next_poll"] = now + interval
     return True
 
 

@@ -36,10 +36,16 @@ export function TripPicker({ trip, suggestion, busy, onPick, onReselect, onClose
   const named = (label: string | null | undefined, id?: string | null) =>
     (label || '내 여행') + (id && trips.filter(row => row.label === label).length > 1 ? ` · ${id.slice(0, 4)}` : '')
 
+  const current = named(trip.label, trip.instance_id)
+  const [name, date] = current.split(/ · (?=\d{4}\.\d{2}\.\d{2})/u, 2)
+
   return <>
-    <button type="button" className="mt-2 max-w-full truncate rounded-xl bg-chosen-bg px-4 py-2 text-sm text-chosen"
+    <button type="button" title={current} className="min-h-11 min-w-0 rounded-xl py-1.5 text-left text-[15px] font-bold leading-tight text-chosen"
       disabled={busy} onClick={() => { setTitle(''); refresh(); dialog.current?.showModal() }}>
-      {named(trip.label, trip.instance_id)} ▾
+      <span className="flex items-center gap-1">
+        <span className="line-clamp-2 break-words">{name}</span><span aria-hidden>▾</span>
+      </span>
+      {date && <span className="mt-0.5 block text-xs font-normal tabular-nums text-sub">{date}</span>}
     </button>
     <dialog ref={dialog} onClose={onClose} aria-label="여행 선택"
       className="fixed inset-0 m-auto max-h-[80dvh] w-[min(92vw,400px)] overflow-y-auto rounded-3xl bg-white p-5 text-left shadow-xl backdrop:bg-black/40">

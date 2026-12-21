@@ -1,7 +1,6 @@
 """S5의 이동 조건을 고정하고 거절 이력만 바꾸는 비교 시연."""
 
 import json
-import os
 from contextlib import nullcontext
 from datetime import timedelta
 from pathlib import Path
@@ -26,7 +25,7 @@ def run_demo(out: Path, *, mode: str | None = None, publish: bool = False) -> No
         raise ModeError(f"실제 모델 비교에는 쓰는 모델의 키가 필요합니다. {choice.note}")
     if publish and not config.langsmith_enabled():
         raise ModeError("LangSmith 전송에는 LANGSMITH_TRACING=true와 LANGSMITH_API_KEY가 필요합니다.")
-    project = os.getenv("LANGSMITH_PROJECT") or config.LANGSMITH_PROJECT
+    project, address = config.trace_destination() if publish else (None, None)
     client = Client() if publish else None
     tag = {"policy_demo": "규칙 비교", "scripted": "TEST · scripted", "replay": "replay"}[mode]
     print(f"S5 개인화 비교 · {tag} · " + ("모델 비용 발생 가능" if mode == "replay" else "유료 호출 없음"))
@@ -34,7 +33,7 @@ def run_demo(out: Path, *, mode: str | None = None, publish: bool = False) -> No
     tools_read._RECORDS.clear()
     try:
         with (
-            tracing_context(enabled=publish, project_name=project, client=client),
+            tracing_context(enabled=publish, project_name=project, address=address, client=client),
             trace(f"ReRoute · S5 개인화 [{tag}]", inputs={"scenario": "S5", "mode": mode},
                   tags=["memory-demo", mode, *config.trace_tags()],
                   metadata={"demo": True, "scripted": mode == "scripted"}) if publish else nullcontext() as root,
@@ -58,7 +57,8 @@ def run_demo(out: Path, *, mode: str | None = None, publish: bool = False) -> No
     path.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"시연 기록 · {path}")
     if client:
-        print(f"LangSmith · {project} · trace ID {record['trace_id']}")
+        target = f"{address['id']} / {address['environment']}" if address else project
+        print(f"LangSmith · {target} · trace ID {record['trace_id']}")
 
 
 def _compare(mode: str, publish: bool) -> dict:
