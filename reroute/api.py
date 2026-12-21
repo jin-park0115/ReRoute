@@ -62,6 +62,7 @@ from reroute.gates.recheck import pending_for_flight, superseded_question
 from reroute.pipeline import (
     airport_taxi,
     booking_sync,
+    map_places,
     routes,
     slack_cards,
     slack_events,
@@ -869,6 +870,26 @@ DemoKey = Header(None, alias="X-Demo-Key")
 def get_map_usage() -> dict:
     """시연 전 확인용: 오늘 쓴 지도 호출 수/상한. 세션·여행을 만들지 않는다."""
     return external.usage()
+
+
+class LocateIn(BaseModel, extra="forbid"):
+    item_ids: list[Annotated[str, Field(min_length=1, max_length=120)]] = Field(min_length=1, max_length=3)
+
+
+@app.post("/trip/locations")
+def locate_items(request: Request, body: LocateIn):
+    """여행에 저장된 장소만 실시간 조회한다. 검색 결과는 세션과 DB에 쓰지 않는다."""
+    store = _personal(request)
+
+    def targets():
+        with _LOCK, trip_memory.journey(store, request) as s:
+            if not airport_taxi.available(s):
+                raise HTTPException(412, "진행 중인 개인 여행에서만 위치를 찾을 수 있어요.")
+            return [t for i in s["state"].items if i.id in body.item_ids and (t := map_places.target(s, i))]
+
+    # 외부 호출 동안 전역 잠금을 놓고, 그 사이 장소가 바뀌거나 취소되면 응답에서 뺀다.
+    results = {t: map_places.lookup(t) for t in targets()}
+    return {"locations": {t.item_id: results[t] for t in targets() if t in results} if results else {}}
 
 
 class PathsIn(BaseModel, extra="forbid"):

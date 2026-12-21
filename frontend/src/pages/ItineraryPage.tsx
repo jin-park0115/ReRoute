@@ -5,7 +5,9 @@ import { airport, itemKind, VENDOR, rejectionSummary } from '../components/commo
 import { BottomBar, type LineProps, type PageProps } from '../components/common/ui'
 import { ChevronDown } from 'lucide-react'
 import { DayMap, MAP_MAX, type MapProps, type Pin } from '../components/itinerary/DayMap'
+import { continuousRoads, roadGroups } from '../components/itinerary/continuousRoads'
 import { groundRoute } from '../components/itinerary/groundRoute'
+import { MapLocations, useMapLocations } from '../components/itinerary/MapLocations'
 import { RouteMap } from '../components/itinerary/RouteMap'
 import { TimeGrid } from '../components/itinerary/TimeGrid'
 import { AIRPORTS, placePoint } from '../services/places'
@@ -195,7 +197,7 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
       })
     } else if (i.type === 'appointment' && i.at) {
       rows.push({ key: i.id, at: i.at, icon, time: hhmm(i.at, tz), title: i.name,
-        detail: risk ? '새 시간 정하기 · 약속 상대에게 연락' : i.location === i.name ? undefined : i.location ?? '장소 미정',
+        detail: risk ? '새 시간 정하기 · 약속 상대에게 연락' : i.location === i.name ? undefined : i.location || (placePoint(i) ? '지도에서 위치 보기' : '장소 미정'),
         badge: risk ? { text: '연락 필요', tone: 'warn' } : i.schedule_change ? { text: i.schedule_change, tone: 'neutral' }
           : i.chat_edited && !i.added_by ? { text: '루티가 변경', tone: 'neutral' } : undefined,
         action: deleteAction })
@@ -253,28 +255,40 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
   const day = selectDay(days, selectedKey)
   if (selectedKey !== (day?.key ?? null)) setSelectedKey(day?.key ?? null)
   const dayNumber = day ? days.indexOf(day) + 1 : 0
+  const mapTrip = canDelete && !grid && r.personalTrip?.scenario_id === 'custom' ? r.personalTrip.instance_id : undefined
+  const missing = v.items.filter(i => i.type !== 'flight' && i.status !== 'cancelled' && !placePoint(i)
+    && day?.rows.some(row => !row.muted && row.key === i.id))
+  const locating = !!mapTrip && missing.length > 0
+  const lookup = useMapLocations(mapTrip, day?.key, missing)
+  // 지도에만 쓸 사본이다. 일정·택시 견적·경로 요청에 실시간 좌표를 넘기지 않는다.
+  const mapItems = v.items.map(i => lookup.picked[i.id] ? { ...i, place_coords: lookup.picked[i.id].point } : i)
+  const shownDay = day && { ...day, rows: day.rows.map(row => {
+    const place = lookup.picked[row.key]?.label ?? lookup.results[row.key]?.maps_query
+    return place && row.detail === '장소 미정' ? { ...row, detail: place === row.title ? undefined : place } : row
+  }) }
   const pins: Pin[] = (day?.rows ?? []).flatMap((x, k) => {
     if (x.muted || x.key === 'move') return []
-    const item = v.items.find((i) => x.key === i.id) ?? v.items.find((i) => x.key === i.id + '-depart')
+    const item = mapItems.find((i) => x.key === i.id) ?? v.items.find((i) => x.key === i.id + '-depart')
     const ll = item?.type === 'flight' ? AIRPORTS[(x.key === item.id + '-depart' ? c?.booking_card?.origin : item.location) ?? ''] : placePoint(item)
     if (!ll) return []
     return [{ n: k + 1, key: x.key, label: typeof x.title === 'string' ? x.title : '', lat: ll[0], lng: ll[1], tone: x.delayed || x.badge?.tone === 'warn' ? 'warn' as const : undefined }]
   })
   // 일정 사이 선은 실제 도로 경로. 서버가 길을 못 찾은 구간은 선을 긋지 않는다
-  const pathKey = JSON.stringify(pins.slice(0, 12).map((p) => [p.lat, p.lng]))
+  const knownPins = pins.filter(p => !lookup.picked[p.key]).slice(0, 12)
+  const pathKey = JSON.stringify(roadGroups(knownPins))
   const [road, setRoad] = useState<{ key: string; paths: MapProps['paths']; legs?: (RoadLeg | null)[] }>()
   useEffect(() => {
-    const points: [number, number][] = JSON.parse(pathKey)
-    if (points.length < 2) return
+    const groups: ReturnType<typeof roadGroups> = JSON.parse(pathKey)
+    if (!groups.length) return
     let live = true
-    roadPaths(points).then((r) => { if (live) setRoad({ key: pathKey, ...r }) }, () => {})
+    continuousRoads(groups, roadPaths).then((r) => { if (live) setRoad({ key: pathKey, ...r }) }, () => {})
     return () => { live = false }
   }, [pathKey])
-  // 지도에서 좌표 없는 일정을 건너뛰더라도 목록에서는 이웃한 두 장소만 연결한다.
+  // 목록도 지도와 같은 구간에만 이동 시간을 표시한다.
   const legs = new Map<string, RoadLeg>()
   if (road?.key === pathKey) {
     road.legs?.forEach((leg, i) => {
-      const a = pins[i], b = pins[i + 1]
+      const a = knownPins[i], b = knownPins[i + 1]
       if (!leg || !a || !b || b.n !== a.n + 1) return
       const from = itemOf(a.key), to = itemOf(b.key)
       if (!from || !to || from.type === 'flight' || to.type === 'flight' || from.type === 'hotel') return
@@ -283,14 +297,14 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
     })
   }
   const plan = status === 'approved' ? '변경한 이동 계획' : status === 'pending_approval' ? '이동편 승인 전' : '내 일정'
-  const route = day && !grid ? groundRoute(v, day, trip) : undefined
+  const route = day && !grid ? groundRoute({ ...v, items: mapItems }, day, trip) : undefined
   const showMap = !grid && (pins.length > 0 || !!(route?.origin.point || route?.pickup?.point || route?.destination.point))
   const map = {
     pins, title: `day ${dayNumber} 일정 지도`, still: dragging, height: 260 - lift,
     onPin: (p: Pin) => { if (lift < 0) setLift(0); goRow(p.key, lift < 0 ? 340 : 0) },
     focus, onClearFocus: () => setFocus(null), paths: road?.key === pathKey ? road.paths : undefined,
   }
-  // 지도에 없는 번호: 메일 주소로도 좌표를 못 찾은 일정. 짐작해서 찍지 않고 알려 준다
+  // 좌표가 없는 번호를 별도로 알려 준다.
   const unplaced = (day?.rows ?? []).flatMap((x, k) => x.muted || x.key === 'move' || pins.some((p) => p.key === x.key) ? [] : [k + 1])
 
   return (
@@ -355,9 +369,10 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
             className="-mx-[21px] flex h-7 w-[calc(100%+42px)] cursor-grab touch-none items-end justify-center active:cursor-grabbing">
             <span className="block h-1 w-10 rounded-full bg-field" aria-hidden />
           </button>}
-          {!grid && day && !route && <p className="pt-2 text-xs text-sub">{!pins.length ? '위치가 확인된 장소가 없어 목록만 표시해요.'
+          {!grid && day && !route && !locating && <p className="pt-2 text-xs text-sub">{!pins.length ? '위치가 확인된 장소가 없어 목록만 표시해요.'
             : unplaced.length ? `번호를 누르면 지도에서 보여 드려요. ${unplaced.join(', ')}번은 위치를 찾지 못해 지도에 없어요.`
               : '번호를 누르면 지도에서 그 장소를 보여 드려요.'}</p>}
+          {locating && <MapLocations items={missing} lookup={lookup} />}
           <div className={`flex min-h-11 items-center justify-between ${route && !showMap ? '' : 'mt-2'}`}>
             {grid ? <b className="text-[17px]">전체 시간표</b> : day && <label className="relative flex items-center gap-1 text-[17px] font-bold">
                 day {dayNumber} <span className="font-normal text-sub">{day?.date}</span>
@@ -369,7 +384,7 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
               </label>}
             <button type="button" className="min-h-11 text-[14px] text-sub" onClick={() => setGrid(!grid)}>{grid ? '하루씩 보기' : '전체 시간표'}</button>
           </div>
-        {grid ? <TimeGrid days={days} tz={tz} open={openRow} /> : day && <Timeline single now={now} nextKey={nextKey} legs={legs} days={[day]} renderRow={(row) => asking === row.key ? (
+        {grid ? <TimeGrid days={days} tz={tz} open={openRow} /> : shownDay && <Timeline single now={now} nextKey={nextKey} legs={legs} days={[shownDay]} renderRow={(row) => asking === row.key ? (
           <div role="group" aria-label="일정 지우기" className="ml-[60px] flex items-center gap-2 rounded-2xl bg-white p-3 shadow-[0_2px_10px_rgb(21_44_54/0.07)]">
             <b className="min-w-0 flex-1 truncate text-sm">{row.title} 일정을 지울까요?</b>
             <button type="button" disabled={deleting} onClick={() => setAsking(null)} className="min-h-11 rounded-xl border border-field px-3.5 text-sm">취소</button>
