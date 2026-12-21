@@ -78,3 +78,21 @@ def fresh_external():
 def fake_model(monkeypatch):
     monkeypatch.setattr(agent, "make_model", lambda mode="replay", ambiguous=False, **_: ScriptedModel(messages=iter(list(S1_SCRIPT))))
     monkeypatch.setattr(agent, "local_model", lambda: None)  # .env에 LOCAL_MODEL이 있어도 로컬 모델(Ollama)을 부르지 않는다
+
+
+@pytest.fixture
+def gmail_inbox(monkeypatch):
+    """Gmail 대신: 저장소의 예약 메일(sample-data)과 그 녹화 카드. 받은편지함 소식은 비워 둔다(네트워크·모델 없음).
+    예약 가져오기는 Gmail로만 돈다(예제 모드 없음): 저장소·예약 선택 테스트가 이 받은편지함을 쓴다."""
+    import json
+
+    from reroute import gmail_api
+    from reroute.pipeline.gmail import read_folder
+    from reroute.tools.loader import ROOT
+
+    cards = json.loads((ROOT / "frontend/public/records/bookings.json").read_text(encoding="utf-8"))["cards"]
+    mails = read_folder()
+    monkeypatch.setattr(gmail_api, "trip_enabled", lambda: True)
+    monkeypatch.setattr(gmail_api, "received", lambda: [])
+    monkeypatch.setattr(gmail_api, "booking_cards", lambda mode, period=None: (cards, mails))
+    return cards, mails

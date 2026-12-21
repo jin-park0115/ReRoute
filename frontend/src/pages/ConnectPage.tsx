@@ -1,4 +1,4 @@
-import { ArrowLeft, ChevronRight, Hash, Mail, MailOpen } from 'lucide-react'
+import { ArrowLeft, ChevronRight, Hash, Mail } from 'lucide-react'
 import { useState } from 'react'
 import { PeriodFields } from '../components/bookings/PeriodFields'
 import { Badge, BottomBar, type Page } from '../components/common/ui'
@@ -7,14 +7,13 @@ import { loadPeriod, periodError, savePeriod, type TripPeriod } from '../service
 interface Props {
   go: (p: Page) => void
   onGmail: () => void
-  onSample: () => void
 }
 
 const row = 'mt-3 flex min-h-[92px] w-full items-center gap-3 rounded-3xl p-4 text-left'
 
 /** 루티 인사와 일정 불러오기 사이(#167): 어디서 일정을 읽을지 고른다. 아직 안 되는 것은 준비 중으로 보인다.
  *  메일은 여행 기간을 알아야 그 기간의 예약만 고른다: 온보딩에서 고른 기간을 채워 두고, 새 여행이면 여기서 고친다 */
-export function ConnectPage({ go, onGmail, onSample }: Props) {
+export function ConnectPage({ go, onGmail }: Props) {
   const [period, setPeriod] = useState<TripPeriod>(() => loadPeriod() ?? { start: '', end: '' })
   const ready = periodError(period) === null
   return (
@@ -47,9 +46,6 @@ export function ConnectPage({ go, onGmail, onSample }: Props) {
         </div>
 
         <p className="sub mt-5">메일은 읽기만 해요. 보내거나 지우지 않아요.</p>
-        <button type="button" className="link mt-4 flex min-h-11 items-center gap-1.5" onClick={onSample}>
-          <MailOpen size={18} aria-hidden /> 연결 없이 예제 메일로 둘러보기
-        </button>
       </div>
       <BottomBar page="chat" go={go} />
     </>
