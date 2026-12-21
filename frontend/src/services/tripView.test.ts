@@ -152,6 +152,18 @@ it('승인된 KE9002의 두 공항을 모두 포함하고 미등록 출발 공�
   expect(unknown).toContain('33.510400,126.491400')
 })
 
+it('시간표 번호를 누르면 그 핀을 가운데에 가까이 보이고 전체 보기로 돌아간다', () => {
+  const pins = [
+    { n: 1, key: 'FLT-1', label: '공항', lat: 33.5104, lng: 126.4914 },
+    { n: 3, key: 'HTL-1', label: '숙소', lat: 33.25, lng: 126.56 },
+  ]
+  const all = renderToStaticMarkup(createElement(DayMap, { pins, title: '지도' }))
+  const near = renderToStaticMarkup(createElement(DayMap, { pins, title: '지도', focus: 'HTL-1', onClearFocus: () => {} }))
+  expect(all).not.toContain('전체 보기')
+  expect(near).toContain('z=15&amp;ll=33.250000,126.560000')
+  expect(near).toContain('전체 보기')
+})
+
 it('핀 없는 지도는 여행지 중심을 쓰고 좌표도 없으면 지도 없이 안내한다', () => {
   const props = { pins: [], title: '인천 일정 지도' }
   for (const height of [200, 260, 640]) {

@@ -25,6 +25,8 @@ export interface MapProps {
   pins: Pin[]; title: string; height?: number; still?: boolean; center?: [number, number]
   onPin?: (pin: Pin) => void
   routes?: { original: string[]; suggested: string[]; focusOriginal: boolean }
+  focus?: string | null // 시간표 번호를 눌러 가까이 볼 일정
+  onClearFocus?: () => void
 }
 
 export function DayMap(props: MapProps) {
@@ -33,7 +35,7 @@ export function DayMap(props: MapProps) {
   return <LocatedMap {...props} center={center} />
 }
 
-function LocatedMap({ pins, title, height = H, still, onPin, center, routes }: MapProps & { center: [number, number] }) {
+function LocatedMap({ pins, title, height = H, still, onPin, center, routes, focus, onClearFocus }: MapProps & { center: [number, number] }) {
   const box = useRef<HTMLDivElement>(null)
   const [w, setW] = useState(375)
   const [dz, setDz] = useState(0) // 손가락으로 바꾼 확대 단계
@@ -54,6 +56,9 @@ function LocatedMap({ pins, title, height = H, still, onPin, center, routes }: M
       fit--
     }
   } else if (pins.length === 1) fit = 12
+  const target = pins.find((p) => p.key === focus)
+  if (target) fit = 15 // 번호를 눌렀으면 그 장소를 가까이
+  useLayoutEffect(() => setDz(0), [focus])
   const z = Math.max(ZMIN, Math.min(ZMAX, fit + dz))
 
   // 두 손가락 확대·축소. 손을 떼면 배율을 확대 단계(2배 = 1단계)로 바꾼다
@@ -101,8 +106,8 @@ function LocatedMap({ pins, title, height = H, still, onPin, center, routes }: M
   }, [])
 
   const xs = pins.map((p) => wx(p.lng, z)), ys = pins.map((p) => wy(p.lat, z))
-  const cx = pins.length ? (Math.min(...xs) + Math.max(...xs)) / 2 : wx(center[1], z)
-  const cyBox = pins.length ? (Math.min(...ys) + Math.max(...ys)) / 2 : wy(center[0], z)
+  const cx = target ? wx(target.lng, z) : pins.length ? (Math.min(...xs) + Math.max(...xs)) / 2 : wx(center[1], z)
+  const cyBox = target ? wy(target.lat, z) : pins.length ? (Math.min(...ys) + Math.max(...ys)) / 2 : wy(center[0], z)
   const src = `https://maps.google.com/maps?hl=ko&output=embed&t=m&z=${z}&ll=${latOf(cyBox, z).toFixed(6)},${lngOf(cx, z).toFixed(6)}`
   const pts = pins.map((pin) => ({ x: w / 2 + wx(pin.lng, z) - cx, y: height / 2 - 48 + wy(pin.lat, z) - cyBox }))
   const byKey = new Map(pins.map((pin, k) => [pin.key, pts[k]]))
@@ -132,10 +137,15 @@ function LocatedMap({ pins, title, height = H, still, onPin, center, routes }: M
         {pins.map((p, k) => (
           <button key={p.n} type="button" onClick={() => onPin?.(p)} aria-label={`${p.n}번 ${p.label} 일정 보기`}
             className={`absolute grid size-7 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border-2 border-white text-[13px] font-bold text-white shadow-[0_2px_6px_rgb(0_0_0/0.3)] transition-transform active:scale-90 before:absolute before:-inset-2 before:content-[''] ${
-            p.tone === 'warn' ? 'bg-[#cc433c]' : routes?.suggested.includes(p.key) ? 'bg-[#1765d9]' : p.tone === 'muted' ? 'bg-[#a9b4b9]' : 'bg-[#8b7fd6]'}`}
+            p.tone === 'warn' ? 'bg-[#cc433c]' : routes?.suggested.includes(p.key) ? 'bg-[#1765d9]' : p.tone === 'muted' ? 'bg-[#a9b4b9]' : 'bg-[#8b7fd6]'} ${
+            p === target ? 'z-[1] scale-125 ring-4 ring-[#8b7fd6]/35' : ''}`}
             style={{ left: pts[k].x, top: pts[k].y }}>{p.n}</button>
         ))}
       </div>
+      {target && onClearFocus && (
+        <button type="button" onClick={onClearFocus}
+          className="absolute top-3 right-3 min-h-11 rounded-full bg-white px-4 text-sm font-semibold shadow-[0_2px_6px_rgb(0_0_0/0.2)]">전체 보기</button>
+      )}
     </div>
   )
 }
