@@ -93,6 +93,6 @@ def gmail_inbox(monkeypatch):
     cards = json.loads((ROOT / "frontend/public/records/bookings.json").read_text(encoding="utf-8"))["cards"]
     mails = read_folder()
     monkeypatch.setattr(gmail_api, "trip_enabled", lambda: True)
-    monkeypatch.setattr(gmail_api, "received", lambda: [])
+    monkeypatch.setattr(gmail_api, "received", list)
     monkeypatch.setattr(gmail_api, "booking_cards", lambda mode, period=None: (cards, mails))
     return cards, mails
