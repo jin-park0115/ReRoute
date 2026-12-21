@@ -62,7 +62,7 @@ from reroute.pipeline.gmail_flow import _unrecorded, decide
 from reroute.pipeline.gmail_flow import agent_lock as _LOCK
 from reroute.pipeline.runner import snapshot
 from reroute.pipeline.state import withdraw
-from reroute.tools import calc, followup, policy, schedule, weather
+from reroute.tools import calc, followup, place_recommendations, policy, schedule, weather
 from reroute.tools.alternatives import find_alternatives, no_meeting_route
 from reroute.tools.booking_trip import build_trip
 from reroute.tools.flight_match import resolve_flight
@@ -1295,6 +1295,7 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
 class ItemIn(BaseModel):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)]
     at: datetime  # 시간대가 없으면 여행지 시각으로 본다
+    place_id: str | None = None  # 추천(#297)에서 고른 장소. 이름 대신 후보의 이름·위치·머무는 시간을 쓴다
 
 
 @app.post("/items")
@@ -1302,11 +1303,30 @@ def post_items(request: Request, body: ItemIn, demo_key: str | None = DemoKey) -
     """사용자가 정한 일정을 직접 추가한다(#167). 겹침·지난 시각 검사는 챗봇과 같은 add_item. 모델 호출 0회."""
     with _session(request, demo_key) as s:
         at = body.at if body.at.tzinfo else body.at.replace(tzinfo=ZoneInfo(s["state"].tz))
-        r = schedule.add_item(s["state"], {"name": body.name, "at": at.isoformat()}, _now(s))
+        fields = {"name": body.name, "at": at.isoformat()}
+        if body.place_id:
+            place = place_recommendations.find_place(place_recommendations.load_candidates(), body.place_id)
+            if place is None:
+                return JSONResponse({"error": "알 수 없는 장소예요."}, status_code=400)
+            fields.update(name=place["name"], location=place["location"], place_id=place["id"],
+                          duration_min=place_recommendations.stay_minutes(s["state"].traveler.get("pace")),
+                          **{k: place[k] for k in ("opens", "closes") if place.get(k)})
+        r = schedule.add_item(s["state"], fields, _now(s))
         if not r.ok:
             return JSONResponse({"error": r.message}, status_code=400)
         s["state"] = r.state
         return JSONResponse({"message": r.message, "trip": _trip(s)})
+
+
+@app.get("/places/recommendations")
+def get_place_recommendations(request: Request, at: datetime,
+                              category: Literal["food", "cafe", "sea", "sightseeing", "photo", "shopping"] | None = None,
+                              demo_key: str | None = DemoKey) -> dict:
+    """취향에 맞는 장소 최대 3곳(#297). 규칙 계산만 하고 모델·지도 호출은 없다. 없으면 reason '자료 없음'."""
+    with _session(request, demo_key) as s:
+        at = at if at.tzinfo else at.replace(tzinfo=ZoneInfo(s["state"].tz))
+        return place_recommendations.recommend_places(s["state"], at, _now(s), place_recommendations.load_candidates(),
+                                                      category)
 
 
 @app.delete("/items/{item_id}")

@@ -274,7 +274,7 @@ def add_item(state: TripState, fields: dict[str, Any], now: datetime) -> Result:
     n = 1 + sum(1 for i in state.items if i.id.startswith("USR-"))
     item = Item(id=f"USR-{n}", type="appointment", name=fields["name"], at=_local(fields["at"], state).isoformat(),
                 duration_min=fields.get("duration_min") or DEFAULT_MIN, location=fields.get("location"),
-                added_by="chat", **{k: fields[k] for k in ("opens", "closes") if fields.get(k)})
+                added_by="chat", **{k: fields[k] for k in ("opens", "closes", "place_id") if fields.get(k)})
     copy = state.model_copy(deep=True)
     copy.items.append(item)
     found = conflicts(copy, item, now)

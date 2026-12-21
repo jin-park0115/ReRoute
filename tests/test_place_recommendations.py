@@ -1,0 +1,123 @@
+"""장소 추천(#297): 온보딩 취향 + 앞뒤 일정으로 규칙 추천. 모델·지도 호출 없음.
+
+S1 시연 여행: 5/25 14:00 제주 박물관 입장권(TKT-1), 그 전 아침은 숙소(HTL-1)에서 출발한다.
+기대 순위는 sample-data/place_candidates.json의 가정 이동시간(숙소+입장권)으로 손으로 계산한 값이다.
+"""
+
+import pytest
+from fastapi.testclient import TestClient
+
+from reroute.agent import agent
+from reroute.api import app
+
+URL = "/places/recommendations"
+
+
+@pytest.fixture
+def client(monkeypatch):
+    monkeypatch.setenv("REROUTE_MODE", "cached")
+    c = TestClient(app)
+    assert c.post("/reset", json={"scenario_id": "S1"}).status_code == 200  # 녹화 재생은 여기서만
+
+    def boom(*a, **k):
+        raise AssertionError("장소 추천은 에이전트를 부르지 않는다")
+    monkeypatch.setattr(agent, "run", boom)
+    assert c.post("/options", json={"name": "buffer_min", "value": 0}).status_code == 200
+    return c
+
+
+def ids(r) -> list[str]:
+    assert r.status_code == 200
+    return [p["id"] for p in r.json()["places"]]
+
+
+def set_options(client, **options):
+    for name, value in options.items():
+        r = client.post("/options", json={"name": name, "value": value})
+        assert r.status_code == 200, r.json()
+
+
+def test_default_is_shortest_travel_and_same_every_time(client):
+    first = client.get(URL, params={"at": "2027-05-25T10:00"})
+    # 동문시장 15+10=25, 함덕해수욕장·함덕 카페 25+25=50(같으면 id 순). 탑동(25)은 11시에 열어 10시에는 빠진다
+    assert ids(first) == ["DONGMUN-MARKET", "HAMDEOK-BEACH", "HAMDEOK-CAFE"]
+    assert client.get(URL, params={"at": "2027-05-25T10:00"}).json() == first.json()
+    place = first.json()["places"][0]
+    assert place | {"source": None} == {"id": "DONGMUN-MARKET", "name": "동문재래시장", "location": "제주시",
+                                        "category": "shopping", "price_tier": "low", "duration_min": 60,
+                                        "travel_min": 25, "travel_assumed": True, "source": None}
+    assert first.json()["reason"] is None
+
+
+def test_interests_come_first(client):
+    set_options(client, place_interests=["sea"])
+    assert ids(client.get(URL, params={"at": "2027-05-25T10:00"})) == ["HAMDEOK-BEACH", "HYEOPJAE-BEACH", "DONGMUN-MARKET"]
+
+
+def test_budget_drops_pricier_places(client):
+    set_options(client, place_budget="low")
+    # 탑동 소품가게·함덕 카페·애월 식당(mid)이 빠지고 새별오름(25+35=60)이 들어온다
+    assert ids(client.get(URL, params={"at": "2027-05-25T10:00"})) == ["DONGMUN-MARKET", "HAMDEOK-BEACH", "SAEBYEOL-OREUM"]
+
+
+def test_category_filter(client):
+    assert ids(client.get(URL, params={"at": "2027-05-25T10:00", "category": "cafe"})) == ["HAMDEOK-CAFE", "HYEOPJAE-CAFE"]
+    assert client.get(URL, params={"at": "2027-05-25T10:00", "category": "bar"}).status_code == 422
+    assert client.get(URL, params={"at": "내일"}).status_code == 422
+
+
+def test_travel_and_buffer_boundary(client):
+    # 느긋하게(90분): 12:00~13:30, 입장권 14:00까지 30분. 입장권까지 30분 이내인 곳만 된다
+    set_options(client, pace="slow")
+    r = client.get(URL, params={"at": "2027-05-25T12:00"})
+    assert ids(r) == ["DONGMUN-MARKET", "TAPDONG-SHOP", "HAMDEOK-BEACH"]
+    assert {p["duration_min"] for p in r.json()["places"]} == {90}
+    # 여유 30분을 더하면 가장 가까운 곳(10분)도 40분이 필요해 들어갈 곳이 없다
+    set_options(client, buffer_min=30)
+    assert client.get(URL, params={"at": "2027-05-25T12:00"}).json() == {"places": [], "reason": "자료 없음"}
+
+
+def test_overlap_past_and_hours_are_excluded(client):
+    assert ids(client.get(URL, params={"at": "2027-05-25T13:30"})) == []  # 입장권 14:00과 겹침
+    assert client.get(URL, params={"at": "2027-05-23T10:00"}).json()["reason"] == "자료 없음"  # 지난 시각
+    # 21:30~22:30: 탑동(20시 마감)·애월 식당(21시 마감)은 영업시간 밖
+    late = ids(client.get(URL, params={"at": "2027-05-25T21:30"}))
+    assert "TAPDONG-SHOP" not in late and "AEWOL-REST" not in late
+
+
+def test_pick_recommendation_adds_item_with_place_details(client):
+    set_options(client, pace="fast")
+    r = client.post("/items", json={"name": "아무 이름", "at": "2027-05-25T10:00", "place_id": "HAMDEOK-BEACH"})
+    assert r.status_code == 200, r.json()
+    item = next(i for i in r.json()["trip"]["items"] if i.get("place_id") == "HAMDEOK-BEACH")
+    assert (item["name"], item["location"], item["duration_min"]) == ("함덕해수욕장", "조천읍", 30)
+    # 이미 넣은 곳은 다시 추천하지 않는다
+    assert "HAMDEOK-BEACH" not in ids(client.get(URL, params={"at": "2027-05-25T11:00"}))
+    bad = client.post("/items", json={"name": "카페", "at": "2027-05-25T11:00", "place_id": "NOPE"})
+    assert (bad.status_code, bad.json()) == (400, {"error": "알 수 없는 장소예요."})
+    # place_id 없이 넣는 기존 방식은 그대로
+    assert client.post("/items", json={"name": "카페", "at": "2027-05-25T11:00"}).status_code == 200
+
+
+def test_options_are_validated(client):
+    for name, value, error in [
+        ("place_interests", ["sea", "sea"], "가고 싶은 곳을 목록에서 중복 없이 골라 주세요"),
+        ("place_interests", ["bar"], "가고 싶은 곳을 목록에서 중복 없이 골라 주세요"),
+        ("place_interests", None, "가고 싶은 곳을 목록에서 중복 없이 골라 주세요"),
+        ("pace", "very", "여행 속도는 느긋하게·보통·알차게 중 하나예요"),
+        ("place_budget", 10000, "장소 예산은 1만 원 이하·3만 원 이하·더 써도 됨·상관없음 중 하나예요"),
+    ]:
+        r = client.post("/options", json={"name": name, "value": value})
+        assert (r.status_code, r.json()) == (400, {"error": error})
+    set_options(client, place_interests=[], pace="normal", place_budget="any")
+
+
+def test_shared_preferences_accept_interest_list():
+    from fastapi import HTTPException
+
+    from reroute import travel_preferences as prefs
+    prefs.check_preferences({"place_interests": ["food", "cafe"], "pace": "fast", "place_budget": "mid"})
+    with pytest.raises(HTTPException):
+        prefs.check_preferences({"must_keep": ["APT-1"]})
+    with pytest.raises(HTTPException):
+        prefs.check_preferences({"place_interests": ["bar"]})

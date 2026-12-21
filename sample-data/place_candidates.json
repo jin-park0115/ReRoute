@@ -1,0 +1,18 @@
+{
+  "_note": "장소 추천(#297) 시연 후보. 공공 명소는 실제 이름, 가게는 가상 이름이다. 이동시간(travel_min)은 시연 숙소(HTL-1)·입장권(TKT-1)이 실제 위치가 없어 모두 가정값이고 화면에 '(가정)'으로 표시한다. 가격대·영업시간은 이 샘플에 맞춘 값이라 실제와 다를 수 있다(가상 가게만 영업시간을 적고, 실제 명소는 확인하지 못해 비워 둔다).",
+  "travel_basis": "assumed",
+  "places": [
+    {"id": "AEWOL-REST", "name": "애월 식당", "location": "애월읍", "category": "food", "price_tier": "mid", "opens": "10:00", "closes": "21:00", "source": "가상 가게(sample-data/places.json과 같은 시연 장소)", "travel_min": {"HTL-1": 20, "TKT-1": 35}},
+    {"id": "HALLIM-NOODLE", "name": "한림 국수집", "location": "한림읍", "category": "food", "price_tier": "low", "opens": "09:00", "closes": "19:00", "source": "가상 가게", "travel_min": {"HTL-1": 30, "TKT-1": 45}},
+    {"id": "HYEOPJAE-CAFE", "name": "협재 바다카페", "location": "한림읍", "category": "cafe", "price_tier": "low", "opens": "09:00", "closes": "20:00", "source": "가상 가게", "travel_min": {"HTL-1": 30, "TKT-1": 45}},
+    {"id": "HAMDEOK-CAFE", "name": "함덕 언덕카페", "location": "조천읍", "category": "cafe", "price_tier": "mid", "opens": "10:00", "closes": "22:00", "source": "가상 가게", "travel_min": {"HTL-1": 25, "TKT-1": 25}},
+    {"id": "HYEOPJAE-BEACH", "name": "협재해수욕장", "location": "한림읍", "category": "sea", "price_tier": "low", "opens": null, "closes": null, "source": "실제 공공 명소(입장료 없음)", "travel_min": {"HTL-1": 30, "TKT-1": 45}},
+    {"id": "HAMDEOK-BEACH", "name": "함덕해수욕장", "location": "조천읍", "category": "sea", "price_tier": "low", "opens": null, "closes": null, "source": "실제 공공 명소(입장료 없음)", "travel_min": {"HTL-1": 25, "TKT-1": 25}},
+    {"id": "SEONGSAN", "name": "성산일출봉", "location": "성산읍", "category": "sightseeing", "price_tier": "low", "opens": null, "closes": null, "source": "실제 공공 명소(입장료는 1만 원 이하로 봤고 확인하지 못함)", "travel_min": {"HTL-1": 60, "TKT-1": 55}},
+    {"id": "MANJANGGUL", "name": "만장굴", "location": "구좌읍", "category": "sightseeing", "price_tier": "low", "opens": null, "closes": null, "source": "실제 공공 명소(입장료는 1만 원 이하로 봤고 확인하지 못함)", "travel_min": {"HTL-1": 45, "TKT-1": 40}},
+    {"id": "SAEBYEOL-OREUM", "name": "새별오름", "location": "애월읍", "category": "photo", "price_tier": "low", "opens": null, "closes": null, "source": "실제 공공 명소(입장료 없음)", "travel_min": {"HTL-1": 25, "TKT-1": 35}},
+    {"id": "SEOPJIKOJI", "name": "섭지코지", "location": "성산읍", "category": "photo", "price_tier": "low", "opens": null, "closes": null, "source": "실제 공공 명소(입장료 없음)", "travel_min": {"HTL-1": 60, "TKT-1": 55}},
+    {"id": "DONGMUN-MARKET", "name": "동문재래시장", "location": "제주시", "category": "shopping", "price_tier": "low", "opens": null, "closes": null, "source": "실제 공공 장소(입장료 없음)", "travel_min": {"HTL-1": 15, "TKT-1": 10}},
+    {"id": "TAPDONG-SHOP", "name": "탑동 소품가게", "location": "제주시", "category": "shopping", "price_tier": "mid", "opens": "11:00", "closes": "20:00", "source": "가상 가게", "travel_min": {"HTL-1": 15, "TKT-1": 10}}
+  ]
+}
