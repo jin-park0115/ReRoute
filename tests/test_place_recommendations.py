@@ -121,3 +121,55 @@ def test_shared_preferences_accept_interest_list():
         prefs.check_preferences({"must_keep": ["APT-1"]})
     with pytest.raises(HTTPException):
         prefs.check_preferences({"place_interests": ["bar"]})
+
+
+# --- 코덱스 리뷰(#297) 재현 테스트 ---------------------------------------------------------
+
+def test_hotel_checkin_deadline_excludes(client):
+    # 5/24 22:30에 60분이면 23:30에 끝나 숙소 체크인 마감(23:00)을 넘긴다
+    assert ids(client.get(URL, params={"at": "2027-05-24T22:30"})) == []
+
+
+def test_flight_arrival_or_car_pickup_inside_visit_excludes(client):
+    # 18:30~19:30 방문 안에 19:00 렌터카 인수가 있다
+    assert ids(client.get(URL, params={"at": "2027-05-24T18:30"})) == []
+
+
+def test_post_rechecks_travel_and_duplicates(client):
+    # 협재해수욕장은 입장권(14:00)까지 45분: 12:30~13:30 방문은 30분밖에 없어 안 된다
+    r = client.post("/items", json={"name": "협재", "at": "2027-05-25T12:30", "place_id": "HYEOPJAE-BEACH"})
+    assert (r.status_code, r.json()) == (400, {"error": "제주 박물관 입장권까지 이동 45분(가정)과 여유 0분이 들어갈 시간이 없어요."})
+    assert client.post("/items", json={"name": "x", "at": "2027-05-25T09:00", "place_id": "DONGMUN-MARKET"}).status_code == 200
+    dup = client.post("/items", json={"name": "x", "at": "2027-05-25T16:00", "place_id": "DONGMUN-MARKET"})
+    assert (dup.status_code, dup.json()) == (400, {"error": "동문재래시장은 이미 일정에 있어요."})
+    # 지우면 다시 추천·추가할 수 있다
+    assert client.delete("/items/USR-1").status_code == 200
+    assert "DONGMUN-MARKET" in ids(client.get(URL, params={"at": "2027-05-25T10:00"}))
+
+
+@pytest.mark.parametrize("name, value", [
+    ("place_interests", [[]]), ("place_interests", [{}]), ("place_interests", "sea"),
+    ("pace", []), ("pace", {}), ("place_budget", {}), ("place_budget", []),
+])
+def test_bad_option_shapes_are_400_not_500(client, name, value):
+    assert client.post("/options", json={"name": name, "value": value}).status_code == 400
+
+
+def test_unknown_travel_is_null_and_sorted_last():
+    from reroute.tools import place_recommendations as pr
+    from reroute.tools.loader import load_trip_state
+    from reroute.tools.timeutil import parse_aware
+    state = load_trip_state("S1")
+    state.traveler["buffer_min"] = 0
+    for i in state.items:  # 앞뒤 일정이 없게: 숙소도 입장권도 취소
+        if i.id in ("HTL-1", "TKT-1"):
+            i.status = "cancelled"
+    now = parse_aware("2027-05-24T10:00:00+09:00")
+    data = {"travel_basis": "assumed", "places": [
+        {"id": "B", "name": "b", "location": "x", "category": "sea", "price_tier": "low", "source": "t", "travel_min": {}},
+        {"id": "A", "name": "a", "location": "x", "category": "sea", "price_tier": None, "source": "t", "travel_min": {}},
+    ]}
+    out = pr.recommend_places(state, parse_aware("2027-05-25T10:00:00+09:00"), now, data)
+    assert [(p["id"], p["travel_min"], p["travel_assumed"]) for p in out["places"]] == [("A", None, False), ("B", None, False)]
+    state.traveler["place_budget"] = "low"  # 가격을 모르는 곳은 예산을 정하면 빠진다
+    assert [p["id"] for p in pr.recommend_places(state, parse_aware("2027-05-25T10:00:00+09:00"), now, data)["places"]] == ["B"]

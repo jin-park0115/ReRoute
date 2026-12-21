@@ -51,10 +51,26 @@ def _neighbors(state: TripState, start: datetime, end: datetime) -> tuple[Item |
     return (before[0] if before else hotel), (after[0] if after else None)
 
 
-def _fits(state: TripState, place: dict, start: datetime, end: datetime) -> tuple[bool, int | None]:
-    """(앞뒤 일정 사이에 들어가는지, 이동시간 합). 이동시간을 하나라도 모르면 합은 None이고 그 방향은 막지 않는다."""
+def check_place(state: TripState, place: dict, start: datetime, stay: int, now: datetime) -> tuple[str | None, int | None]:
+    """(못 가는 이유, 이동시간 합). 이유가 None이면 갈 수 있다. 이동시간을 하나라도 모르면 합은 None(그 방향은 막지 않는다).
+
+    추천 목록과 추천을 고른 일정 추가(POST /items)가 같은 검사를 쓴다.
+    """
+    end = add_minutes(start, stay)
+    item = Item(id="PLACE-CHECK", type="appointment", name=place["name"], at=start.isoformat(), duration_min=stay,
+                **{k: place[k] for k in ("opens", "closes") if place.get(k)})
+    copy = state.model_copy(deep=True)
+    copy.items.append(item)
+    # 체크인 마감은 기존 일정 편집에서는 경고지만, 추천은 마감을 넘기는 곳을 권하지 않는다
+    if found := next((c for c in schedule.conflicts(copy, item, now) if c.blocking or c.kind == "hotel_deadline"), None):
+        return found.step, None
+    for other in state.items:  # 항공 도착·렌터카 인수 시각이 방문 중간에 있으면 못 간다
+        if (t := _times(other, state)) and t[0] == t[1] and as_utc(start) < as_utc(t[0]) < as_utc(end):
+            return f"{other.display_name}({t[0]:%H:%M}) 시각과 겹쳐요.", None
     buffer = state.traveler.get("buffer_min") or 0
     before, after = _neighbors(state, start, end)
+    if before is None and after is None:
+        return None, None
     total: int | None = 0
     for other, gap_of in ((before, lambda t: schedule._mins(start, t[1])), (after, lambda t: schedule._mins(t[0], end))):
         if other is None:
@@ -65,9 +81,14 @@ def _fits(state: TripState, place: dict, start: datetime, end: datetime) -> tupl
             continue
         times = _times(other, state)
         if times and gap_of(times) < minutes + buffer:  # 숙소처럼 시각이 없는 출발점은 시간 차를 보지 않는다
-            return False, None
+            return f"{other.display_name}까지 이동 {minutes}분(가정)과 여유 {buffer}분이 들어갈 시간이 없어요.", None
         total = None if total is None else total + minutes
-    return True, total
+    return None, total
+
+
+def taken(state: TripState) -> set[str]:
+    """이미 일정에 넣은(취소하지 않은) 추천 장소."""
+    return {pid for i in state.items if i.status != "cancelled" and (pid := getattr(i, "place_id", None))}
 
 
 def recommend_places(state: TripState, at: datetime, now: datetime, data: dict[str, Any],
@@ -77,26 +98,19 @@ def recommend_places(state: TripState, at: datetime, now: datetime, data: dict[s
     interests = set(traveler.get("place_interests") or [])
     cap = BUDGETS[traveler.get("place_budget") or "any"]
     stay = stay_minutes(traveler.get("pace"))
-    taken = {getattr(i, "place_id", None) for i in state.items if i.status != "cancelled"}
+    used = taken(state)
     start = schedule._local(at, state)
-    end = add_minutes(start, stay)
     assumed = data.get("travel_basis") == "assumed"
 
     picked = []
     for place in data["places"]:
-        if category and place["category"] != category or place["id"] in taken:
+        if category and place["category"] != category or place["id"] in used:
             continue
         tier = TIERS.get(place.get("price_tier"))
         if tier is None and traveler.get("place_budget") not in (None, "any") or (tier or 0) > cap:
             continue  # 가격을 모르면 '상관없어요'일 때만
-        item = Item(id="PLACE-CHECK", type="appointment", name=place["name"], at=start.isoformat(), duration_min=stay,
-                    **{k: place[k] for k in ("opens", "closes") if place.get(k)})
-        copy = state.model_copy(deep=True)
-        copy.items.append(item)
-        if any(c.blocking for c in schedule.conflicts(copy, item, now)):
-            continue
-        ok, travel = _fits(state, place, start, end)
-        if ok:
+        error, travel = check_place(state, place, start, stay, now)
+        if error is None:
             picked.append((place, travel))
 
     # 관심사 일치 → 이동시간을 아는 곳 → 이동시간 짧은 순 → id

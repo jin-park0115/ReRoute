@@ -1308,8 +1308,14 @@ def post_items(request: Request, body: ItemIn, demo_key: str | None = DemoKey) -
             place = place_recommendations.find_place(place_recommendations.load_candidates(), body.place_id)
             if place is None:
                 return JSONResponse({"error": "알 수 없는 장소예요."}, status_code=400)
-            fields.update(name=place["name"], location=place["location"], place_id=place["id"],
-                          duration_min=place_recommendations.stay_minutes(s["state"].traveler.get("pace")),
+            if place["id"] in place_recommendations.taken(s["state"]):
+                return JSONResponse({"error": f"{place['name']}은 이미 일정에 있어요."}, status_code=400)
+            stay = place_recommendations.stay_minutes(s["state"].traveler.get("pace"))
+            # 추천을 고른 뒤 시각을 바꿨을 수 있어 추천과 같은 검사를 다시 한다
+            error, _ = place_recommendations.check_place(s["state"], place, at.astimezone(ZoneInfo(s["state"].tz)), stay, _now(s))
+            if error:
+                return JSONResponse({"error": error}, status_code=400)
+            fields.update(name=place["name"], location=place["location"], place_id=place["id"], duration_min=stay,
                           **{k: place[k] for k in ("opens", "closes") if place.get(k)})
         r = schedule.add_item(s["state"], fields, _now(s))
         if not r.ok:

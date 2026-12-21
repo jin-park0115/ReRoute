@@ -133,12 +133,13 @@ def _check_option(state: TripState, name: str, value: Any) -> str | None:
             return None if isinstance(value, bool) else "예 또는 아니오로 골라 주세요"
         # 장소 추천(#297) 취향. 허용 값은 place_recommendations와 같다
         case "place_interests":
-            ok = isinstance(value, list) and len(set(value)) == len(value) and all(v in CATEGORIES for v in value)
+            ok = isinstance(value, list) and all(isinstance(v, str) and v in CATEGORIES for v in value) \
+                and len(set(value)) == len(value)
             return None if ok else "가고 싶은 곳을 목록에서 중복 없이 골라 주세요"
         case "pace":
-            return None if value in PACES else "여행 속도는 느긋하게·보통·알차게 중 하나예요"
+            return None if isinstance(value, str) and value in PACES else "여행 속도는 느긋하게·보통·알차게 중 하나예요"
         case "place_budget":
-            return None if value in BUDGETS else "장소 예산은 1만 원 이하·3만 원 이하·더 써도 됨·상관없음 중 하나예요"
+            return None if isinstance(value, str) and value in BUDGETS else "장소 예산은 1만 원 이하·3만 원 이하·더 써도 됨·상관없음 중 하나예요"
     return f"알 수 없는 옵션: {name}"
 
 
