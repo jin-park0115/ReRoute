@@ -101,6 +101,51 @@ def poll(monkeypatch, watch, messages, during=None, *, approve=False):
     return watch._read(watch.signal, watch.channel, watch.latest, watch.started_at, watch.since)
 
 
+@pytest.mark.parametrize("prefix,related", [
+    ("", False), ("2026년 5월 24일 ", False), ("5월 24일 ", True), ("2027-05-24 ", True), ("KE1207 ", True),
+])
+def test_old_dm_needs_trip_evidence_but_keeps_related_replies(create, monkeypatch, prefix, related):
+    session, watch = create()
+    start = datetime(2026, 12, 20, tzinfo=UTC)
+    watch.started_at = start
+    first = str(start.timestamp() - 86400)
+    if not prefix:
+        # 편명이 없는 여행도 이전 대화 조회를 계속할 수 있어야 한다.
+        for item in session["state"].items:
+            if item.type == "flight":
+                del item.flight
+    messages = [
+        {**PROPOSAL, "ts": first, "text": prefix + "저녁 약속 10시로 미루자"},
+        {**AGREE, "ts": str(float(first) + 5), "thread_ts": first, "text": "싫어"},
+    ]
+    poll(monkeypatch, watch, messages)
+    status = watch.status(session)
+    assert status["history_count"] == 2
+    if related:
+        assert [n["phase"] for n in status["notices"]] == ["conflict"]
+        assert "“싫어”" in status["notices"][0]["evidence"]
+    else:
+        assert not watch.changes and not status["notices"]
+
+
+@pytest.mark.parametrize("question", ["렌터카 취소된 거야?", "렌터카 취소했어?", "렌터카 취소한거야? 다른 얘기하자"])
+def test_cancellation_question_is_not_a_proposal(client, create, question):
+    session, watch = create()
+    send(client, {**PROPOSAL, "text": question})
+    send(client, {"ts": SECOND, "user": "UB", "text": "안돼 내 카메라"}, eid="Ev2")
+    assert watch.count == 2 and not watch.changes and not watch.status(session)["notices"]
+
+
+@pytest.mark.parametrize("reply", ["안돼 내 카메라", "나는 자전거 타는 거 싫어해", "오늘 축구 못할 것 같아"])
+def test_unrelated_negative_message_is_not_a_vote(client, create, reply):
+    session, watch = create()
+    send(client, {**PROPOSAL, "text": "렌터카 예약 취소했어"})
+    send(client, {"ts": SECOND, "user": "UB", "text": reply}, eid="Ev2")
+    assert [n["phase"] for n in watch.status(session)["notices"]] == ["confirmed"]
+    send(client, {"ts": THIRD, "user": "UC", "text": "난 반대"}, eid="Ev3")
+    assert [n["phase"] for n in watch.status(session)["notices"]] == ["conflict"]
+
+
 def test_only_verified_slack_can_verify_url_or_send(client, monkeypatch):
     body = {"type": "url_verification", "challenge": "test-challenge"}
     assert post(client, body).json() == {"challenge": body["challenge"]}

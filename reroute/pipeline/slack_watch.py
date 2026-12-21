@@ -168,12 +168,14 @@ class Watch:
         changes[:] = deepcopy(rows)
         incoming = proofs.copy()
         added = history = 0
+        span = channel_filter.trip_span(batch) if self.channel.live else None
         for event in events:
             if (event.event_id in incoming or event.trip_id != batch.trip_id or event.channel != self.channel.id
                     or event.source_record_id in self.deleted):
                 continue
             evidence.invalidate_edit(changes, incoming, event)
-            decision = channel_filter.handle(event, batch)
+            skip = (span and event.occurred_at <= start and not channel_filter.history_matches_trip(event, batch, span))
+            decision = None if skip else channel_filter.handle(event, batch)
             incoming[event.event_id] = evidence.evidence(event, decision, changes)
             if event.event_id not in self.pending:
                 added += 1

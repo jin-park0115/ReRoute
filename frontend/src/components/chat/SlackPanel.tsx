@@ -162,13 +162,13 @@ export function SlackPanel({ initial, busy, onAction, onConfirm }: Props) {
           <article key={n.title + n.summary} className="my-2 rounded-xl bg-slate-50 p-3 text-sm">
             <div className="flex items-center gap-1.5">
               <MessageCircle size={15} aria-hidden className="shrink-0 text-primary" />
-              <b className="min-w-0 break-words">{n.title}</b>
+              <b className="min-w-0 break-words">{status.live && n.change !== 'new' && '앱 일정 · '}{n.title}</b>
               <span className={'ml-auto shrink-0 text-xs font-semibold ' +
                 (n.phase === 'confirmed' ? 'text-primary' : 'text-warn')}>{n.label}</span>
             </div>
             <p className="mt-2 font-medium tabular-nums">{n.summary}</p>
             {n.phase === 'inferred' && <p className="mt-1">화제가 바뀌었지만 동의는 확인되지 않았어요.</p>}
-            {n.phase === 'conflict' && <p className="mt-1">마지막으로 합의한 내용을 확인해 주세요.</p>}
+            {n.phase === 'conflict' && <p className="mt-1">의견이 엇갈려 앱 일정은 그대로예요. 대화를 확인해 주세요.</p>}
             <p className="sub mt-2 break-words">{n.evidence}</p>
             {n.question && <div className="mt-3 border-t border-field pt-3">
               <p className="font-semibold text-primary">루티가 물어봐요</p>
