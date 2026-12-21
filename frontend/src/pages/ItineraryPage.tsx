@@ -1,7 +1,7 @@
 import { MapPin, Plus, Trash2 } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { FlightBooking } from '../components/flight/FlightBooking'
-import { airport, iconFor, VENDOR, rejectionSummary } from '../components/common/labels'
+import { airport, itemKind, VENDOR, rejectionSummary } from '../components/common/labels'
 import { BottomBar, type LineProps, type PageProps } from '../components/common/ui'
 import { ChevronDown } from 'lucide-react'
 import { DayMap, MAP_MAX, type Pin } from '../components/itinerary/DayMap'
@@ -15,8 +15,6 @@ import { allMissCheckin, altCost, altName, altTravelMin, dayKey, dayLabel, delay
 
 type Row = LineProps & { at: string; key: string; delayed?: boolean }
 
-// 카드 둘째 줄의 분류. 항목 종류별, 공항→숙소 이동 줄은 '이동'
-const CATEGORY: Record<string, string> = { flight: '항공', rental: '렌터카', appointment: '약속', hotel: '숙소', ticket: '입장권' }
 
 /** 내 일정 제목. 여행 목록 이름("제주 RR901 · 2026.12.21")의 저장 날짜는 빼고,
  *  자동으로 붙은 편명 이름이면 '도시 여행'으로. 사용자가 지은 이름은 그대로 */
@@ -132,7 +130,7 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
   for (const i of v.items) {
     if (i.status === 'cancelled') continue
     const risk = v.openRisks.includes(i.id)
-    const icon = iconFor(i.type)
+    const icon = itemKind(i.type, i.name).icon
     const warning = delayWarning(v, i)
     const at = i.at ?? i.pickup_at ?? i.checkin_until
     const deleteAction = canDelete && i.type === 'appointment' && (
@@ -212,8 +210,12 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
   }
 
   rows.sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
-  const typeOf = (key: string) => v.items.find((i) => key === i.id || key.startsWith(i.id + '-'))?.type
-  const timeline: TimelineRow[] = rows.map((x) => ({ ...x, category: x.key === 'move' ? '이동' : CATEGORY[typeOf(x.key) ?? ''] ?? '일정' }))
+  const itemOf = (key: string) => v.items.find((i) => key === i.id || key.startsWith(i.id + '-'))
+  // 카드 둘째 줄의 분류: 항목 종류(약속은 이름으로 식당·카페 등), 공항→숙소 이동 줄은 '이동'
+  const timeline: TimelineRow[] = rows.map((x) => {
+    const item = itemOf(x.key)
+    return { ...x, category: x.key === 'move' ? '이동' : item ? itemKind(item.type, item.name).category : '일정' }
+  })
   const reference = (demo ? r.run?.record.steps[Math.max(0, r.pos - 1)]?.event.occurred_at : undefined)
     ?? (r.weather?.linked ? r.weather.data?.now : undefined) ?? new Date().toISOString()
   const today = dayKey(reference, tz)

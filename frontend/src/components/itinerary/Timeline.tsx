@@ -12,6 +12,12 @@ const DOT: Record<Tone | 'none', string> = {
   warn: 'bg-[#ef7b6b] text-white', ok: 'bg-[#8b7fd6] text-white', neutral: 'bg-[#8b7fd6] text-white', none: 'bg-[#8b7fd6] text-white',
 }
 
+// 일정 종류 표시 색. 먹고 마시는 곳은 한눈에 구분되게 따뜻한 색
+const TINT: Record<string, string> = {
+  식당: 'bg-[#fff0e3] text-[#b4531a]', 카페: 'bg-[#f6ede4] text-[#8a5a32]',
+  항공: 'bg-[#e8f1fd] text-[#1d5fb8]', 숙소: 'bg-[#efeafd] text-[#5b49b8]', 렌터카: 'bg-[#e6f4ef] text-[#20765a]',
+}
+
 function Gap({ from, to }: { from: string; to: string }) {
   const min = minutesBetween(from, to)
   if (min <= 0) return <div className="h-3" aria-hidden />
@@ -37,10 +43,15 @@ function Row({ row, n, time, children, onNumber }: { row: TimelineRow; n: number
           : <span className={dot}>{n}</span>}
         <small className={`mt-1 text-xs tabular-nums ${risk ? 'font-semibold text-[#d0604f]' : 'text-mute'}`}>{time}</small>
       </div>
-      <div className={`flex min-w-0 flex-1 items-center gap-2 rounded-2xl bg-white p-4 shadow-[0_2px_10px_rgb(21_44_54/0.07)] ${row.muted ? 'opacity-55' : ''}`}>
+      {/* 카드를 눌러도 지도로(안의 지우기 단추는 제외). 키보드는 번호 단추로 */}
+      <div onClick={onNumber && ((e) => { if (!(e.target as Element).closest('button')) onNumber() })}
+        className={`flex min-w-0 flex-1 items-center gap-2 rounded-2xl bg-white p-4 shadow-[0_2px_10px_rgb(21_44_54/0.07)] ${row.muted ? 'opacity-55' : ''} ${
+          onNumber ? 'cursor-pointer transition-transform active:scale-[0.99]' : ''}`}>
         <div className="min-w-0 flex-1">
           <b className="block text-[16px] leading-snug">{row.title}</b>
-          <small className="mt-0.5 block text-[13px] text-sub">{row.category}</small>
+          <small className={`mt-1 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[12px] font-semibold ${TINT[row.category] ?? 'bg-chip text-sub'}`}>
+            <row.icon size={13} strokeWidth={2.2} aria-hidden />{row.category}
+          </small>
           {row.detail && <p className="mt-1 text-sm leading-snug">{row.detail}</p>}
         </div>
         {row.badge && <Badge tone={row.badge.tone}>{row.badge.text}</Badge>}

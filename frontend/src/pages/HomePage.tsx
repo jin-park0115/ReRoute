@@ -1,4 +1,4 @@
-import { iconFor, VENDOR, rejectionSummary } from '../components/common/labels'
+import { itemKind, VENDOR, rejectionSummary } from '../components/common/labels'
 import { BottomBar, Evidence, Line, type LineProps, type PageProps } from '../components/common/ui'
 import { HeroCarousel } from '../components/home/HeroCarousel'
 import { deriveAlerts, itemTime, nextItem, openAlerts } from '../services/alerts'
@@ -31,7 +31,7 @@ const HEAD: Record<TripView['stage'], (v: TripView, trip: Trip) => [string, stri
 function itemLine(i: Item, v: TripView, trip: Trip, base: string): LineProps | null {
   const t = v.impact?.new_times ?? {}
   const risk = v.openRisks.includes(i.id)
-  const icon = iconFor(i.type)
+  const icon = itemKind(i.type, i.name).icon
   const warning = delayWarning(v, i)
   const at = i.at ?? i.pickup_at ?? i.checkin_until
   if (warning && at) return { icon, time: when(at, v.tz, base || at), title: i.name, detail: i.location,
