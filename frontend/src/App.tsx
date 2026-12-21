@@ -118,7 +118,7 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
   const v = r.view
   const trip = r.load.status === 'ready' ? r.load.index.trip : null
   let body
-  if (page === 'bookings') body = <BookingsPage legacyId={legacyId} go={go} toast={toast} onCreate={r.sync} /> // 여행 기록과 따로 읽는다
+  if (page === 'bookings') body = <BookingsPage legacyId={legacyId} go={go} onCreate={r.sync} /> // 여행 기록과 따로 읽는다
   else if (r.load.status === 'loading') body = <Busy text="여행 정보를 불러오고 있어요" />
   else if (r.load.status === 'error') body = <ErrorState onRetry={r.retry} />
   else if (!v || !trip) body = <EmptyState />
@@ -129,7 +129,7 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
       : page === 'messages' ? <MessagesPage {...props} toast={toast} edits={edits} setEdits={setEdits} />
         : page === 'alternatives' ? <AlternativesPage key={r.session} {...props} />
           : page === 'chat' && filling === 'add' ? <AddItemPage {...props} onDone={(p) => { setAskBooking(false); go(p) }} />
-          : page === 'chat' && filling === 'connect' ? <ConnectPage go={go} onGmail={() => { setAskBooking(false); go('bookings') }} onSample={() => { setAskBooking(false); go('bookings') }} />
+          : page === 'chat' && filling === 'connect' ? <ConnectPage go={go} onGmail={() => { setAskBooking(false); go('bookings') }} />
           : page === 'chat' ? <ChatPage key={r.session} {...props} askBooking={askBooking}
             onReselect={id => { go('bookings'); setLegacyId(id) }} onConnect={() => { setFilling('connect'); window.scrollTo(0, 0) }}
             onAdd={() => { setFilling('add'); window.scrollTo(0, 0) }}
