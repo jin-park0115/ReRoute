@@ -1,5 +1,5 @@
 // 목업의 공통 조각: 머리말, 일정 줄, 배지, 하단 고정 영역, 알림, 상태 화면
-import { CalendarDays, CornerUpRight, Headset, House, Inbox, LoaderCircle, RefreshCw, SlidersHorizontal, Ticket, type LucideIcon } from 'lucide-react'
+import { CalendarDays, CornerUpRight, Headset, House, Inbox, LoaderCircle, Menu, RefreshCw, SlidersHorizontal, Ticket, type LucideIcon } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Replay } from '../../hooks/useReplay'
 import type { Trip, TripView } from '../../services/tripView'
@@ -8,18 +8,23 @@ import type { Citation } from '../../types/records'
 export type Page = 'home' | 'itinerary' | 'messages' | 'alternatives' | 'settings' | 'bookings' | 'chat'
 export type Tone = 'warn' | 'ok' | 'neutral'
 
-export function Header({ trip, onTrip, onSettings, onBookings }: {
-  trip: string; onTrip: () => void; onSettings?: () => void; onBookings?: () => void
+/** onMenu: 내 여행 목록(계정이 있을 때만) */
+export function Header({ onMenu, onSettings, onBookings }: {
+  onMenu?: () => void; onSettings?: () => void; onBookings?: () => void
 }) {
   return (
     <header className="flex h-[66px] items-center justify-between gap-2.5">
-      <span className="flex items-center gap-1 text-[22px] font-bold tracking-[-1px] text-primary">
-        <CornerUpRight size={22} strokeWidth={2.4} aria-hidden /> ReRoute
+      <span className="flex items-center gap-1">
+        {onMenu && (
+          <button type="button" onClick={onMenu} aria-label="내 여행 목록" className="-ml-2.5 grid size-11 place-items-center rounded-full text-icon">
+            <Menu size={22} strokeWidth={2} aria-hidden />
+          </button>
+        )}
+        <span className="flex items-center gap-1 text-[22px] font-bold tracking-[-1px] text-primary">
+          <CornerUpRight size={22} strokeWidth={2.4} aria-hidden /> ReRoute
+        </span>
       </span>
       <span className="flex items-center gap-1">
-        <button type="button" onClick={onTrip} className="flex min-h-11 items-center">
-          <span className="max-w-[30vw] truncate rounded-3xl bg-chip px-[13px] py-[9px] text-[13px] font-semibold" title={trip}>{trip}　›</span>
-        </button>
         {onBookings && (
           <button type="button" onClick={onBookings} aria-label="예약 확인" className="grid size-11 place-items-center rounded-full text-icon">
             <Ticket size={20} strokeWidth={2} aria-hidden />
