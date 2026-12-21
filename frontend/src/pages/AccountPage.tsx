@@ -77,11 +77,11 @@ function GoogleMark() {
   </svg>
 }
 
-function AccountPage({ message, retry }: Screen) {
+export function AccountPage({ message, retry }: Screen) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(message)
   const email = accountEmail()
-  async function run(gmail = false) {
+  async function run() {
     setBusy(true)
     setError('')
     try {
@@ -95,7 +95,7 @@ function AccountPage({ message, retry }: Screen) {
           setError('Google 로그인 설정을 확인해 주세요.')
           return
         }
-        location.assign(await googleRedirect(location.origin, gmail))
+        location.assign(await googleRedirect(location.origin))
       }
     } catch {
       setError('계정을 확인하지 못했어요. 연결 상태를 확인하고 다시 시도해 주세요.')
@@ -120,7 +120,7 @@ function AccountPage({ message, retry }: Screen) {
         </div>
         <h1 className="text-[28px]">{email ? '내 여행 계정' : '어디서든 내 여행 이어보기'}</h1>
         <p className="mt-3 text-[16px] leading-6 text-sub">{email ? <span className="break-all">{email}</span>
-          : <>Google로 로그인하면 내 일정과 루티와 나눈 대화를<br />다른 기기에서도 이어 볼 수 있어요.</>}</p>
+          : <>루티가 여행 일정의 변동을 살피고 대안을 찾아줘요.<br />로그인하면 다른 기기에서도 일정과 대화를 이어 볼 수 있어요.</>}</p>
       </div>
       <div className="flex flex-col gap-2">
         {error && <p role="alert" className="mb-2 rounded-2xl bg-warn-bg p-4 text-sm text-warn">{error}</p>}
@@ -130,13 +130,14 @@ function AccountPage({ message, retry }: Screen) {
           <button className="min-h-12 text-primary" disabled={busy} onClick={() => run()}>이 기기에서 로그아웃</button>
         </> : <>
           <button className="flex min-h-13 items-center justify-center gap-3 rounded-full border border-[#747775] bg-white font-medium text-[#1f1f1f] disabled:opacity-50"
-            disabled={busy} onClick={() => run(true)}>
-            <GoogleMark />Google로 로그인하고 내 Gmail 연결
+            disabled={busy} onClick={() => run()}>
+            <GoogleMark />Google로 로그인
           </button>
-          <p className="mt-2 flex items-center justify-center gap-1.5 text-[13px] text-sub">
-            <ShieldCheck size={16} aria-hidden />동의한 계정에서 여행 예약과 변경 메일만 찾아요.
+          <p className="mt-2 flex items-start justify-center gap-1.5 text-[14px] leading-5 text-sub">
+            <ShieldCheck className="mt-0.5 shrink-0" size={16} aria-hidden />
+            <span>로그인할 때는 메일을 읽지 않아요.<br />예약을 불러올 때 Gmail 연결을 선택할 수 있어요.</span>
           </p>
-          <button className="link min-h-11" disabled={busy} onClick={() => run()}>Gmail 없이 Google로 로그인</button>
+          <a className="link min-h-11 content-center text-center text-sm underline" href="/privacy.html" target="_blank" rel="noopener noreferrer">개인정보처리방침</a>
         </>}
       </div>
     </main>

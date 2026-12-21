@@ -17,7 +17,7 @@ import { SettingsPage } from './pages/SettingsPage'
 import { API_URL, chooseTrip, getTrip, keepSlackTab, type OnboardingTrip, type TripSummary } from './services/api'
 import { TripMenu } from './components/common/TripMenu'
 import { personal } from './services/session'
-import { resumeBookings } from './services/googleAuth'
+import { resumeBookings, resumeLegacyId } from './services/googleAuth'
 import type { Traveler } from './services/onboarding'
 
 // 시연 모드: 주소에 ?demo가 있을 때만 시나리오 전환·기록 정보가 보인다
@@ -53,12 +53,13 @@ function FirstScreen() {
 
 function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
   const r = useReplay(demo)
-  const entryPage = demo ? 'home' : resumeBookings() ? 'bookings' : personal && params.get('resume') === 'itinerary' ? 'itinerary' : 'chat'
+  // 권한이 만료돼도 예약 화면에서 재연결 여부를 직접 고를 수 있게 한다.
+  const [entryPage] = useState<Page>(() => demo ? 'home' : resumeBookings() ? 'bookings' : personal && params.get('resume') === 'itinerary' ? 'itinerary' : 'chat')
   const [page, setPage] = useState<Page>(entryPage)
   const [edits, setEdits] = useState<Record<string, string>>({})
   // 온보딩(#167): 서버가 처음이라고 하면 취향부터 고른다. 값은 고르기 전 설정
   const [taste, setTaste] = useState<Traveler | 'checking' | null>(startOnboarding ? (API_URL ? 'checking' : {}) : demo && API_URL ? 'checking' : null)
-  const [legacyId, setLegacyId] = useState<string>()
+  const [legacyId, setLegacyId] = useState(resumeLegacyId)
   const [menu, setMenu] = useState(false)
   const [askBooking, setAskBooking] = useState(false)
   const [sharedRevision, setSharedRevision] = useState<number>()

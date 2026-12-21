@@ -39,7 +39,7 @@ export function GmailNotice({ monitor, compact = false }: { monitor: Monitor; co
   return <>
     {paused ? <section className="sticky top-0 z-10 mb-3 rounded-2xl bg-warn-bg px-4 pt-3 text-sm text-warn" role="status">
       <b>Gmail 연결이 끊겨 새 메일 확인이 멈췄어요.</b>
-      <p className="mt-1">저장된 일정은 그대로예요. 같은 Google 계정으로 다시 연결해 주세요.</p>
+      <p className="mt-1">저장된 일정은 그대로예요. 새 메일을 확인하려면 같은 Google 계정으로 다시 연결해 주세요.</p>
       {error && <p role="alert">연결을 시작하지 못했어요. 잠시 후 다시 시도해 주세요.</p>}
       <button type="button" disabled={busy} className="link min-h-11" onClick={reconnect}>Gmail 다시 연결</button>
     </section> : monitor.error === 'unavailable' &&

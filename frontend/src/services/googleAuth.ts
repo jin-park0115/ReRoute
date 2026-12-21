@@ -1,16 +1,27 @@
 import { authRequest, authUrl, locked, parseSession, readSession, storage } from './session'
 
 const pendingKey = storage + '.google.flow'
-interface Flow { verifier: string; started: number; gmail: boolean; owner?: string; returnTo?: 'bookings' | 'trip' }
+interface Flow { verifier: string; started: number; gmail: boolean; owner?: string; returnTo?: 'bookings' | 'trip'; legacyId?: string }
 
 // 제공자 토큰은 동의한 탭 메모리에서만 사용한다. Supabase 갱신 토큰과 섞지 않는다.
-let mailbox: { owner: string; token: string; until: number; reconnected: boolean } | undefined
+let mailbox: { owner: string; token: string; until: number } | undefined
+// 첫 여행 조회에서 Gmail 권한이 거부돼도 예약 선택 화면으로 돌아가야 한다.
+let bookingReturn: { owner: string; legacyId?: string } | undefined
 
 export function resumeBookings() {
-  return mailbox?.reconnected && mailbox.owner === readSession()?.user.id
+  return !!bookingReturn && bookingReturn.owner === readSession()?.user.id
 }
 
-export function clearGmail() { mailbox = undefined }
+export function resumeLegacyId() {
+  return resumeBookings() ? bookingReturn?.legacyId : undefined
+}
+
+export function discardGmailToken() { mailbox = undefined }
+
+export function clearGmail() {
+  discardGmailToken()
+  bookingReturn = undefined
+}
 
 export function gmailExpiresAt() {
   return mailbox && mailbox.owner === readSession()?.user.id ? mailbox.until : 0
@@ -28,8 +39,9 @@ function base64url(bytes: Uint8Array) {
   return btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
 }
 
-export async function googleRedirect(origin: string, gmail = false, returnTo: 'trip' | 'bookings' = 'bookings') {
+export async function googleRedirect(origin: string, gmail = false, returnTo: 'trip' | 'bookings' = 'bookings', legacyId?: string) {
   const current = readSession()
+  if (gmail && !current) throw new Error('Gmail을 연결하려면 먼저 Google로 로그인해 주세요.')
   if (current && !gmail) throw new Error('먼저 로그아웃해 주세요.')
   const verifier = base64url(crypto.getRandomValues(new Uint8Array(32)))
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))
@@ -42,7 +54,7 @@ export async function googleRedirect(origin: string, gmail = false, returnTo: 't
     if (current) params.set('login_hint', current.user.email)
   }
   const target = authUrl('/authorize?' + params)
-  const flow: Flow = { verifier, started: Date.now(), gmail, owner: current?.user.id, returnTo }
+  const flow: Flow = { verifier, started: Date.now(), gmail, owner: current?.user.id, returnTo, legacyId }
   sessionStorage.setItem(pendingKey, JSON.stringify(flow))
   return target
 }
@@ -64,7 +76,13 @@ export async function completeGoogle(callback: NonNullable<ReturnType<typeof tak
   if (!flow || !flow.verifier || Date.now() - flow.started > 15 * 60_000) {
     throw new Error('로그인 요청이 만료됐어요. 이 탭에서 다시 시작해 주세요.')
   }
-  if (callback.error || !callback.code) throw new Error('Google 로그인을 완료하지 못했어요. 다시 시도해 주세요.')
+  if (flow.gmail && !flow.owner) throw new Error('먼저 Google로 로그인한 뒤 Gmail을 연결해 주세요.')
+  if (callback.error || !callback.code) {
+    if (flow.gmail && readSession()?.user.id === flow.owner) {
+      throw new Error('Gmail을 연결하지 않았어요. 메일 연결 없이도 여행을 계속할 수 있어요.')
+    }
+    throw new Error('Google 로그인을 완료하지 못했어요. 다시 시도해 주세요.')
+  }
   return locked(async () => {
     if (readSession()?.user.id !== flow.owner) throw new Error('다른 탭에서 계정이 바뀌었어요.')
     const response = await authRequest('/token?grant_type=pkce', {
@@ -74,10 +92,12 @@ export async function completeGoogle(callback: NonNullable<ReturnType<typeof tak
     const token = flow.gmail && (await response.json()).provider_token
     if (readSession()?.user.id !== flow.owner) throw new Error('다른 탭에서 계정이 바뀌었어요.')
     if (flow.owner && result.user.id !== flow.owner) throw new Error('현재 로그인한 Google 계정으로 연결해 주세요.')
+    if (flow.gmail && (typeof token !== 'string' || !token)) throw new Error('Gmail 권한을 받지 못했어요. 메일 연결 없이도 여행을 계속할 수 있어요.')
     localStorage.setItem(storage, JSON.stringify(result))
     clearGmail()
     if (typeof token === 'string' && token) {
-      mailbox = { owner: result.user.id, token, until: Date.now() + 55 * 60_000, reconnected: !!flow.owner && flow.returnTo !== 'trip' }
+      mailbox = { owner: result.user.id, token, until: Date.now() + 55 * 60_000 }
+      if (flow.returnTo !== 'trip') bookingReturn = { owner: result.user.id, legacyId: flow.legacyId }
     }
     return result.user.id
   })

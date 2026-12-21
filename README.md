@@ -189,7 +189,7 @@ python scripts/export_demo.py
 
 ### Gmail로 여행 만들기 (#133·#185)
 
-운영 앱은 [Google 로그인과 개인 Gmail 연결](docs/manual/google-login.md)을 사용한다. 여행 기간을 고르고 본인의 Gmail에서 예약을 확인한 뒤 고른 일정만 저장한다. 아래 절차는 Supabase가 없는 로컬 시연용이다.
+운영 앱은 [Google로 로그인](docs/manual/google-login.md)한다. 일정은 직접 추가할 수 있다. Gmail에서 예약을 가져오려면 로그인한 뒤 별도로 읽기 권한을 허용하고 저장할 예약을 고른다. 아래 절차는 Supabase가 없는 로컬 시연용이다.
 
 시연 전용 Gmail 계정 하나를 읽어 루티 여행을 만들고, 이후 소식을 같은 여행의 관문 → 에이전트 → 승인 흐름으로 처리한다. 읽기 전용이며 메일을 보내거나 지우지 않는다.
 

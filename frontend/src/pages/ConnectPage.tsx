@@ -21,7 +21,7 @@ export function ConnectPage({ go, onGmail }: Props) {
       <div className="fade-in">
         <button type="button" className="link flex min-h-11 items-center gap-1" onClick={() => go('chat')}><ArrowLeft size={18} aria-hidden /> 루티로</button>
         <h1>어디서 일정을 불러올까요?</h1>
-        <p className="sub">연결하면 예약을 찾고, 바뀌는 일정을 먼저 알려 드려요.</p>
+        <p className="sub">Gmail 연결은 선택이에요. 연결하면 예약을 찾고, 바뀌는 일정을 먼저 알려 드려요.</p>
 
         <section aria-label="여행 기간" className="mt-5">
           <h2 className="mb-2 text-sm font-bold text-sub">여행 기간</h2>

@@ -40,9 +40,41 @@ afterEach(() => {
 })
 
 describe('개인 Gmail 동의', () => {
+  it('로그인 전에는 Gmail 요청을 만들거나 이전 버전의 동시 연결을 완료하지 않는다', async () => {
+    const { googleRedirect, completeGoogle } = await import('./googleAuth')
+    await expect(googleRedirect(origin, true)).rejects.toThrow('먼저 Google')
+    expect(sessionStorage.getItem(storage + '.google.flow')).toBeNull()
+    const pending = JSON.stringify({ verifier: 'old', started: Date.now(), gmail: true })
+    await expect(completeGoogle({ pending, code: 'old', error: null })).rejects.toThrow('먼저 Google')
+    expect(network).not.toHaveBeenCalled()
+    expect(localStorage.getItem(storage)).toBeNull()
+  })
+
+  it.each(['취소', '토큰 없음'])('Gmail 동의 실패(%s)에도 기존 로그인과 여행 선택을 유지한다', async reason => {
+    const { googleRedirect, gmailHeaders, resumeBookings } = await import('./googleAuth')
+    const { startAccount } = await import('../pages/AccountPage')
+    const previous = JSON.stringify(tokens('A'))
+    localStorage.setItem(storage, previous)
+    sessionStorage.setItem(active, JSON.stringify({ owner: 'A', scenario: 'custom', id: 'trip-A' }))
+    await googleRedirect(origin, true)
+    if (reason === '취소') location.search = '?error=access_denied'
+    else network.mockResolvedValueOnce(json({ ...tokens('A'), provider_token: undefined }))
+    expect((await startAccount())?.message).toContain('메일 연결 없이도')
+    expect(localStorage.getItem(storage)).toBe(previous)
+    expect(JSON.parse(sessionStorage.getItem(active)!).id).toBe('trip-A')
+    expect(gmailHeaders('A', '/trip')).toEqual({})
+    expect(resumeBookings()).toBeFalsy()
+    expect(network).toHaveBeenCalledTimes(reason === '취소' ? 0 : 1)
+  })
+
   it('동의한 계정의 예약과 여행 요청만 같은 탭에서 한시적으로 허용한다', async () => {
     const { googleRedirect, takeCallback, completeGoogle, gmailHeaders } = await import('./googleAuth')
+    await googleRedirect(origin)
+    network.mockResolvedValueOnce(json(tokens('A')))
+    await completeGoogle(takeCallback()!)
+    expect(gmailHeaders('A', '/bookings')).toEqual({})
     const url = new URL(await googleRedirect(origin, true))
+    expect(url.searchParams.get('login_hint')).toBe('A@example.test')
     expect(url.searchParams.get('scopes')).toContain('https://www.googleapis.com/auth/gmail.readonly')
     network.mockResolvedValueOnce(json(tokens('A')))
     await completeGoogle(takeCallback()!)
@@ -62,6 +94,7 @@ describe('개인 Gmail 동의', () => {
 
   it('여행 기간은 계정별로 유지하고 조회에는 해당 Google 토큰과 Supabase 인증을 함께 쓴다', async () => {
     const { googleRedirect, completeGoogle, takeCallback } = await import('./googleAuth')
+    localStorage.setItem(storage, JSON.stringify(tokens('A')))
     await googleRedirect(origin, true)
     network.mockResolvedValueOnce(json(tokens('A')))
     await completeGoogle(takeCallback()!)
@@ -80,6 +113,48 @@ describe('개인 Gmail 동의', () => {
     expect(loadPeriod()).toBeNull()
   })
 
+  it('이전 예약 다시 선택 중 동의해도 원래 여행을 해당 계정에서만 이어간다', async () => {
+    const a = await import('./googleAuth')
+    localStorage.setItem(storage, JSON.stringify(tokens('A')))
+    await a.googleRedirect(origin, true, 'bookings', 'legacy')
+    network.mockResolvedValueOnce(json(tokens('A')))
+    await a.completeGoogle(a.takeCallback()!)
+    expect(a.resumeLegacyId()).toBe('legacy')
+    localStorage.setItem(storage, JSON.stringify(tokens('B')))
+    expect(a.resumeLegacyId()).toBeUndefined()
+  })
+
+  it.each(['감시 재연결', '권한 거부'] as const)('예약 화면을 열기 전에 기존 여행 조회에서 %s 응답이 와도 복귀 대상을 보존한다', async reason => {
+    const a = await import('./googleAuth')
+    localStorage.setItem(storage, JSON.stringify(tokens('A')))
+    sessionStorage.setItem(active, JSON.stringify({ owner: 'A', scenario: 'custom', id: 'trip-A' }))
+    await a.googleRedirect(origin, true, 'bookings', 'legacy')
+    network.mockResolvedValueOnce(json(tokens('A')))
+    const { startAccount } = await import('../pages/AccountPage')
+    expect(await startAccount()).toBeNull()
+    const { getTrip } = await import('./api')
+    if (reason === '권한 거부') {
+      network.mockResolvedValueOnce(json({ detail: '권한 부족' }, 403))
+      await expect(getTrip()).rejects.toMatchObject({ status: 403 })
+    } else {
+      network.mockResolvedValueOnce(json({
+        scenario_id: 'custom', instance_id: 'trip-A', gmail_monitor: { error: 'reconnect', missing: [] },
+      }))
+      await getTrip()
+    }
+    expect(a.gmailExpiresAt()).toBe(0)
+    expect(a.gmailHeaders('A', '/bookings')).toEqual({})
+    expect(a.resumeBookings()).toBe(true)
+    expect(a.resumeLegacyId()).toBe('legacy')
+    expect(JSON.parse(sessionStorage.getItem(active)!).id).toBe('trip-A')
+    expect(JSON.parse(localStorage.getItem(storage)!).user.id).toBe('A')
+    network.mockResolvedValueOnce(json({}))
+    await a.signOut()
+    localStorage.setItem(storage, JSON.stringify(tokens('A')))
+    expect(a.resumeBookings()).toBeFalsy()
+    expect(a.resumeLegacyId()).toBeUndefined()
+  })
+
   it.each(['trip', 'bookings'] as const)('같은 계정 재연결 후 %s 화면으로 돌아간다', async returnTo => {
     const { googleRedirect, completeGoogle, takeCallback, resumeBookings, gmailExpiresAt } = await import('./googleAuth')
     localStorage.setItem(storage, JSON.stringify(tokens('A')))
@@ -96,6 +171,7 @@ describe('개인 Gmail 동의', () => {
     }))
     expect(await getTrip()).toMatchObject({ instance_id: 'trip-A' })
     expect(gmailExpiresAt()).toBe(0)
+    expect(resumeBookings()).toBe(returnTo === 'bookings')
     expect(JSON.parse(localStorage.getItem(storage)!).user.id).toBe('A')
   })
 
