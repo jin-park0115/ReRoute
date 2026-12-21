@@ -76,6 +76,29 @@ def _save_mails(db, mails):
                        [(mid, mail.model_dump_json() if mail and mail.signed else None) for mid, mail in fresh])
 
 
+def watch_inbox(users):
+    return users.watch(userId="me", body={"topicName": os.environ["GMAIL_PUSH_TOPIC"],
+                       "labelIds": ["INBOX"], "labelFilterBehavior": "include"}).execute()
+
+
+def added_since(users, cursor):
+    """Gmail이 반환한 마지막 페이지의 커서까지 읽는다. 푸시가 알려준 값으로 건너뛰지 않는다."""
+    ids = set()
+    token = None
+    while True:
+        args = {"userId": "me", "startHistoryId": cursor, "historyTypes": ["messageAdded"], "labelId": "INBOX"}
+        if token:
+            args["pageToken"] = token
+        page = users.history().list(**args).execute()
+        for change in page.get("history", []):
+            ids.update(x["message"]["id"] for x in change.get("messagesAdded", []))
+        token = page.get("nextPageToken")
+        if not token:
+            next_cursor = page["historyId"]
+            break
+    return ids, next_cursor
+
+
 def _sync(*, renew=False):
     with _lock, closing(_db()) as db, db:
         _restore(db)
@@ -85,8 +108,7 @@ def _sync(*, renew=False):
             mailbox = users.getProfile(userId="me").execute()["emailAddress"]
             if mailbox.lower() != os.environ["GMAIL_PUSH_EMAIL"].lower():
                 raise RuntimeError("Gmail token does not match GMAIL_PUSH_EMAIL")
-            watch = users.watch(userId="me", body={"topicName": os.environ["GMAIL_PUSH_TOPIC"],
-                "labelIds": ["INBOX"], "labelFilterBehavior": "include"}).execute()
+            watch = watch_inbox(users)
             if not row:
                 # watch 이후 변경은 아래 history 조회가 이어서 처리한다.
                 db.execute("INSERT INTO cursor VALUES (1, ?, ?)", (watch["historyId"], int(watch["expiration"])))
@@ -96,21 +118,9 @@ def _sync(*, renew=False):
                 _save_mails(db, [(m["id"], _read(users, m["id"], senders)) for m in initial.get("messages", [])])
             else:
                 db.execute("UPDATE cursor SET expires=? WHERE id=1", (int(watch["expiration"]),))
-        cursor = row[0]
         ids = set()
-        token = None
         try:
-            while True:
-                args = {"userId": "me", "startHistoryId": cursor, "historyTypes": ["messageAdded"], "labelId": "INBOX"}
-                if token:
-                    args["pageToken"] = token
-                page = users.history().list(**args).execute()
-                for change in page.get("history", []):
-                    ids.update(x["message"]["id"] for x in change.get("messagesAdded", []))
-                token = page.get("nextPageToken")
-                if not token:
-                    next_cursor = page["historyId"]
-                    break
+            ids, next_cursor = added_since(users, row[0])
         except HttpError as exc:
             if exc.resp.status != 404:
                 raise
@@ -163,7 +173,10 @@ def _verify(auth: str | None):
 
 @router.post("/push", status_code=204)
 async def push(request: Request):
-    if not enabled():
+    from reroute import gmail_watch
+
+    personal = gmail_watch.enabled()
+    if not personal and not enabled():
         raise HTTPException(404)
     await run_in_threadpool(_verify, request.headers.get("authorization"))
     try:
@@ -171,11 +184,20 @@ async def push(request: Request):
         if envelope["subscription"] != os.environ["GMAIL_PUSH_SUBSCRIPTION"]:
             raise HTTPException(403, "Unexpected subscription")
         data = json.loads(base64.urlsafe_b64decode(envelope["message"]["data"]))
-        if not isinstance(data["historyId"], (str, int)) or not data["emailAddress"]:
+        cursor, address = str(data["historyId"]), data["emailAddress"]
+        if not isinstance(address, str) or not address or not (
+            0 < len(cursor) <= 20 and cursor.isascii() and cursor.isdecimal() and int(cursor) > 0
+        ):
             raise ValueError()
+        if personal:
+            # 인증된 신호만 내구성 있게 접수한다. 메일 조회는 워커가 잠금 밖에서 한다.
+            await run_in_threadpool(gmail_watch.signal, address, int(cursor))
+            return
         expected = os.getenv("GMAIL_PUSH_EMAIL")
         if expected and data["emailAddress"].lower() != expected.lower():
             raise HTTPException(403, "Unexpected mailbox")
+    except gmail_watch.StoreError:
+        raise HTTPException(503, "감지 신호 저장을 다시 시도해 주세요.") from None
     except (KeyError, ValueError, TypeError):
         raise HTTPException(400, "Invalid push envelope") from None
     # 알림은 깨우기 신호다. 저장한 커서부터 읽고 실패하면 Pub/Sub가 재전송한다.

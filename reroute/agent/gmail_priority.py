@@ -1,0 +1,154 @@
+"""개인 Gmail 변경 판정. 메일·여행 원문과 분리한 읽기 도구로 우선할 조치를 선택한다."""
+import hashlib
+import json
+import re
+from zoneinfo import ZoneInfo
+
+from langchain_core.tools import StructuredTool
+from langsmith import tracing_context
+from pydantic import BaseModel, Field
+
+from reroute.agent import agent
+from reroute.tools.flight_match import resolve_flight
+from reroute.tools.timeutil import parse_aware
+
+MAX_CALLS = 5
+PROMPT = """항공편 변경을 받은 여행자가 지금 먼저 할 일 하나를 결정한다.
+read_email로 변경 근거, get_trip_state로 예약과 선호, check_options로 가능한 조치를 반드시 직접 확인한다.
+미룰 수 없는 일정, 시간 여유와 확정된 충돌을 우선한다. 모르는 이동시간을 가정하지 않는다.
+결항은 항공사 확인이 필요하며 예약 취소나 변경을 실행하지 않는다.
+FlightPriority로 선택한 번호와 읽은 evidence를 정확히 반환한다. 선택 근거가 부족하면 번호 0으로 보류한다."""
+_FIELDS = {"rental": ("pickup_at", "렌터카 인수"), "hotel": ("checkin_until", "숙소 체크인 마감"),
+           "appointment": ("at", "약속"), "flight": ("depart", "연결편 출발")}
+_GUIDE = {"rental": "렌터카 업체에 인수 시간 변경이 가능한지 먼저 문의하세요.",
+          "hotel": "숙소에 늦은 체크인이 가능한지 먼저 문의하세요.",
+          "appointment": "동행자에게 약속 시간 조정을 먼저 요청하세요.",
+          "flight": "항공사에 연결편 변경이 가능한지 먼저 문의하세요."}
+
+
+class FlightPriority(BaseModel):
+    choice: int = Field(ge=0)
+    evidence: str = Field(max_length=60)
+
+
+def evidence(event):
+    """제목·예약번호·서명과 다른 시각은 모델에 보내지 않는다."""
+    body = getattr(event, "body", "") or ""
+    if event.type == "flight_cancelled":
+        match = re.search(r"결항|운항\s*(?:이\s*)?취소|cancell?ed", body, re.IGNORECASE)
+        return match.group() if match else ""
+    if event.before and event.after:
+        zone = ZoneInfo(event.tz)
+        for m in re.finditer(r"(?<!\d)(\d{1,2}:\d{2})\s*(?:에서|to)\s*(\d{1,2}:\d{2})", body, re.IGNORECASE):
+            if all(t.astimezone(zone).strftime("%H:%M") == s.zfill(5)
+                   for t, s in zip((event.before, event.after), m.groups())):
+                return m.group()
+        # 표 형식은 파서가 확인한 두 시각만 재구성한다. 다른 열의 정보는 제외한다.
+        if re.search(r"변경\s*전|기존", body) and re.search(r"변경\s*후|변경된?\s*시각", body):
+            times = [t.astimezone(zone).strftime("%H:%M") for t in (event.before, event.after)]
+            if all(t in [v.zfill(5) for v in re.findall(r"(?<!\d)\d{1,2}:\d{2}", body)] for t in times):
+                return "에서 ".join(times)
+    return ""
+
+
+def inputs(event, state, gate):
+    """시간이 불명확하면 도착 자체가 마감을 넘긴 경우만 충돌로 본다."""
+    if (event.source != "email" or not event.sender_verified or not event.before
+            or event.type not in ("flight_arrival_changed", "flight_cancelled")):
+        return
+    cancelled = event.type == "flight_cancelled"
+    if not gate["pass"] and not (gate["decision"] == "hold" and (
+            cancelled or gate["reason"] == "공항 수하물 소요 시간 확인 필요")):
+        return
+    flight = resolve_flight(state, event)
+    proof = evidence(event)
+    if not flight or not proof or (not cancelled and (not event.after or event.after <= event.before)):
+        return
+    zone = ZoneInfo(state.tz)
+    arrival = parse_aware(flight.arrive).astimezone(zone)
+    if sum(i.type == "flight" and i.status != "cancelled" for i in state.items) > 1:
+        targets = {leg["to"] for leg in state.legs if leg["from"] == flight.id}
+    else:
+        targets = {i.id for i in state.items}
+    rows, subjects = [], [flight.id, flight.arrive]
+    for item in state.items:
+        if item.id == flight.id or item.id not in targets or item.status == "cancelled" or item.type not in _FIELDS:
+            continue
+        field, _ = _FIELDS[item.type]
+        if not (stamp := getattr(item, field, None)):
+            continue
+        at = parse_aware(stamp).astimezone(zone)
+        if at < arrival or at.date() != arrival.date():
+            continue
+        subjects.append((item.id, stamp))
+        rows.append({"kind": item.type, "time": at.strftime("%H:%M"),
+                     "essential": item.id in state.traveler.get("must_keep", []),
+                     "missed": bool(not cancelled and event.after > at)})
+    options = [i for i, row in enumerate(rows, 1) if row["missed"] or cancelled]
+    if not options:
+        # 0은 보류, 1은 도착 이후 이동 조건 또는 결항 후 항공사 확인.
+        rows = [{"kind": "verify", "time": None, "essential": False, "missed": False}]
+        options = [1]
+    return {"local_subjects": subjects, "notice": {"type": event.type, "evidence": proof}, "schedule": rows, "options": options,
+            "checked_bag": state.traveler.get("checked_bag"), "buffer_min": state.traveler.get("buffer_min")}
+
+
+def fingerprint(context):
+    return hashlib.sha256(json.dumps(context, sort_keys=True).encode()).hexdigest()
+
+
+def run(context, limit):
+    """모델의 자유 텍스트는 사용하지 않는다. 도구 실행과 인용·후보 번호를 모두 확인한다."""
+    def read_email() -> dict:
+        """항공사 메일의 확인된 변경 종류와 근거 구간을 읽는다."""
+        return context["notice"]
+
+    def get_trip_state() -> dict:
+        """일정의 종류·시각·필수 여부와 수하물·여유 시간 설정을 확인한다. 번호는 1부터 시작한다."""
+        return {k: context[k] for k in ("schedule", "checked_bag", "buffer_min")}
+
+    def check_options() -> list:
+        """조정 문의 또는 재확인이 필요한 일정 번호를 확인한다. verify는 추가 확인이다."""
+        return context["options"]
+
+    tools = [StructuredTool.from_function(f) for f in (read_email, get_trip_state, check_options)]
+    counter = agent._CallCounter()
+    plan = {"context": fingerprint(context), "choice": 0, "tools": [], "calls": 0, "status": "failed"}
+    if limit < 2:
+        return {**plan, "status": "budget"}
+    try:
+        with tracing_context(enabled=False):
+            model = agent.make_model("replay", cache=False, timeout=8, max_retries=0)
+            graph = agent.build_agent(tools, response_format=FlightPriority, system_prompt=PROMPT,
+                                      model=model, max_calls=limit)
+            result = graph.invoke({"messages": [{"role": "user", "content": "이 변경에 어떤 대응을 우선할까요?"}]},
+                                  config={"callbacks": [counter]})
+        names = {t.name for t in tools}
+        plan["tools"] = [m.name for m in result["messages"] if m.type == "tool" and m.name in names
+                         and getattr(m, "status", "success") == "success"]
+        answer = result.get("structured_response")
+        if (not names.issubset(plan["tools"]) or not isinstance(answer, FlightPriority)
+                or answer.evidence != context["notice"]["evidence"]
+                or answer.choice not in [0, *context["options"]]):
+            plan["status"] = "unverified"
+        else:
+            plan.update(choice=answer.choice, status="chosen" if answer.choice else "hold")
+    except (agent.StructuredOutputError, ValueError, RuntimeError, StopIteration, TimeoutError, *agent.provider_errors()):
+        pass
+    plan["calls"] = counter.n
+    return plan
+
+
+def advice(context, plan):
+    if not context or plan["context"] != fingerprint(context):
+        return "일정이 달라져 이전 판단을 보류했어요. 최신 일정을 확인하세요."
+    if plan["status"] != "chosen" or plan["choice"] not in context["options"]:
+        return "우선 조치를 정하지 못했어요. 항공사 안내와 다음 예약을 확인하세요."
+    row = context["schedule"][plan["choice"] - 1]
+    kind = row["kind"]
+    cancelled = context["notice"]["type"] == "flight_cancelled"
+    if kind == "verify":
+        return ("항공사에 대체편과 새 도착 시각을 먼저 확인하세요." if cancelled else
+                "이동 가능 여부를 판단하려면 공항에서 짐을 찾고 나오는 시간을 먼저 확인하세요.")
+    prefix = "결항으로 다시 확인할 일정" if cancelled else "도착 전에 이미 시작되거나 마감되는 일정"
+    return f"{prefix}은 {row['time']} {_FIELDS[kind][1]}이에요. {_GUIDE[kind]}"

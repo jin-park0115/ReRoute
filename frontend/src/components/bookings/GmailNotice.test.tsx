@@ -37,3 +37,37 @@ describe('진행 중인 개인 Gmail 여행', () => {
     expect(render()).toBe('')
   })
 })
+
+it('탭에 토큰이 없어도 서버 감지와 결항을 표시하고 중지할 수 있다', () => {
+  vi.mocked(gmailExpiresAt).mockReturnValue(0)
+  const html = renderToStaticMarkup(<GmailNotice tripId="one" compact monitor={{ missing: [],
+    watch: { status: 'active' }, notice: { flight: 'RR901', cancelled: true } }} />)
+  expect(html).toContain('자동 감지 중')
+  expect(html).toContain('RR901 결항 안내')
+  expect(html).toContain('감지 중지')
+  expect(html).not.toContain('새 메일 확인이 멈췄어요')
+})
+
+it('감지 설정이 있는 여행에서만 별도 동의를 제안한다', () => {
+  vi.mocked(gmailExpiresAt).mockReturnValue(Date.now() + 60000)
+  const html = renderToStaticMarkup(<GmailNotice tripId="one" monitor={{ missing: [], watch: { status: 'off' } }} />)
+  expect(html).toContain('앱을 닫아도 지연·결항 확인하기')
+  expect(html).not.toContain('감지 중지')
+})
+
+it('저장소 장애를 감지 성공이나 권한 만료로 안내하지 않는다', () => {
+  vi.mocked(gmailExpiresAt).mockReturnValue(0)
+  const html = renderToStaticMarkup(<GmailNotice tripId="one" monitor={{ missing: [], watch: { status: 'unavailable' } }} />)
+  expect(html).toContain('자동 감지 상태를 확인하지 못했어요')
+  expect(html).not.toContain('앱을 닫아도 확인해요')
+  expect(html).not.toContain('새 메일 확인이 멈췄어요')
+})
+
+it('탭에서 감지한 지연에도 먼저 조정할 일정을 표시한다', () => {
+  vi.mocked(gmailExpiresAt).mockReturnValue(Date.now() + 60000)
+  const html = renderToStaticMarkup(<GmailNotice compact monitor={{ missing: [],
+    notice: { flight: 'RR901', after: '2027-01-15T12:40:00+09:00', priority: '12:10 약속을 먼저 확인하세요.' } }} />)
+  expect(html).toContain('12:40')
+  expect(html).toContain('12:10 약속')
+  expect(html).not.toContain('자동 감지 중')
+})

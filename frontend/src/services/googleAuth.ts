@@ -1,7 +1,7 @@
 import { authRequest, authUrl, locked, parseSession, readSession, storage } from './session'
 
 const pendingKey = storage + '.google.flow'
-interface Flow { verifier: string; started: number; gmail: boolean; owner?: string; returnTo?: 'bookings' | 'trip'; legacyId?: string }
+interface Flow { verifier: string; started: number; gmail: boolean; owner?: string; returnTo?: 'bookings' | 'trip'; legacyId?: string; watchTrip?: string }
 
 // 제공자 토큰은 동의한 탭 메모리에서만 사용한다. Supabase 갱신 토큰과 섞지 않는다.
 let mailbox: { owner: string; token: string; until: number } | undefined
@@ -39,7 +39,7 @@ function base64url(bytes: Uint8Array) {
   return btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
 }
 
-export async function googleRedirect(origin: string, gmail = false, returnTo: 'trip' | 'bookings' = 'bookings', legacyId?: string) {
+export async function googleRedirect(origin: string, gmail = false, returnTo: 'trip' | 'bookings' = 'bookings', legacyId?: string, watchTrip?: string) {
   const current = readSession()
   if (gmail && !current) throw new Error('Gmail을 연결하려면 먼저 Google로 로그인해 주세요.')
   if (current && !gmail) throw new Error('먼저 로그아웃해 주세요.')
@@ -50,11 +50,12 @@ export async function googleRedirect(origin: string, gmail = false, returnTo: 't
     code_challenge: base64url(new Uint8Array(digest)), code_challenge_method: 's256',
   })
   if (gmail) {
+    if (watchTrip) params.set('access_type', 'offline')
     params.set('scopes', 'openid email profile https://www.googleapis.com/auth/gmail.readonly')
     if (current) params.set('login_hint', current.user.email)
   }
   const target = authUrl('/authorize?' + params)
-  const flow: Flow = { verifier, started: Date.now(), gmail, owner: current?.user.id, returnTo, legacyId }
+  const flow: Flow = { verifier, started: Date.now(), gmail, owner: current?.user.id, returnTo, legacyId, watchTrip }
   sessionStorage.setItem(pendingKey, JSON.stringify(flow))
   return target
 }
@@ -71,7 +72,8 @@ export function takeCallback() {
     || params.get('error') || hash.get('error') }
 }
 
-export async function completeGoogle(callback: NonNullable<ReturnType<typeof takeCallback>>) {
+export async function completeGoogle(callback: NonNullable<ReturnType<typeof takeCallback>>,
+  enroll?: (owner: string, trip: string, refresh: string) => Promise<void>) {
   const flow: Flow | null = JSON.parse(callback.pending ?? 'null')
   if (!flow || !flow.verifier || Date.now() - flow.started > 15 * 60_000) {
     throw new Error('로그인 요청이 만료됐어요. 이 탭에서 다시 시작해 주세요.')
@@ -83,13 +85,14 @@ export async function completeGoogle(callback: NonNullable<ReturnType<typeof tak
     }
     throw new Error('Google 로그인을 완료하지 못했어요. 다시 시도해 주세요.')
   }
-  return locked(async () => {
+  const { id, grant } = await locked(async () => {
     if (readSession()?.user.id !== flow.owner) throw new Error('다른 탭에서 계정이 바뀌었어요.')
     const response = await authRequest('/token?grant_type=pkce', {
       auth_code: callback.code, code_verifier: flow.verifier,
     })
     const result = await parseSession(response.clone())
-    const token = flow.gmail && (await response.json()).provider_token
+    const provider = flow.gmail ? await response.json() : null
+    const token = provider?.provider_token
     if (readSession()?.user.id !== flow.owner) throw new Error('다른 탭에서 계정이 바뀌었어요.')
     if (flow.owner && result.user.id !== flow.owner) throw new Error('현재 로그인한 Google 계정으로 연결해 주세요.')
     if (flow.gmail && (typeof token !== 'string' || !token)) throw new Error('Gmail 권한을 받지 못했어요. 메일 연결 없이도 여행을 계속할 수 있어요.')
@@ -99,8 +102,13 @@ export async function completeGoogle(callback: NonNullable<ReturnType<typeof tak
       mailbox = { owner: result.user.id, token, until: Date.now() + 55 * 60_000 }
       if (flow.returnTo !== 'trip') bookingReturn = { owner: result.user.id, legacyId: flow.legacyId }
     }
-    return result.user.id
+    return { id: result.user.id, grant: flow.watchTrip && provider?.provider_refresh_token }
   })
+  if (flow.gmail && flow.watchTrip) {
+    if (!enroll || !grant || typeof grant !== 'string') throw new Error('자동 감지 권한을 받지 못했어요. 여행에서 다시 연결해 주세요.')
+    await enroll(id, flow.watchTrip, grant)
+  }
+  return id
 }
 
 export async function signOut() {

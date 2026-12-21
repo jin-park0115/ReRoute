@@ -2,7 +2,7 @@ import { CornerUpRight, MapPin, Plane, ShieldCheck } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { Routie, myRoutie } from '../components/chat/Routie'
 import { Busy } from '../components/common/ui'
-import { clearAccountTab, resumeAccount } from '../services/api'
+import { clearAccountTab, enableGmailWatch, resumeAccount } from '../services/api'
 import { accountEmail, clearGmail, completeGoogle, googleRedirect, signOut, takeCallback } from '../services/googleAuth'
 import { authRequest, personal, readSession, storage, verifyAccount } from '../services/session'
 
@@ -19,7 +19,7 @@ export async function startAccount(): Promise<Screen | null> {
   const params = new URLSearchParams(location.search)
   if (callback) {
     try {
-      await completeGoogle(callback)
+      await completeGoogle(callback, enableGmailWatch)
     } catch (e) {
       return { message: e instanceof Error && /[가-힣]/.test(e.message) ? e.message : 'Google 로그인에 실패했어요. 다시 시도해 주세요.' }
     }

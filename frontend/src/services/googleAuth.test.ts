@@ -340,3 +340,48 @@ describe('Google 로그인 필수', () => {
   })
 
 })
+
+describe('여행별 Gmail 자동 감지', () => {
+  it('별도 동의를 받은 여행에서만 오프라인 권한을 요청하고 Google 갱신 권한을 서버로 한 번 전달한다', async () => {
+    const saved = { owner: 'A', scenario: 'custom', id: 'trip-A' }
+    localStorage.setItem(storage, JSON.stringify(tokens('A')))
+    sessionStorage.setItem(active, JSON.stringify(saved))
+    const { googleRedirect } = await import('./googleAuth')
+    const regular = new URL(await googleRedirect(origin, true, 'trip'))
+    expect(regular.searchParams.has('access_type')).toBe(false)
+    const url = new URL(await googleRedirect(origin, true, 'trip', undefined, 'trip-A'))
+    expect(url.searchParams.get('access_type')).toBe('offline')
+    expect(url.searchParams.get('prompt')).toContain('consent')
+    const { startAccount } = await import('../pages/AccountPage')
+    network.mockResolvedValueOnce(json({ ...tokens('A'), provider_refresh_token: 'test-watch-grant' }))
+      .mockResolvedValueOnce(json({ status: 'active' }))
+    expect(await startAccount()).toBeNull()
+    const [endpoint, req] = network.mock.calls[1]
+    expect(endpoint).toBe(backend + '/gmail/watch')
+    expect(req.headers).toMatchObject({ 'X-Gmail-Refresh': 'test-watch-grant', 'X-Gmail-Consent': 'flight-watch-v1',
+      'X-Trip-Id': 'trip-A', Authorization: 'Bearer access-A' })
+    expect(req.headers['X-Gmail-Access']).toBeUndefined()
+    expect(localStorage.getItem(storage)).not.toContain('test-watch-grant')
+    expect(sessionStorage.getItem(storage + '.google.flow')).toBeNull()
+    const { gmailWatch } = await import('./api')
+    network.mockResolvedValueOnce(json({ status: 'active' })).mockResolvedValueOnce(json({ status: 'off' }))
+    await gmailWatch('trip-A')
+    await gmailWatch('trip-A', true)
+    expect(network.mock.calls[3][1].method).toBe('DELETE')
+    expect(JSON.stringify(network.mock.calls.slice(2))).not.toContain('test-watch-grant')
+  })
+
+  it.each(['no-grant', 'other-trip', 'cancel'])('자동 감지 요청을 거절하고 로그인과 선택을 유지한다 (%s)', async cause => {
+    localStorage.setItem(storage, JSON.stringify(tokens('A')))
+    sessionStorage.setItem(active, JSON.stringify({ owner: 'A', scenario: 'custom', id: 'trip-A' }))
+    const { googleRedirect } = await import('./googleAuth')
+    await googleRedirect(origin, true, 'trip', undefined, cause === 'other-trip' ? 'trip-B' : 'trip-A')
+    if (cause === 'cancel') location.search = '?error=access_denied'
+    else network.mockResolvedValueOnce(json({ ...tokens('A'), provider_refresh_token: cause === 'no-grant' ? undefined : 'test-watch-grant' }))
+    const { startAccount } = await import('../pages/AccountPage')
+    expect((await startAccount())?.message).toBeTruthy()
+    expect(network.mock.calls.some(([url]) => url.includes('/gmail/watch'))).toBe(false)
+    expect(JSON.parse(localStorage.getItem(storage)!).user.id).toBe('A')
+    expect(JSON.parse(sessionStorage.getItem(active)!).id).toBe('trip-A')
+  })
+})
