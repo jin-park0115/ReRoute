@@ -1,5 +1,7 @@
 """개인 계정 OAuth. 실제 Slack, 키, 메시지 없이 권한과 여행 경계를 검증한다."""
 
+from datetime import UTC, datetime
+from threading import Event
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
@@ -15,6 +17,47 @@ from reroute.pipeline import slack_watch as watch
 ORIGIN = "https://127.0.0.1:5173"
 HEADERS = {"origin": ORIGIN, "X-Slack-Session": "b" * 32}
 TOKEN = "xoxp-fixture-only"
+
+
+def test_external_workspace_quota_per_method_and_cancellable(monkeypatch):
+    monkeypatch.setattr(source, "_slots", {})
+    monkeypatch.setattr(source, "monotonic", lambda: 1)
+    stop = Event()
+    source._pace("TA", "history", stop, False)
+    source._pace("TB", "history", stop, False)
+    source._pace("TA", "replies", stop, False)
+    with pytest.raises(source.ReadError) as error:
+        source._pace("TA", "history", stop, True)
+    assert error.value.retry >= 60
+    stop.set()
+    with pytest.raises(source.ReadError, match="중지"):
+        source._pace("TA", "history", stop, False)
+
+
+def test_external_workspace_pages_and_link(monkeypatch):
+    from contextlib import closing
+    from io import BytesIO
+
+    monkeypatch.setenv("REROUTE_PUBLIC", "1")
+    monkeypatch.delenv("REROUTE_SLACK_HOME_TEAM_ID", raising=False)
+    monkeypatch.setattr(source, "_slots", {})
+    monkeypatch.setattr(source, "live_enabled", lambda: True)
+    account = SimpleNamespace(team="TA", token_for=lambda cid: TOKEN)
+    with pytest.raises(source.ReadError, match="워크스페이스"):
+        source.select("https://app.slack.com/client/TB/G123", account)
+    channel = source.select("https://app.slack.com/client/TA/G123", account)
+    assert channel.limited
+    limits = []
+
+    def page(req, **kwargs):
+        limits.append(parse_qs(urlsplit(req.full_url).query)["limit"])
+        return closing(BytesIO(b'{"ok":true,"messages":[]}'))
+
+    monkeypatch.setattr(source.urllib.request, "urlopen", page)
+    source.read(channel, SimpleNamespace(trip_id="test"), None, datetime.now(UTC), Event())
+    assert limits == [["15"]]
+    monkeypatch.setenv("REROUTE_SLACK_HOME_TEAM_ID", "TA")
+    assert not channel.limited
 
 
 @pytest.fixture

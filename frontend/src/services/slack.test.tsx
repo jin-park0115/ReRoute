@@ -157,6 +157,7 @@ it('연결 전에는 개인 계정 동의, 연결 후에는 기존 그룹 DM 선
   const view = (connected: boolean, selecting: boolean) =>
     renderToStaticMarkup(<SlackAccount connected={connected} selecting={selecting} busy={false} onAction={() => {}} />)
   expect(view(false, true)).toContain('내 Slack 계정 연결')
+  expect(view(false, true)).toContain('워크스페이스와 계정')
   expect(view(false, true)).not.toContain('<select')
   expect(view(true, true)).toContain('기존 그룹 DM 선택')
   expect(view(true, true)).not.toMatch(/<input|토큰|감지 시작/)
