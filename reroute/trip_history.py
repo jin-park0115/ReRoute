@@ -33,6 +33,7 @@ ITEM_FIELDS = {
     "opens",
     "closes",
     "open_24h",
+    "place_id",
     "added_by",
     "flight",
     "depart",

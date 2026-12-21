@@ -100,8 +100,9 @@ export function AddItemPage({ r, go, onDone }: PageProps & { onDone: (p: 'chat' 
   const [day, setDay] = useState(days.at(-1) ?? '')
   const [time, setTime] = useState('10:00')
   const [added, setAdded] = useState<string[]>([])
-  // 추천은 고른 시각 기준이라, 시각을 바꾸면 고른 장소를 풀고 이름만 남긴다(서버도 다시 검사한다)
-  const unpick = () => setEntry((e) => ({ name: e.name }))
+  // 날짜·시각만 바꾸면 고른 장소(place_id)를 그대로 보내 서버가 영업시간·겹침을 다시 검사한다(#303 리뷰).
+  // 속도·예산을 바꾸면 머무는 시간·가격 조건이 달라져 추천에서 채운 이름까지 지우고 다시 고르게 한다
+  const unpick = () => setEntry((e) => (e.place_id ? { name: '' } : e))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const category = KINDS.find((k) => k.label === kind)?.category
@@ -176,10 +177,10 @@ export function AddItemPage({ r, go, onDone }: PageProps & { onDone: (p: 'chat' 
           </label>
           <div className="mt-4 grid grid-cols-2 gap-2.5">
             <label className="text-sm font-bold">날짜
-              <input type="date" required min={days[0]} value={day} onChange={(e) => { setDay(e.target.value); unpick() }} className={`${field} mt-2 font-normal`} />
+              <input type="date" required min={days[0]} value={day} onChange={(e) => setDay(e.target.value)} className={`${field} mt-2 font-normal`} />
             </label>
             <label className="text-sm font-bold">시각
-              <input type="time" required value={time} onChange={(e) => { setTime(e.target.value); unpick() }} className={`${field} mt-2 font-normal`} />
+              <input type="time" required value={time} onChange={(e) => setTime(e.target.value)} className={`${field} mt-2 font-normal`} />
             </label>
           </div>
           {error && <p role="alert" className="mt-3 text-sm text-warn">{error}</p>}

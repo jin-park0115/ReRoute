@@ -66,7 +66,9 @@ class Memory(BaseModel):
     @classmethod
     def capture(cls, state: TripState) -> "Memory":
         return cls(
-            options={k: state.traveler[k] for k in (*policy.OPTION_NAMES, "decide_style", "buffer_min", "can_drive")
+            options={k: state.traveler[k] for k in (*policy.OPTION_NAMES, "decide_style", "buffer_min", "can_drive",
+                                                     # 장소 추천 취향(#297)은 여행별 값이라 공통 취향(SHARED) 대신 여기 저장한다
+                                                     "place_interests", "pace", "place_budget")
                      if k in state.traveler},
             rejections=[{k: row[k] for k in Rejection.model_fields} for row in state.preferences_log],
             cleared=getattr(state, "cleared_preference_ids", []),

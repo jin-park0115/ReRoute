@@ -29,12 +29,12 @@ def stay_minutes(pace: str | None) -> int:
 
 
 def _times(item: Item, state: TripState) -> tuple[datetime, datetime] | None:
-    """앞뒤 일정으로 볼 시각(시작, 끝). 항공은 도착, 렌터카는 인수 시각, 약속·입장권은 머무는 시간까지."""
+    """앞뒤 일정으로 볼 시각(시작, 끝). 항공은 최신 도착(지연 알림 반영), 렌터카는 인수 시각, 약속·입장권은 머무는 시간까지."""
     if item.status == "cancelled":
         return None
     if item.type in schedule.TIMED and getattr(item, "at", None):
         return schedule._span(item, state)
-    point = getattr(item, "arrive", None) if item.type == "flight" else getattr(item, "pickup_at", None) if item.type == "rental" else None
+    point = schedule._latest_after(state, item) if item.type == "flight" and getattr(item, "arrive", None) else getattr(item, "pickup_at", None) if item.type == "rental" else None
     if not point:
         return None
     t = schedule._local(point, state)
@@ -64,6 +64,10 @@ def check_place(state: TripState, place: dict, start: datetime, stay: int, now: 
     # 체크인 마감은 기존 일정 편집에서는 경고지만, 추천은 마감을 넘기는 곳을 권하지 않는다
     if found := next((c for c in schedule.conflicts(copy, item, now) if c.blocking or c.kind == "hotel_deadline"), None):
         return found.step, None
+    for flight in schedule._plan_flights(state):  # 그날 타고 오는 편이 아직 도착하기 전에는 갈 수 없다(#303 리뷰)
+        arrival = schedule._local(schedule._latest_after(state, flight), state)
+        if arrival.date() == start.date() and as_utc(start) < as_utc(arrival):
+            return f"{flight.display_name} 도착({arrival:%H:%M}) 전이라 갈 수 없어요.", None
     for other in state.items:  # 항공 도착·렌터카 인수 시각이 방문 중간에 있으면 못 간다
         if (t := _times(other, state)) and t[0] == t[1] and as_utc(start) < as_utc(t[0]) < as_utc(end):
             return f"{other.display_name}({t[0]:%H:%M}) 시각과 겹쳐요.", None

@@ -1597,3 +1597,22 @@ def test_public_chat_live_budget(db, monkeypatch):
     monkeypatch.setenv("REROUTE_CHAT_LIVE", "0")
     a.post("/chat", json={"text": body["text"]}).raise_for_status()
     make.assert_called_with("cached", ambiguous=False)
+
+
+def test_place_tastes_and_place_id_survive_restore(db, monkeypatch):
+    # 상재 리뷰(#303): 다시 열어도 장소 취향과 고른 장소가 남아 같은 곳을 또 추천·추가하지 않는다
+    monkeypatch.setenv("REROUTE_MODE", "cached")
+    c = start(scenario="S1")
+    for name, value in (("pace", "slow"), ("place_budget", "low"), ("place_interests", ["sea"])):
+        assert c.post("/options", json={"name": name, "value": value}).status_code == 200
+    r = c.post("/items", json={"name": "x", "at": "2027-05-25T10:00", "place_id": "HAMDEOK-BEACH"})
+    assert r.status_code == 200, r.text
+    trip_memory._active.clear()
+    opened = trip(c)
+    assert {k: opened["traveler"].get(k) for k in ("pace", "place_budget", "place_interests")} \
+        == {"pace": "slow", "place_budget": "low", "place_interests": ["sea"]}
+    assert [i.get("place_id") for i in opened["items"] if i["id"].startswith("USR-")] == ["HAMDEOK-BEACH"]
+    recs = c.get("/places/recommendations", params={"at": "2027-05-25T16:30", "category": "sea"}).json()
+    assert "HAMDEOK-BEACH" not in [p["id"] for p in recs["places"]]
+    dup = c.post("/items", json={"name": "x", "at": "2027-05-25T16:30", "place_id": "HAMDEOK-BEACH"})
+    assert (dup.status_code, dup.json()) == (400, {"error": "함덕해수욕장은 이미 일정에 있어요."})

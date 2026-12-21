@@ -114,15 +114,51 @@ def test_options_are_validated(client):
     set_options(client, place_interests=[], pace="normal", place_budget="any")
 
 
-def test_shared_preferences_accept_interest_list():
+@pytest.mark.parametrize("options", [{"place_interests": ["food"]}, {"pace": "fast"}, {"place_budget": "mid"},
+                                     {"must_keep": ["APT-1"]}])
+def test_place_tastes_are_trip_only_not_shared(options):
+    # 여행별 취향이라 공통 취향(travel_preferences 제약 7개)에는 넣지 않는다(#303 리뷰)
     from fastapi import HTTPException
 
     from reroute import travel_preferences as prefs
-    prefs.check_preferences({"place_interests": ["food", "cafe"], "pace": "fast", "place_budget": "mid"})
     with pytest.raises(HTTPException):
-        prefs.check_preferences({"must_keep": ["APT-1"]})
-    with pytest.raises(HTTPException):
-        prefs.check_preferences({"place_interests": ["bar"]})
+        prefs.check_preferences(options)
+
+
+# --- 상재 리뷰(#303) 재현 테스트 -----------------------------------------------------------
+
+def _delayed_s1(after: str):
+    from reroute.tools.loader import load_trip_state
+    state = load_trip_state("S1")
+    state.notified.append({"key": {"trip_id": state.trip_id, "flight": "KE1207", "flight_date": "2027-05-24",
+                                   "after": after}})
+    return state
+
+
+@pytest.mark.parametrize("hhmm, reason", [
+    ("19:40", "KE1207 도착(20:30) 전이라 갈 수 없어요."),  # 방문 중에 도착
+    ("18:00", "KE1207 도착(20:30) 전이라 갈 수 없어요."),  # 도착 전에 방문이 끝남
+])
+def test_delayed_arrival_blocks_places_before_landing(hhmm, reason):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from reroute.tools import place_recommendations as pr
+    state = _delayed_s1("2027-05-24T20:30:00+09:00")
+    now = datetime(2027, 5, 24, 9, tzinfo=ZoneInfo("Asia/Seoul"))
+    at = datetime.fromisoformat(f"2027-05-24T{hhmm}:00+09:00")
+    beach = pr.find_place(pr.load_candidates(), "HAMDEOK-BEACH")
+    assert pr.check_place(state, beach, at, 60, now) == (reason, None)  # 추천과 POST /items가 같은 검사를 쓴다
+    assert pr.recommend_places(state, at, now, pr.load_candidates(), "sea")["places"] == []
+    # 알림이 없으면 원래 도착(18:00) 뒤 19:40은 추천된다(렌터카 인수 19:00 이후)
+    from reroute.tools.loader import load_trip_state
+    assert pr.check_place(load_trip_state("S1"), beach, datetime.fromisoformat("2027-05-24T19:40:00+09:00"), 60, now)[0] is None
+
+
+def test_time_change_after_pick_still_checks_hours(client):
+    # 함덕 언덕카페는 10시 개점: 추천을 고른 뒤 09:30으로 바꿔도 place_id가 있으면 서버가 막는다
+    r = client.post("/items", json={"name": "함덕 언덕카페", "at": "2027-05-25T09:30", "place_id": "HAMDEOK-CAFE"})
+    assert r.status_code == 400
 
 
 # --- 코덱스 리뷰(#297) 재현 테스트 ---------------------------------------------------------
