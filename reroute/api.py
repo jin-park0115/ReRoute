@@ -911,7 +911,7 @@ def _clear_delay_cards(s: dict) -> None:
 
 class SlackIn(BaseModel, extra="forbid"):
     consent: bool = Field(default=False, strict=True)
-    action: Literal["select", "start", "stop", "status", "disconnect"]
+    action: Literal["select", "start", "stop", "status", "disconnect", "answer"]
     value: str = Field(default="", max_length=500)
     lookback: str = Field(default="now", pattern=r"^(now|24h|3d|7d|[0-9]{4}-[0-9]{2}-[0-9]{2})$")
 
@@ -1054,6 +1054,13 @@ def post_slack_watch(request: Request, body: SlackIn) -> JSONResponse:
         if body.action == "start" and slack_source.live_enabled() and not body.consent:
             _check_slack_access(request)
             raise HTTPException(412, "그룹 DM 참여자의 동의를 먼저 확인해 주세요.")
+        if body.action == "answer":  # 루티 질문에 시각을 고름(일정은 그대로, 확정이면 확인 카드가 뜬다)
+            _check_slack_access(request)
+            text, status = slack_cards.answer(s, body.value, _now(s))
+            if status == 404:
+                raise HTTPException(404, text)
+            _say(s, "assistant", text, external=True)
+            return JSONResponse({"reply": text, "by": "rules", "llm_calls": 0, "action": None, "card": None, "trip": _trip(s)})
         return _slack(request, s, body.action, body.value, body.lookback)
 
 

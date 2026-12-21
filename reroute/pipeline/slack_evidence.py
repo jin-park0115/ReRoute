@@ -111,10 +111,15 @@ def notices(session, rows, proofs, channel, targets=None):
     items = {i.id: i for i in state.items}
     latest = {}
     prior, anchors = {}, {}
+    answers = session.get("slack_answers", {})
     for row in rows:
         origin = proofs.get(row["event_id"])
         if not origin:
             continue
+        if (chosen := answers.get(row["event_id"])) in row.get("options", ()):
+            # 루티의 질문에 사용자가 시각을 골랐다: 그 시각으로 본다. 끝난 일로 읽은 말이면 확정(그래도 반영 전 확인 카드)
+            row = {k: v for k, v in row.items() if k not in ("question", "options")} | {
+                "after": chosen, "answered": True, **({"status": "confirmed"} if row.get("confirm") else {})}
         item = items.get(row["item_id"])
         if row["item_id"] and not item:
             continue
@@ -169,6 +174,12 @@ def notices(session, rows, proofs, channel, targets=None):
         latest.pop(key, None)
         notice = {"title": title, "phase": phase, "change": row["change"], "label": label,
                   "summary": summary, "evidence": citation, "place": place}
+        if row.get("answered"):
+            notice["label"] += " · 사용자가 시각을 고름"
+        elif row.get("question") and phase in ("clue", "proposed", "inferred"):
+            # 결정이 필요한 것은 루티가 사용자에게 묻는다(시각 후보가 있으면 고르기). 고른 값도 확인 카드를 거친다
+            notice["question"] = row["question"]
+            notice["options"] = [{"value": v, "label": _time(v, zone).strftime("%m/%d %H:%M")} for v in row.get("options", ())]
         latest[key] = (notice, row, proofs.get(row.get("settled_by", row["event_id"])))
     if targets is not None:
         # 원문 ID는 서버에서만 사용한다. 표시할 최신 알림과 같은 순서로 검증 대상을 넘긴다.
@@ -196,6 +207,8 @@ def answer(text, entries):
         lines.append("앞선 제안은 더 이상 유효하지 않아요.")
     elif n["phase"] != "confirmed":
         lines.append("아직 합의가 확인되지 않았어요.")
+    if n.get("question"):
+        lines.append(n["question"])
     if "취소" in text and n["phase"] not in ("conflict", "withdrawn"):
         if n["change"] != "cancelled":
             lines.append("취소에 합의한 근거는 없어요.")
