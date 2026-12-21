@@ -679,3 +679,22 @@ describe('루티 답변 가독성(1단계)', () => {
     expect(html).toContain('안녕\n둘째 줄')
   })
 })
+
+it('개인 Gmail 지연 메일은 영향 계산을 보류해도 홈에서 예정대로라고 하지 않는다', () => {
+  const run = load('S1')
+  const view = deriveView(run, 0, index.trip)
+  function render(notice?: NonNullable<NonNullable<Replay['personalTrip']>['gmail_monitor']>['notice']) {
+    const personalTrip = { gmail_monitor: { missing: [], notice } } as unknown as Replay['personalTrip']
+    const r = { view, run, pos: 0, actions: [] as Replay['actions'], weather: { linked: false }, personalTrip } as unknown as Replay
+    return renderToStaticMarkup(<HomePage r={r} go={() => {}} trip={index.trip} demo={false} />)
+  }
+  const late = render({ flight: 'RR901', before: '2027-01-15T10:40:00+09:00', after: '2027-01-15T20:40:00+09:00',
+    priority: '새 도착 시각 전에 이미 시작되거나 마감되는 일정: 19:00 약속(동행자에게 약속 시간 조정을 먼저 요청하세요.)' })
+  expect(late).toContain('RR901 도착이')
+  expect(late).toContain('20:40으로 늦어졌어요')
+  expect(late).toContain('19:00 약속')
+  expect(late).toContain('루티에서 확인하기')
+  expect(late).not.toContain('예정대로예요')
+  expect(render({ flight: 'RR901', cancelled: true })).toContain('결항')
+  expect(render()).toContain('예정대로예요')
+})

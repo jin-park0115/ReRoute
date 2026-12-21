@@ -84,6 +84,10 @@ export function HomePage({ r, trip, go, demo }: PageProps) {
     && !v.offer.alternatives.some((a) => a.pass)
   const needsDelayFollowup = !!(v.delayImpact?.at_risk.length || v.delayImpact?.unconfirmed.length)
   const taxiHelp = v.stage === 'normal' && !weatherOnly && v.impact?.at_risk.length && Object.keys(r.personalTrip?.taxi_airports ?? {}).length
+  // 개인 Gmail 항공사 메일: 영향 계산을 보류해도 지연·결항 자체는 '예정대로'로 덮지 않는다
+  const mail = r.personalTrip?.gmail_monitor?.notice
+  const mailChange = v.stage === 'normal' && !v.impact?.at_risk.length && mail && !mail.unclear
+    && (mail.cancelled || (!!mail.after && !!mail.before && Date.parse(mail.after) !== Date.parse(mail.before))) ? mail : null
   const [title, sub] = needsDelayFollowup
     ? ['지각 영향으로\n확인할 일정이 있어요', '루티에서 남은 일정과 다음 조치를 확인해 주세요.']
     : noMeetingRoute
@@ -95,6 +99,10 @@ export function HomePage({ r, trip, go, demo }: PageProps) {
         ? '루티에게 “공항 택시 견적 보여줘”라고 물어보세요. 숙소나 약속에 맞춰 도착할 수 있는지 확인해요.'
         // 견적에는 목적지(숙소·약속)와 수하물 여부가 필요하다: 없으면 그것부터 안내
         : '추천할 이동편을 정하지 못했어요. 루티에게 “서울역에서 경복궁까지 택시비 얼마야?”처럼 출발지와 목적지를 알려 주세요.']
+    : mailChange
+      ? [mailChange.cancelled ? `${mailChange.flight} 결항\n안내를 받았어요`
+        : `${mailChange.flight} 도착이\n${hhmm(mailChange.after!, v.tz)}으로 ${Date.parse(mailChange.after!) > Date.parse(mailChange.before!) ? '늦어졌어요' : '앞당겨졌어요'}`,
+        mailChange.priority ?? '바뀐 시각 기준으로 남은 일정을 루티에서 확인해 주세요.']
     : HEAD[v.stage](v, trip)
   const run = r.run!
   const alerts = openAlerts(deriveAlerts(run, r.pos, v.tz))
@@ -110,7 +118,7 @@ export function HomePage({ r, trip, go, demo }: PageProps) {
   }))
   const offer = v.offer
   const canCompare = offer?.proposal?.status === 'pending_approval' && offer.alternatives.some((a) => a.pass)
-  const cta = needsDelayFollowup || taxiHelp ? { label: '루티에서 확인하기', to: 'chat' as const }
+  const cta = needsDelayFollowup || taxiHelp || mailChange ? { label: '루티에서 확인하기', to: 'chat' as const }
     : v.stage === 'question' ? null
     : noMeetingRoute ? { label: '이동 방법별 제외 이유 보기', to: 'alternatives' as const }
     : canCompare ? { label: offer.alternatives.some((a) => a.kind === 'flight') ? '항공편과 이동 방법 비교하기' : '숙소까지 이동 방법 비교하기', to: 'alternatives' as const }
