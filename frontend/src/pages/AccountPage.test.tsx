@@ -2,6 +2,11 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { AccountPage } from './AccountPage'
 import { BookingsPage } from './BookingsPage'
+import { resumeBookings } from '../services/googleAuth'
+
+vi.mock('../services/googleAuth', async importOriginal => ({
+  ...await importOriginal<typeof import('../services/googleAuth')>(), resumeBookings: vi.fn(() => false),
+}))
 
 vi.mock('../services/session', async importOriginal => ({
   ...await importOriginal<typeof import('../services/session')>(), personal: true, readSession: () => null,
@@ -22,5 +27,14 @@ describe('로그인과 선택 권한 화면', () => {
     expect(html).toContain('이 계정으로 Gmail 읽기 연결')
     expect(html).toContain('Gmail 없이 계속하기')
     expect(html).not.toContain('role="alert"')
+    expect(html).not.toContain('권한을 확인하지 못했어요')
+  })
+
+  it('부분 동의 후 복귀하면 권한 안내와 재연결·건너뛰기를 모두 보여준다', () => {
+    vi.mocked(resumeBookings).mockReturnValueOnce(true)
+    const html = renderToStaticMarkup(<BookingsPage go={vi.fn()} onCreate={vi.fn()} />)
+    expect(html).toContain('Gmail 읽기 권한을 확인하지 못했어요')
+    expect(html).toContain('이 계정으로 Gmail 읽기 연결')
+    expect(html).toContain('Gmail 없이 계속하기')
   })
 })

@@ -124,6 +124,37 @@ describe('개인 Gmail 동의', () => {
     expect(a.resumeLegacyId()).toBeUndefined()
   })
 
+  it.each(['감시 재연결', '권한 거부'] as const)('예약 화면을 열기 전에 기존 여행 조회에서 %s 응답이 와도 복귀 대상을 보존한다', async reason => {
+    const a = await import('./googleAuth')
+    localStorage.setItem(storage, JSON.stringify(tokens('A')))
+    sessionStorage.setItem(active, JSON.stringify({ owner: 'A', scenario: 'custom', id: 'trip-A' }))
+    await a.googleRedirect(origin, true, 'bookings', 'legacy')
+    network.mockResolvedValueOnce(json(tokens('A')))
+    const { startAccount } = await import('../pages/AccountPage')
+    expect(await startAccount()).toBeNull()
+    const { getTrip } = await import('./api')
+    if (reason === '권한 거부') {
+      network.mockResolvedValueOnce(json({ detail: '권한 부족' }, 403))
+      await expect(getTrip()).rejects.toMatchObject({ status: 403 })
+    } else {
+      network.mockResolvedValueOnce(json({
+        scenario_id: 'custom', instance_id: 'trip-A', gmail_monitor: { error: 'reconnect', missing: [] },
+      }))
+      await getTrip()
+    }
+    expect(a.gmailExpiresAt()).toBe(0)
+    expect(a.gmailHeaders('A', '/bookings')).toEqual({})
+    expect(a.resumeBookings()).toBe(true)
+    expect(a.resumeLegacyId()).toBe('legacy')
+    expect(JSON.parse(sessionStorage.getItem(active)!).id).toBe('trip-A')
+    expect(JSON.parse(localStorage.getItem(storage)!).user.id).toBe('A')
+    network.mockResolvedValueOnce(json({}))
+    await a.signOut()
+    localStorage.setItem(storage, JSON.stringify(tokens('A')))
+    expect(a.resumeBookings()).toBeFalsy()
+    expect(a.resumeLegacyId()).toBeUndefined()
+  })
+
   it.each(['trip', 'bookings'] as const)('같은 계정 재연결 후 %s 화면으로 돌아간다', async returnTo => {
     const { googleRedirect, completeGoogle, takeCallback, resumeBookings, gmailExpiresAt } = await import('./googleAuth')
     localStorage.setItem(storage, JSON.stringify(tokens('A')))
@@ -140,6 +171,7 @@ describe('개인 Gmail 동의', () => {
     }))
     expect(await getTrip()).toMatchObject({ instance_id: 'trip-A' })
     expect(gmailExpiresAt()).toBe(0)
+    expect(resumeBookings()).toBe(returnTo === 'bookings')
     expect(JSON.parse(localStorage.getItem(storage)!).user.id).toBe('A')
   })
 

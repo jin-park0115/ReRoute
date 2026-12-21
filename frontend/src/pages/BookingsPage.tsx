@@ -2,7 +2,7 @@ import { ArrowLeft, LoaderCircle } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { BookingCard } from '../components/bookings/BookingCard'
 import { BottomBar, Centered, ErrorState, type Page } from '../components/common/ui'
-import { accountEmail, gmailExpiresAt, googleRedirect } from '../services/googleAuth'
+import { accountEmail, gmailExpiresAt, googleRedirect, resumeBookings } from '../services/googleAuth'
 import { personal } from '../services/session'
 import { ApiError, createTrip, getBookings, type OnboardingTrip } from '../services/api'
 import type { BookingRecord, Snapshot } from '../types/records'
@@ -38,6 +38,9 @@ export function BookingsPage({ go, onCreate, legacyId }: { legacyId?: string; on
     <h1>내 Gmail에서 예약 불러오기</h1>
     <p className="sub break-all">{accountEmail()}</p>
     {error && <p className="box" role="alert">{error}</p>}
+    {needsConsent && !error && resumeBookings() && <p role="status" className="box text-warn">
+      Gmail 읽기 권한을 확인하지 못했어요. 다시 연결하거나 Gmail 없이 계속해 주세요.
+    </p>}
     {needsConsent ? <>
       <section className="box mb-4">
         <h2 className="mt-0">Gmail 연결은 선택이에요</h2>

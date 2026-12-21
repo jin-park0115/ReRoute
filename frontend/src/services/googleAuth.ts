@@ -4,17 +4,24 @@ const pendingKey = storage + '.google.flow'
 interface Flow { verifier: string; started: number; gmail: boolean; owner?: string; returnTo?: 'bookings' | 'trip'; legacyId?: string }
 
 // 제공자 토큰은 동의한 탭 메모리에서만 사용한다. Supabase 갱신 토큰과 섞지 않는다.
-let mailbox: { owner: string; token: string; until: number; reconnected: boolean; legacyId?: string } | undefined
+let mailbox: { owner: string; token: string; until: number } | undefined
+// 첫 여행 조회에서 Gmail 권한이 거부돼도 예약 선택 화면으로 돌아가야 한다.
+let bookingReturn: { owner: string; legacyId?: string } | undefined
 
 export function resumeBookings() {
-  return mailbox?.reconnected && mailbox.owner === readSession()?.user.id
+  return !!bookingReturn && bookingReturn.owner === readSession()?.user.id
 }
 
 export function resumeLegacyId() {
-  return resumeBookings() ? mailbox?.legacyId : undefined
+  return resumeBookings() ? bookingReturn?.legacyId : undefined
 }
 
-export function clearGmail() { mailbox = undefined }
+export function discardGmailToken() { mailbox = undefined }
+
+export function clearGmail() {
+  discardGmailToken()
+  bookingReturn = undefined
+}
 
 export function gmailExpiresAt() {
   return mailbox && mailbox.owner === readSession()?.user.id ? mailbox.until : 0
@@ -89,7 +96,8 @@ export async function completeGoogle(callback: NonNullable<ReturnType<typeof tak
     localStorage.setItem(storage, JSON.stringify(result))
     clearGmail()
     if (typeof token === 'string' && token) {
-      mailbox = { owner: result.user.id, token, until: Date.now() + 55 * 60_000, reconnected: flow.returnTo !== 'trip', legacyId: flow.legacyId }
+      mailbox = { owner: result.user.id, token, until: Date.now() + 55 * 60_000 }
+      if (flow.returnTo !== 'trip') bookingReturn = { owner: result.user.id, legacyId: flow.legacyId }
     }
     return result.user.id
   })
