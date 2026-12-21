@@ -111,15 +111,10 @@ def notices(session, rows, proofs, channel, targets=None):
     items = {i.id: i for i in state.items}
     latest = {}
     prior, anchors = {}, {}
-    answers = session.get("slack_answers", {})
     for row in rows:
         origin = proofs.get(row["event_id"])
         if not origin:
             continue
-        if (chosen := answers.get(row["event_id"])) in row.get("options", ()):
-            # 루티의 질문에 사용자가 시각을 골랐다: 그 시각으로 본다. 끝난 일로 읽은 말이면 확정(그래도 반영 전 확인 카드)
-            row = {k: v for k, v in row.items() if k not in ("question", "options")} | {
-                "after": chosen, "answered": True, **({"status": "confirmed"} if row.get("confirm") else {})}
         item = items.get(row["item_id"])
         if row["item_id"] and not item:
             continue
