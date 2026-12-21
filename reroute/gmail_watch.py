@@ -25,6 +25,7 @@ from reroute.types import Event, TripState
 
 log = logging.getLogger(__name__)
 _DAY = 86400
+_RECOVERY_SECONDS = 300
 _wake = threading.Event()
 _halt = threading.Event()
 _worker = None
@@ -179,6 +180,10 @@ def remove(uid, address):
         row = _rpc("remove", id=uid)
         if not row:
             return
+        # 같은 주소의 시연 감지가 사용 중이면 Google의 메일함 단위 watch는 유지한다.
+        demo = os.getenv("GMAIL_PUSH_EMAIL")
+        if demo and gmail_push.enabled() and row["mailbox"] == _mailbox(demo):
+            return
         # 삭제가 먼저다. Google이 응답하지 않아도 이후 수신 신호는 버린다.
         try:
             data = _open(row)
@@ -252,7 +257,7 @@ def _classify(data, mails):
 
 
 def _candidates(users, added):
-    """평상시엔 추가된 ID와 검색 결과의 교집합, 초기 연결·커서 만료 때는 최근 8통."""
+    """평상시엔 추가된 ID와 검색 결과의 교집합, 최초·복구 조회는 최근 8통."""
     args = {"userId": "me", "q": personal_gmail._NEWS, "maxResults": 8 if not added else 100}
     matches = []
     while True:
@@ -268,20 +273,26 @@ def _sync(row, data):
     if data["watch_until"] < time() + _DAY:
         data["watch_until"] = _watch(users)
     cursor = row["cursor"]
-    if not data["pending"]:
+    ids = list(data["pending"])
+    last_recovery = data.get("last_recovery")
+    recover = last_recovery is None or time() - last_recovery >= _RECOVERY_SECONDS
+    if not ids:
         try:
             added, cursor = gmail_push.added_since(users, cursor)
         except HttpError as exc:
             if exc.resp.status != 404:
                 raise
-            added, cursor = None, baseline
-        # 최초·복구 조회는 검색 색인에 늦게 들어온 소식도 확인한다.
-        initial = not data["checked"] or added is None or time() - data["checked"] >= 300
-        ids = list(_candidates(users, added)) if added else []
-        if initial:
-            ids.extend(_candidates(users, None))
-        data["pending"] = [mid for mid in dict.fromkeys(ids)
-                           if personal_gmail.record_id(data["owner"], mid) not in data["recent"]]
+            cursor = baseline
+            recover = True
+        else:
+            if added:
+                ids.extend(_candidates(users, added))
+    # 일반 푸시나 남은 묶음 처리가 검색 색인 지연 복구를 미루지 않게 한다.
+    if recover:
+        ids.extend(_candidates(users, None))
+        data["last_recovery"] = int(time())
+    data["pending"] = [mid for mid in dict.fromkeys(ids)
+                       if personal_gmail.record_id(data["owner"], mid) not in data["recent"]]
     if data["pending"]:
         senders = gmail.load_senders()
         mails = []
@@ -338,7 +349,11 @@ def check(uid):
                     # 모델·일정 복원 오류가 Gmail 조회 커서를 되돌리거나 감지 스레드를 멈추지 않게 한다.
                     log.warning("Gmail 변경은 보존하고 우선 조치 판단만 보류합니다")
             data["plans"] = {k: v for k, v in data.get("plans", {}).items() if k in ids}
-        delay = 60 if failed else (5 if data["pending"] else 300)
+        if failed:
+            delay = 60
+        else:
+            remaining = data.get("last_recovery", 0) + _RECOVERY_SECONDS - int(time())
+            delay = max(1, min(5 if data["pending"] else _RECOVERY_SECONDS, remaining))
         _rpc("save", id=uid, revision=row["revision"], sealed=_seal(data), cursor=cursor,
              signal=row["signal"], failed=failed, paused="refresh" not in data, delay=delay)
 

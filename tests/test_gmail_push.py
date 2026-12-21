@@ -71,6 +71,39 @@ def push(monkeypatch, tmp_path):
     return received
 
 
+def test_personal_and_demo_push_with_supabase(push, monkeypatch):
+    from reroute import gmail_watch
+
+    monkeypatch.setenv("SUPABASE_URL", "https://example.supabase.co")
+    monkeypatch.setenv("GMAIL_PERSONAL_PUSH_ENABLED", "1")
+    signals = []
+    fake = FakeGmail({"good": GOOD})
+    monkeypatch.setattr(gmail, "gmail_service", lambda: fake)
+    monkeypatch.setattr(gmail_watch, "signal", lambda address, number: signals.append((address, number)))
+    monkeypatch.setattr(gmail_push.id_token, "verify_oauth2_token",
+                        lambda *a: {"email": "push@p.iam.gserviceaccount.com", "email_verified": True})
+    client = TestClient(api.app)
+    headers = {"Authorization": "Bearer x"}
+    personal, demo = "user@example.test", "Demo@reroute-demo.example"
+    assert client.post("/gmail/push", json=_envelope(mailbox=personal), headers=headers).status_code == 204
+    assert not fake.listed and not push
+    assert client.post("/gmail/push", json=_envelope(mailbox=demo), headers=headers).status_code == 204
+    assert signals == [(personal, 1), (demo, 1)]
+    assert fake.got == ["good"] and len(push) == 1
+
+
+def test_supabase_demo_requires_explicit_shared_setup(push, monkeypatch):
+    monkeypatch.setenv("SUPABASE_URL", "https://example.supabase.co")
+    monkeypatch.delenv("GMAIL_PERSONAL_PUSH_ENABLED", raising=False)
+    assert not gmail_push.enabled()
+    monkeypatch.setenv("GMAIL_PERSONAL_PUSH_ENABLED", "1")
+    monkeypatch.delenv("GMAIL_PUSH_EMAIL")
+    assert not gmail_push.enabled()
+    monkeypatch.setenv("GMAIL_PUSH_EMAIL", "demo@reroute-demo.example")
+    monkeypatch.setenv("GMAIL_PUSH_ENABLED", "0")
+    assert not gmail_push.enabled()
+
+
 def _cursor():
     with gmail_push.closing(gmail_push._db()) as db:
         return db.execute("SELECT history FROM cursor").fetchone()[0], dict(db.execute("SELECT id, data FROM mail"))
@@ -121,3 +154,19 @@ def test_push_rejects(push, monkeypatch, auth, claims, body, status):
     monkeypatch.setattr(gmail_push, "_sync", lambda: pytest.fail("거부된 푸시는 메일함을 읽지 않는다"))
     headers = {"Authorization": auth} if auth else {}
     assert TestClient(api.app).post("/gmail/push", json=body, headers=headers).status_code == status
+
+
+@pytest.mark.parametrize("mailbox,synced", [("demo@reroute-demo.example", True), ("someone@example.test", False)])
+def test_personal_watch_does_not_swallow_demo_mailbox_push(push, monkeypatch, mailbox, synced):
+    from reroute import gmail_watch
+
+    monkeypatch.setattr(gmail_watch, "enabled", lambda: True)
+    signals, syncs = [], []
+    monkeypatch.setattr(gmail_watch, "signal", lambda address, number: signals.append(address))
+    monkeypatch.setattr(gmail_push, "_sync", lambda: syncs.append(1))
+    monkeypatch.setattr(gmail_push.id_token, "verify_oauth2_token",
+                        lambda *a: {"email": "push@p.iam.gserviceaccount.com", "email_verified": True})
+    response = TestClient(api.app).post("/gmail/push", json=_envelope(mailbox=mailbox), headers={"Authorization": "Bearer x"})
+    assert response.status_code == 204
+    assert signals == [mailbox]  # 개인 감지 신호는 항상 접수
+    assert bool(syncs) == synced  # 시연 메일함이면 기존 동기화도

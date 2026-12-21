@@ -2089,6 +2089,64 @@ def test_offline_gmail_push_reaches_only_selected_trip(background_mail, db):
     assert watch._row(row["id"]) is None
 
 
+@pytest.mark.parametrize("another_push", [False, True])
+def test_offline_gmail_recovers_late_index_despite_frequent_push(background_mail, monkeypatch, another_push):
+    from reroute import gmail_watch as watch
+
+    g = background_mail
+    start_at = g.now
+    recoveries = []
+    search = watch._candidates
+
+    def candidates(users, added):
+        if added is None:
+            recoveries.append(g.now - start_at)
+        # 첫 푸시 때 변경 이력에는 있지만 검색 색인에는 없는 메일이다.
+        return [mid for mid in search(users, added) if mid != "late" or g.now > start_at + 120]
+
+    def changes(users, cursor):
+        return set(g.ids[int(cursor) - 100:]), str(g.cursor)
+
+    monkeypatch.setattr(watch, "_candidates", candidates)
+    monkeypatch.setattr(watch.gmail_push, "added_since", changes)
+    assert g.client.post("/gmail/watch", headers=g.headers).is_success
+    watch.drain()
+    row, = g.rows.values()
+    g.now += 120
+    g.add("late", "2027년 1월 15일 RR901편 도착 시각 10:40에서 11:40으로 변경")
+    assert g.signal().status_code == 204
+    watch.drain()
+    assert row["cursor"] == "101" and "late" not in g.called
+    g.now += 120
+    g.add("other", "다른 소식")
+    assert g.signal().status_code == 204
+    watch.drain()
+    assert recoveries == [0] and not watch._open(row)["events"]
+    if another_push:
+        g.now += 120
+        g.add("more", "또 다른 소식")
+        assert g.signal().status_code == 204
+    else:
+        assert row["due"] == start_at + 300
+        g.now += 60
+    watch.drain()
+    assert recoveries == [0, 360 if another_push else 300]
+    event, = watch._open(row)["events"]
+    assert event["after"].endswith("11:40:00+09:00")
+    g.now += 300
+    watch.drain()
+    assert g.called.count("late") == 1 and len(watch._open(row)["events"]) == 1
+
+
+def test_offline_gmail_remove_keeps_shared_demo_watch(background_mail, monkeypatch):
+    g = background_mail
+    monkeypatch.setenv("GMAIL_PUSH_ENABLED", "1")
+    monkeypatch.setenv("GMAIL_PUSH_EMAIL", "A@example.test")
+    assert g.client.post("/gmail/watch", headers=g.headers).is_success
+    assert g.client.delete("/gmail/watch").is_success
+    assert not g.rows and g.stopped == 0
+
+
 def test_offline_gmail_missed_notification_retry_and_revoke(background_mail):
     from reroute import gmail_watch as watch
 
@@ -2335,9 +2393,9 @@ def test_offline_gmail_cancel_priority(background_mail, db, monkeypatch, proof, 
 
 @pytest.mark.parametrize("mode", ["enabled", "budget", "cached", "disabled", "timeout"])
 def test_personal_gmail_priority_in_open_tab(background_mail, db, monkeypatch, mode):
+    _add_gmail_appointment(background_mail.client, db)
+    trip(background_mail.client)  # 저장된 여행을 연 뒤 탭에서 새 메일을 조회한다.
     c = background_mail.client
-    _add_gmail_appointment(c, db)
-    trip(c)  # 저장된 여행을 연 뒤 탭에서 새 메일을 조회한다.
     c.headers["X-Gmail-Access"] = "fake-A"
     db[1]["delay"] = "2027년 1월 15일 RR901편 도착 시각 10:40에서 12:40으로 변경"
     calls = _priority_model(monkeypatch, "10:40에서 12:40")

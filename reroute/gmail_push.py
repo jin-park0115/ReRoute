@@ -28,7 +28,12 @@ _restored = False
 
 
 def enabled() -> bool:
-    return not os.getenv("SUPABASE_URL") and os.getenv("GMAIL_PUSH_ENABLED") == "1"
+    from reroute import gmail_watch
+
+    if os.getenv("GMAIL_PUSH_ENABLED") != "1":
+        return False
+    # Supabase 서버에서 시연 계정도 함께 쓸 때는 두 감지와 시연 주소를 명시해야 한다.
+    return not os.getenv("SUPABASE_URL") or (gmail_watch.enabled() and bool(os.getenv("GMAIL_PUSH_EMAIL")))
 
 
 def _db():
@@ -189,11 +194,13 @@ async def push(request: Request):
             0 < len(cursor) <= 20 and cursor.isascii() and cursor.isdecimal() and int(cursor) > 0
         ):
             raise ValueError()
+        expected = os.getenv("GMAIL_PUSH_EMAIL")
         if personal:
             # 인증된 신호만 내구성 있게 접수한다. 메일 조회는 워커가 잠금 밖에서 한다.
             await run_in_threadpool(gmail_watch.signal, address, int(cursor))
-            return
-        expected = os.getenv("GMAIL_PUSH_EMAIL")
+            # 같은 구독을 쓰는 시연 메일함 알림은 아래 기존 동기화로도 넘긴다
+            if not (enabled() and expected and address.lower() == expected.lower()):
+                return
         if expected and data["emailAddress"].lower() != expected.lower():
             raise HTTPException(403, "Unexpected mailbox")
     except gmail_watch.StoreError:
