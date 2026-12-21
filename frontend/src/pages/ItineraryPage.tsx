@@ -284,7 +284,7 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
   }
   const plan = status === 'approved' ? '변경한 이동 계획' : status === 'pending_approval' ? '이동편 승인 전' : '내 일정'
   const route = day && !grid ? groundRoute(v, day, trip) : undefined
-  const showMap = !grid && (route ? route.display === 'map' : pins.length > 0)
+  const showMap = !grid && (pins.length > 0 || !!(route?.origin.point || route?.pickup?.point || route?.destination.point))
   const map = {
     pins, title: `day ${dayNumber} 일정 지도`, still: dragging, height: 260 - lift,
     onPin: (p: Pin) => { if (lift < 0) setLift(0); goRow(p.key, lift < 0 ? 340 : 0) },

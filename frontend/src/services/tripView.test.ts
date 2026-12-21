@@ -74,20 +74,47 @@ describe('내 일정의 공항 이동 경로 비교', () => {
     const raw = draw(view('S1', 1))
     expect(raw).toContain('위치 미확인')
     expect(raw).toContain('id="row-CAR-1-old"')
-    expect(raw).not.toContain('data-view=')
-    expect(raw).not.toContain('목록 올리기')
+    expect(raw).toContain('data-view="33.510400,126.491400')
+    expect(raw).toContain('목록 올리기')
+    expect(raw).not.toContain('장소 순서만')
+    expect(raw).not.toContain('data-original')
+    expect(raw).toContain('이동 방법 선택')
     expect(raw).not.toContain('좌표를 입력')
     expect(raw).not.toContain('data-suggested')
     const state = located()
     const hotel = state.items.find(i => i.type === 'hotel')!
     hotel.place_coords = state.items.find(i => i.type === 'rental')!.place_coords
     expect(draw(state)).toContain('같은 위치')
-    expect(draw(state)).not.toContain('data-view=')
+    expect(draw(state)).toContain('data-view=')
+    expect(draw(state)).not.toContain('data-original')
     expect(draw(state)).not.toContain('data-suggested')
     hotel.place_coords = { latitude: 89, longitude: 0 }
     expect(draw(state)).toContain('위치 미확인')
-    expect(draw(state)).not.toContain('data-view=')
+    expect(draw(state)).toContain('data-view=')
     expect(draw(state)).not.toContain('data-suggested')
+    expect(draw(state)).not.toContain('번 해솔 스테이 일정 보기')
+  })
+
+  it('리무진 추천에서 숙소·픽업지 좌표가 없어도 확인된 제주공항을 지도에 표시한다', () => {
+    const html = draw(view('S11', 1))
+    expect(html).toContain('리무진 버스')
+    expect(html).toContain('22:10 도착 예상 · 5,500원')
+    expect(html).toContain('바른렌터카 제주공항점, 해솔 스테이')
+    expect(html).toContain('data-view="33.510400,126.491400')
+    expect(html).not.toContain('장소 순서만')
+    expect(html).not.toContain('data-original')
+    expect(html).not.toContain('data-suggested')
+  })
+
+  it('좌표가 하나도 없으면 지도나 그림 없이 이동 정보와 일정 목록만 보여 준다', () => {
+    const state = structuredClone(view('S1', 1))
+    state.items.find(i => i.type === 'flight')!.location = 'XXX'
+    const html = draw(state)
+    expect(html).toContain('위치가 확인된 장소가 없어 목록만 표시해요.')
+    expect(html).not.toContain('장소 순서만')
+    expect(html).not.toContain('data-view=')
+    expect(html).not.toContain('목록 올리기')
+    expect(html).toContain('이동 방법 선택')
   })
 
   it('승인 후에는 숙소까지 반영된 경로만 그린다', () => {
