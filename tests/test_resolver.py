@@ -166,3 +166,43 @@ def test_dedupe_keeps_ignoring_late_past_news_from_the_same_family():
     out, _ = gate_all(raw("EVT-401"), raw("EVT-402"), {**raw("EVT-401"), "event_id": "EVT-OLD",
                                                         "source_record_id": "old", "occurred_at": "2027-05-24T14:10:00+09:00"})
     assert out == [None, None, "silent_duplicate"]
+
+
+# 3단계: Slack 감지 → 앱 값과 비교
+class _Item:
+    def __init__(self, type, at="2027-05-24T19:00:00+09:00", revision=1, status="booked", id="APT-1"):
+        self.type, self.at, self.revision, self.status, self.id = type, at, revision, status, id
+
+
+def _row(status="confirmed", change="changed", revision=1):
+    return {"event_id": "EVT-S", "at": "2027-05-24T14:02:00+09:00", "status": status, "change": change, "revision": revision}
+
+
+@pytest.mark.parametrize(("item", "row", "expected"), [
+    (_Item("appointment"), _row(), ("adopt", "authority", "slack_confirmed")),           # 확정 합의가 앱 값보다 우선
+    (_Item("appointment", revision=2), _row(), ("ask_user", "authority_stale", None)),   # 합의 뒤 앱에서 따로 바꿈
+    (_Item("appointment"), _row(status="proposed"), ("adopt", "authority", "user")),     # 제안·반대 남은 합의는 못 바꿈
+    (_Item("rental", id="CAR-1"), _row(), ("adopt", "authority", "email_verified")),     # 예약은 Slack 대화로 안 바뀜
+    (_Item("appointment"), _row(change="cancelled"), ("adopt", "authority", "slack_confirmed")),
+    (_Item("appointment", at="2027-05-24T20:00:00+09:00"), _row(), ("adopt", "same", None)),  # 이미 같은 값
+])
+def test_slack_change_against_the_app_value(item, row, expected):
+    r = resolver.slack_change(item, row, t("20:00"), t("15:00"))
+    assert (r.outcome, r.rule) == expected[:2]
+    if expected[2]:
+        assert r.chosen.source == expected[2]
+
+
+def test_new_appointment_or_unknown_time_has_no_ruling():
+    assert resolver.slack_change(None, _row(change="new"), t("20:00"), t("15:00")) is None
+    assert resolver.slack_change(_Item("appointment"), _row(), None, t("15:00")) is None
+
+
+def test_separate_fields_are_kept_apart():
+    """희망 인수 21시·예약 19시·영업 마감 20시는 서로 다른 대상: 한 묶음으로 판정하지 않는다."""
+    car = [("booking", "CAR-1", field) for field in ("wish", "pickup", "close")]
+    with pytest.raises(ValueError):
+        resolver.resolve([claim("user", t("21:00"), subject=car[0]), claim("email", t("19:00"), subject=car[1])])
+    rulings = [resolver.resolve([claim(src, v, subject=s)]) for src, v, s in
+               [("user", t("21:00"), car[0]), ("email", t("19:00"), car[1]), ("vendor_reply", t("20:00"), car[2])]]
+    assert [r.chosen.value for r in rulings] == [t("21:00"), t("19:00"), t("20:00")]

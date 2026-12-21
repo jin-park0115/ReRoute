@@ -5,7 +5,7 @@ from datetime import datetime
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from reroute.gates import channel_filter
+from reroute.gates import channel_filter, resolver
 from reroute.pipeline import slack_watch
 from reroute.tools import resolve, schedule, weather
 from reroute.tools.timeutil import as_utc, parse_aware
@@ -14,6 +14,7 @@ PREFIX = "SLK-"
 CHOICE = "SLQ-"  # 루티 질문의 고르기 버튼. 원문 ID 대신 서버에만 둔 번호를 보낸다
 STALE = "대화 근거나 일정이 달라져서 적용하지 않았어요. 최신 알림을 확인해 주세요."
 WEATHER_HOLD = "날씨 때문에 시간 변경을 보류해요"
+RULINGS = 100  # 세션에 남기는 Conflict Resolver 판정 기록(나중에 저장소로, #209 4단계)
 
 
 def _weather(state, item, change, after, now):
@@ -102,6 +103,9 @@ def _build(session, now):
             notice["blocked"] = f"{reason}. {WEATHER_HOLD}."
             held.update({cid: notice["blocked"] for sig, cid in previous.items() if sig[3] == outcome})
             continue
+        ruling = resolver.slack_change(item, row, after, now)
+        if ruling is not None:
+            _remember(session, ruling, now)
         vendor = None
         if item and item.type in ("rental", "flight", "hotel") and change == "changed" and after:
             if item.status == "cancelled" or as_utc(after) <= as_utc(now):
@@ -119,6 +123,9 @@ def _build(session, now):
                 notice["blocked"] = result.message
                 continue
             summary = _preview(result, change)
+            if ruling is not None and ruling.outcome == "ask_user":
+                # Slack 합의 뒤 앱에서 따로 바꾼 값이 있다: 바꾸기 전에 어느 쪽이 맞는지 사용자가 고른다(승인 = 선택)
+                summary = f"{summary} Slack 합의 뒤에 앱에서 따로 바꾼 시각이 있어요. 어느 쪽이 맞는지 확인하고 승인해 주세요."
             if reason:  # 제한은 아니지만 날씨 근거가 있으면(강수 확률 등) 함께 보여 준다
                 summary = f"{summary} {reason}.".strip()
         signature = (session.get("instance_id"), state.trip_id, generation, outcome, row["event_id"],
@@ -134,6 +141,17 @@ def _build(session, now):
     session["slack_choices"] = choices
     session["slack_weather_held"] = held
     return panel, trials
+
+
+def _remember(session, ruling, now):
+    """같은 판정은 한 번만 남긴다(화면을 다시 그릴 때마다 쌓이지 않게)."""
+    trip = session["state"].trip_id
+    line = ruling.record(trip, now)
+    log = session.setdefault("conflict_log", [])
+    key = (tuple(line["subject"]), tuple(c["event_id"] for c in line["claims"]), line["outcome"])
+    if all((tuple(r["subject"]), tuple(c["event_id"] for c in r["claims"]), r["outcome"]) != key for r in log):
+        log.append(line)
+        del log[:-RULINGS]
 
 
 def answer(session, choice_id, now):
