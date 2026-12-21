@@ -1944,7 +1944,8 @@ def _review_key(card: dict) -> tuple[str, str]:
     return "gmail", card["id"]
 
 
-GmailToken = Annotated[str, StringConstraints(min_length=1, max_length=4096, pattern=r"^[\x21-\x7e]+$")]
+# Google 접근 토큰은 최대 2048바이트. 암호화해 쿠키(브라우저 한도 4KB)에 담으므로 그 이상은 받지 않는다
+GmailToken = Annotated[str, StringConstraints(min_length=1, max_length=2048, pattern=r"^[\x21-\x7e]+$")]
 
 
 class GmailIn(BaseModel):
