@@ -573,7 +573,9 @@ def _reply(event: Event, state: TripState) -> Decision | None:
                             reason=f"{rec['item']} · {label} · 일정 그대로, 사람이 확인")
         agreed = ScheduleChange(**base, status="confirmed", who=who, why=rec.get("why"), quote=agreement_quote)
         # 로컬 모델이 읽은 제안에 대한 동의: 확정은 사람이 했지만 항목·시각은 로컬 모델이 읽은 값이다
-        tier = {"tier": "local", "rule_status": "confirmed"} if rec.get("tier") == "local" else None
+        tier = {"tier": "local", "rule_status": "confirmed"} if rec.get("tier") == "local" else {"tier": "rule"}
+        # 짧은 동의는 제안과 별도 행이다. 승인할 때 그 제안 원문도 함께 확인한다.
+        tier["proposal_event_id"] = rec["event_id"]
         return _schedule(event, state, agreed, _cite(event, agreed.quote), tier)
 
     own = _detect_quiet(event, state)

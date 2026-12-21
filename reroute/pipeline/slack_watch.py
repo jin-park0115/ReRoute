@@ -235,7 +235,7 @@ class Watch:
                 proofs.pop(key)
                 self.pending.pop(key, None)
 
-    def _poll(self, signal, channel, state, start, since, *, approval=False):
+    def _poll(self, signal, channel, state, start, since, *, approval=False, verified=None):
         """정기 조회와 승인 직전 조회가 한 커서를 순서대로 사용한다. 호출자가 reader를 잡는다."""
         with self.lock:
             if signal is not self.signal or signal.is_set():
@@ -244,6 +244,8 @@ class Watch:
             trip = self.latest or state
             before = set(self.pending)
         options = {"approval": True} if approval and source.deployed() else {}
+        if verified is not None:
+            options["verified"] = verified
         events, nxt = source.read(channel, trip, cursor, start, signal, since, **options)
         with self.lock:
             if signal is not self.signal or signal.is_set():
@@ -273,9 +275,9 @@ class Watch:
                 return 90  # 분당 한 번인 외부 설치에서 승인 직전 재조회할 여유를 둔다.
             return 30 if channel.live or not events else 3
 
-    def _read(self, signal, channel, state, start, since, *, approval=False):
+    def _read(self, signal, channel, state, start, since, *, approval=False, verified=None):
         try:
-            return self._poll(signal, channel, state, start, since, approval=approval)
+            return self._poll(signal, channel, state, start, since, approval=approval, verified=verified)
         except Exception as exc:  # noqa: BLE001 - SDK 오류에는 원문이 포함될 수 있다.
             error = exc if isinstance(exc, source.ReadError) else source.ReadError("메시지를 처리하지 못했어요.")
             with self.lock:
@@ -290,7 +292,7 @@ class Watch:
                     self.retry_at = monotonic() + error.retry
                 return error.retry
 
-    def refresh_before_approval(self, state):
+    def refresh_before_approval(self, state, *, verified=None):
         """실제 방을 다시 읽을 수 없으면 이전 합의로 실행하지 않는다."""
         if not self.channel or not self.channel.live:
             return True
@@ -301,7 +303,8 @@ class Watch:
             if self.error or not self.signal:
                 return False
             self.update(state)
-            delay = self._read(self.signal, self.channel, state, self.started_at, self.since, approval=True)
+            delay = self._read(self.signal, self.channel, state, self.started_at, self.since,
+                               approval=True, verified=verified)
             # 화면의 요청 제한(15초)을 넘긴 뒤 일정이 뒤늦게 바뀌지 않도록 한다.
             return delay is not None and not self.error and monotonic() - started < 10
         finally:

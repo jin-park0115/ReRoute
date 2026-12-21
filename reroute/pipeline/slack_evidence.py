@@ -225,13 +225,18 @@ def invalidate_edit(rows, proofs, event):
 
 def invalidate_source(rows, proofs, source_id):
     old = {key for key, proof in proofs.items() if proof["source"] == source_id}
+    invalidate_events(rows, old)
+
+
+def invalidate_events(rows, old):
+    """사라지거나 바뀐 근거에 기대는 합의도 함께 거둔다."""
     if not old:
         return
     keep = []
     invalid = set()
     for row in rows:
         key = (row["item_id"], row["after"], row["change"])
-        if row["event_id"] in old or row.get("settled_by") in old:
+        if row["event_id"] in old or row.get("settled_by") in old or row.get("proposal_event_id") in old:
             invalid.add(key)
         elif key not in invalid:
             keep.append(row)

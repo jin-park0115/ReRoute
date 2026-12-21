@@ -37,9 +37,11 @@ def room(monkeypatch):
     messages = [("A", "저녁 약속 10시 반으로 미룰까?"), ("B", "싫어"), ("C", "좋아"), ("B", "그래 ㅇㅋ")]
     timestamp = int(datetime.fromisoformat("2027-05-24T19:10:00+09:00").timestamp())
 
-    def read(channel, trip, cursor, start, signal, since):
+    def read(channel, trip, cursor, start, signal, since, *, verified=None):
         assert channel.id == "C123"
         n = cursor or 0
+        if verified is not None:
+            verified.update(f"SLK-{timestamp + i * 60}.000001" for i in range(n))
         batch = [{"ts": f"{timestamp + i * 60}.000001", "user": f"U{who}", "text": text}
                  for i, (who, text) in enumerate(messages[n:n + 1], n)]
         return slack.to_events(batch, channel.id, trip), n + len(batch)
