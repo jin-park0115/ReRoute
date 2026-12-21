@@ -63,7 +63,7 @@ def test_no_question_when_there_is_nothing_to_choose():
 
 
 def test_gemma_sentence_is_written_once_and_reused(monkeypatch):
-    monkeypatch.setenv("REROUTE_LOCAL_SLACK", "1")
+    monkeypatch.setattr(local_slack, "enabled", lambda: True)  # CI에서는 Gemma가 꺼져 있다(CI 변수)
     calls = []
 
     def guide(facts, context):
