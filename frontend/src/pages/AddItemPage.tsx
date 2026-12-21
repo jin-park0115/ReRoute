@@ -70,8 +70,9 @@ export function AddItemPage({ r, go, onDone }: PageProps & { onDone: (p: 'chat' 
   const [error, setError] = useState<string | null>(null)
   const category = KINDS.find((k) => k.label === kind)?.category
 
-  // 시연 모드(API_URL 없음)와 약속은 추천을 부르지 않는다
-  useEffect(() => { load(API_URL && day && time && kind !== '약속' ? `${day}T${time}` : null, category) }, [load, day, time, kind, category])
+  // 시연 모드(API_URL 없음)와 약속은 추천을 부르지 않는다. 일정을 넣으면(added) 그 자리·장소가 빠지게 다시 부른다
+  const count = added.length
+  useEffect(() => { load(API_URL && day && time && kind !== '약속' ? `${day}T${time}` : null, category) }, [load, day, time, kind, category, count])
 
   async function add(e: FormEvent) {
     e.preventDefault()
