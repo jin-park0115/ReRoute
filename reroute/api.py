@@ -12,6 +12,7 @@ from contextlib import ExitStack, contextmanager
 from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache
 from hashlib import sha256
+from itertools import pairwise
 from threading import Timer
 from time import monotonic
 from typing import Annotated, Any, Literal
@@ -630,6 +631,21 @@ DemoKey = Header(None, alias="X-Demo-Key")
 def get_map_usage() -> dict:
     """시연 전 확인용: 오늘 쓴 지도 호출 수/상한. 세션·여행을 만들지 않는다."""
     return external.usage()
+
+
+class PathsIn(BaseModel, extra="forbid"):
+    points: list[tuple[Annotated[float, Field(ge=-90, le=90)], Annotated[float, Field(ge=-180, le=180)]]] = Field(
+        min_length=2, max_length=12)
+
+
+@app.post("/trip/paths")
+def post_trip_paths(request: Request, body: PathsIn) -> dict:
+    """내 일정 지도: 이어진 두 장소 사이 도로 경로([위도, 경도] 목록). 찾지 못한 구간은 null."""
+    # ponytail: 열린 여행만 확인하고 좌표가 그 여행 장소인지는 보지 않는다. 남용은 하루 지도 호출 상한·캐시로 막는다
+    with _session(request, None):
+        pass
+    pts = [{"latitude": lat, "longitude": lng} for lat, lng in body.points]
+    return {"paths": [routes.road_path(a, b) for a, b in pairwise(pts)]}
 
 
 @app.get("/trip")

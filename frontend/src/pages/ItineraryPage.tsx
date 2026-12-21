@@ -1,16 +1,16 @@
 import { MapPin, Plus, Trash2 } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { FlightBooking } from '../components/flight/FlightBooking'
 import { airport, itemKind, VENDOR, rejectionSummary } from '../components/common/labels'
 import { BottomBar, type LineProps, type PageProps } from '../components/common/ui'
 import { ChevronDown } from 'lucide-react'
-import { DayMap, MAP_MAX, type Pin } from '../components/itinerary/DayMap'
+import { DayMap, MAP_MAX, type MapProps, type Pin } from '../components/itinerary/DayMap'
 import { groundRoute } from '../components/itinerary/groundRoute'
 import { RouteMap } from '../components/itinerary/RouteMap'
 import { TimeGrid } from '../components/itinerary/TimeGrid'
 import { AIRPORTS, placePoint } from '../services/places'
 import { Timeline, type TimelineDay, type TimelineRow } from '../components/itinerary/Timeline'
-import { API_URL, ApiError, deleteItem } from '../services/api'
+import { API_URL, ApiError, deleteItem, roadPaths } from '../services/api'
 import { allMissCheckin, altCost, altName, altTravelMin, dayKey, dayLabel, delayWarning, hhmm, minutesBetween, won } from '../services/tripView'
 
 type Row = LineProps & { at: string; key: string; delayed?: boolean }
@@ -237,13 +237,23 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
     if (!ll) return []
     return [{ n: k + 1, key: x.key, label: typeof x.title === 'string' ? x.title : '', lat: ll[0], lng: ll[1], tone: x.delayed || x.badge?.tone === 'warn' ? 'warn' as const : undefined }]
   })
+  // 일정 사이 선은 실제 도로 경로. 서버가 길을 못 찾은 구간은 선을 긋지 않는다
+  const pathKey = JSON.stringify(pins.slice(0, 12).map((p) => [p.lat, p.lng]))
+  const [road, setRoad] = useState<{ key: string; paths: MapProps['paths'] }>()
+  useEffect(() => {
+    const points: [number, number][] = JSON.parse(pathKey)
+    if (points.length < 2) return
+    let live = true
+    roadPaths(points).then((r) => { if (live) setRoad({ key: pathKey, paths: r.paths }) }, () => {})
+    return () => { live = false }
+  }, [pathKey])
   const plan = status === 'approved' ? '변경한 이동 계획' : status === 'pending_approval' ? '이동편 승인 전' : '내 일정'
   const route = day && !grid ? groundRoute(v, day, trip) : undefined
   const showMap = !grid && (route ? route.display === 'map' : pins.length > 0)
   const map = {
     pins, title: `day ${dayNumber} 일정 지도`, still: dragging, height: 260 - lift,
     onPin: (p: Pin) => { if (lift < 0) setLift(0); goRow(p.key, lift < 0 ? 340 : 0) },
-    focus, onClearFocus: () => setFocus(null),
+    focus, onClearFocus: () => setFocus(null), paths: road?.key === pathKey ? road.paths : undefined,
   }
   // 지도에 없는 번호: 메일 주소로도 좌표를 못 찾은 일정. 짐작해서 찍지 않고 알려 준다
   const unplaced = (day?.rows ?? []).flatMap((x, k) => x.muted || x.key === 'move' || pins.some((p) => p.key === x.key) ? [] : [k + 1])
