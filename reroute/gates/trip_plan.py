@@ -78,7 +78,16 @@ def valid_rows(rows):
 
 def validated(rows) -> list[SavedPlan]:
     """원문과 임의의 요약을 버린다."""
-    valid = {plan.event_id: plan for _, plan in valid_rows(rows)}
+    valid: dict[str, SavedPlan] = {}
+    for _, plan in valid_rows(rows):
+        old = valid.get(plan.event_id)
+        if old and (old.at, old.who, old.summary) == (plan.at, plan.who, plan.summary):
+            # 재연결하면 원글만 먼저 올 수 있다. 답글을 다시 읽은 사람만 입장을 바꾼다.
+            plan = plan.model_copy(update={
+                "agreed": list(dict.fromkeys([w for w in old.agreed if w not in plan.objected] + plan.agreed)),
+                "objected": list(dict.fromkeys([w for w in old.objected if w not in plan.agreed] + plan.objected)),
+            })
+        valid[plan.event_id] = plan
     return sorted(valid.values(), key=lambda p: p.at)[-MAX_PLANS:]
 
 

@@ -161,12 +161,15 @@ class Watch:
             self.signal = self.ticket = self.error = None
             if self.save_failed:
                 self._persist()
+                if self.save_failed:
+                    self.error = "마지막 여행 기획 변경을 저장하지 못했어요. 다시 연결해 같은 기간을 조회해 주세요."
             self.write_plans = None
             self.save_failed = False
             self.cursor = self.started_at = self.since = self.latest = None
             self.retry_at = 0.0
             self.changes = []
             self.proofs = {}
+            return f" {self.error}" if self.error else ""
 
     def _unsubscribe(self):
         slack_events.unsubscribe(self)
@@ -427,13 +430,13 @@ def control(session, action, value="", scenario_time=None, lookback="now", open_
         session["close_plan_writer"] = True
     # 미리보기 취소는 방만 바꿀 수 있게 한다. 실제 감지를 중지할 때는 권한도 해제한다.
     if action == "disconnect" or (action == "stop" and watch.account.connected and not watch.ticket):
-        watch.stop()
+        warning = watch.stop()
         session.pop("slack_pending", None)
         session["slack_plans"] = saved_plans(session)
         session.pop("slack_watch")
         if not watch.account.disconnect():
-            return "ReRoute 연결은 해제했어요. Slack에서 앱 접근 권한도 직접 해제해 주세요."
-        return "Slack 연결을 해제하고 감지를 중지했어요."
+            return "ReRoute 연결은 해제했어요. Slack에서 앱 접근 권한도 직접 해제해 주세요." + warning
+        return "Slack 연결을 해제하고 감지를 중지했어요." + warning
     if action == "select":
         return watch.prepare(value)
     if action == "start":
@@ -441,8 +444,7 @@ def control(session, action, value="", scenario_time=None, lookback="now", open_
         watch.start(value, session["state"], scenario_time, lookback, open_plans)
         return f"{watch.channel.label} 감지를 시작했어요. 조회 범위는 ‘{watch.range_label}’예요."
     if action == "stop":
-        watch.stop()
-        return "Slack 감지를 중지했어요."
+        return "Slack 감지를 중지했어요." + watch.stop()
     status = watch.status()
     if status["error"]:
         return status["error"]

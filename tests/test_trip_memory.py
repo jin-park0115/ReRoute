@@ -2684,6 +2684,61 @@ def test_slack_plans_poll_restart_and_isolation(db, monkeypatch):
     assert trip(c)["slack"]["plans"] == plans
 
 
+def test_slack_plan_reconnect_keeps_unseen_votes(db, monkeypatch):
+    monkeypatch.delenv("REROUTE_LOCAL_SLACK", raising=False)
+    rows, flags = db
+    c, uid, session = _planning_trip()
+    root = "저녁 7시에 흑돼지 먹자"
+    _plan_message(session, root)
+    _plan_message(session, "좋아", 1, "동행자-bbbb")
+    _plan_message(session, "싫어", 2, "동행자-cccc")
+    before = rows[uid]["slack_plans"]
+    writes = flags["plan_writes"]
+    assert c.post("/slack/watch", json={"action": "disconnect"}).is_success
+    trip_memory._active.clear()
+    trip(c)
+    restored = next(s for s in trip_memory._active.values() if s["instance_id"] == uid)
+    watch = restored["slack_watch"] = api.slack_watch.Watch()
+    watch.channel = api.slack_source.Channel("C_PRIVATE", "비공개")
+    watch.generation = uuid4().hex
+    _bind_writer(restored)
+    _plan_message(restored, root)
+    plan, = c.get("/slack/watch").json()["plans"]
+    assert plan["agreed"] == ["동행자-bbbb"] and plan["objected"] == ["동행자-cccc"]
+    assert rows[uid]["slack_plans"] == before and flags["plan_writes"] == writes
+    _plan_message(restored, "좋아", 3, "동행자-cccc")
+    _plan_message(restored, "싫어", 4, "동행자-dddd")
+    trip_memory._active.clear()
+    plan, = trip(c)["slack"]["plans"]
+    assert plan["agreed"] == ["동행자-bbbb", "동행자-cccc"] and plan["objected"] == ["동행자-dddd"]
+
+
+@pytest.mark.parametrize("action", ["stop", "disconnect"])
+@pytest.mark.parametrize("recovered", [True, False])
+def test_slack_plan_last_retry_on_stop(db, action, recovered):
+    rows, _ = db
+    c, uid, session = _planning_trip()
+    watch = session["slack_watch"]
+    write = watch.write_plans
+    attempts = []
+
+    def flaky(plans):
+        attempts.append(plans)
+        return len(attempts) > 1 and recovered and write(plans)
+
+    watch.write_plans = flaky
+    _plan_message(session, "저녁 7시에 흑돼지 먹자")
+    assert watch.save_failed
+    result = c.post("/slack/watch", json={"action": action}).json()
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+    assert watch.write_plans is None and rows[uid]["slack_plan_writer"] is None
+    assert bool(rows[uid].get("slack_plans")) == recovered
+    assert ("저장하지 못했어요" in result["reply"]) == (not recovered)
+    if action == "stop" and not recovered:
+        error = c.get("/slack/watch").json()["error"]
+        assert "저장하지 못했어요" in error and "다시 시도할게요" not in error
+
+
 def test_slack_plans_retry_and_preserve_other_data(db):
     rows, flags = db
     c, uid, session = _planning_trip()
