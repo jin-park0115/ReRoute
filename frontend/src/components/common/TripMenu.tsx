@@ -7,6 +7,19 @@ import { listTrips, type TripSummary } from '../../services/api'
 export function TripMenu({ current, onPick, onClose }: { current?: string; onPick: (t: TripSummary) => void; onClose: () => void }) {
   const email = accountEmail()
   const dialog = useRef<HTMLDialogElement>(null)
+  const start = useRef<React.Touch | null>(null)
+
+  function dismiss(panel: HTMLDialogElement) {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      panel.close()
+      return
+    }
+    panel.animate([
+      { transform: 'translateX(0)', clipPath: 'inset(0)' },
+      { transform: 'translateX(-100%)', clipPath: 'inset(0 0 0 100%)' },
+    ], { duration: 170, easing: 'ease-out', fill: 'forwards' }).onfinish = () => panel.close()
+  }
+
   const [trips, setTrips] = useState<TripSummary[] | 'error' | null>(null)
   const load = () => {
     setTrips(null)
@@ -19,7 +32,21 @@ export function TripMenu({ current, onPick, onClose }: { current?: string; onPic
 
   return (
     <dialog ref={dialog} onClose={onClose} aria-label="내 여행"
-      className="trip-menu fixed inset-y-0 left-[max(0px,50%-220px)] m-0 h-dvh max-h-none w-[min(82vw,320px)] overflow-y-auto bg-white p-5 text-left backdrop:mx-auto backdrop:max-w-[440px] backdrop:bg-black/40">
+      onClick={(e) => {
+        const panel = e.currentTarget
+        if (e.target === panel && e.clientX >= panel.getBoundingClientRect().right) dismiss(panel)
+      }}
+      onTouchStart={(e) => { start.current = e.touches.length === 1 ? e.touches[0] : null }}
+      onTouchCancel={() => { start.current = null }}
+      onTouchEnd={(e) => {
+        const origin = start.current
+        start.current = null
+        if (!origin) return
+        const end = e.changedTouches[0]
+        const left = origin.clientX - end.clientX
+        if (left >= 48 && left > 1.5 * Math.abs(end.clientY - origin.clientY)) dismiss(e.currentTarget)
+      }}
+      className="trip-menu fixed inset-y-0 left-[max(0px,50%-220px)] m-0 h-dvh max-h-none w-[min(82vw,320px)] overflow-y-auto overscroll-contain touch-pan-y touch-pinch-zoom bg-[#f4f6f7] p-5 text-left backdrop:mx-auto backdrop:max-w-[440px] backdrop:bg-black/40">
       <div className="flex min-h-full flex-col items-start">
         <h2 className="mt-0">내 여행</h2>
         {trips === null && <p className="sub">여행 목록을 불러오고 있어요.</p>}
@@ -36,7 +63,6 @@ export function TripMenu({ current, onPick, onClose }: { current?: string; onPic
             </button>
           )
         })}
-        <button type="button" className="link mt-4" onClick={() => dialog.current?.close()}>닫기</button>
         <div className="mt-auto w-full pt-6">
           <a href="?account" className="flex items-center gap-3 border-t border-field py-3 text-sm">
             <UserRound size={20} aria-hidden />

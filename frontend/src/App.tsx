@@ -185,7 +185,7 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
   return (
     <main className="mx-auto min-h-dvh max-w-[440px] bg-white px-[21px] pb-[calc(184px+env(safe-area-inset-bottom))] min-[600px]:shadow-[0_0_55px_#173c431a] max-[370px]:px-3.5">
       {demo && <DemoPanel r={r} />}
-      <Header onMenu={personal && API_URL ? () => setMenu(true) : undefined} onSettings={trip ? () => go('settings') : undefined}
+      <Header onHome={() => go('home')} onMenu={personal && API_URL ? () => setMenu(true) : undefined} onSettings={trip ? () => go('settings') : undefined}
         onBookings={() => go('bookings')} />
       {personal && !demo && page !== 'bookings' && page !== 'chat' && r.personalTrip?.gmail_monitor &&
         <GmailNotice key={r.personalTrip.instance_id} monitor={r.personalTrip.gmail_monitor}
