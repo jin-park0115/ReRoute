@@ -1,5 +1,5 @@
 """시연 Gmail로 만든 여행: 예약 메일 → 카드 → 여행, 이후 소식 메일 → 같은 여행의 관문. Gmail·모델은 부르지 않는다."""
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from email.message import EmailMessage
 
 import pytest
@@ -20,7 +20,7 @@ PICKUP = "인수: 2027년 1월 15일 11:40"
 
 
 def mail(rid, subject, text, hours=0):
-    return gmail.Mail(record_id=rid, sender="테스트", verified=True, subject="[ReRoute 테스트] " + subject,
+    return gmail.Mail(record_id=rid, sender="테스트", verified=True, signed=True, subject="[ReRoute 테스트] " + subject,
                       text=text, received_at=datetime(2026, 12, 17, tzinfo=UTC) + timedelta(hours=hours))
 
 
@@ -47,7 +47,7 @@ OTHER = mail("mail-other", "KE1209편 제주 도착 예정 시각 변경 안내"
 def cards():
     template = load_trip_state()
     found = bx.cards_for(BOOKINGS, READINGS, template)
-    return bx.cards_for(BOOKINGS, READINGS, bx.flight_period(found, template))
+    return bx.cards_for(BOOKINGS, READINGS, template, bx.flight_period(found))
 
 
 def test_trip_period_comes_from_the_mailed_flight():
@@ -495,3 +495,81 @@ def test_overnight_booking_uses_the_selected_arrival_and_keeps_departure():
     Itinerary.model_validate_json(saved.model_dump_json()).restore(restored)
     assert next(i for i in restored.items if i.type == "flight").depart == item.depart
     assert gmail_api.trip_booking([BOOKINGS[0]], restored) is None
+
+
+def test_broken_model_json_holds_the_mail_instead_of_failing_the_trip(gmail_trip, monkeypatch):
+    # 실제 배포에서 모델이 JSON 뒤에 글자를 더 붙여(Extra data) GET /trip이 매번 500이 됐다.
+    # 그 메일은 보류로 남고 여행은 열리며, 다음 요청에서 같은 메일로 모델을 다시 부르지 않는다.
+    from langchain.agents.structured_output import StructuredOutputValidationError
+    from langchain_core.messages import AIMessage
+
+    from reroute.agent import agent
+
+    calls = []
+
+    class Broken:
+        def invoke(self, *a, **k):
+            calls.append(1)
+            raise StructuredOutputValidationError("AgentOutput", ValueError("Extra data"), AIMessage(content="{}{}"))
+
+    client, inbox = gmail_trip
+    data = client.get("/bookings").json()
+    assert client.post("/trip", json={"selected": {c["id"]: {} for c in data["cards"]}}).is_success
+    api._S["state"].traveler["checked_bag"] = True  # 수하물 질문 없이 모델까지 가게
+    monkeypatch.setattr(agent, "build_agent", lambda *a, **k: Broken())
+    # 마감(21:00)을 넘기는 지연이라 관문을 지나 모델까지 간다
+    inbox.append(mail("mail-late", "RR901편 제주 도착 예정 시각 변경 안내",
+                      "[ReRoute 연동 테스트]\n2027년 1월 15일 RR901편 제주 도착 예정 시각이 10:40에서 20:40으로 변경되었습니다.", 2))
+    trip = client.get("/trip")
+    assert trip.status_code == 200 and calls == [1]
+    assert trip.json()["steps"][-1]["decision"] == "hold"
+    assert client.get("/trip").status_code == 200 and calls == [1]
+
+
+# 실제 서비스 메일함: 사용자가 정한 기간으로 고르고, 지역 이름표·테스트 표식 없이 서명된 메일만 받는다
+OSAKA_FLIGHT = "편명: 7C1301 인천(ICN) → 오사카 간사이(KIX)"
+OSAKA_ARRIVE = "도착: 2027년 3월 2일 11:20"
+OSAKA = [gmail.Mail(record_id="mail-kix", sender="미확인 발신자", verified=False, signed=True, subject="항공권 예약 확정",
+                    text=f"{OSAKA_FLIGHT}\n{OSAKA_ARRIVE}", received_at=datetime(2026, 11, 1, tzinfo=UTC)),
+         gmail.Mail(record_id="mail-usj", sender="미확인 발신자", verified=False, signed=True, subject="입장권 예매 완료",
+                    text="유니버설 스튜디오 재팬\n입장: 2027년 3월 3일 09:00", received_at=datetime(2026, 11, 2, tzinfo=UTC))]
+OSAKA_READINGS = {
+    "mail-kix": bx.Reading(kind="flight", title=v("7C1301", OSAKA_FLIGHT), date=v("2027년 3월 2일", OSAKA_ARRIVE),
+                           time=v("11:20", OSAKA_ARRIVE), location=v("오사카 간사이(KIX)", OSAKA_FLIGHT), flight=v("7C1301", OSAKA_FLIGHT)),
+    "mail-usj": bx.Reading(kind="ticket", title=v("유니버설 스튜디오 재팬", "유니버설 스튜디오 재팬"),
+                           date=v("2027년 3월 3일", "입장: 2027년 3월 3일 09:00"), time=v("09:00", "입장: 2027년 3월 3일 09:00")),
+}
+
+
+def test_user_period_picks_bookings_anywhere():
+    template = load_trip_state()
+    inside = {c.id: c.status for c in bx.cards_for(OSAKA, OSAKA_READINGS, template, (date(2027, 3, 1), date(2027, 3, 4)))}
+    assert inside == {"mail-kix": "sure", "mail-usj": "sure"}  # 제주가 아니어도 기간 안이면 확실
+    early = {c.id: c.status for c in bx.cards_for(OSAKA, OSAKA_READINGS, template, (date(2027, 3, 1), date(2027, 3, 2)))}
+    assert early == {"mail-kix": "sure", "mail-usj": "excluded"}
+
+
+def test_other_airport_trip_borrows_no_example_data():
+    cards = bx.cards_for(OSAKA, OSAKA_READINGS, load_trip_state(), (date(2027, 3, 1), date(2027, 3, 4)))
+    trip = build_trip(load_trip_state(), cards, {c.id: {} for c in cards})
+    assert not {i.id for i in trip.items} & {i.id for i in load_trip_state().items}  # 제주 예제 운영 정보 없음
+    assert not trip.legs and {i.type for i in trip.items} == {"appointment", "ticket"}
+
+
+def test_signed_mail_is_kept_without_test_marker(monkeypatch):
+    monkeypatch.setattr(gmail_api, "_received", {})
+    spoofed = OSAKA[0].model_copy(update={"record_id": "mail-spoof", "signed": False})
+    vendor = OSAKA[1].model_copy(update={"record_id": "mail-vendor", "item": "CAR-1"})  # 서명은 있지만 등록 발신자가 아님
+    gmail_api._keep([*OSAKA, spoofed, vendor])
+    assert set(gmail_api._received) == {"mail-kix", "mail-usj", "mail-vendor"}
+    assert gmail_api._received["mail-vendor"].item is None  # 업체 회신으로 믿지 않는다
+
+
+def test_bookings_period_is_validated(gmail_trip):
+    client, _ = gmail_trip
+    assert client.get("/bookings", params={"start": "2027-01-16", "end": "2027-01-14"}).status_code == 422
+    assert client.get("/bookings", params={"start": "2027-01-14"}).status_code == 422
+    cards = client.get("/bookings", params={"start": "2027-01-14", "end": "2027-01-15"}).json()["cards"]
+    assert {c["status"] for c in cards} == {"sure"}
+    cards = client.get("/bookings", params={"start": "2027-02-01", "end": "2027-02-03"}).json()["cards"]
+    assert {c["status"] for c in cards} == {"excluded"}

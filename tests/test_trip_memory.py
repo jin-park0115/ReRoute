@@ -2,6 +2,7 @@
 
 from collections import OrderedDict
 from datetime import datetime, timedelta
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -16,7 +17,7 @@ from reroute.types import Event
 
 
 @pytest.fixture
-def db(monkeypatch):
+def db(monkeypatch, gmail_inbox):
     monkeypatch.setenv("SUPABASE_URL", "https://example.supabase.co")
     monkeypatch.setenv("SUPABASE_PUBLISHABLE_KEY", "sb_publishable_test")
     monkeypatch.setenv("REROUTE_MODE", "cached")
@@ -139,6 +140,57 @@ def trip(c):
     r = c.get("/trip")
     assert r.status_code == 200, r.text
     return r.json()
+
+
+def test_slack_public_oauth_per_user_trip_and_workspace(db, monkeypatch):
+    origin = "https://reroute-demo.vercel.app"
+    for key, value in {"REROUTE_PUBLIC": "1", "RENDER_EXTERNAL_URL": "https://example.onrender.com",
+                       "REROUTE_SLACK_LIVE": "1", "REROUTE_SLACK_ORIGIN": origin,
+                       "SLACK_CLIENT_ID": "123.456", "SLACK_CLIENT_SECRET": "fixture-secret"}.items():
+        monkeypatch.setenv(key, value)
+    calls = []
+
+    def slack(method, **kwargs):
+        calls.append(method)
+        if method == "oauth.v2.access":
+            assert kwargs["data"]["redirect_uri"] == origin + "/slack-callback.html"
+            code = kwargs["data"]["code"]
+            return {"team": {"id": "T" + code}, "authed_user": {
+                "access_token": "fixture-" + code, "scope": "mpim:history,mpim:read"}}
+        assert method == "users.conversations" and kwargs["params"]["types"] == "mpim"
+        return {"channels": [{"is_mpim": True, "id": "G" + kwargs["headers"]["Authorization"][-1]}]}
+
+    monkeypatch.setattr(api.slack_oauth, "_request", slack)
+    a, b, other = start("A"), start("B"), start("A")
+    path = "/slack/oauth/start"
+    assert a.post(path).status_code == 403
+    assert a.post(path, headers={"Origin": "https://127.0.0.1:5173"}).status_code == 403
+    assert TestClient(api.app).post(path, headers={"Origin": origin}).status_code == 401
+    for client in (a, b, other):
+        client.headers["Origin"] = origin
+    assert b.post(path, headers={"X-Trip-Id": a.headers["X-Trip-Id"]}).status_code >= 400
+    for client, code in ((a, "A"), (b, "B")):
+        result = client.post(path)
+        assert result.status_code == 200, result.text
+        params = parse_qs(urlsplit(result.json()["url"]).query)
+        assert params["redirect_uri"] == [origin + "/slack-callback.html"]
+        assert params["user_scope"] == ["mpim:read,mpim:history"] and "scope" not in params
+        data = {"code": code, "state": params["state"][0]}
+        finish = "/slack/oauth/finish"
+        assert other.post(finish, json=data).status_code == 412
+        assert client.post(finish, json=data).json() == {"connected": True}
+        assert client.post(finish, json=data).status_code == 412
+        assert client.post("/slack/groups").json() == [{"id": "G" + code, "name": "그룹 DM"}]
+    assert other.post("/slack/groups").status_code == 412
+    watch = "/slack/watch"
+    assert not a.post(watch, json={"action": "select", "value": "GB"}).json()["trip"]["slack"]["ticket"]
+    result = a.post(watch, json={"action": "select", "value": "https://app.slack.com/client/TA/GA"})
+    ticket = result.json()["trip"]["slack"]["ticket"]
+    assert ticket and a.post(watch, json={"action": "start", "value": ticket}).status_code == 412
+    assert calls == ["oauth.v2.access", "users.conversations"] * 2
+    assert "fixture-" not in str(db[0]) and "fixture-" not in str(trip(a))
+    monkeypatch.delenv("REROUTE_SLACK_ORIGIN")
+    assert a.post(path).status_code == 403
 
 
 def reject(c, pid):
@@ -1360,7 +1412,7 @@ def test_gmail_booking_trip_reconnects_without_reopening_settled_news(db, monkey
     cards = c.get("/bookings").json()["cards"]
     hotel = next(card for card in cards if card["kind"] == "hotel")
     monkeypatch.setattr(gmail_api, "trip_enabled", lambda: True)
-    monkeypatch.setattr(gmail_api, "booking_cards", lambda mode: (cards, []))
+    monkeypatch.setattr(gmail_api, "booking_cards", lambda mode, period=None: (cards, []))
     monkeypatch.setattr(gmail_api, "received", list)
     data = c.post("/trip", json={"selected": {hotel["id"]: {"deadline": "22:00"}}}).json()
     uid = c.headers["X-Trip-Id"] = data["instance_id"]
@@ -1429,7 +1481,7 @@ def test_airport_taxi_only_restores_approved_receipt_in_its_trip(db, monkeypatch
         next(i for i in state.items if i.type == "flight").arrival_airport = "CJU"
 
     monkeypatch.setattr(gmail_api, "trip_enabled", lambda: True)
-    monkeypatch.setattr(gmail_api, "booking_cards", lambda mode: (cards, []))
+    monkeypatch.setattr(gmail_api, "booking_cards", lambda mode, period=None: (cards, []))
     monkeypatch.setattr(gmail_api, "trip_booking", booking)
     monkeypatch.setattr(gmail_api, "received", list)
     monkeypatch.setattr(gmail_api, "news", lambda s: [])

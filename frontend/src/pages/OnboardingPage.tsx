@@ -1,10 +1,12 @@
 import { ArrowLeft, ArrowLeftRight, Backpack, Bus, CarTaxiFront, Check, Coffee, Luggage, PiggyBank, Plane, Scale, Shuffle, Sparkles, Timer, TrainFront, Zap, type LucideIcon } from 'lucide-react'
 import { useState } from 'react'
+import { PeriodFields } from '../components/bookings/PeriodFields'
 import { chooseRoutie, myRoutie, Routie, ROUTIE_NAMES, type RoutieSheet } from '../components/chat/Routie'
 import type { Replay } from '../hooks/useReplay'
 import { personal } from '../services/session'
 import { finishOnboarding, setOption } from '../services/api'
-import { personality, pickedOptions, SCREENS, toggleCard, type OptionName, type Traveler } from '../services/onboarding'
+import { GROUP_TITLES, personality, pickedOptions, SCREENS, toggleCard, type OptionName, type Traveler } from '../services/onboarding'
+import { loadPeriod, periodError, savePeriod, type TripPeriod } from '../services/tripPeriod'
 
 const ICON: Record<string, LucideIcon> = {
   fast: Zap, save: PiggyBank, relaxed: Coffee, tight: Timer, pick: Sparkles, compare: Scale, flex: ArrowLeftRight, fixed: Plane,
@@ -18,12 +20,14 @@ interface Props {
   onDone: (saved: boolean) => void
 }
 
-/** 처음 열 때(#167): 취향 2화면 → 성향 카드 → 루티 고르기. 마지막에 루티를 만나러 갈 때 한 번에 저장한다 */
+/** 처음 열 때(#167): 취향 2화면 → 성향 카드 → 루티 고르기 → 여행 기간. 마지막에 루티를 만나러 갈 때 한 번에 저장한다.
+ *  여행 기간은 메일에서 예약을 고를 때 쓴다(그 기간의 예약만 '확실') */
 export function OnboardingPage({ r, base, sharedRevision, onDone }: Props) {
   const [step, setStep] = useState(0)
   const [picked, setPicked] = useState<string[]>([])
   const [state, setState] = useState<'idle' | 'saving' | 'failed'>('idle')
   const [sheet, setSheet] = useState<RoutieSheet>(myRoutie)
+  const [period, setPeriod] = useState<TripPeriod>(() => loadPeriod() ?? { start: '', end: '' })
   const screen = SCREENS[step] as (typeof SCREENS)[number] | undefined
   const move = (n: number) => {
     setState('idle')
@@ -31,8 +35,9 @@ export function OnboardingPage({ r, base, sharedRevision, onDone }: Props) {
     window.scrollTo(0, 0)
   }
 
-  async function save() {
+  async function save(withPeriod: boolean) {
     setState('saving')
+    if (withPeriod) savePeriod(period)
     try {
       const current = await r.openChat()
       const options = pickedOptions(picked)
@@ -55,6 +60,30 @@ export function OnboardingPage({ r, base, sharedRevision, onDone }: Props) {
   )
   const foot = 'sticky bottom-0 mt-auto bg-white pt-3 pb-[calc(20px+env(safe-area-inset-bottom))]'
 
+  if (step > SCREENS.length + 1) {
+    const ready = periodError(period) === null
+    return (
+      <div key="period" className="fade-in flex min-h-dvh flex-col pt-3">
+        <div className="h-11">{back}</div>
+        <h1>언제 여행을 떠나요?</h1>
+        <p className="sub">이 기간의 예약만 메일에서 골라 일정으로 만들어요</p>
+        <div className="mt-6 mb-4"><PeriodFields value={period} onChange={setPeriod} /></div>
+        <div className={foot}>
+          {state === 'failed' && (
+            <div role="alert" className="mb-3 text-center text-sm">
+              <p className="text-warn">고른 취향을 저장하지 못했어요. 다시 눌러 주세요.</p>
+              <button type="button" className="link" onClick={() => { chooseRoutie(sheet); onDone(false) }}>저장하지 않고 시작하기</button>
+            </div>
+          )}
+          <button type="button" className="primary" disabled={state === 'saving' || !ready} onClick={() => save(true)}>
+            {state === 'saving' ? '저장하고 있어요' : ready ? '루티 만나러 가기' : '여행 기간을 골라 주세요'}
+          </button>
+          <button type="button" className="link mt-1 min-h-11 w-full text-center" disabled={state === 'saving'} onClick={() => save(false)}>아직 안 정했어요</button>
+        </div>
+      </div>
+    )
+  }
+
   if (step > SCREENS.length) {
     return (
       <div key="routie" className="fade-in flex min-h-dvh flex-col pt-3">
@@ -74,13 +103,7 @@ export function OnboardingPage({ r, base, sharedRevision, onDone }: Props) {
           })}
         </div>
         <div className={foot}>
-          {state === 'failed' && (
-            <div role="alert" className="mb-3 text-center text-sm">
-              <p className="text-warn">고른 취향을 저장하지 못했어요. 다시 눌러 주세요.</p>
-              <button type="button" className="link" onClick={() => { chooseRoutie(sheet); onDone(false) }}>저장하지 않고 시작하기</button>
-            </div>
-          )}
-          <button type="button" className="primary" disabled={state === 'saving'} onClick={save}>{state === 'saving' ? '저장하고 있어요' : '루티 만나러 가기'}</button>
+          <button type="button" className="primary" onClick={() => move(step + 1)}>다음 · 여행 기간 고르기</button>
         </div>
       </div>
     )
@@ -120,20 +143,27 @@ export function OnboardingPage({ r, base, sharedRevision, onDone }: Props) {
       <p className="sub">{personal
         ? '모든 여행에 쓸 기본 취향이에요. 여행마다 따로 바꿀 수 있어요.'
         : '마음에 드는 걸 모두 골라 주세요'}</p>
-      <div role="group" aria-label={screen.title} className="mt-5 mb-4 grid grid-cols-2 gap-3">
-        {screen.cards.map((c) => {
-          const on = picked.includes(c.id)
-          const Icon = ICON[c.id]
-          return (
-            <button key={c.id} type="button" aria-pressed={on} onClick={() => setPicked(toggleCard(picked, c.id))}
-              className={`relative flex min-h-[124px] flex-col items-start rounded-3xl p-4 text-left transition-colors duration-200 ${on ? 'bg-chosen-bg text-chosen ring-2 ring-chosen' : 'bg-choice text-ink'}`}>
-              <Icon size={28} strokeWidth={1.8} aria-hidden />
-              {on && <Check size={20} strokeWidth={3} className="absolute top-4 right-4" aria-hidden />}
-              <b className="mt-auto pt-3 text-base break-keep">{c.label}</b>
-              <small className="mt-0.5 text-xs font-normal break-keep text-sub">{c.hint}</small>
-            </button>
-          )
-        })}
+      <div className="mt-2 mb-4">
+        {[...new Set(screen.cards.map((c) => c.group))].map((group) => (
+          <section key={group} role="group" aria-labelledby={`taste-${group}`} className="mt-5">
+            <h2 id={`taste-${group}`} className="mb-2 text-sm font-bold text-sub">{GROUP_TITLES[group]}</h2>
+            <div className="grid grid-cols-2 gap-3">
+              {screen.cards.filter((c) => c.group === group).map((c) => {
+                const on = picked.includes(c.id)
+                const Icon = ICON[c.id]
+                return (
+                  <button key={c.id} type="button" aria-pressed={on} onClick={() => setPicked(toggleCard(picked, c.id))}
+                    className={`relative flex min-h-[124px] flex-col items-start rounded-3xl p-4 text-left transition-colors duration-200 ${on ? 'bg-chosen-bg text-chosen ring-2 ring-chosen' : 'bg-choice text-ink'}`}>
+                    <Icon size={28} strokeWidth={1.8} aria-hidden />
+                    {on && <Check size={20} strokeWidth={3} className="absolute top-4 right-4" aria-hidden />}
+                    <b className="mt-auto pt-3 text-base break-keep">{c.label}</b>
+                    <small className="mt-0.5 text-xs font-normal break-keep text-sub">{c.hint}</small>
+                  </button>
+                )
+              })}
+            </div>
+          </section>
+        ))}
       </div>
       <div className={foot}>
         <button type="button" className="primary" disabled={!mine.length} onClick={() => move(step + 1)}>

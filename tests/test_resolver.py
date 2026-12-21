@@ -121,3 +121,88 @@ def test_dedupe_same_time_is_order_independent(other, want):
 def test_dedupe_big_same_time_difference_is_held_for_recheck():
     out, state = gate_all(raw("EVT-201"), _same_time("2027-05-24T22:00:00+09:00", "email", True))
     assert out == [None, "hold"] and len(state.notified) == 1
+
+
+# 2단계: 시각이 다른 정정도 Resolver가 정한다(dedupe는 중복만)
+def test_airline_family_correction_is_adopted_but_a_late_estimate_does_not_cover_a_confirmation():
+    r = every_order([claim("email", t("18:30"), at=t("14:40"), verified=True), claim("sms", t("20:30"), at=t("16:00"))])
+    assert (r.outcome, r.chosen.source, r.rule) == ("adopt", "sms", "recency")  # 같은 항공사의 늦은 문자가 정정
+    r = every_order([claim("kac", t("19:10"), at=t("14:05")), claim("kac", t("19:30"), at=t("14:20"), level="estimated")])
+    assert (r.chosen.value, r.rule) == (t("19:10"), "level")
+
+
+def test_airline_news_after_an_airport_reading_is_rechecked():
+    r = every_order([claim("kac", t("19:05"), at=t("14:05")), claim("email", t("20:30"), at=t("14:30"), verified=True)])
+    assert (r.outcome, r.chosen, r.rule) == ("recheck", None, "authority_stale")
+    r = every_order([claim("kac", t("19:05"), at=t("14:30")), claim("email", t("20:30"), at=t("14:05"), verified=True)])
+    assert (r.outcome, r.chosen.source, r.rule) == ("adopt", "kac", "authority")  # 공식 정보가 더 늦으면 그대로 채택
+    car = ("booking", "CAR-1", "pickup")
+    r = every_order([claim("vendor_reply", t("19:00"), at=t("10:00"), subject=car),
+                     claim("user", t("21:00"), at=t("11:00"), subject=car)])
+    assert (r.outcome, r.rule) == ("ask_user", "authority_stale")  # 업체 회신 뒤 사용자가 바꾼 시각: 사용자 확인
+
+
+def _kac(after, at):
+    return {**raw("EVT-401"), "event_id": f"EVT-KAC-{at[:2]}", "source": "kac", "source_record_id": f"kac-{at}",
+            "after": f"2027-05-24T{after}:00+09:00", "occurred_at": f"2027-05-24T{at}:00+09:00"}
+
+
+def _mail(after, at):
+    return {**raw("EVT-401"), "event_id": f"EVT-ML-{at[:2]}", "source_record_id": f"mail-{at}",
+            "after": f"2027-05-24T{after}:00+09:00", "occurred_at": f"2027-05-24T{at}:00+09:00"}
+
+
+@pytest.mark.parametrize("airport_first", [True, False])
+def test_dedupe_holds_airline_news_that_contradicts_a_newer_or_older_airport_reading(airport_first):
+    airport, mail = _kac("19:05", "14:05"), _mail("20:30", "14:30")
+    out, state = gate_all(*((airport, mail) if airport_first else (mail, airport)))
+    # 공항 정보 뒤에 온 다른 항공사 메일도, 메일 뒤에 늦게 온 더 이른 공항 정보도 바로 믿지 않고 보류한다
+    assert out[0] != "hold" and out[1] == "hold"
+    first = (airport if airport_first else mail)["event_id"]
+    assert [r["event_id"] for r in state.notified if r.get("key")] == [first]  # 보류한 값은 최신 값으로 남기지 않는다
+
+
+def test_dedupe_keeps_ignoring_late_past_news_from_the_same_family():
+    out, _ = gate_all(raw("EVT-401"), raw("EVT-402"), {**raw("EVT-401"), "event_id": "EVT-OLD",
+                                                        "source_record_id": "old", "occurred_at": "2027-05-24T14:10:00+09:00"})
+    assert out == [None, None, "silent_duplicate"]
+
+
+# 3단계: Slack 감지 → 앱 값과 비교
+class _Item:
+    def __init__(self, type, at="2027-05-24T19:00:00+09:00", revision=1, status="booked", id="APT-1"):
+        self.type, self.at, self.revision, self.status, self.id = type, at, revision, status, id
+
+
+def _row(status="confirmed", change="changed", revision=1):
+    return {"event_id": "EVT-S", "at": "2027-05-24T14:02:00+09:00", "status": status, "change": change, "revision": revision}
+
+
+@pytest.mark.parametrize(("item", "row", "expected"), [
+    (_Item("appointment"), _row(), ("adopt", "authority", "slack_confirmed")),           # 확정 합의가 앱 값보다 우선
+    (_Item("appointment", revision=2), _row(), ("ask_user", "authority_stale", None)),   # 합의 뒤 앱에서 따로 바꿈
+    (_Item("appointment"), _row(status="proposed"), ("adopt", "authority", "user")),     # 제안·반대 남은 합의는 못 바꿈
+    (_Item("rental", id="CAR-1"), _row(), ("adopt", "authority", "email_verified")),     # 예약은 Slack 대화로 안 바뀜
+    (_Item("appointment"), _row(change="cancelled"), ("adopt", "authority", "slack_confirmed")),
+    (_Item("appointment", at="2027-05-24T20:00:00+09:00"), _row(), ("adopt", "same", None)),  # 이미 같은 값
+])
+def test_slack_change_against_the_app_value(item, row, expected):
+    r = resolver.slack_change(item, row, t("20:00"), t("15:00"))
+    assert (r.outcome, r.rule) == expected[:2]
+    if expected[2]:
+        assert r.chosen.source == expected[2]
+
+
+def test_new_appointment_or_unknown_time_has_no_ruling():
+    assert resolver.slack_change(None, _row(change="new"), t("20:00"), t("15:00")) is None
+    assert resolver.slack_change(_Item("appointment"), _row(), None, t("15:00")) is None
+
+
+def test_separate_fields_are_kept_apart():
+    """희망 인수 21시·예약 19시·영업 마감 20시는 서로 다른 대상: 한 묶음으로 판정하지 않는다."""
+    car = [("booking", "CAR-1", field) for field in ("wish", "pickup", "close")]
+    with pytest.raises(ValueError):
+        resolver.resolve([claim("user", t("21:00"), subject=car[0]), claim("email", t("19:00"), subject=car[1])])
+    rulings = [resolver.resolve([claim(src, v, subject=s)]) for src, v, s in
+               [("user", t("21:00"), car[0]), ("email", t("19:00"), car[1]), ("vendor_reply", t("20:00"), car[2])]]
+    assert [r.chosen.value for r in rulings] == [t("21:00"), t("19:00"), t("20:00")]

@@ -642,12 +642,12 @@ def mask(text: str) -> str:
 
 
 def booking_sources(cards: list[dict], mails: list, trip_id: str, state_trip: str) -> dict[str, dict[str, str]]:
-    """'확실'로 분류됐고 발신자가 확인된 이 여행의 예약 메일만, 가린 글로. {record_id: {body, title}}"""
+    """'확실'로 분류됐고 서명(DKIM·DMARC)이 확인된 이 여행의 예약 메일만, 가린 글로. {record_id: {body, title}}"""
     if trip_id != state_trip:
         return {}
     sure = {c["id"]: c["title"] for c in cards if c["status"] == "sure"}
     return {m.record_id: {"body": mask(f"{m.subject}\n{m.text}"), "title": sure[m.record_id]}
-            for m in mails if m.record_id in sure and m.verified}
+            for m in mails if m.record_id in sure and m.signed}
 
 
 def find_sources(query: str, state: TripState, top_k: int = 2,

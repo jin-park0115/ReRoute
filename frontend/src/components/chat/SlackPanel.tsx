@@ -199,7 +199,7 @@ export function SlackPanel({ initial, busy, onAction, onConfirm }: Props) {
           {pending ? (
             <StartWatch key={pending} status={status} busy={busy} offline={offline} onAction={onAction} />
           ) : status.active ? (
-            <p className="sub">화면을 나가도 계속돼요. {status.live ? '중지하면 Slack 연결도 해제돼요. 단일 여행 모드는 연결한 탭이 2분간 응답하지 않으면 감지를 종료해요.' : '채널을 바꾸려면 먼저 중지해 주세요.'}</p>
+            <p className="sub">{status.live ? 'Slack 조회 제한으로 몇 분 걸릴 수 있어요. 중지하면 연결도 해제돼요. 서버가 절전 상태가 되거나 재시작하면 다시 연결해 주세요.' : '채널을 바꾸려면 먼저 중지해 주세요.'}</p>
           ) : status.live ? null : (
             <form className="mt-2" onSubmit={e => {
               e.preventDefault()
@@ -212,7 +212,7 @@ export function SlackPanel({ initial, busy, onAction, onConfirm }: Props) {
               <div className="flex gap-2">
                 <input className="min-h-11 min-w-0 flex-1 rounded-xl border border-field px-3 text-sm" value={target}
                   maxLength={500} disabled={busy} onChange={e => setTarget(e.currentTarget.value)}
-                  aria-label="Slack 채널 이름, 링크 또는 ID" placeholder="채널 이름, 링크 또는 ID" />
+                  aria-label="Slack 채널 이름, 링크 또는 ID" placeholder="예제 채널 이름 또는 ID" />
                 <button className={button} disabled={busy || !target.trim()}>확인</button>
               </div>
             </form>

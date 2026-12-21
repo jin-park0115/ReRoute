@@ -71,9 +71,9 @@ def _save_mails(db, mails):
         if not db.execute("SELECT 1 FROM mail WHERE id=?", (mid,)).fetchone():
             fresh.append((mid, mail))
     if fresh:
-        receive_push([mail for _, mail in fresh if mail and mail.verified])
+        receive_push([mail for _, mail in fresh if mail and mail.signed])
         db.executemany("INSERT OR IGNORE INTO mail VALUES (?, ?)",
-                       [(mid, mail.model_dump_json() if mail and mail.verified else None) for mid, mail in fresh])
+                       [(mid, mail.model_dump_json() if mail and mail.signed else None) for mid, mail in fresh])
 
 
 def _sync(*, renew=False):

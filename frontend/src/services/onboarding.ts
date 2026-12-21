@@ -32,6 +32,11 @@ export const SCREENS: { title: string; cards: TasteCard[] }[] = [
 ]
 const CARDS = SCREENS.flatMap((s) => s.cards)
 
+/** 화면 안에서 카드 묶음 위에 붙이는 소제목 */
+export const GROUP_TITLES: Record<string, string> = {
+  money: '비용', buffer: '여유 시간', style: '고르는 방식', flight: '비행기', bag: '짐', transport: '이동 수단',
+}
+
 /** 카드를 누른 뒤의 선택: 다시 누르면 풀리고, 같은 group의 다른 카드는 풀린다 */
 export function toggleCard(picked: string[], id: string): string[] {
   if (picked.includes(id)) return picked.filter((x) => x !== id)
