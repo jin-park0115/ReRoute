@@ -874,7 +874,12 @@ def post_trip_paths(request: Request, body: PathsIn) -> dict:
     with _session(request, None):
         pass
     pts = [{"latitude": lat, "longitude": lng} for lat, lng in body.points]
-    return {"paths": [routes.road_path(a, b) for a, b in pairwise(pts)]}
+    segments = [routes.road_segment(a, b) for a, b in pairwise(pts)]
+    result = {"paths": [s and s["path"] for s in segments]}
+    legs = [s and s["leg"] for s in segments]
+    if any(legs):
+        result["legs"] = legs
+    return result
 
 
 @app.get("/trip")

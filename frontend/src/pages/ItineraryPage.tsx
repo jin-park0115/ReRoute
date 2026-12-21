@@ -10,7 +10,7 @@ import { RouteMap } from '../components/itinerary/RouteMap'
 import { TimeGrid } from '../components/itinerary/TimeGrid'
 import { AIRPORTS, placePoint } from '../services/places'
 import { Timeline, type TimelineDay, type TimelineRow } from '../components/itinerary/Timeline'
-import { API_URL, ApiError, deleteItem, roadPaths, saveOptions } from '../services/api'
+import { API_URL, ApiError, deleteItem, roadPaths, type RoadLeg } from '../services/api'
 import { allMissCheckin, altCost, altName, altTravelMin, dayKey, dayLabel, delayWarning, hhmm, minutesBetween, won } from '../services/tripView'
 
 type Row = LineProps & { at: string; key: string; delayed?: boolean }
@@ -42,7 +42,6 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
     document.getElementById('day-map')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
   }
   const [deleting, setDeleting] = useState(false)
-  const [savingKeep, setSavingKeep] = useState(false)
   const [selectedKey, setSelectedKey] = useState<string | null>(null) // 지도와 목록에 보일 날
   const [grid, setGrid] = useState(false) // 전체 시간표(지도·시트 없이 격자만)
   const openRow = (row: TimelineRow) => { // 시간표 블록을 누르면 그날 목록에서 그 일정으로
@@ -112,20 +111,6 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
     })
   }
   const canDelete = !!API_URL && !demo && !r.personalTrip?.expires_at
-  const kept = r.personalTrip?.options?.must_keep ?? r.run?.entry.options?.must_keep ?? []
-  const toggleKeep = async (id: string, checked: boolean) => {
-    setSavingKeep(true)
-    try {
-      const must_keep = checked ? [...kept, id] : kept.filter(key => key !== id)
-      const updated = await saveOptions({ must_keep })
-      r.sync(updated)
-      toast('꼭 지킬 일정을 저장했어요.')
-    } catch (e) {
-      toast(e instanceof ApiError && e.status === 400 ? e.message : '저장하지 못했어요. 다시 시도해 주세요.')
-    } finally {
-      setSavingKeep(false)
-    }
-  }
   const remove = async (id: string) => {
     setDeleting(true)
     try {
@@ -140,8 +125,6 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
     }
   }
   const v = r.view!
-  const keepable = canDelete && r.personalTrip?.instance_id
-    ? v.items.filter(i => i.type !== 'flight' && i.status !== 'cancelled') : []
   const tz = v.tz
   const offer = v.offer?.proposal?.status === 'expired' ? null : v.offer
   const ride = !offer || offer.proposal?.proposal_id === v.ride?.proposal_id ? v.ride : undefined
@@ -249,8 +232,15 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
     const item = itemOf(x.key)
     return { ...x, category: x.key === 'move' ? '이동' : item ? itemKind(item.type, item.name).category : '일정' }
   })
+  const [clock, setClock] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = window.setInterval(() => setClock(Date.now()), 60000)
+    return () => window.clearInterval(timer)
+  }, [])
   const reference = (demo ? r.run?.record.steps[Math.max(0, r.pos - 1)]?.event.occurred_at : undefined)
-    ?? (r.weather?.linked ? r.weather.data?.now : undefined) ?? new Date().toISOString()
+    ?? (r.weather?.linked ? r.weather.data?.now : undefined) ?? new Date(clock).toISOString()
+  const now = Date.parse(reference)
+  const nextKey = timeline.find(row => !row.muted && Date.parse(row.at) >= now)?.key
   const today = dayKey(reference, tz)
   const tomorrow = new Date(Date.parse(today) + 86_400_000).toISOString().slice(0, 10)
   const days: TimelineDay[] = [...new Set(rows.map((x) => dayKey(x.at, tz)))].map((d) => {
@@ -272,14 +262,26 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
   })
   // 일정 사이 선은 실제 도로 경로. 서버가 길을 못 찾은 구간은 선을 긋지 않는다
   const pathKey = JSON.stringify(pins.slice(0, 12).map((p) => [p.lat, p.lng]))
-  const [road, setRoad] = useState<{ key: string; paths: MapProps['paths'] }>()
+  const [road, setRoad] = useState<{ key: string; paths: MapProps['paths']; legs?: (RoadLeg | null)[] }>()
   useEffect(() => {
     const points: [number, number][] = JSON.parse(pathKey)
     if (points.length < 2) return
     let live = true
-    roadPaths(points).then((r) => { if (live) setRoad({ key: pathKey, paths: r.paths }) }, () => {})
+    roadPaths(points).then((r) => { if (live) setRoad({ key: pathKey, ...r }) }, () => {})
     return () => { live = false }
   }, [pathKey])
+  // 지도에서 좌표 없는 일정을 건너뛰더라도 목록에서는 이웃한 두 장소만 연결한다.
+  const legs = new Map<string, RoadLeg>()
+  if (road?.key === pathKey) {
+    road.legs?.forEach((leg, i) => {
+      const a = pins[i], b = pins[i + 1]
+      if (!leg || !a || !b || b.n !== a.n + 1) return
+      const from = itemOf(a.key), to = itemOf(b.key)
+      if (!from || !to || from.type === 'flight' || to.type === 'flight' || from.type === 'hotel') return
+      if (ride?.meeting_ids.includes(a.key) || ride?.meeting_ids.includes(b.key)) return
+      legs.set(a.key, leg)
+    })
+  }
   const plan = status === 'approved' ? '변경한 이동 계획' : status === 'pending_approval' ? '이동편 승인 전' : '내 일정'
   const route = day && !grid ? groundRoute(v, day, trip) : undefined
   const showMap = !grid && (route ? route.display === 'map' : pins.length > 0)
@@ -296,19 +298,6 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
       <div className="fade-in max-[370px]:-mx-3.5 max-[370px]:overflow-x-clip max-[370px]:px-3.5">
         <h1>{tripTitle(r.personalTrip?.scenario_id === 'custom' ? r.personalTrip.label : null, v.flight?.flight, airport(v.flight?.location))}</h1>
         <p className="sub">{rows.length ? tripDates(rows[0].at, rows.at(-1)!.at, tz) + ' · ' : ''}{plan}</p>
-        {!!keepable.length && <details key={r.personalTrip?.instance_id} className="group mt-2">
-          <summary className="flex min-h-11 cursor-pointer items-center gap-2 font-semibold text-primary">
-            꼭 지킬 일정 · {keepable.filter(i => kept.includes(i.id)).length}개
-            <ChevronDown size={16} aria-hidden className="group-open:rotate-180" />
-          </summary>
-          <fieldset disabled={savingKeep || deleting} aria-busy={savingKeep} className="divide-y divide-black/5">
-            {keepable.map(i => <label key={i.id} className="flex min-h-11 items-center gap-3 text-[15px]">
-              <input type="checkbox" className="size-5 shrink-0 accent-[var(--color-primary)]"
-                checked={kept.includes(i.id)} onChange={e => void toggleKeep(i.id, e.target.checked)} />
-              {i.name ?? i.id}
-            </label>)}
-          </fieldset>
-        </details>}
         {!days.length && <p className="box">아직 일정이 없어요. 루티에게 “내일 오후 3시 카페 약속 추가해 줘”처럼 말해 보세요.</p>}
 
         {(offer || ride) && hotel && (!route || route.approved) && (
@@ -380,11 +369,11 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
               </label>}
             <button type="button" className="min-h-11 text-[14px] text-sub" onClick={() => setGrid(!grid)}>{grid ? '하루씩 보기' : '전체 시간표'}</button>
           </div>
-        {grid ? <TimeGrid days={days} tz={tz} open={openRow} /> : day && <Timeline single days={[day]} renderRow={(row) => asking === row.key ? (
+        {grid ? <TimeGrid days={days} tz={tz} open={openRow} /> : day && <Timeline single now={now} nextKey={nextKey} legs={legs} days={[day]} renderRow={(row) => asking === row.key ? (
           <div role="group" aria-label="일정 지우기" className="ml-[60px] flex items-center gap-2 rounded-2xl bg-white p-3 shadow-[0_2px_10px_rgb(21_44_54/0.07)]">
             <b className="min-w-0 flex-1 truncate text-sm">{row.title} 일정을 지울까요?</b>
             <button type="button" disabled={deleting} onClick={() => setAsking(null)} className="min-h-11 rounded-xl border border-field px-3.5 text-sm">취소</button>
-            <button type="button" disabled={deleting || savingKeep} onClick={() => remove(row.key)} className="min-h-11 rounded-xl bg-primary px-3.5 text-sm text-white disabled:opacity-45">지우기</button>
+            <button type="button" disabled={deleting} onClick={() => remove(row.key)} className="min-h-11 rounded-xl bg-primary px-3.5 text-sm text-white disabled:opacity-45">지우기</button>
           </div>
         ) : undefined} onNumber={(row) => showMap && pins.some((p) => p.key === row.key) ? () => toMap(row.key) : undefined} />}
         </div>

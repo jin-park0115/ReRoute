@@ -457,8 +457,9 @@ export const followCommon = (name: string) => call<OnboardingTrip>('/options/' +
 export const addItem = (name: string, at: string) => call<{ message: string; trip: OnboardingTrip }>('/items', postBody({ name, at }))
 
 /** 내 일정 지도: 이어진 장소 사이 도로 경로. 길을 못 찾은 구간은 null */
+export interface RoadLeg { minutes: number; meters?: number }
 export const roadPaths = (points: [number, number][]) =>
-  call<{ paths: ([number, number][] | null)[] }>('/trip/paths', postBody({ points }))
+  call<{ paths: ([number, number][] | null)[]; legs?: (RoadLeg | null)[] }>('/trip/paths', postBody({ points }))
 
 export const deleteItem = (id: string) => call<{ message: string; trip: OnboardingTrip }>(`/items/${encodeURIComponent(id)}`, { method: 'DELETE' })
 
