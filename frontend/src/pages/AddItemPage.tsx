@@ -1,4 +1,4 @@
-import { ArrowLeft, Camera, Check, Coffee, Landmark, MapPin, ShoppingBag, Users, Utensils, Waves } from 'lucide-react'
+import { ArrowLeft, Camera, Check, Coffee, Landmark, MapPin, ShoppingBag, Sparkles, Users, Utensils, Waves } from 'lucide-react'
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { BottomBar, type PageProps } from '../components/common/ui'
 import { addItem, API_URL, ApiError, getPlaceRecommendations, setOption } from '../services/api'
@@ -108,7 +108,10 @@ export function AddItemPage({ r, go, onDone }: PageProps & { onDone: (p: 'chat' 
 
   // 시연 모드(API_URL 없음)와 약속은 추천을 부르지 않는다. 일정을 넣으면(added) 그 자리·장소가 빠지게 다시 부른다
   const count = added.length
-  const recommending = !!API_URL && kind !== '약속'
+  // 추천은 '장소 추천 받기'를 눌렀을 때만 펼친다(처음 화면은 직접 입력만 보여 가볍게)
+  const [open, setOpen] = useState(false)
+  const canRecommend = !!API_URL && kind !== '약속'
+  const recommending = canRecommend && open
   useEffect(() => { load(recommending && day && time ? `${day}T${time}` : null, category) }, [load, recommending, day, time, category, count, reload])
 
   async function pickTaste(name: keyof PlaceTaste, value: string) {
@@ -161,6 +164,11 @@ export function AddItemPage({ r, go, onDone }: PageProps & { onDone: (p: 'chat' 
               )
             })}
           </div>
+          {canRecommend && (
+            <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="link mt-4 flex min-h-11 items-center gap-1 text-sm">
+              <Sparkles size={16} aria-hidden />{open ? '추천 닫기' : '장소 추천 받기'}
+            </button>
+          )}
           {recommending && <TasteRow taste={taste} busy={saving} onPick={pickTaste} />}
           <PlaceList recs={recs} picked={entry.place_id} onPick={(p) => setEntry({ name: p.name, place_id: p.id })} />
           <label className="mt-4 block text-sm font-bold">일정 이름
