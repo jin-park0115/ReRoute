@@ -283,3 +283,26 @@ def leg_for_mode(origin: dict, destination: dict, departure: datetime, now: date
     fetch = ((lambda: taxi(origin, destination, departure, now)) if mode == "taxi"
              else (lambda: transit(origin, destination, departure, detail)))
     return external.cached(key, fetch, spend_once=False)
+
+
+def road_path(origin: dict, destination: dict) -> list[list[float]] | None:
+    """두 지점 사이 자동차 도로를 따라가는 좌표 [[위도, 경도], ...]. 찾지 못하면 None(직선으로 대신하지 않는다)."""
+    key = os.getenv("REROUTE_KAKAO_REST_KEY")
+    if not key or not key.strip() or not allowed():
+        return None
+
+    def fetch():
+        try:
+            route = httpx.get(
+                KAKAO, headers={"Authorization": "KakaoAK " + key}, timeout=3,
+                params={"origin": f"{origin['longitude']},{origin['latitude']}",
+                        "destination": f"{destination['longitude']},{destination['latitude']}"},
+            ).raise_for_status().json()["routes"][0]
+            if route.get("result_code", 0) != 0:
+                return None
+            xy = [v for section in route["sections"] for road in section["roads"] for v in road["vertexes"]]
+            return [[round(xy[i + 1], 5), round(xy[i], 5)] for i in range(0, len(xy) - 1, 2)] or None
+        except ERRORS:
+            return None
+
+    return external.cached(("road", tuple(origin.values()), tuple(destination.values())), fetch)

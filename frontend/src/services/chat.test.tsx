@@ -120,10 +120,10 @@ it('날씨 장소 교체 시 이전 여행을 비우고 새 지점만 지도에 
   expect(html).toContain('장소 변경')
   expect(html).toContain('10:30')
   expect(html).not.toContain('택시')
-  expect(html).not.toContain('<iframe')
+  expect(html).not.toContain('data-view=')
   const located = { ...travel.items[0], place_coords: { latitude: 33.42, longitude: 126.39 } }
   expect(renderSchedule({ ...travel, items: [located] })).toContain('1번 승인한 전시관 일정 보기')
-  expect(renderSchedule({ ...travel, items: [{ ...located, status: 'cancelled' }] })).not.toContain('<iframe')
+  expect(renderSchedule({ ...travel, items: [{ ...located, status: 'cancelled' }] })).not.toContain('data-view=')
 })
 
 it('실시간 예보는 조회 출처와 대안을 보이고 오류가 나면 과거 대안은 숨긴다', () => {

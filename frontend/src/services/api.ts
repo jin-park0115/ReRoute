@@ -403,6 +403,10 @@ export const followCommon = (name: string) => call<OnboardingTrip>('/options/' +
 /** 직접 추가(#167). at은 여행지 시각(2027-05-25T10:00) */
 export const addItem = (name: string, at: string) => call<{ message: string; trip: OnboardingTrip }>('/items', postBody({ name, at }))
 
+/** 내 일정 지도: 이어진 장소 사이 도로 경로. 길을 못 찾은 구간은 null */
+export const roadPaths = (points: [number, number][]) =>
+  call<{ paths: ([number, number][] | null)[] }>('/trip/paths', postBody({ points }))
+
 export const deleteItem = (id: string) => call<{ message: string; trip: OnboardingTrip }>(`/items/${encodeURIComponent(id)}`, { method: 'DELETE' })
 
 export interface ChatResult { reply: string; trip: OnboardingTrip; held: boolean }
