@@ -90,6 +90,7 @@ export function ChatLog({ chat, tz, heldAt, busy, onConfirm, onChoose, taxiCard 
             {reply.notes.map((note, k) => <p key={k}>{note}</p>)}
           </div>
         )}
+        {m.did && <p className="mt-2 text-xs text-sub">{m.did}</p>}
         {!!m.citations?.length && (
           <Evidence summary={`출처 ${m.citations.length}개`} quotes={m.citations}
             sources={Object.fromEntries(m.citations.map((c) => [c.source_record_id, { label: c.label }]))} />

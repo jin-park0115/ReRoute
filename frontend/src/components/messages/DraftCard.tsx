@@ -1,5 +1,5 @@
 import { Copy } from 'lucide-react'
-import { useRef } from 'react'
+import { useRef, useState } from 'react'
 import { DRAFT_LABEL, VENDOR } from '../common/labels'
 import { Badge, Evidence } from '../common/ui'
 import { hhmm, type TripView } from '../../services/tripView'
@@ -42,11 +42,14 @@ function VendorStatusRow({ v }: { v: TripView }) {
 export function DraftCard({ draft, value, onChange, toast, v }: Props) {
   const label = DRAFT_LABEL[draft.kind]
   const area = useRef<HTMLTextAreaElement>(null)
+  const long = value.split('\n').length > 4 || value.length > 160 // 모바일 한 화면에 여러 초안이 보이게 긴 것만 접는다
+  const [open, setOpen] = useState(!long)
   async function copy() {
     try {
       await navigator.clipboard.writeText(value)
       toast('문구를 복사했어요')
     } catch {
+      setOpen(true) // 접혀 있으면 펼쳐서 직접 고를 수 있게
       area.current?.focus()
       area.current?.select()
       toast('선택된 문구를 직접 복사해 주세요')
@@ -60,9 +63,18 @@ export function DraftCard({ draft, value, onChange, toast, v }: Props) {
           <Copy size={15} aria-hidden /> 문구 복사
         </button>
       </div>
-      <textarea ref={area} aria-label={`${label} 문구`} value={value} onChange={(e) => onChange(e.target.value)}
-        rows={Math.min(10, Math.max(4, Math.ceil(value.length / 20) + 1))} // 모바일 폭 한 줄 약 20자
-        className="mt-3 w-full resize-y rounded-xl border border-field bg-white p-3 leading-[1.7] transition-colors duration-200 focus:border-primary focus:outline-none" />
+      {open ? (
+        <textarea ref={area} aria-label={`${label} 문구`} value={value} onChange={(e) => onChange(e.target.value)}
+          rows={Math.min(10, Math.max(4, Math.ceil(value.length / 20) + 1))} // 모바일 폭 한 줄 약 20자
+          className="mt-3 w-full resize-y rounded-xl border border-field bg-white p-3 leading-[1.7] transition-colors duration-200 focus:border-primary focus:outline-none" />
+      ) : (
+        <div className="mt-3 rounded-xl bg-white p-3"><p className="line-clamp-2 whitespace-pre-line text-sm leading-[1.7]">{value}</p></div>
+      )}
+      {long && (
+        <button type="button" className="link mt-1" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? '접기' : '펼쳐서 편집'}
+        </button>
+      )}
       {draft.needs_vendor_confirmation && <p className="sub">업체가 확인하기 전이라 확정된 일정처럼 쓰지 않았어요.</p>}
       {draft.kind === 'vendor_request' && <VendorStatusRow v={v} />}
       <Evidence summary="근거 확인" quotes={draft.citations} sources={v.sources} />

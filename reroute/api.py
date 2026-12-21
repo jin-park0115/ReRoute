@@ -1233,6 +1233,14 @@ def _booking_said(s: dict, text: str) -> dict | None:
     return {"intent": {"kind": "booking_said"}, "by": "rules", "llm_calls": 0, "reply": reply, "card": None, "action": None}
 
 
+def _travel_pick(s, text) -> bool:
+    """번호 고르기가 직전 이동 후보 카드·일정 후보를 가리킬 때만 규칙이 처리한다(다른 목록은 에이전트가 고른다)."""
+    if not isinstance(travel_choices.travel_query.parse(text), int):
+        return False
+    last = s["chat"][-1].get("card") if s["chat"] else None
+    return bool(s.get("chat_options") or (last and "_choice_ids" in s["cards"].get(last.get("card_id"), {})))
+
+
 def _schedule_request(text, state, now):
     """여러 변경은 하나씩 확인한다. 다음 의도는 실행 카드와 함께 서버에만 둔다."""
     if chat_undo.is_undo(text):
@@ -1283,15 +1291,18 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
         taxi_reply = out is not None
         # cached(녹화 재생)에는 아직 에이전트 녹화가 없어 기존 해석 녹화를 쓴다. 최종 재녹화 때 함께 녹화(#317)
         use_agent = routie.enabled() and s["mode"] != "cached"
+        # 근처 추천 목록은 규칙 처리기가 매 턴 먼저 지운다. 에이전트가 '첫 번째 거로' 같은 고르기를 처리하게 따로 쥔다
+        held = {k: s[k] for k in ("nearby_pending",) if k in s}
         if not out:
             # 루티 에이전트가 켜져 있으면 이동·숙소 길 안내는 에이전트 도구(list_transport_options 등)가 고른다(#317)
             out = (indoor_chat.reply(s, body.text, _now(s), button)
                    or nearby_chat.reply(s, body.text, _now(s))
                    # 번호만 말한 고르기('2번으로')는 직전 카드의 후보 목록에 묶인 후속이라 규칙이 처리한다
-                   or (None if use_agent and not isinstance(travel_choices.travel_query.parse(body.text), int)
-                       else travel_choices.reply(s, body.text))
+                   or (None if use_agent and not _travel_pick(s, body.text) else travel_choices.reply(s, body.text))
                    or _booking_said(s, body.text)
                    or _schedule_request(body.text, s["state"], _now(s)))
+            if use_agent and out and out.get("intent", {}).get("kind") == "sequence" and not out.get("card"):
+                out = None  # 규칙이 카드 없이 '하나씩 말해 달라'고만 할 문장은 루티가 나눠 처리한다(#317)
         if out is None:
             # 소유권을 확인한 여행의 의도 해석만 허용한다. 후속 이벤트 모드는 유지한다.
             mode, store = s["mode"], None
@@ -1313,9 +1324,15 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
             query = chat.preview_followup(body.text, context, s["state"])
             news = next((step["news"] for step in reversed(s["steps"]) if "news" in step), None)
             cards = active_booking_cards(s["state"], s["steps"])
-            tried = routie.turn(s, query, _now(s), mode, reserve, news, cards) if use_agent and mode != "cached" else None
+            tried = (routie.turn(s, query, _now(s), mode, reserve, news, cards, held=held)
+                     if use_agent and mode != "cached" else None)
             if tried and "reply" in tried:
                 out = tried
+                for key, value in (out.pop("_session_set", None) or {}).items():  # 도구가 사본에서 만든 후속 선택 목록
+                    if value is None:
+                        s.pop(key, None)
+                    else:
+                        s[key] = value
             elif tried:  # 에이전트 실패: 유료 재호출 없이 규칙만(이동 안내 → 기존 해석 규칙)
                 out = (travel_choices.reply(s, body.text)
                        or chat.reply(query, s["state"], None, _now(s), cards, s.get("bookings"),
@@ -1348,7 +1365,8 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
             out["reply"] += f" ({d.reason})"
             status = 409 if d.decision == "hold" else 200
         _say(s, "assistant", out["reply"], external=taxi_reply, card=out["card"],
-             citations=out.get("citations"), booking_card=out.get("booking_card"))
+             citations=out.get("citations"), booking_card=out.get("booking_card"),
+             **({"did": did} if (did := (out.get("agent") or {}).get("did")) else {}))
         if preview_context := out.pop("_preview", None):
             s["preview_context"] = (s["chat"][-1]["id"], preview_context)
         if ref := out.pop("_travel_info", None):
@@ -1455,6 +1473,7 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
                 if r.ok and card.get("_note"):  # 승인 직전 재조회로 바뀐 비용을 알린다
                     r.message += card["_note"]
             text, status = (f"바꿨어요. {r.message}" if r.ok else r.message), 200 if r.ok else 409
+            note = r.ok and card["action"]["type"] == "edit_item" and _appointment_notice(before, r.state, action["item_id"])
             if r.ok:
                 s["state"] = r.state
                 _touch(s, before)
@@ -1464,6 +1483,9 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
                         weather_monitor.stop(s, context["item_id"])
                     s.get("rain_advice", {}).pop(context["item_id"], None)
                 revised = _recalculate_after_chat_edit(s, before)
+                if note:
+                    where = "연락 초안에서 복사해" if _attach_appointment_draft(s, action["item_id"], note) else "복사해서"
+                    text += f"\n[상대에게 보낼 문구 초안 · {where} 직접 보내세요] \"{note}\""
                 s["chat_options"] = []
                 if revised:
                     text += "\n" + "\n".join(revised)
@@ -1601,6 +1623,32 @@ def _transport_modes(state) -> None:
 
 def _taste(state) -> dict:
     return {"budget": state.traveler.get("max_extra_cost"), "decide_style": state.traveler.get("decide_style", "compare")}
+
+
+def _appointment_notice(before, after, item_id: str) -> str | None:
+    """사람과의 약속 시각을 바꾸면 상대에게 보낼 문구 초안을 붙인다. 앱은 보내지 않는다(복사해서 직접 전송)."""
+    old = next((i for i in before.items if i.id == item_id), None)
+    new = next((i for i in after.items if i.id == item_id), None)
+    if not (old and new and new.type == "appointment" and old.at and new.at and old.at != new.at):
+        return None
+    tz = ZoneInfo(after.tz)
+    was, now_at = parse_aware(old.at).astimezone(tz), parse_aware(new.at).astimezone(tz)
+    when = (lambda d: f"{d:%H:%M}") if was.date() == now_at.date() else (lambda d: f"{d:%m/%d %H:%M}")
+    verb = "미뤄도" if now_at > was else "당겨도"
+    return f"{new.display_name} 시간을 {when(was)}에서 {when(now_at)}로 {verb} 괜찮을까요?"
+
+
+def _attach_appointment_draft(s: dict, item_id: str, text: str) -> bool:
+    """연락 초안 화면은 마지막 개입 단계의 초안을 보여 준다. 그 단계가 있으면 바뀐 약속 안내로 지각 안내를 대신한다.
+    shortcut: 개입 단계가 없는 여행(지연 소식 없음)은 채팅 문구로만 안내한다, 단독 초안 목록이 생기면 옮긴다."""
+    step = next((st for st in reversed(s["steps"]) if st.get("decision") == "intervene"), None)
+    if step is None:
+        return False
+    drafts = [d for d in step["shown"]["drafts"]
+              if d.get("kind") not in ("late_notice", "appointment_change") or d.get("item_id") not in (None, item_id)]
+    step["shown"]["drafts"] = [*drafts, {"kind": "appointment_change", "text": text, "citations": [],
+                                         "item_id": item_id, "needs_vendor_confirmation": False}]
+    return True
 
 
 def _recalculate_after_chat_edit(s: dict, before) -> list[str]:

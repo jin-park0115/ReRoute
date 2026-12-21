@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from eval.routie_agent_eval import load_cases, score_turn, summarize
 
 TRIP = {"items": [{"id": "APT-1", "status": "booked", "revision": 1, "at": "2027-05-24T20:45:00+09:00", "name": "약속"}]}
@@ -59,6 +61,27 @@ def test_summary_fallback_latency_limit_cost():
 
 
 def test_cases_file():
-    cases = load_cases()
-    assert len(cases) == 82 and sum(len(c["turns"]) for c in cases) == 92
-    assert all(len(c["turns"]) == 2 for c in cases[-10:])  # 다중 턴은 모든 턴에 기대값
+    cases = load_cases()  # 개발용(기존 82개 중 55개). 숨긴 27개는 routie_holdout/
+    assert len(cases) == 55 and sum(len(c["turns"]) for c in cases) == 65
+
+
+def test_holdout_needs_final(monkeypatch):
+    import sys
+
+    import pytest
+
+    from eval import routie_agent_eval
+    monkeypatch.setattr(sys, "argv", ["x", "--agent", "on", "--cases", "eval/routie_holdout/existing_27.json"])
+    with pytest.raises(SystemExit) as stop:
+        routie_agent_eval.main()
+    assert stop.value.code == 2  # argparse 오류: 숨긴 문장은 --final 없이는 돌지 않는다
+
+
+def test_compound_scoring_needs_all_tools_and_none_forbidden():
+    from eval.routie_agent_eval import feature_ok
+    expect = {"kind": "compound", "tools_all": ["get_trip_status", "a|propose_edit"], "tools_none": ["x"]}
+    agent = {"steps": [{"tool": "get_trip_status", "result": "ok"}, {"tool": "propose_edit", "result": "ok"}]}
+    assert feature_ok(expect, None, agent)
+    assert not feature_ok({**expect, "tools_none": ["propose_edit"]}, None, agent)  # 조건이 거짓인데 변경을 부름
+    assert not feature_ok(expect, None, {"steps": [{"tool": "get_trip_status", "result": "ok"}]})
+    assert len(load_cases(Path("eval/routie_compound_cases.json"))) == 12

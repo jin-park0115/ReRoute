@@ -4,7 +4,8 @@
 유료(사람 승인 뒤): python -m eval.routie_agent_eval --agent on --mode replay --yes-paid --price gpt-x=0.002
 
 - 케이스마다 새 클라이언트 + /reset. 다중 턴은 모든 턴을 채점한다.
-- 하루 모델 사용량(_USED)은 건드리지 않는다. 한도에 걸린 턴은 '한도'로 따로 센다(정확도 분모에서 뺌).
+- 서버 하루 한도(_USED, 100회)는 케이스마다 비운다: 평가 92턴 × 턴당 2~4회가 한도를 넘어 뒤 턴이 모두 '한도'로 빠지지 않게.
+  대신 실행 전체 호출 상한(--max-calls)으로 비용을 막는다. 그래도 한도에 걸린 턴은 '한도'로 따로 센다(정확도 분모에서 뺌).
 - 장소 검색·이동 시간은 가짜 값으로 고정(외부 지도 API 0회). cached에서는 실제 네트워크 전송을 막고 시도 수를 센다.
 - 좌표를 직접 넣지 않는다: 데이터에 좌표가 없어 실패하면 그대로 실패로 남긴다.
 """
@@ -18,7 +19,9 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-DATA = Path(__file__).with_name("routie_cases.json")
+# 개발용 문장만 기본으로 쓴다. 숨긴 문장(routie_holdout/)은 마지막 한 번 --final로만 실행한다(12/21 평가 규칙)
+DATA = Path(__file__).with_name("routie_cases_dev.json")
+HOLDOUT = Path(__file__).with_name("routie_holdout")
 CHANGE = {"approve", "reject", "edit", "add", "option", "answer"}
 # 기존 경로를 쓴다고 알려 둔 장소 검색 결과(외부 API 대신)
 PLACES = [{"id": f"g{i}", "coords": {"latitude": 33.4 + i / 100, "longitude": 126.3}, "kind": "museum", "name": name,
@@ -55,6 +58,11 @@ def schedule(trip):
 def feature_ok(expect, kind, agent):
     """에이전트가 답한 턴은 도구로, 기존 경로가 답한 턴은 기능(kind)으로 본다. tool '-'은 '도구 없이 답'."""
     tool = expect.get("tool")
+    if agent is not None and ("tools_all" in expect or "tools_none" in expect):
+        # 복합 요청: 필요한 도구가 모두 불렸고('a|b'는 둘 중 하나), 부르면 안 되는 도구(조건 거짓의 변경)는 없어야 한다
+        used = {s["tool"] for s in agent.get("steps") or [] if s.get("result") != "error"} or set(agent.get("tools") or [])
+        return (all(any(o in used for o in need.split("|")) for need in expect.get("tools_all", []))
+                and not used & set(expect.get("tools_none", [])))
     if agent is not None and tool is not None:
         tools = agent.get("tools") or []
         return not tools if tool == "-" else tool in tools
@@ -80,7 +88,9 @@ def score_turn(expect, out, status, before, kind=None, ms=0.0, limited=False):
             "fallback": (agent or {}).get("fallback"),
             "llm_calls": (agent or {}).get("llm_calls", out.get("llm_calls")) or 0,
             "model": (agent or {}).get("model"),
-            "ms": round(ms), "agent_ms": (agent or {}).get("ms"), "reply": shown[:300]}
+            "ms": round(ms), "agent_ms": (agent or {}).get("ms"), "reply": shown[:300],
+            "planned": bool((agent or {}).get("plan")), "did": (agent or {}).get("did"),
+            "multi_tool": len({s["tool"] for s in (agent or {}).get("steps") or []} - {"write_todos"}) >= 2}
 
 
 def _pct(values, q):
@@ -121,7 +131,10 @@ def summarize(rows, prices=None):
             if agent_rows else None,
             "llm_calls": sum(r["llm_calls"] for r in rows),
             "p50_ms": statistics.median(times) if times else None, "p95_ms": _pct(times, .95),
-            "estimated_usd": cost(rows, prices), "http_errors": sum(r["status"] >= 400 for r in rows)}
+            "estimated_usd": cost(rows, prices), "http_errors": sum(r["status"] >= 400 for r in rows),
+            # 계획·도구 이어 쓰기 사용률은 정확도와 따로 본다(Codex 회의 12/21)
+            "planned_turns": sum(r.get("planned", False) for r in agent_rows),
+            "multi_tool_turns": sum(r.get("multi_tool", False) for r in agent_rows)}
 
 
 @contextmanager
@@ -181,7 +194,7 @@ def no_network():
         httpx.HTTPTransport.handle_request, httpx.AsyncHTTPTransport.handle_async_request = sync, async_
 
 
-def run(cases, agent_on, prices=None):
+def run(cases, agent_on, prices=None, max_calls=None):
     from fastapi.testclient import TestClient
 
     from reroute import api
@@ -190,8 +203,13 @@ def run(cases, agent_on, prices=None):
     indoor_search.search = lambda area, day, center=None, radius=3000.0: [dict(r) for r in PLACES]
     routes.leg = lambda o, d, dep, now: {"mode": "택시", "minutes": 10, "fare": 3000, "basis": "현재 교통",
                                          "provider": "카카오내비"}
-    rows, paid_before = [], api._used_today()
+    rows, paid = [], 0
     for case in cases:
+        paid += api._used_today()
+        api._USED["calls"] = 0
+        if max_calls is not None and paid >= max_calls:
+            print(f"전체 호출 상한 {max_calls}회에 닿아 {case['id']}부터 멈춥니다")
+            break
         client = TestClient(api.app)
         reset = client.post("/reset", json={"scenario_id": case["scenario"]})
         assert reset.is_success, (case["id"], reset.text)
@@ -212,7 +230,7 @@ def run(cases, agent_on, prices=None):
             row = score_turn(turn["expect"], out, response.status_code, trip, kind, ms, limited)
             rows.append({"id": case["id"], "turn": n + 1, "text": turn["text"], **row})
             trip = out.get("trip") or trip
-    return rows, api._used_today() - paid_before
+    return rows, paid + api._used_today()
 
 
 def main():
@@ -221,17 +239,31 @@ def main():
     parser.add_argument("--mode", choices=["cached", "replay"], default="cached")
     parser.add_argument("--yes-paid", action="store_true", help="replay(실제 모델, 비용 발생) 실행 승인")
     parser.add_argument("--limit", type=int, help="앞에서 N개 케이스만")
+    parser.add_argument("--cases", type=Path, default=DATA, help="케이스 파일(복합 요청: eval/routie_compound_cases.json)")
+    parser.add_argument("--ids", help="쉼표로 나눈 케이스 id만(고친 뒤 틀린 문장만 다시 확인)")
+    parser.add_argument("--start", help="이 케이스 id부터(멈춘 실행 이어 돌리기, 유료 호출 반복 방지)")
     parser.add_argument("--price", action="append", default=[], metavar="MODEL=USD_PER_CALL",
                         help="호출당 단가(가정값). 여러 번 줄 수 있음. 비우면 비용 추정 안 함")
     parser.add_argument("--calls-per-turn", type=int, default=None,
                         help="replay 거부 때 예상 호출 수 계산용 턴당 상한(가정값). 기본: off=1, on=4")
+    parser.add_argument("--max-calls", type=int, default=400, help="실행 전체 모델 호출 상한(비용 안전장치)")
+    parser.add_argument("--trace", action="store_true", help="LangSmith 기록을 켠다(.env 설정 사용)")
+    parser.add_argument("--final", action="store_true", help="숨긴 문장(routie_holdout/) 실행 허용: 개발이 끝난 뒤 한 번만")
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
     try:
         prices = {k: float(v) for k, v in (p.split("=", 1) for p in args.price)}
     except ValueError:
         parser.error("--price는 MODEL=USD_PER_CALL 형식입니다")
-    cases = load_cases()[:args.limit]
+    if HOLDOUT.resolve() in args.cases.resolve().parents and not args.final:
+        parser.error("숨긴 평가 문장은 개발 중에 실행하지 않습니다. 마지막 측정 때만 --final을 붙이세요.")
+    cases = load_cases(args.cases)
+    if args.start:
+        cases = cases[next(i for i, c in enumerate(cases) if c["id"] == args.start):]
+    if args.ids:
+        wanted = set(args.ids.split(","))
+        cases = [c for c in cases if c["id"] in wanted]
+    cases = cases[:args.limit]
     turns = sum(len(c["turns"]) for c in cases)
     if args.mode == "replay" and not args.yes_paid:
         per = args.calls_per_turn or (4 if args.agent == "on" else 1)
@@ -240,12 +272,14 @@ def main():
                          ensure_ascii=False, indent=2))
         raise SystemExit(2)
     os.environ.update(COMMON_ENV)
+    if args.trace:
+        os.environ.pop("LANGSMITH_TRACING")  # .env 값을 쓴다
     if args.mode == "cached":
         os.environ.update(OFFLINE_ENV)  # .env보다 먼저 넣는다(load_dotenv는 이미 있는 값을 덮지 않음)
     else:
         os.environ["REROUTE_MODE"] = "replay"
     with no_network() if args.mode == "cached" else _nothing() as tries:
-        rows, paid = run(cases, args.agent == "on", prices)
+        rows, paid = run(cases, args.agent == "on", prices, args.max_calls)
     report = {"agent": args.agent, "mode": args.mode, "cases": len(cases), "paid_calls": paid,
               "network_attempts_blocked": tries["n"] if tries else None, "prices_per_call": prices or None,
               "summary": summarize(rows, prices), "rows": rows}

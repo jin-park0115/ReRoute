@@ -9,7 +9,7 @@ export type Mode = 'replay' | 'live' | 'cached'
 export type ItemStatus = 'booked' | 'at_risk' | 'rescheduled' | 'cancelled' | 'unresolved'
 export type ProposalStatus = 'pending_approval' | 'approved' | 'rejected' | 'expired' | 'withdrawn'
 export type VendorStatus = 'not_requested' | 'waiting' | 'confirmed' | 'declined' | 'timeout'
-export type DraftKind = 'schedule_diff' | 'vendor_request' | 'late_notice' | 'hotel_notice' | 'flight_change_request'
+export type DraftKind = 'schedule_diff' | 'vendor_request' | 'late_notice' | 'hotel_notice' | 'flight_change_request' | 'appointment_change'
 
 /** 시각은 모두 시간대가 붙은 ISO 문자열 (예: 2027-05-24T20:30:00+09:00) */
 export type IsoTime = string
@@ -203,6 +203,8 @@ export interface ChatMessage {
   card?: ChatCard | null
   citations?: (Citation & { label: string })[] | null
   booking_card?: FlightBookingCard | null
+  /** 루티가 복합 요청에서 실제로 한 일 한 줄(코드가 만든 이름표, #317) */
+  did?: string
 }
 
 /** reroute/api.py _trip(): 지금 상태, 처리한 이벤트들, 대화 기록 */

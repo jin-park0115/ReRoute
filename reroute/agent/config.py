@@ -101,6 +101,7 @@ def trace_callbacks() -> list:
         return []  # 개인 여행은 로컬에도 남기지 않는다.
     """LangSmith가 켜져 있으면 자동 추적되므로 추가 콜백 없음, 아니면 로컬 기록."""
     if langsmith_enabled():
-        os.environ.setdefault("LANGSMITH_PROJECT", LANGSMITH_PROJECT)
+        if not os.getenv("LANGSMITH_AGENT_ID"):  # 에이전트 주소와 프로젝트가 둘 다 있으면 LangSmith가 추적을 거부한다
+            os.environ.setdefault("LANGSMITH_PROJECT", LANGSMITH_PROJECT)
         return []
     return [LocalTraceWriter()]

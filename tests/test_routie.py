@@ -122,9 +122,12 @@ def test_chat_uses_agent_and_confirm_runs_card(monkeypatch):
     assert out["by"] == "agent" and out["agent"]["tools"] == ["propose_edit"]
     assert api._used_today() - before == 2  # 유료 호출마다 한도 1회씩
     apt = next(i for i in out["trip"]["items"] if i["id"] == "APT-1")
-    assert c.post("/chat/confirm", json={"card_id": out["card"]["card_id"]}).is_success
+    done = c.post("/chat/confirm", json={"card_id": out["card"]["card_id"]})
+    assert done.is_success
     after = next(i for i in c.get("/trip").json()["items"] if i["id"] == "APT-1")
     assert after != apt
+    # 사람과의 약속을 바꾸면 상대에게 보낼 문구 초안이 붙는다(앱은 보내지 않음)
+    assert "상대에게 보낼 문구 초안" in done.json()["reply"] and "20:45에서 21:15로 미뤄도" in done.json()["reply"]
 
 
 def test_chat_agent_failure_falls_back_to_rules(monkeypatch):
@@ -155,19 +158,24 @@ def test_hidden_context_and_all_citations_are_kept(s):
     assert out["_travel_info"] == ("x",) and [c["quote"] for c in out["citations"]] == ["A", "B"]
 
 
-def test_no_confirm_notice_without_card(s):
+def test_two_cards_without_choice_propose_first_said(s):
+    # 사용자 결정(12/21): 변경이 둘이면 말한 순서대로 첫 번째만 제안
     ctx = routie.TurnContext(s, "q", api._now(s))
     for i in range(2):
         ctx.add("propose_edit", {"reply": f"카드{i}", "card": {"text": f"카드{i}", "action": {}}}, "lookup")
     ctx.add("get_trip_status", {"reply": "상태"}, "lookup")
-    out = routie.assemble(ctx, routie.RoutieReply(result_ids=["R1", "R2", "R3"]))
-    assert out["reply"] == "상태" and out["card"] is None
+    out = routie.assemble(ctx, routie.RoutieReply(result_ids=["R2", "R1", "R3"]))
+    assert out["card"]["text"] == "카드0" and "카드1" not in out["reply"] and "다른 변경은" in out["reply"]
 
 
 def test_number_pick_stays_on_rules(monkeypatch):
     c = _server(monkeypatch, "replay", _call("RoutieReply", {"clarification": "무엇을 고를까요?"}))
+    api._S["chat_options"] = [{"label": "A", "passed": False, "reason": "겹쳐요", "card": {}}] * 2
     out = c.post("/chat", json={"text": "2번으로"}).json()
-    assert "agent" not in out  # 직전 후보 목록에 묶인 후속은 규칙이 바로 처리
+    assert "agent" not in out  # 직전 일정 후보 목록에 묶인 번호 고르기는 규칙이 바로 처리
+    api._S["chat_options"] = []
+    out = c.post("/chat", json={"text": "2번으로"}).json()
+    assert "agent" in out  # 고를 목록이 없으면 에이전트가 판단한다
 
 
 @pytest.mark.parametrize("text, minutes", [("약속 한 시간 늦춰줘", 60), ("약속 세 시간 미뤄줘", 180)])
@@ -175,3 +183,160 @@ def test_korean_number_words_are_corrected_by_guard(s, text, minutes):
     model = _model(_call("propose_edit", {"item_id": "APT-1", "minutes": 90}),
                    _call("RoutieReply", {"proposal_result_id": "R1"}, "2"))
     assert _turn(s, text, model)["intent"]["minutes"] == minutes
+
+
+# --- 근처·실내 추천과 순서 고르기 (실제 평가 12/21에서 틀린 문장) ---
+
+@pytest.fixture
+def places(monkeypatch):
+    from eval import routie_agent_eval as ev
+    from reroute.pipeline import indoor_search, routes
+    monkeypatch.setattr(indoor_search, "search", lambda area, day, center=None, radius=3000.0: [dict(r) for r in ev.PLACES])
+    monkeypatch.setattr(routes, "leg", lambda o, d, dep, now: {"mode": "택시", "minutes": 10, "fare": 3000,
+                                                              "basis": "현재 교통", "provider": "카카오내비"})
+
+
+def _s25(monkeypatch, *calls):
+    c = _server(monkeypatch, "replay", *calls)
+    assert c.post("/reset", json={"scenario_id": "S25"}).is_success
+    return c
+
+
+def test_nearby_recommendation_then_ordinal_pick(monkeypatch, places):
+    c = _s25(monkeypatch, _call("recommend_places", {"kind": "nearby"}),
+             _call("RoutieReply", {"result_ids": ["R1"]}, "2"))
+    first = c.post("/chat", json={"text": "약속 전에 시간 좀 뜨는데 들를 만한 데 있어?"}).json()
+    assert first["agent"]["tools"] == ["recommend_places"] and "해안 박물관" in first["reply"]
+    assert "nearby_pending" in api._S  # 사본에서 만든 후속 선택 목록을 서버가 반영
+    monkeypatch.setattr(routie, "make_model", lambda mode: _model(
+        _call("pick_from_last_list", {"index": 2}), _call("RoutieReply", {"result_ids": ["R1"]}, "2")))
+    second = c.post("/chat", json={"text": "두 번째 거 괜찮네 그걸로"}).json()
+    assert second["agent"]["tools"] == ["pick_from_last_list"] and "작은 미술관" in second["reply"]
+
+
+def test_ordinal_word_not_stolen_by_travel_rule(monkeypatch, places):
+    c = _s25(monkeypatch, _call("pick_from_last_list", {"index": 1}), _call("RoutieReply", {"result_ids": ["R1"]}, "2"))
+    c.post("/chat", json={"text": "근처에 가볼 만한 곳 추천해줘"})  # 규칙(근처 추천)이 목록을 만든다
+    out = c.post("/chat", json={"text": "첫 번째 거로 할게"}).json()
+    assert out.get("agent", {}).get("tools") == ["pick_from_last_list"] and "해안 박물관" in out["reply"]
+
+
+def test_recommend_tool_does_not_touch_session(monkeypatch, places):
+    _s25(monkeypatch)
+    s = api._S
+    before = (s["state"].model_dump_json(), s.get("nearby_pending"))
+    ctx = routie.TurnContext(s, "q", api._now(s))
+    tools = {t.name: t for t in routie.make_tools(ctx)}
+    tools["recommend_places"].invoke({"kind": "nearby"})
+    assert (s["state"].model_dump_json(), s.get("nearby_pending")) == before
+    assert ctx.results["R1"].out["_session_set"]["nearby_pending"]
+
+
+# --- 복합 요청: 계획 → 도구 이어 쓰기 → 결과 종합 (Codex 회의·사용자 결정 12/21) ---
+
+def _calls(*calls, i="c"):
+    return AIMessage(content="", tool_calls=[{"name": n, "args": a, "id": f"{i}{k}"} for k, (n, a) in enumerate(calls)])
+
+
+def test_compound_plans_then_chains_and_records_steps(monkeypatch):
+    plan = {"todos": [{"content": "항공 지연 확인", "status": "in_progress"},
+                      {"content": "약속에 늦으면 변경안 준비", "status": "pending"}]}
+    c = _server(monkeypatch, "replay",
+                _calls(("write_todos", plan), ("get_trip_status", {"item_id": "APT-1"}), i="a"),
+                _call("propose_edit", {"item_id": "APT-1", "minutes": 30}, "b"),
+                _call("RoutieReply", {"result_ids": ["R1", "R2"], "proposal_result_id": "R2"}, "d"))
+    out = c.post("/chat", json={"text": "비행기 늦어서 약속에 늦을 것 같으면 약속 30분 미뤄줘"}).json()
+    steps = out["agent"]["steps"]
+    assert [(x["round"], x["tool"]) for x in steps] == [(1, "write_todos"), (1, "get_trip_status"), (2, "propose_edit")]
+    assert out["agent"]["plan"] == ["항공 지연 확인", "약속에 늦으면 변경안 준비"]
+    assert out["agent"]["did"] == "루티가 한 일: 일정 상태 확인 → 변경안 준비"
+    assert out["card"]["action"]["type"] == "edit_item"
+    assert api._S["chat"][-1]["did"] == out["agent"]["did"]  # 화면 한 줄용으로 대화 기록에 남김
+
+
+def test_single_question_has_no_did_line(s):
+    out = _turn(s, "렌터카 어떻게 됐어?", _model(_call("get_trip_status", {"item_id": "CAR-1"}),
+                                           _call("RoutieReply", {"result_ids": ["R1"]}, "2")))
+    assert out["agent"]["did"] is None and out["agent"]["steps"] == [{"round": 1, "tool": "get_trip_status", "result": "ok"}]
+
+
+def test_invented_change_keeps_lookup_and_asks(s):
+    model = _model(_calls(("get_trip_status", {"item_id": "APT-1"}), ("propose_edit", {"item_id": "APT-1", "minutes": 30})),
+                   _call("RoutieReply", {"result_ids": ["R1", "R2"], "proposal_result_id": "R2"}, "2"))
+    out = _turn(s, "약속 괜찮은지 보고 좀 미뤄줘", model)
+    assert out["card"] is None and out["agent"]["fallback"] is None
+    assert out["reply"].endswith("변경할 시간을 정확히 말씀해 주시면 다시 준비할게요.")
+
+
+def test_lookup_with_clarification_together(s):
+    out = _turn(s, "근처 갈 데 보고 산책 시간 적당히 미뤄줘", _model(
+        _call("get_trip_status", {}), _call("RoutieReply", {"result_ids": ["R1"], "clarification": "몇 분 미룰까요?"}, "2")))
+    assert out["reply"].endswith("몇 분 미룰까요?") and out["card"] is None
+
+
+@pytest.mark.parametrize("text, intent, ok", [
+    ("약속 30분 당겨줘", {"minutes": 30}, False), ("약속 30분 미뤄줘", {"minutes": -30}, False),
+    ("약속 좀 미뤄줘", {"minutes": 30}, False), ("약속 한 시간 미뤄줘", {"minutes": 60}, True),
+    ("약속 7시로 바꿔줘", {"at": "2027-05-24T19:20:00+09:00"}, False),
+    ("약속 7시 반으로 바꿔줘", {"at": "2027-05-24T19:30:00+09:00"}, True)])
+def test_numbers_check_direction_words_and_minutes(text, intent, ok):
+    assert routie._said_numbers_ok(routie.Result("R1", "propose_edit", {"intent": intent}, "proposal"), text) is ok
+
+
+def test_budget_skips_call_that_would_run_over(monkeypatch):
+    count = routie._Count()
+    budget = routie._Budget(None, paid=False, count=count)
+    count.longest = routie.TURN_BUDGET_S  # 지난 호출만큼 더 걸리면 예산을 넘긴다
+    budget.start -= 1
+    assert budget.middleware().before_model({"messages": []}, None) == {"jump_to": "end"} and budget.stopped == "time"
+
+
+def test_condition_without_lookup_stays_blocked_and_recorded(s):
+    # 앞선 조회 없이 조건만 붙은 변경은 _guard가 그대로 막고, 단계 기록도 성공이 아니다
+    out = _turn(s, "시간 되면 약속 30분 미뤄줘", _model(_call("propose_edit", {"item_id": "APT-1", "minutes": 30}),
+                                                 _call("RoutieReply", {"result_ids": ["R1"]}, "2")))
+    assert out["card"] is None and out["agent"]["steps"][0]["result"] == "unclear" and out["agent"]["did"] is None
+
+
+def test_time_stop_assembles_collected_results_without_rules(s, monkeypatch):
+    # 정리 호출 전에 시간이 다 되면 규칙 경로로 넘기지 않고, 이미 부른 도구 결과를 코드가 조합한다
+    monkeypatch.setattr(routie._Count, "on_llm_end", lambda self, *a, **k: setattr(self, "longest", 100.0))
+    out = _turn(s, "렌터카 어떻게 됐어?", _model(_call("get_trip_status", {"item_id": "CAR-1"}),
+                                           _call("RoutieReply", {"result_ids": ["R1"]}, "2")))
+    assert out["agent"]["fallback"] is None and out["agent"]["partial"] and out["by"] == "agent"
+    assert "바른렌터카" in out["reply"] and out["llm_calls"] == 1
+
+
+def test_status_of_several_items_in_one_call(s):
+    model = _model(_call("get_trip_status", {"item_ids": ["FLT-1", "CAR-1"]}),
+                   _call("RoutieReply", {"result_ids": ["R1", "R2"]}, "2"))
+    out = _turn(s, "비행기랑 렌터카 상태 알려줘", model)
+    assert out["agent"]["fallback"] is None and out["agent"]["tools"] == ["get_trip_status", "get_trip_status"]
+    assert "KE1207" in out["reply"] and "바른렌터카" in out["reply"] and out["llm_calls"] == 2
+
+
+def test_no_appointment_notice_for_vendor_items(s):
+    before = s["state"]
+    after = before.model_copy(deep=True)
+    car = next(i for i in after.items if i.id == "CAR-1")
+    car.pickup_at = "2027-05-24T19:30:00+09:00"
+    assert api._appointment_notice(before, after, "CAR-1") is None  # 업체 예약은 업체 요청 카드가 따로 있다
+
+
+def test_appointment_change_draft_replaces_late_notice(monkeypatch):
+    # 연락 초안 화면(마지막 개입 단계)에 바뀐 시간 문의 초안이 들어가고, 옛 시간 기준 지각 안내는 빠진다
+    monkeypatch.setenv("REROUTE_MODE", "cached")
+    c = TestClient(api.app)
+    c.post("/reset", json={"scenario_id": "S1"})
+    kinds = lambda: [d["kind"] for d in api._S["steps"][-1]["shown"]["drafts"]]
+    assert "late_notice" in kinds()
+    card = c.post("/chat", json={"text": "약속 30분 늦춰줘"}).json()["card"]
+    c.post("/chat/confirm", json={"card_id": card["card_id"], "ok": True})
+    drafts = c.get("/trip").json()["steps"][-1]["shown"]["drafts"]
+    assert "late_notice" not in kinds() and kinds().count("appointment_change") == 1
+    assert next(d for d in drafts if d["kind"] == "appointment_change")["text"].endswith("20:45에서 21:15로 미뤄도 괜찮을까요?")
+
+
+def test_appointment_draft_without_event_step_stays_in_chat():
+    s = {"steps": [{"decision": "monitor", "shown": {"drafts": []}}]}
+    assert api._attach_appointment_draft(s, "APT-1", "문구") is False and s["steps"][0]["shown"]["drafts"] == []
