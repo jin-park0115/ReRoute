@@ -39,6 +39,7 @@ it('시작 전에 채널과 읽기 범위를 보여 주고 확인값을 노출�
 it('실행 중에는 확인 시각과 중지 버튼이 보이고 다시 시작할 수 없다', () => {
   const running = render({ ...pending, phase: 'running', active: true, ticket: null,
     received: 2, last_ok: '2027-05-24T14:00:02+09:00' })
+  expect(running).toContain('aria-expanded="true"')
   expect(running).toContain('중지')
   expect(running).toContain('새 메시지 2건')
   expect(running).not.toContain('기록 없음')
