@@ -32,25 +32,29 @@ export function TripPicker({ trip, suggestion, busy, onPick, onReselect, onClose
     else onPick(target)
   }
 
+  // 여행 ID는 보여 주지 않는다. 이름이 같은 여행이 여럿일 때만 구분용으로 앞 4자리
+  const named = (label: string | null | undefined, id?: string | null) =>
+    (label || '내 여행') + (id && trips.filter(row => row.label === label).length > 1 ? ` · ${id.slice(0, 4)}` : '')
+
   return <>
     <button type="button" className="mt-2 max-w-full truncate rounded-xl bg-chosen-bg px-4 py-2 text-sm text-chosen"
       disabled={busy} onClick={() => { setTitle(''); refresh(); dialog.current?.showModal() }}>
-      {trip.label} · {trip.instance_id?.slice(0, 6)} ▾
+      {named(trip.label, trip.instance_id)} ▾
     </button>
     <dialog ref={dialog} onClose={onClose} aria-label="여행 선택"
       className="fixed inset-0 m-auto max-h-[80dvh] w-[min(92vw,400px)] overflow-y-auto rounded-3xl bg-white p-5 text-left shadow-xl backdrop:bg-black/40">
       <h2>{suggestion ? '어느 여행 이야기인가요?' : '내 여행'}</h2>
       <p className="sub">{suggestion ? '아직 보내지 않았어요. 여행을 고르면 그곳에만 보내요.' : '일정과 루티 대화를 함께 불러와요.'}</p>
       <button className="mt-3 w-full rounded-xl bg-chosen-bg p-3 text-left text-chosen" onClick={() => pick(null)}>
-        {trip.label} · {trip.instance_id?.slice(0, 6)}<br /><b>{suggestion ? '이 여행에 그대로 보내기' : '현재 여행'}</b>
+        {named(trip.label, trip.instance_id)}<br /><b>{suggestion ? '이 여행에 그대로 보내기' : '현재 여행'}</b>
       </button>
       {loading && <p className="sub">여행 목록을 불러오고 있어요.</p>}
       {failed && <button className="link" onClick={refresh}>목록 다시 불러오기</button>}
       {trips.filter(row => row.id !== trip.instance_id && (!suggestion || !row.finished_at)).map(row =>
         <button key={row.id} className="w-full border-b border-field py-3 text-left text-sm" onClick={() => pick(row)}>
           {row.needs_reselection
-            ? <>이전 예약 여행 · {row.id.slice(0, 6)}<br /><b>예약을 다시 선택해 새 여행 만들기</b></>
-            : <>{row.label || row.scenario_id} · {row.id.slice(0, 6)} {row.finished_at ? '· 종료' : ''}</>}
+            ? <>이전 예약 여행<br /><b>예약을 다시 선택해 새 여행 만들기</b></>
+            : <>{named(row.label, row.id)} {row.finished_at ? '· 종료' : ''}</>}
         </button>)}
       <form className="mt-4 flex gap-2" onSubmit={e => { e.preventDefault(); if (title.trim()) pick(title.trim()) }}>
         <input className="min-w-0 flex-1 rounded-xl border border-field px-3" placeholder="새 여행 이름" aria-label="새 여행 이름"

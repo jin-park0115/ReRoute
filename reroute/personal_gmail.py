@@ -1,6 +1,7 @@
 """로그인한 Google 계정의 여행 메일만 읽는다. 시연 수신함·캐시·모델과 공유하지 않는다."""
 import base64
 import hashlib
+import logging
 import re
 from datetime import UTC, datetime
 from time import monotonic
@@ -14,6 +15,7 @@ from reroute.agent import booking_extract as bx
 from reroute.pipeline import gmail
 from reroute.tools.loader import load_trip_state
 
+log = logging.getLogger(__name__)
 _BASE = "https://gmail.googleapis.com/gmail/v1/users/me/"
 _BOOKING = "in:inbox smaller:5M newer_than:1y {예약 예매 확정 이티켓 e-ticket reservation booking confirmation itinerary}"
 _NEWS = "in:inbox smaller:5M newer_than:30d {지연 결항 변경 취소 delayed cancelled canceled rescheduled}"
@@ -64,15 +66,41 @@ def inbox(request: Request, store, *, news=False) -> list[gmail.Mail]:
         raise HTTPException(503, "내 Gmail을 읽지 못했어요. 잠시 뒤 다시 시도해 주세요.") from None
 
 
+_AI_READ: dict[str, bx.Reading | None] = {}  # ponytail: 프로세스 메모리(사용자 해시가 든 메일 ID별). 재시작하면 다시 읽음
+
+
+def _not_new_booking(mail: gmail.Mail) -> bool:
+    """회신·취소·변경 메일은 새 예약으로 읽지 않는다(변경은 일정 맞추기가 따로 본다)."""
+    return bool(re.match(r"^\s*(re|답장|회신)\s*:", mail.subject, re.IGNORECASE)
+                or re.search(r"취소|결항|변경|cancel|reschedul", mail.subject, re.IGNORECASE))
+
+
+def reading(mail: gmail.Mail, ai=None) -> bx.Reading | None:
+    """AI(ai)가 있으면 AI가 메일을 읽고 예약인지·무슨 예약인지 정한다. 값은 classify가 원문 인용과 맞춰 본 것만 남긴다.
+    AI가 없거나(설정·하루 상한) 실패하면 규칙(read_booking)으로 읽는다."""
+    if _not_new_booking(mail):
+        return None
+    if ai is not None:
+        if mail.record_id in _AI_READ:
+            return _AI_READ[mail.record_id]
+        try:
+            got = ai(mail.model_copy(update={"text": gmail.new_text(mail.text)[:4000]}))  # 인용한 본문 줄만, 긴 광고 메일은 자름
+        except Exception:  # 모델 오류는 규칙으로 대신한다
+            log.warning("예약 메일 AI 읽기 실패: 규칙으로 읽음", exc_info=True)
+            got = None
+        if got is not None:
+            _AI_READ[mail.record_id] = None if got.kind == "other" else got
+            return _AI_READ[mail.record_id]
+    return read_booking(mail)
+
+
 def read_booking(mail: gmail.Mail) -> bx.Reading | None:
-    """명시된 날짜와 시각만 추출한다. 본문이나 첨부 파일을 외부 모델로 보내지 않는다."""
+    """규칙으로 명시된 날짜와 시각만 추출한다(AI를 못 쓸 때의 예비)."""
     subject = mail.subject
     body = gmail.new_text(mail.text)
-    if re.match(r"^\s*(re|답장|회신)\s*:", subject, re.IGNORECASE):
+    if _not_new_booking(mail):
         return None
-    if not re.search(r"예약\s*(확정|완료)|예매\s*완료|e-?ticket|이티켓|(?:reservation|booking)\s+confirm", subject + "\n" + body, re.IGNORECASE):
-        return None
-    if re.search(r"취소|결항|변경|cancel|reschedul", subject, re.IGNORECASE):
+    if not gmail._BOOKING.search(subject + "\n" + body):  # "예약이 확정되었습니다"·"e-티켓"도
         return None
 
     def field(pattern):
@@ -89,40 +117,44 @@ def read_booking(mail: gmail.Mail) -> bx.Reading | None:
         title = flight
     elif re.search("렌터카|렌트카|car rental", subject + body, re.IGNORECASE):
         kind, label = "rental", r"인수|픽업|pick[- ]?up"
-        location = field(r"(?:지점|픽업 장소|location)\s*[:：]\s*([^\n]{1,70})")
-        title = location
+        location = field(r"(?:지점\s*주소|주소|지점|픽업 장소|location|address)\s*[:：]\s*([^\n]{1,80})")
+        title = field(r"(?:업체|지점|회사)\s*[:：]\s*([^\n]{1,60})") or location
     elif re.search("체크인|체크인 마감|check.in|숙소|호텔", subject + body, re.IGNORECASE):
         kind, label = "hotel", r"체크인|check.in"
         location = field(r"(?:주소|address)\s*[:：]\s*([^\n]{1,80})")
-        title = field(r"(?:호텔|숙소|hotel)\s*[:：]\s*([^\n]{1,60})")
+        title = field(r"(?:호텔|숙소|hotel)\s*[:：]\s*([^\n]{1,60})") or field(r"^(.{2,40}?)\s*예약이\s*(?:확정|완료)")
     else:
         kind, label = "event", r"예약 일시|이용 일시|관람|공연|일시"
-        location = field(r"장소\s*[:：]\s*([^\n]{1,70})")
-        title = location
+        location = field(r"(?:주소|장소|address)\s*[:：]\s*([^\n]{1,80})")
+        title = field(r"(?:식당|매장|업체|공연|전시|장소)\s*[:：]\s*([^\n]{1,60})") or location
     when = rf"(?:{label})(?:\s*일시)?\s*[:：]?\s*"
     day = r"(?:\d{4}년\s*)?\d{1,2}월\s*\d{1,2}일|[A-Za-z]{3,9}\s+\d{1,2}(?:,?\s+\d{4})?"
     date = field(when + f"({day})")
     time = field(when + f"(?:{day})" + r"\s+(\d{1,2}:\d{2})\b(?!\s*[ap]m)")
-    deadline = field(r"(?:체크인 마감|영업 종료|인수 마감)\s*[:：]\s*(\d{1,2}:\d{2})")
+    # 마감: 이름 붙은 줄, 아니면 "체크인 15:00~22:00"·"영업시간: 08:00~21:00"처럼 범위의 끝
+    deadline = (field(r"(?:체크인 마감|영업 종료|인수 마감)\s*[:：]\s*(\d{1,2}:\d{2})")
+                or field(when + f"(?:{day})" + r"\s+\d{1,2}:\d{2}\s*[~\-–]\s*(\d{1,2}:\d{2})")
+                or field(r"(?:영업|운영)\s*시간\s*[:：]\s*\d{1,2}:\d{2}\s*[~\-–]\s*(\d{1,2}:\d{2})"))
     if not date or not time or (kind == "hotel" and not deadline):
         return None
     return bx.Reading(kind=kind, title=title or bx.Value(value=subject[:60], quote=subject[:60]),
                       flight=flight, location=location, date=date, time=time, deadline=deadline)
 
 
-def bookings(request: Request, store, period=None):
+def bookings(request: Request, store, period=None, ai=None):
+    """ai: 메일 한 통 → Reading(없으면 규칙만). api가 하루 상한 안에서 만든다."""
     template = load_trip_state()
     mails, readings = [], {}
     for mail in inbox(request, store):
         try:
-            if not (reading := read_booking(mail)):
+            if not (got := reading(mail, ai)):
                 continue
-            card = bx.classify(mail, reading, template, period)
+            card = bx.classify(mail, got, template, period)
         except (ValueError, OverflowError):
             continue
-        if card.at and (reading.kind != "flight" or "flight" in card.values):
+        if card.at and (got.kind != "flight" or "flight" in card.values):
             mails.append(mail)
-            readings[mail.record_id] = reading
+            readings[mail.record_id] = got
     if period is None:
         period = bx.flight_period(bx.cards_for(mails, readings, template))
     cards = bx.cards_for(mails, readings, template, period)
