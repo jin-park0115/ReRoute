@@ -72,6 +72,9 @@ def fresh_external():
 
     external._CACHE.clear()
     external._USED.update(day=None, calls=0)
+    from reroute import api  # 서버의 하루 모델 호출 한도도 테스트마다 비운다(루티 에이전트는 턴당 2~4회를 쓴다)
+
+    api._USED.update(day=None, calls=0)
 
 
 @pytest.fixture(autouse=True)

@@ -44,6 +44,7 @@ from reroute.agent import (
     chat_undo,
     indoor_chat,
     nearby_chat,
+    routie,
     taxi_chat,
     tools_read,
     travel_choices,
@@ -1280,10 +1281,16 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
         button = (body.card_id, body.choice) if body.choice is not None else None
         out = taxi_chat.reply(s, body.text, button, now=_now(s))
         taxi_reply = out is not None
+        # cached(녹화 재생)에는 아직 에이전트 녹화가 없어 기존 해석 녹화를 쓴다. 최종 재녹화 때 함께 녹화(#317)
+        use_agent = routie.enabled() and s["mode"] != "cached"
         if not out:
+            # 루티 에이전트가 켜져 있으면 이동·숙소 길 안내는 에이전트 도구(list_transport_options 등)가 고른다(#317)
             out = (indoor_chat.reply(s, body.text, _now(s), button)
                    or nearby_chat.reply(s, body.text, _now(s))
-                   or travel_choices.reply(s, body.text) or _booking_said(s, body.text)
+                   # 번호만 말한 고르기('2번으로')는 직전 카드의 후보 목록에 묶인 후속이라 규칙이 처리한다
+                   or (None if use_agent and not isinstance(travel_choices.travel_query.parse(body.text), int)
+                       else travel_choices.reply(s, body.text))
+                   or _booking_said(s, body.text)
                    or _schedule_request(body.text, s["state"], _now(s)))
         if out is None:
             # 소유권을 확인한 여행의 의도 해석만 허용한다. 후속 이벤트 모드는 유지한다.
@@ -1304,9 +1311,19 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
             last_id = s["chat"][-1]["id"] if s["chat"] else None
             context = previous[1] if previous and previous[0] == last_id else None
             query = chat.preview_followup(body.text, context, s["state"])
-            out = chat.reply(query, s["state"], mode, _now(s), active_booking_cards(s["state"], s["steps"]),
-                             s.get("bookings"), s.get("chat_options"), reserve,
-                             news=next((step["news"] for step in reversed(s["steps"]) if "news" in step), None))
+            news = next((step["news"] for step in reversed(s["steps"]) if "news" in step), None)
+            cards = active_booking_cards(s["state"], s["steps"])
+            tried = routie.turn(s, query, _now(s), mode, reserve, news, cards) if use_agent and mode != "cached" else None
+            if tried and "reply" in tried:
+                out = tried
+            elif tried:  # 에이전트 실패: 유료 재호출 없이 규칙만(이동 안내 → 기존 해석 규칙)
+                out = (travel_choices.reply(s, body.text)
+                       or chat.reply(query, s["state"], None, _now(s), cards, s.get("bookings"),
+                                     s.get("chat_options"), news=news))
+                out["agent"] = tried["agent"]
+            else:
+                out = chat.reply(query, s["state"], mode, _now(s), cards, s.get("bookings"),
+                                 s.get("chat_options"), reserve, news=news)
         taxi_chat.dismiss(s)
         s["cards"] = {k: v for k, v in s["cards"].items()
                       if v.get("action", {}).get("type") not in (indoor_chat.ACTION, taxi_chat.ACTION)}
