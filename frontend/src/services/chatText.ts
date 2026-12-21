@@ -60,7 +60,7 @@ export function splitReply(text: string, choices?: string[], index?: number | nu
       continue
     }
     owner = -1
-    const pieces = raw.length > LONG ? raw.split(BREAK) : [raw]
+    const pieces = raw.length > LONG && !/^(?:#{1,3}|[-•*])\s|\*\*/.test(raw) ? raw.split(BREAK) : [raw]
     for (const piece of pieces) {
       // '출처 … · 외부 예약은 하지 않아요.'처럼 줄 끝에 붙은 안내도 떼어 낸다
       const tail = piece.split(' · ')

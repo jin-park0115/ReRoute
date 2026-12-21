@@ -1,4 +1,4 @@
-// 루티 화면 위쪽의 Gmail·Slack 연동 상태. Gmail 토글은 감지를 쓸 수 있는 여행에서 '앱을 닫아도 지연·결항 확인'을 켜고 끈다
+// 연결 관리 시트의 Gmail·Slack 연동 상태. Gmail 토글은 감지를 쓸 수 있는 여행에서 '앱을 닫아도 지연·결항 확인'을 켜고 끈다
 import { useState } from 'react'
 import { Info } from 'lucide-react'
 import { gmailExpiresAt, googleRedirect } from '../../services/googleAuth'
@@ -18,7 +18,13 @@ function near(button: HTMLElement, id: string, width: number) {
   const pop = document.getElementById(id)
   if (!pop) return
   const r = button.getBoundingClientRect()
-  pop.style.top = `${r.bottom + 6}px`
+  const below = innerHeight - r.bottom - 14
+  const above = r.top - 14
+  const up = below < 320 && above > below
+  pop.style.maxHeight = `${Math.max(80, up ? above : below)}px`
+  pop.style.overflowY = 'auto'
+  pop.style.top = up ? 'auto' : `${r.bottom + 6}px`
+  pop.style.bottom = up ? `${innerHeight - r.top + 6}px` : 'auto'
   pop.style.left = `${Math.max(8, Math.min(r.left - 12, innerWidth - width - 8))}px`
 }
 
@@ -59,7 +65,7 @@ export function Connections({ status, trip, onUpdate }: {
   }
 
   return (<>
-    <ul className="absolute top-0 left-[21px] space-y-1 text-xs text-sub max-[370px]:left-3.5">
+    <ul className="divide-y divide-line text-sm">
       {(Object.keys(TEXT) as (keyof typeof TEXT)[]).map(name => {
         const control = name === 'Gmail' && !!watch && !!tripId
         const on = control ? watching : status[name]
@@ -67,16 +73,17 @@ export function Connections({ status, trip, onUpdate }: {
         const knob = <span className={`absolute top-0.5 size-3 rounded-full bg-white shadow transition-all ${on ? 'left-3.5' : 'left-0.5'}`} />
         const track = `relative h-4 w-7 rounded-full transition-colors ${on ? 'bg-primary' : 'bg-field'}`
         return (
-          <li key={name} className="flex items-center gap-1.5">
-            <span className="w-9 font-semibold" lang="en">{name}</span>
+          <li key={name} className="flex min-h-14 items-center gap-1.5">
+            <span className="font-bold" lang="en">{name}</span>
+            <span className="ml-auto text-xs text-sub">{control ? '앱을 닫아도 자동 감지' : on ? '연결됨' : '미연결'}</span>
             {control
               ? <button type="button" role="switch" aria-checked={on} aria-label="앱을 닫아도 지연·결항 확인" popoverTarget="gmail-watch"
                   onClick={e => near(e.currentTarget, 'gmail-watch', 300)}
                   disabled={busy || !onUpdate} className={`${track} before:absolute before:-inset-3.5`}>{knob}</button>
-              : <span role="img" aria-label={`${name} ${on ? '연동됨' : '연동 안 됨'}`} className={track}>{knob}</span>}
+              : <span role="img" aria-label={`${name} ${on ? '연동됨' : '연동 안 됨'}`} className="sr-only" />}
             <button type="button" popoverTarget={id} aria-label={`${name} 연동 안내`} onClick={e => near(e.currentTarget, id, 260)}
-              className="grid size-6 place-items-center text-mute">
-              <Info size={14} aria-hidden />
+              className="grid size-10 place-items-center text-mute">
+              <Info size={17} aria-hidden />
             </button>
             <p id={id} popover="auto" className="inset-auto m-0 w-max max-w-[260px] rounded-xl border border-field bg-white px-3 py-2 text-sm text-ink shadow-lg">
               {TEXT[name][status[name] ? 0 : 1]}

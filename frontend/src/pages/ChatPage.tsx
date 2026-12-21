@@ -1,15 +1,15 @@
-import { LoaderCircle, RotateCcw, SendHorizontal } from 'lucide-react'
+import { ChevronRight, LoaderCircle, RotateCcw, ArrowUp, ArrowDown, CarTaxiFront, CalendarClock, BedDouble, CarFront, Route, Undo2 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
-import { GmailNotice } from '../components/bookings/GmailNotice'
+import { FlightNotice } from '../components/bookings/GmailNotice'
+import { createPortal } from 'react-dom'
 import { ChatLog, UserBubble } from '../components/chat/ChatLog'
-import { myRoutie, Routie } from '../components/chat/Routie'
-import { airport } from '../components/common/labels'
+import { chooseRoutie, myRoutie, Routie, ROUTIE_NAMES, type RoutieSheet } from '../components/chat/Routie'
 import { Badge, BottomBar, type PageProps } from '../components/common/ui'
 import { API_URL, ApiError, confirmCard, controlSlack, getTrip, replayReply, resetTrip, sendChat, type ChatResult, type OnboardingTrip } from '../services/api'
 import { VendorReplies } from '../components/chat/VendorReplies'
-import { SlackPanel } from '../components/chat/SlackPanel'
+import { SlackPanel, SlackNoticeTarget } from '../components/chat/SlackPanel'
 import { TripPicker } from '../components/chat/TripPicker'
-import { Connections, connectionStatus } from '../components/chat/Connections'
+import { ConnectionSheet } from '../components/chat/ConnectionSheet'
 import { chooseTrip, type TripSummary } from '../services/api'
 import { otherTopic } from '../services/tripTopic'
 import { WeatherPanel } from '../components/chat/WeatherPanel'
@@ -21,7 +21,8 @@ const QUICK = ['오늘 일정에 변동 있어?', '호텔 체크인 괜찮아?',
 const reason = (e: unknown) => (e instanceof ApiError && (e.status < 500 || e.status === 503) ? e.message : '서버 응답을 받지 못했어요. 잠시 뒤 다시 시도해 주세요.')
 
 /** 여행 비서 루티(Routie, #111). 대화 기록은 서버(trip.chat)에만 있어 새로고침해도 그대로 돌아온다 */
-export function ChatPage({ r, go, askBooking, onReselect, onConnect, onAdd, onRestart }: PageProps & {
+export function ChatPage({ headerSlot, r, go, askBooking, onReselect, onConnect, onAdd, onRestart }: PageProps & {
+  headerSlot: HTMLSpanElement | null
   onReselect: (id: string) => void
   askBooking: boolean // 온보딩(#167)을 막 끝냄: 인사 뒤에 예약이 있는지 묻는다
   onConnect: () => void // 예약이 있다고 답함: 읽어 올 곳 고르기
@@ -38,10 +39,24 @@ export function ChatPage({ r, go, askBooking, onReselect, onConnect, onAdd, onRe
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [heldAt, setHeldAt] = useState<number | null>(null)
-  const [sheet] = useState(myRoutie)
+  const [sheet, setSheet] = useState(myRoutie)
+  const picker = useRef<HTMLDialogElement>(null)
+  const nameplate = (
+    <button type="button" aria-label="루티 캐릭터 선택" aria-haspopup="dialog"
+      className="relative -mt-2 inline-flex min-h-11 items-center justify-center"
+      onClick={() => picker.current?.showModal()}>
+      <span className="inline-flex items-center gap-0.5 rounded-full border border-[#cce9e3] bg-chosen-bg py-1 pr-2 pl-3.5 text-sm font-semibold leading-5 text-chosen">
+        Routie <ChevronRight size={14} className="opacity-70" aria-hidden />
+      </span>
+    </button>
+  )
   const [replies, setReplies] = useState(0) // 답을 받을 때마다 루티가 한 번 뛴다
+  const [slackTarget, setSlackTarget] = useState<HTMLDivElement | null>(null)
+  const [slack, setSlack] = useState<OnboardingTrip['slack']>()
   const end = useRef<HTMLDivElement>(null)
-  const taxiCard = useRef<HTMLDivElement>(null)
+  const composer = useRef<HTMLFormElement>(null)
+  const [showLatest, setShowLatest] = useState(false)
+  const replyAnchor = useRef<HTMLDivElement>(null)
 
   const show = (t: OnboardingTrip) => {
     setTrip(t)
@@ -56,9 +71,29 @@ export function ChatPage({ r, go, askBooking, onReselect, onConnect, onAdd, onRe
   }, [])
   useEffect(open, [open])
   useEffect(() => {
-    if (taxiCard.current && !sending && !error) taxiCard.current.scrollIntoView({ block: 'start' })
-    else if (trip?.chat.length || sending || error) end.current?.scrollIntoView({ block: 'end' })
-  }, [trip, sending, error])
+    const footer = composer.current?.closest('footer')
+    const marker = end.current
+    if (!footer || !marker || typeof ResizeObserver === 'undefined') return
+    const check = () => setShowLatest(marker.getBoundingClientRect().bottom > footer.getBoundingClientRect().top + 120)
+    const resize = new ResizeObserver(() => {
+      marker.style.height = 'max(0px, calc(' + footer.offsetHeight + 'px - 176px - env(safe-area-inset-bottom, 0px)))'
+      check()
+    })
+    resize.observe(footer)
+    const log = marker.parentElement?.querySelector('[role=log]')
+    if (log) resize.observe(log)
+    window.addEventListener('scroll', check, { passive: true })
+    return () => {
+      resize.disconnect()
+      window.removeEventListener('scroll', check)
+    }
+  }, [trip?.expires_at, trip?.instance_id])
+
+  useEffect(() => {
+    // 긴 답변은 첫 줄부터 읽고 짧은 답변은 페이지 끝에서 멈춘다.
+    if (replyAnchor.current && !sending && !error) replyAnchor.current.scrollIntoView({ block: 'start' })
+    else if ((trip && trip.chat.length > 0) || sending || error) end.current?.scrollIntoView({ block: 'end' })
+  }, [trip?.instance_id, trip?.chat.length, sending, error, replies])
 
   async function run(request: () => Promise<ChatResult>) {
     setBusy(true)
@@ -140,7 +175,6 @@ export function ChatPage({ r, go, askBooking, onReselect, onConnect, onAdd, onRe
   const missing = trip && !trip.schedule_log.length && !live?.watches.length ? missingWeather(trip.steps, trip.items) : []
   const notices = trip ? activeWeather(trip.items, live, trip.schedule_log.length ? [] : weatherNotices(trip.steps, trip.items)) : []
   const asking = askBooking && !trip?.chat.length // 답 대신 말을 걸면 버튼은 접는다
-  const place = airport(r.view?.flight?.location) || '내'
   const last = trip?.chat.at(-1)
   const taxiQuestions = trip?.scenario_id === 'custom' ? [
     ...(Object.keys(trip.taxi_airports ?? {}).length ? ['공항 택시 견적 보여줘'] : []),
@@ -150,47 +184,87 @@ export function ChatPage({ r, go, askBooking, onReselect, onConnect, onAdd, onRe
   ] : []
   const waiting = !!last?.card && last.role === 'assistant' // 확인 카드에 답을 기다리는 중
   const quick = API_URL && trip && !trip.expires_at && !asking && last?.card?.action.type !== 'airport_taxi' && (
-    <div className="mb-2 flex w-full min-w-0 gap-2 overflow-x-auto overscroll-x-contain py-1 whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>button]:shrink-0" aria-label="빠른 질문" role="group">
+    <div className="mb-2 flex w-full min-w-0 gap-2 pr-5 [mask-image:linear-gradient(to_right,black_95%,transparent)] overflow-x-auto overscroll-x-contain whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>button]:inline-flex [&>button]:shrink-0 [&>button]:items-center [&>button]:gap-1.5 [&>button:hover]:bg-chosen-bg [&_svg]:text-primary" aria-label="빠른 질문" role="group">
       {lastChange?.after && !lastChange.undo && !trip.chat.at(-1)?.card && (
-        <button disabled={busy} type="button" className="min-h-11 rounded-3xl border border-field px-4 text-sm font-normal"
-          onClick={() => say('마지막 일정 변경 되돌리기')}>마지막 일정 변경 되돌리기</button>
+        <button disabled={busy} type="button" className="min-h-11 rounded-full border border-[#dce9e7] bg-[#f8fbfa] px-3.5 text-[13px] font-medium"
+          onClick={() => say('마지막 일정 변경 되돌리기')}><Undo2 size={15} aria-hidden />마지막 일정 변경 되돌리기</button>
       )}
-      {[...taxiQuestions, ...QUICK].map((q) => (
-        <button disabled={busy} key={q} type="button" onClick={() => say(q)} className="min-h-11 rounded-3xl border border-field px-4 text-sm font-normal">{q}</button>
-      ))}
+      {[...taxiQuestions, ...QUICK].map((q) => {
+        const Icon = q.includes('택시') ? CarTaxiFront : q.includes('호텔') ? BedDouble
+          : q.includes('렌터카') ? CarFront : q.includes('이동') ? Route : CalendarClock
+        return (
+        <button disabled={busy} key={q} type="button" onClick={() => say(q)} className="min-h-11 rounded-full border border-[#dce9e7] bg-[#f8fbfa] px-3.5 text-[13px] font-medium"><Icon size={16} aria-hidden />{q}</button>
+        )
+      })}
     </div>
   )
+  const welcome = trip && !trip.expires_at && trip.chat.length === 0 && !sending && !busy && !error &&
+    !askBooking && !trip.gmail_monitor?.notice && !slack?.notices?.length && !notices.length && !missing.length && !live && !trip.vendor_requests.length
+  const pose = error ? 'failed' : busy ? 'running' : waiting ? 'waiting' : 'idle'
   return (
     <>
       <div className="fade-in">
-        {/* 대화하는 동안 위에 떠 있는 루티 */}
-        <div className="sticky top-0 z-10 -mx-[21px] flex flex-col items-center bg-gradient-to-b from-white from-75% to-white/0 px-[21px] pt-2 pb-3 max-[370px]:-mx-3.5">
-          {trip && !trip.expires_at && trip.scenario_id !== 'custom' && (
-            <button type="button" className="link absolute top-0 right-[21px] flex items-center gap-1 max-[370px]:right-3.5" disabled={busy} onClick={restart}>
-              <RotateCcw size={15} aria-hidden /> 시연 초기화
-            </button>
+        <h1 className="sr-only">루티</h1>
+        <dialog ref={picker} aria-label="루티 캐릭터 선택" className="fixed inset-0 m-auto w-[min(92vw,360px)] rounded-3xl bg-white p-4 shadow-xl backdrop:bg-black/40">
+          <h2 className="mt-0 text-center">루티 캐릭터 선택</h2>
+          <div className="my-3 grid grid-cols-4 gap-1">
+            {(Object.keys(ROUTIE_NAMES) as RoutieSheet[]).map(id => (
+              <button key={id} type="button" aria-label={ROUTIE_NAMES[id]} aria-pressed={sheet === id}
+                className="grid place-items-center rounded-xl py-2 aria-pressed:bg-chosen-bg aria-pressed:ring-2 aria-pressed:ring-primary"
+                onClick={() => { chooseRoutie(id); setSheet(id); picker.current?.close() }}>
+                <Routie sheet={id} size={56} still />
+              </button>
+            ))}
+          </div>
+          <button type="button" className="link min-h-11 w-full" onClick={() => picker.current?.close()}>닫기</button>
+        </dialog>
+        {trip && <div className={'sticky top-0 z-10 mb-3 grid min-h-14 items-center gap-x-1 ' +
+          (welcome ? 'grid-cols-[1fr_auto]' : 'grid-cols-[1fr_auto_1fr]')}>
+          <div aria-hidden="true" className="pointer-events-none absolute -inset-x-1 -top-1 -bottom-6 -z-10 bg-linear-to-b from-white/95 via-white/70 to-white/20 backdrop-blur-[2px] [mask-image:linear-gradient(black_70%,transparent)]" />
+          {trip.instance_id ? <TripPicker trip={trip} suggestion={suggestion} busy={busy} onPick={pick} onReselect={onReselect}
+            onClose={() => setSuggestion('')} onList={setLabels} /> :
+            <span className="min-w-0 break-words text-sm font-bold text-chosen">{trip.label || '내 여행'}</span>}
+          {!welcome && (
+            <div className="flex flex-col items-center">
+              <div className="bg-[radial-gradient(ellipse_closest-side,#dcf6ef,transparent)] drop-shadow-[0_3px_3px_rgba(0,85,75,0.12)]">
+                <Routie size={100} sheet={sheet} pose={pose} burstKey={replies} />
+              </div>
+              {nameplate}
+            </div>
           )}
-          {trip && !trip.expires_at && <Connections status={connectionStatus(trip)} trip={trip} onUpdate={busy ? undefined : show} />}
-          <Routie sheet={sheet} pose={error ? 'failed' : busy ? 'running' : waiting ? 'waiting' : 'idle'} burstKey={replies} />
-          <h1 className="-mt-0.5 rounded-full border border-field bg-white px-3 py-0.5 text-[13px] leading-normal tracking-normal text-primary">
-            <span className="sr-only">루티 </span><span lang="en">Routie</span>
-          </h1>
-          {trip?.instance_id && <TripPicker trip={trip} suggestion={suggestion} busy={busy} onPick={pick} onReselect={onReselect}
-            onClose={() => setSuggestion('')} onList={setLabels} />}
-          {trip?.gmail_monitor && <GmailNotice compact key={trip.instance_id} monitor={trip.gmail_monitor} tripId={trip.instance_id} onUpdate={busy ? undefined : show} />}
-        </div>
-        <p className="sub text-center">{trip?.expires_at ? '종료된 여행이에요. ' + new Date(trip.expires_at).toLocaleDateString('ko-KR') + '에 삭제돼요.'
-          : trip?.instance_id ? '선택한 여행에 대화가 저장돼요. 설정에서 이 여행의 대화만 지울 수 있어요.'
-          : place + ' 여행 일정과 연결된 여행 비서예요'}</p>
+          <div className="flex min-w-0 flex-wrap items-center justify-end">
+            {!trip.expires_at && trip.scenario_id !== 'custom' && (
+              <button type="button" aria-label="시연 초기화" className="link grid size-11 shrink-0 place-items-center" disabled={busy} onClick={restart}>
+                <RotateCcw size={16} aria-hidden />
+              </button>
+            )}
+            {!trip.expires_at && headerSlot && createPortal(<ConnectionSheet key={trip.instance_id} trip={{ ...trip, slack: slack ?? trip.slack }} error={error} onUpdate={busy ? undefined : show} onBookings={() => go('bookings')}>
+              <SlackNoticeTarget.Provider value={{ target: slackTarget, onStatus: setSlack }}>
+                <SlackPanel key={trip.instance_id} initial={trip.slack} busy={busy} onConfirm={confirm}
+                  onAction={(action, value, lookback, consent) => void run(() => controlSlack(action, value, lookback, consent))} />
+              </SlackNoticeTarget.Provider>
+            </ConnectionSheet>, headerSlot)}
+          </div>
+        </div>}
+        {trip?.expires_at && <p className="sub text-center">종료된 여행이에요. {new Date(trip.expires_at).toLocaleDateString('ko-KR')}에 삭제돼요.</p>}
+        {trip?.gmail_monitor && <FlightNotice monitor={trip.gmail_monitor} />}
 
         {!API_URL && <div className="box"><b>지금은 루티와 대화할 수 없어요</b><p className="sub">서버에 연결되어 있지 않아요. 다른 화면은 그대로 볼 수 있어요.</p></div>}
         {trip && !linked && <p className="box text-sm">다른 화면과 서버의 진행 단계가 달라요. 여기서 바꾼 내용은 다른 화면에 반영되지 않아요.</p>}
 
         <div role="log" aria-live="polite" aria-label="대화">
-          {trip && <div className="box mr-8 rounded-tl-md">안녕하세요, 여행 비서 루티예요. 일정이 어떻게 됐는지 묻거나, 바꾸고 싶은 것을 말씀해 주세요. 바꾸기 전에는 꼭 확인을 받을게요.</div>}
+          {welcome && <div className="flex min-h-[max(190px,calc(100dvh-370px))] flex-col items-center justify-center text-center">
+            <div className="relative isolate">
+              <div aria-hidden className="absolute -inset-x-16 -inset-y-12 -z-10 bg-[radial-gradient(ellipse_closest-side,#d8f5ed,transparent)]" />
+              <Routie size={128} sheet={sheet} />
+            </div>
+            {nameplate}
+            <p className="mt-3 text-xl font-bold tracking-tight">무엇을 도와드릴까요?</p>
+            <p className="mt-1 text-sm text-sub">일정 확인부터 이동 방법까지 도와드릴게요.</p>
+          </div>}
           {trip && askBooking && (
             <>
-              <div className="box mr-8 rounded-tl-md">이미 예약된 일정이 있나요?</div>
+              <div className="my-5 text-base leading-[1.65]">이미 예약된 일정이 있나요?</div>
               {asking && !sending && (
                 <div role="group" aria-label="이미 예약된 일정이 있나요?" className="mt-3 flex gap-2">
                   <button type="button" className="min-h-11 flex-1 rounded-xl bg-primary px-3 text-white" onClick={onConnect}>있어요, 불러올게요</button>
@@ -205,13 +279,13 @@ export function ChatPage({ r, go, askBooking, onReselect, onConnect, onAdd, onRe
             </a>
             : <WeatherNotice key={w.item_id} advice={w} tz={trip.tz} />)}
           {missing.length > 0 && <p className="box">{missing.join(', ')} 일정은 예보가 부족해 이동 추천을 보류해요.</p>}
-          {trip && <ChatLog chat={trip.chat} tz={trip.tz} heldAt={heldAt} busy={busy} taxiCard={taxiCard}
+          {trip && <ChatLog animateLatest={replies > 0} key={trip.instance_id} chat={trip.chat} tz={trip.tz} heldAt={heldAt} busy={busy} replyAnchor={replyAnchor}
             onConfirm={confirm} onChoose={(choice, pick) => deliver(choice, trip, false, pick)} />}
-          {trip?.airport_taxi_notice && last?.text !== trip.airport_taxi_notice && <p role="status" className="box mr-8 rounded-tl-md">{trip.airport_taxi_notice}</p>}
+          {trip?.airport_taxi_notice && last?.text !== trip.airport_taxi_notice && <p role="status" className="my-5 text-base leading-[1.65]">{trip.airport_taxi_notice}</p>}
           {sending && <UserBubble text={sending} />}
           {(busy || (API_URL && !trip && !error)) && (
             <p className="sub mt-4 flex items-center gap-2"><LoaderCircle size={16} className="animate-spin" aria-hidden />
-              {trip ? '확인하고 있어요' : '루티를 부르고 있어요.'}</p>
+              {trip ? '루티가 확인하고 있어요' : '루티를 부르고 있어요.'}</p>
           )}
         </div>
         {error && (
@@ -224,8 +298,7 @@ export function ChatPage({ r, go, askBooking, onReselect, onConnect, onAdd, onRe
 
         {trip && !trip.expires_at && live && <WeatherPanel key={live.trip_key} data={live} error={r.weather.error}
           items={trip.items} tz={trip.tz} busy={busy || !!r.weather.saving} onChange={r.weather.change} />}
-        {trip && !trip.expires_at && <SlackPanel key={trip.instance_id} initial={trip.slack} busy={busy} onConfirm={confirm}
-          onAction={(action, value, lookback, consent) => void run(() => controlSlack(action, value, lookback, consent))} />}
+        <div ref={setSlackTarget} aria-live="polite" className="empty:hidden" />
 
         {trip && <VendorReplies items={trip.items} tz={trip.tz} busy={busy} onReplay={async (id, outcome) => {
           if (!(await run(() => replayReply(id, outcome)))) await getTrip().then(show, () => undefined)
@@ -240,18 +313,29 @@ export function ChatPage({ r, go, askBooking, onReselect, onConnect, onAdd, onRe
             ))}
           </details>
         )}
-        <div ref={end} className={quick ? 'h-[60px] scroll-mb-[184px]' : 'scroll-mb-[184px]'} />
+        <div ref={end} className="h-12 scroll-mb-[calc(184px+env(safe-area-inset-bottom))]" />
       </div>
       <BottomBar page="chat" go={go} cta={API_URL && !trip?.expires_at && (
         <>
+          {showLatest && <div className="absolute inset-x-0 bottom-full mb-3 flex justify-center pointer-events-none">
+            <button type="button" aria-label="최신 대화로 이동" className="pointer-events-auto grid size-11 place-items-center rounded-full border border-field bg-white text-primary shadow-md"
+              onClick={() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })}>
+              <ArrowDown size={20} aria-hidden />
+            </button>
+          </div>}
           {quick}
-          <form className="flex items-center gap-2" onSubmit={(e: FormEvent) => { e.preventDefault(); void say(text) }}>
-            <input value={text} onChange={(e) => setText(e.target.value)} maxLength={500} disabled={!trip} enterKeyHint="send"
+          <form ref={composer} className="flex items-end gap-1 rounded-[26px] border border-[#cbdedb] bg-white p-1 pl-4 shadow-[0_2px_8px_#15463d09] transition-shadow focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/10" onSubmit={(e: FormEvent) => { e.preventDefault(); void say(text) }}>
+            <textarea rows={1} value={text}
+              onKeyDown={e => {
+                if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return
+                e.preventDefault()
+                e.currentTarget.form?.requestSubmit()
+              }} onChange={(e) => setText(e.target.value)} maxLength={500} disabled={!trip} enterKeyHint="send"
               aria-label="루티에게 보낼 말" placeholder="루티에게 물어보세요"
-              className="min-h-[52px] min-w-0 flex-1 rounded-2xl border border-field bg-white px-4 text-base" />
+              className="max-h-28 min-h-11 min-w-0 flex-1 resize-none bg-transparent py-2.5 text-base leading-6 placeholder:text-[#657d81] focus-visible:outline-none [field-sizing:content]" />
             <button type="submit" aria-label="보내기" disabled={busy || !trip || !text.trim()}
-              className="grid size-[52px] flex-none place-items-center rounded-2xl bg-primary text-white disabled:bg-[#b8c7c9]">
-              <SendHorizontal size={22} aria-hidden />
+              className="grid size-11 flex-none place-items-center rounded-full bg-primary text-white transition-colors disabled:bg-[#eaf3f1] disabled:text-[#73928c]">
+              <ArrowUp size={23} strokeWidth={2.4} aria-hidden />
             </button>
           </form>
         </>

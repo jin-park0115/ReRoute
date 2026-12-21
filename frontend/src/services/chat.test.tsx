@@ -497,6 +497,8 @@ describe('ChatLog', () => {
     for (const s of ['체크인 마감', '5월 24일 23:00', '숙소 도착 예상', '5월 25일 00:15', '체크인 문의 문구 복사']) {
       expect(open).toContain(s)
     }
+    expect(open).toContain('숙소에 미리 문의해 주세요')
+    expect(draw([user, hotel, done])).not.toContain('숙소에 미리 문의해 주세요')
     expect(draw([user, hotel, done])).not.toContain('체크인 문의 문구 복사')
     expect(draw([user, card])).not.toContain('체크인 문의 문구 복사')
     hotel.card!.hotel_checkin!.deadline = null
@@ -636,9 +638,43 @@ describe('루티 답변 가독성(1단계)', () => {
     expect(hrefs('https://www.google.com/mapsXYZ https://maps.google.com.evil.test/ https://maps.google.comx/')).toEqual([])
   })
 
-  it('카드 없는 짧은 답과 내 말은 전처럼 그대로 보인다', () => {
+  it('소제목, 목록, 강조만 해석하고 임의 HTML과 링크는 활성화하지 않는다', () => {
+    const html = draw([say('## 참고 사항\n- **체크인** 15:00~23:00\n- <img src=x> [보기](javascript:test)')])
+    for (const part of ['<h3', '<ul', '<li>', '<strong>체크인</strong>', '<strong>15:00~23:00</strong>', '&lt;img']) expect(html).toContain(part)
+    expect(html).not.toMatch(/<img|<a /)
+  })
+
+  it('예전 근거 답변은 원문과 일치할 때만 정리하고 출처는 접어 둔다', () => {
+    const label = 'ReRoute 예제 데이터 가정(HTL-1 checkin_until 23:00)'
+    const quote = '미연락 시 위약금이 생길 수 있어요.'
+    const text = '여행 자료에서 찾은 근거예요. 이 일정에 맞는 판단은 화면의 계산 결과를 따라 주세요.\n• "' + quote + '" (' + label + ')'
+    const citations = [{ source_record_id: 'fk', label, quote }]
+    const html = draw([{ ...say(text), citations }])
+    expect(html).not.toContain('checkin_until')
+    expect(html).toContain('예시 기준')
+    expect(html).toContain('<li>' + quote + '</li>')
+    expect(html).toContain('출처 1개')
+    expect(html).not.toContain('<details open')
+    expect(draw([{ ...say(text.replace(quote, '다른 내용')), citations }])).toContain('다른 내용')
+  })
+
+  it('예약 원문과 일치하는 마감만 요약하고 최신 일정 안내는 출처 안에 둔다', () => {
+    const quote = '체크인: 5월 24일 15:00~23:00 (23:00 이후 체크인 불가)'
+    const text = quote + '\n\n예약 메일은 예약할 때 기준이에요. 최신 일정은 내 일정에서 확인해 주세요.'
+    const citations = [{ source_record_id: 'mail', label: '해솔 스테이 예약 메일, 예약 당시 기준', quote }]
+    const html = draw([{ ...say(text), citations }])
+    const [body, sources] = html.split('<details')
+    expect(body).toContain('예약 당시 기준')
+    expect(body).toContain('해솔 스테이 체크인은 <strong>밤 11시까지</strong>')
+    expect(body).not.toContain('최신 일정')
+    expect(sources).toContain('최신 일정')
+    expect(sources).toContain(quote)
+    expect(draw([{ ...say(text.replace('15:00', '16:00')), citations }])).not.toContain('밤 11시까지')
+  })
+
+  it('짧은 답은 시간만 강조하고 내 말의 줄바꿈은 유지한다', () => {
     const html = draw([{ role: 'user', text: '안녕\n둘째 줄' } as ChatMessage, say('바른렌터카: 예약대로, 19:00 픽업이에요.')])
-    expect(html).toContain('<p>바른렌터카: 예약대로, 19:00 픽업이에요.</p>')
+    expect(html).toContain('<p>바른렌터카: 예약대로, <strong>19:00</strong> 픽업이에요.</p>')
     expect(html).not.toContain('font-semibold')
     expect(html).toContain('안녕\n둘째 줄')
   })

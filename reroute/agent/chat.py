@@ -608,7 +608,7 @@ def _item_status(state: TripState, item_id: str | None) -> str:
     return f"{name}: {STATUS_KO.get(item.status, item.status)}, {_hm(item.pickup_at, state)} 픽업이에요."
 
 
-NOT_FOUND = "여행 자료(실패 사례·받은 메일)에서 근거를 찾지 못했어요. 근거 없이 답하지 않을게요."
+NOT_FOUND = "여행 자료에서 답을 찾지 못했어요. 예약 이름이나 일정 날짜를 넣어 다시 물어봐 주세요."
 
 
 def _sentences(text: str) -> list[str]:
@@ -656,7 +656,8 @@ def find_sources(query: str, state: TripState, top_k: int = 2,
     shortcut: 키워드 겹침만 센다(벡터 검색 없음, 12/15 결정), 실제로 못 찾는 표현이 쌓이면 동의어·벡터 검색 검토."""
     tokens = re.findall(r"\w{2,}", query)
     until = "까지" in query
-    found = [{"source_record_id": k["id"], "quote": k["condition"], "label": k["source"]["title"],
+    found = [{"source_record_id": k["id"], "quote": k["condition"],
+              "label": "ReRoute 예제 기준" if k["source"]["type"] == "team_rule" else k["source"]["title"],
               "_src": {k["id"]: k["condition"]}} for k in search_failure_knowledge(query, top_k=top_k)]
     mails = tools_read.sources()
     pool = [(_hits(s, tokens), rid, s.strip(), f"받은 메일, {tools_read._RECORDS.get(rid, {}).get('sender') or '발신자 미상'}", mails)
@@ -677,6 +678,33 @@ def find_sources(query: str, state: TripState, top_k: int = 2,
             own.append({"source_record_id": rid, "quote": sentence, "label": label, "_src": src})
     return [{k: v for k, v in c.items() if k != "_src"} for c in own + found  # 내 메일을 먼저
             if verify_citations({"citations": [c]}, c["_src"])["ok"]]
+
+
+def _source_reply(citations: list[dict[str, str]]) -> str:
+    """검증된 원문만 사용한다. 분야가 다른 추가 검색 결과는 접힌 출처에만 둔다."""
+    if not citations:
+        return NOT_FOUND
+    sections = []
+    notes: dict[str, list[str]] = {}
+    topic = None
+    booking = False
+    for c in citations:
+        label, quote = c["label"], c["quote"]
+        if c["source_record_id"].startswith("FK-"):
+            category = c["source_record_id"].split("-")[1]
+            if topic and category != topic:
+                continue
+            topic = category
+            heading = "예시 기준" if label.startswith("ReRoute 예제") else "참고 사항"
+            notes.setdefault(heading, []).append(f"- {quote}")
+        else:
+            booking |= "예약 당시 기준" in label
+            sections.append(quote)
+    for heading, lines in notes.items():
+        sections.append(f"## {heading}\n" + "\n".join(lines))
+    sections.append("예약 메일은 예약할 때 기준이에요. 최신 일정은 내 일정에서 확인해 주세요."
+                    if booking else "이번 여행에 적용되는 계산 결과는 내 일정에서 확인해 주세요.")
+    return "\n\n".join(sections)
 
 
 def _won(n: int) -> str:
@@ -843,11 +871,7 @@ def respond(intent: Intent, state: TripState, now: datetime | None = None,
                             else "지금 확인할 대체 항공편 제안이 없어요.")
         case "ask":
             out["citations"] = find_sources(intent.query or "", state, bookings=bookings)
-            out["reply"] = ("여행 자료에서 찾은 근거예요. 이 일정에 맞는 판단은 화면의 계산 결과를 따라 주세요.\n"
-                            + "\n".join(f"• \"{c['quote']}\" ({c['label']})" for c in out["citations"])
-                            + ("\n예약 메일 시각은 예약할 때 기준이에요. 그 뒤 바뀐 일정은 화면에서 확인해 주세요."
-                               if any("예약 당시" in c["label"] for c in out["citations"]) else "")
-                            if out["citations"] else NOT_FOUND)
+            out["reply"] = _source_reply(out["citations"])
         case "edit" if not intent.item_id:
             out["reply"] = "어떤 일정을 바꿀까요? 일정 이름과 함께 말씀해 주세요. 예: '약속 30분 늦춰줘'"
         case "edit":
