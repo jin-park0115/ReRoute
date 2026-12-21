@@ -196,6 +196,7 @@ export interface ChatCard {
   hotel_checkin?: HotelCheckin
 }
 export interface ChatMessage {
+  id?: string
   historical_card?: boolean
   role: 'user' | 'assistant'
   text: string

@@ -9,22 +9,24 @@ export type Page = 'home' | 'itinerary' | 'messages' | 'alternatives' | 'setting
 export type Tone = 'warn' | 'ok' | 'neutral'
 
 /** onMenu: 내 여행 목록(계정이 있을 때만) */
-export function Header({ onHome, onMenu, onSettings, onBookings }: {
+export function Header({ actionRef, onHome, onMenu, onSettings, onBookings }: {
+  actionRef?: (node: HTMLSpanElement | null) => void
   onHome: () => void; onMenu?: () => void; onSettings?: () => void; onBookings?: () => void
 }) {
   return (
-    <header className="flex h-[66px] items-center justify-between gap-2.5">
+    <header className="flex h-[66px] items-center justify-between gap-1">
       <span className="flex items-center gap-1">
         {onMenu && (
           <button type="button" onClick={onMenu} aria-label="내 여행 목록" className="-ml-2.5 grid size-11 place-items-center rounded-full text-icon">
             <Menu size={22} strokeWidth={2} aria-hidden />
           </button>
         )}
-        <button type="button" onClick={onHome} aria-label="ReRoute 홈으로" className="flex min-h-11 items-center gap-1 text-[22px] font-bold tracking-[-1px] text-primary">
+        <button type="button" onClick={onHome} aria-label="ReRoute 홈으로" className="flex min-h-11 items-center gap-1 text-[22px] max-[350px]:text-lg font-bold tracking-[-1px] text-primary">
           <CornerUpRight size={22} strokeWidth={2.4} aria-hidden /> ReRoute
         </button>
       </span>
       <span className="flex items-center gap-1">
+        <span ref={actionRef} className="contents" />
         {onBookings && (
           <button type="button" onClick={onBookings} aria-label="예약 확인" className="grid size-11 place-items-center rounded-full text-icon">
             <Ticket size={20} strokeWidth={2} aria-hidden />

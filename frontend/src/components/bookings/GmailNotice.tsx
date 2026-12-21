@@ -7,8 +7,8 @@ type Monitor = NonNullable<ServerTrip['gmail_monitor']>
 
 /** 서버 Gmail 세션(처음 연결부터 55분)이다. 여행 데이터를 다시 요청하지 않아도 만료를 알린다.
  * 앱을 닫아도 감지(켜기·끄기)는 루티 화면의 Gmail 토글(chat/Connections)에서 한다. 여기서는 결과만 확인한다. */
-export function GmailNotice({ monitor, compact = false, tripId, onUpdate }: {
-  monitor: Monitor; compact?: boolean; tripId?: string; onUpdate?: (trip: OnboardingTrip) => void
+export function GmailNotice({ monitor, compact = false, inSheet = false, onAttention, tripId, onUpdate }: {
+  monitor: Monitor; compact?: boolean; inSheet?: boolean; onAttention?: (value: boolean) => void; tripId?: string; onUpdate?: (trip: OnboardingTrip) => void
 }) {
   const until = gmailExpiresAt()
   const [now, setNow] = useState(Date.now)
@@ -68,15 +68,10 @@ export function GmailNotice({ monitor, compact = false, tripId, onUpdate }: {
     }
   }, [watching, unavailable, tripId, enabled, busy, watch?.status, watch?.version])
 
-  const notice = monitor.notice
-  const panel = <>
-    {notice && <section role="status" className="box my-2 text-sm">
-      <b>항공사 메일 · {notice.flight} {notice.cancelled ? '결항 안내' :
-        notice.unclear || !notice.after ? '변경 내용 확인 필요' : '도착 예정 ' + notice.after.slice(5, 16).replace('T', ' ')}</b>
-      {notice.priority && <p className="mt-1">{notice.priority}</p>}
-    </section>}
-  </>
+  const panel = !inSheet && <FlightNotice monitor={monitor} />
   const paused = !watching && !unavailable && (until <= now || monitor.error === 'reconnect')
+  const attention = paused || unavailable || watch?.status === 'reconnect' || monitor.error === 'unavailable'
+  useEffect(() => { onAttention?.(attention) }, [attention, onAttention])
   if (compact && paused) return <>{panel}<section role="status" className="mt-2 flex w-full items-center justify-between gap-2 rounded-xl bg-warn-bg px-3 text-sm text-warn">
     <span>{error ? '연결을 다시 시도해 주세요.' : '새 메일 확인이 멈췄어요.'}</span>
     <button type="button" disabled={busy} className="link min-h-11 shrink-0" onClick={reconnect}>Gmail 다시 연결</button>
@@ -90,5 +85,16 @@ export function GmailNotice({ monitor, compact = false, tripId, onUpdate }: {
       <button type="button" disabled={busy} className="link min-h-11" onClick={reconnect}>Gmail 다시 연결</button>
     </section> : monitor.error === 'unavailable' &&
       <p role="status" className="box text-warn">새 메일을 확인하지 못했어요. 잠시 후 여행을 다시 열어 주세요.</p>}
+  </>
+}
+
+export function FlightNotice({ monitor }: { monitor: Monitor }) {
+  const notice = monitor.notice
+  return <>
+    {notice && <section role="status" className="box my-2 text-sm">
+      <b>항공사 메일 · {notice.flight} {notice.cancelled ? '결항 안내' :
+        notice.unclear || !notice.after ? '변경 내용 확인 필요' : '도착 예정 ' + notice.after.slice(5, 16).replace('T', ' ')}</b>
+      {notice.priority && <p className="mt-1">{notice.priority}</p>}
+    </section>}
   </>
 }

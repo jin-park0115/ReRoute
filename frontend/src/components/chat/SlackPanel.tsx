@@ -1,7 +1,20 @@
-import { useEffect, useState } from 'react'
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 import { Check, ChevronDown, ClipboardList, Hash, MessageCircle, Square, ShieldCheck } from 'lucide-react'
 import { getSlackWatch, type SlackStatus, type SlackAction, type SlackNotice, type SlackPlan } from '../../services/api'
 import { SlackAccount } from './SlackAccount'
+import { createPortal } from 'react-dom'
+
+// 연결 관리는 시트에 두고, 같은 감지 결과의 일정 카드만 대화에 표시한다.
+export const SlackNoticeTarget = createContext<{
+  target: HTMLElement | null
+  onStatus: (status?: SlackStatus) => void
+} | null>(null)
+
+function NoticeArticle({ children }: { children: ReactNode }) {
+  const target = useContext(SlackNoticeTarget)?.target
+  const article = <article className="my-2 rounded-xl bg-slate-50 p-3 text-sm">{children}</article>
+  return target ? createPortal(article, target) : article
+}
 
 interface Props {
   initial?: SlackStatus
@@ -162,6 +175,8 @@ export function SlackPanel({ initial, busy, onAction, onConfirm }: Props) {
     return () => { done = true; clearTimeout(timer) }
   }, [initial, busy, shouldRefresh])
 
+  const onStatus = useContext(SlackNoticeTarget)?.onStatus
+  useEffect(() => { onStatus?.(status) }, [status, onStatus])
   const label = status?.live
     ? status.channel_id ? '그룹 DM · ' + status.channel_id : '그룹 DM'
     : status?.channel ? '#' + status.channel : '채널 연결'
@@ -183,7 +198,7 @@ export function SlackPanel({ initial, busy, onAction, onConfirm }: Props) {
       </div>
       <div aria-live="polite" aria-relevant="additions text">
         {status?.notices?.map(n => (
-          <article key={n.title + n.summary} className="my-2 rounded-xl bg-slate-50 p-3 text-sm">
+          <NoticeArticle key={n.title + n.summary}>
             <div className="flex items-center gap-1.5">
               <MessageCircle size={15} aria-hidden className="shrink-0 text-primary" />
               <b className="min-w-0 break-words">{status.live && n.change !== 'new' && '앱 일정 · '}{n.title}</b>
@@ -205,7 +220,7 @@ export function SlackPanel({ initial, busy, onAction, onConfirm }: Props) {
               </div>}
             </div>}
             <ScheduleReview notice={n} disabled={busy || offline || !!status.error} onConfirm={onConfirm} />
-          </article>
+          </NoticeArticle>
         ))}
       </div>
       {!!status?.plans?.length && <TripPlans plans={status.plans} />}
