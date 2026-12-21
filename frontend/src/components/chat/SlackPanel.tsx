@@ -169,6 +169,16 @@ export function SlackPanel({ initial, busy, onAction, onConfirm }: Props) {
             {n.phase === 'inferred' && <p className="mt-1">화제가 바뀌었지만 동의는 확인되지 않았어요.</p>}
             {n.phase === 'conflict' && <p className="mt-1">마지막으로 합의한 내용을 확인해 주세요.</p>}
             <p className="sub mt-2 break-words">{n.evidence}</p>
+            {n.question && <div className="mt-3 border-t border-field pt-3">
+              <p className="font-semibold text-primary">루티가 물어봐요</p>
+              <p className="mt-1 break-words leading-relaxed">{n.question}</p>
+              {!!n.options?.length && <div className="mt-2 flex flex-wrap gap-2">
+                {n.options.map(o => (
+                  <button key={o.choice_id} type="button" disabled={busy || offline || !!status.error}
+                    className={button + ' tabular-nums'} onClick={() => onAction('answer', o.choice_id)}>{o.label}</button>
+                ))}
+              </div>}
+            </div>}
             <ScheduleReview notice={n} disabled={busy || offline || !!status.error} onConfirm={onConfirm} />
           </article>
         ))}

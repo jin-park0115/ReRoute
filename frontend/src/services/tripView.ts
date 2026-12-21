@@ -47,7 +47,7 @@ export interface TripView {
   delayImpact?: Snapshot['delay_impact']
   offer: Offer | null
   chosen: Alternative | null // 반영했거나(승인) 고른(거절 후) 대안, 대기 중이면 추천 대안
-  rejection: { reason?: string; chosen?: string | null } | null
+  rejection: { reason?: string; chosen?: string | null; hasDrafts: boolean } | null
   question: { text: string; field?: string } | null
   vendor: Vendor | null
   last: RunLogLine | null // 직전 이벤트의 판단
@@ -232,7 +232,10 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
     offer.drafts = rejectStep.shown.drafts
     offer.citations = logOf(rejectStep)?.citations ?? []
   }
-  const rejection = rejectStep ? { reason: rejectStep.event.reason, chosen: rejectStep.event.chosen_instead } : null
+  const rejection = rejectStep ? {
+    reason: rejectStep.event.reason, chosen: rejectStep.event.chosen_instead,
+    hasDrafts: rejectStep.shown.drafts.some(d => d.kind !== 'schedule_diff'),
+  } : null
   const status = offer?.proposal?.status
   const chosenId = status === 'rejected' ? rejection?.chosen : offer?.recommended
   const chosen = offer?.alternatives.find((a) => a.id === chosenId && a.pass) ?? null

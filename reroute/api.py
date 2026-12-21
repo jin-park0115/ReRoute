@@ -180,8 +180,18 @@ def _news(state: TripState, event: Event, d: Decision) -> dict | None:
     common = set.intersection(*(set(i.at_risk) for i in impacts))  # 수하물을 모르면 두 갈래 모두 위험한 것만
     unknown = (len({frozenset(i.at_risk) for i in impacts}) > 1
                or any(i.transfer_time_unknown or i.unconfirmed for i in impacts))
-    return {"flight": event.flight, "before": event.before.isoformat(), "after": event.after.isoformat(),
+    return {"flight": event.flight, "flight_id": resolve_flight(state, event).id,
+            "before": event.before.isoformat(), "after": event.after.isoformat(),
             "at_risk": [i for i in impacts[0].at_risk if i in common], "unknown": unknown}
+
+
+def _assess_weather(s: dict, event: Event) -> Decision:
+    """알림·실행 기록과 별개로 이동 제한과 시간 대안의 근거를 갱신한다."""
+    decision = weather.handle(event, s["state"])
+    if decision.decision in ("intervene", "silent_duplicate") and decision.weather:
+        for advice in decision.weather:
+            s.setdefault("rain_advice", {})[advice.item_id] = advice.model_dump(mode="json")
+    return decision
 
 
 def _process(s: dict, event: Event) -> Decision:
@@ -192,11 +202,7 @@ def _process(s: dict, event: Event) -> Decision:
     if paid and _used_today() >= DAILY_LLM_CALLS:  # 이벤트마다 호출 전에 본다: 넘쳐도 이벤트 하나(최대 12회)까지
         raise HTTPException(429, f"오늘 실제 모델 호출 상한({DAILY_LLM_CALLS}회)에 닿았습니다. 시연 암호 없이 부르면 녹화 재생으로 동작합니다.")
     if event.source == "weather":
-        d = weather.handle(event, state)
-        if d.decision in ("intervene", "silent_duplicate") and d.weather:
-            # 새 알림을 보내지 않아도 최신 근거와 시간 대안은 갱신한다(원문 ID를 알림과 맞춘다).
-            for advice in d.weather:
-                s.setdefault("rain_advice", {})[advice.item_id] = advice.model_dump(mode="json")
+        d = _assess_weather(s, event)
         if getattr(event, "weather_item", None):
             # 실시간 예보는 시연 녹화의 단계 번호와 승인 순서를 바꾸지 않는다.
             if d.decision == "silent_duplicate":
@@ -245,10 +251,12 @@ def _process(s: dict, event: Event) -> Decision:
         elif event.type == "user_answer" and s["mode"] == "cached":
             d = agent.run(event, state, "cached", fallback_ground=True)
         elif s.get("restoring"):
-            tools_read.register_event(event)
-            d = agent.personalized_ground(event, state) or Decision(decision="hold", reason="최신 항공편 확인 필요")
-            if not d.proposal:
-                s.setdefault("unavailable", set()).add(event.event_id)
+            d = agent.ask_if_needed(event, state) if isinstance(s.get("saved_question"), trip_history.BaggageQuestion) else None
+            if not d:
+                tools_read.register_event(event)
+                d = agent.personalized_ground(event, state) or Decision(decision="hold", reason="최신 항공편 확인 필요")
+                if not d.proposal:
+                    s.setdefault("unavailable", set()).add(event.event_id)
         elif s.get("gmail") and event.type == "flight_arrival_changed" and event.source in ("email", "kac"):
             d = decide(event, state, s["mode"])
         elif s.get("personalized") and s["mode"] == "cached" and event.type == "flight_arrival_changed":
@@ -342,17 +350,33 @@ def _initialize(s: dict, scenario_id: str, demo_key: str | None, memory: trip_me
         clock = archive.clock or ("live" if scenario_id == "custom" else "demo")
         s.update(label=archive.label, scenario_time=archive.scenario_time, approved=archive.approved, clock=clock,
                  saved_ride=archive.ride)
+        if clock == "demo" and archive.baggage_question:
+            question = archive.baggage_question
+            if (question == "expired" or not events or events[0].occurred_at > archive.scenario_time
+                    or trip_history.BaggageQuestion.reference(state, events[0]) != question):
+                # 정정·결항·예약 교체 후에는 첫 지연을 다시 계산해 제안을 되살리지 않는다.
+                s["saved_question"], events = "expired", []
+            else:
+                s["saved_question"] = question
         if clock == "gmail" and not s["finished_at"] and gmail_api.trip_enabled():
             s["gmail"] = True
             s["gmail_booking"] = gmail_api.trip_booking(gmail_api.received(), state)
         if not s.get("restoring") and scenario_id != "custom" and not archive.approved:
             # 사용자가 명시적으로 시연을 다시 시작한 경우에만 새 요청으로 본다.
             state.proposals.clear()
+    forecasts = []
     if archive or s.get("restoring"):
         reopening = s.get("restoring")
         s["restoring"] = True
         if not archive and events:
             s["scenario_time"] = events[0].occurred_at
+        # 예제 여행은 저장 시점까지 본 예보만 다시 판정한다. 실시간 감시는 재조회 전까지 보류한다.
+        if not s["finished_at"] and s.get("clock", "demo") == "demo":
+            for event in events:
+                if event.source == "user" or event.occurred_at > s["scenario_time"]:
+                    break
+                if event.source == "weather" and not getattr(event, "weather_item", None):
+                    forecasts.append(event)
         # 과거 승인·명령을 실행하지 않는다. 예제의 첫 지연에 한해서만 지상 이동을 새로 계산한다.
         if s.get("approved") or s["finished_at"] or not events or events[0].type != "flight_arrival_changed":
             events = []
@@ -377,6 +401,8 @@ def _initialize(s: dict, scenario_id: str, demo_key: str | None, memory: trip_me
     s.update(scenario_id=scenario_id, mode="cached" if s.get("restoring") else _mode(demo_key), state=state, steps=[], seq=0,
              events={e.event_id: e for e in events}, onboarded=False, chat_options=[],
              chat=[], cards={}, bookings=chat.booking_sources(cards, mails, trip_id, state.trip_id))
+    for forecast in forecasts:
+        _assess_weather(s, forecast)
     for event in events:
         # 화면에서 응답할 차례가 된 시각까지만 진행한다. 예제의 승인·거절 내용은 쓰지 않는다.
         if not archive:
@@ -487,7 +513,11 @@ def _user_event(s: dict, type_: str, **fields) -> Decision:
     now = _now(s)
     event = Event(event_id=f"API-{s['seq']}", source="user", source_record_id=rid, type=type_,
                   trip_id=s["state"].trip_id, tz=s["state"].tz, occurred_at=now, **fields)
+    previous_bag = s["state"].traveler.get("checked_bag")
     decision = _process(s, event)
+    if (type_ == "user_answer" and fields.get("field") == "traveler.checked_bag" and "instance_id" in s
+            and previous_bag is None and s["state"].traveler.get("checked_bag") is not None):
+        s["overrides"].add("checked_bag")
     if decision.decision == "apply_approved" and s["scenario_id"] in ("S1", "S5"):
         for item in s["state"].items:
             if (item.id == "CAR-1" and getattr(item, "vendor_status", None) == "waiting"
@@ -881,7 +911,7 @@ def _clear_delay_cards(s: dict) -> None:
 
 class SlackIn(BaseModel, extra="forbid"):
     consent: bool = Field(default=False, strict=True)
-    action: Literal["select", "start", "stop", "status", "disconnect"]
+    action: Literal["select", "start", "stop", "status", "disconnect", "answer"]
     value: str = Field(default="", max_length=500)
     lookback: str = Field(default="now", pattern=r"^(now|24h|3d|7d|[0-9]{4}-[0-9]{2}-[0-9]{2})$")
 
@@ -1024,6 +1054,13 @@ def post_slack_watch(request: Request, body: SlackIn) -> JSONResponse:
         if body.action == "start" and slack_source.live_enabled() and not body.consent:
             _check_slack_access(request)
             raise HTTPException(412, "그룹 DM 참여자의 동의를 먼저 확인해 주세요.")
+        if body.action == "answer":  # 루티 질문에 시각을 고름(일정은 그대로, 확정이면 확인 카드가 뜬다)
+            _check_slack_access(request)
+            text, status = slack_cards.answer(s, body.value, _now(s))
+            if status == 404:
+                raise HTTPException(404, text)
+            _say(s, "assistant", text, external=True)
+            return JSONResponse({"reply": text, "by": "rules", "llm_calls": 0, "action": None, "card": None, "trip": _trip(s)})
         return _slack(request, s, body.action, body.value, body.lookback)
 
 

@@ -9,10 +9,13 @@ from zoneinfo import ZoneInfo
 from pydantic import AwareDatetime, BaseModel, Field, field_validator
 
 from reroute.agent.chat import mask
+from reroute.gates.recheck import superseded_question
 from reroute.pipeline.airport_taxi import Receipt, TaxiArrival, capture_arrival
+from reroute.pipeline.normalize import ChangeKey, normalize
+from reroute.tools.flight_match import resolve_flight
 from reroute.tools.indoor import place_coords as checked_place_coords
 from reroute.tools.timeutil import parse_aware
-from reroute.types import Item, Proposal, TripState
+from reroute.types import Event, Item, Proposal, TripState
 
 RETENTION = timedelta(days=30)
 ITEM_FIELDS = {
@@ -190,6 +193,38 @@ class RequestRecord(BaseModel, extra="forbid"):
     at: AwareDatetime
 
 
+class BaggageQuestion(BaseModel, extra="forbid"):
+    """예제 원문 대신 대기 질문이 가리키는 예약과 도착 변경만 저장한다."""
+
+    event_id: str
+    flight_id: str
+    occurred_at: AwareDatetime
+    change: ChangeKey
+
+    @classmethod
+    def reference(cls, state: TripState, event: Event):
+        key = normalize(event, state).key
+        flight = resolve_flight(state, event)
+        if key and flight:
+            return cls(event_id=event.event_id, flight_id=flight.id, occurred_at=event.occurred_at, change=key)
+        return None
+
+
+def _baggage_question(session):
+    if session.get("clock", "demo") != "demo" or session.get("finish") or session.get("finished_at"):
+        return None
+    state = session["state"]
+    asked = next((n for n in reversed(state.notified) if n.get("question") == "traveler.checked_bag"), None)
+    if not asked:
+        return session.get("saved_question")
+    original = Event.model_validate(asked["event"])
+    if superseded_question(original, asked, state):
+        return "expired"
+    if asked.get("answered") or state.traveler.get("checked_bag") is not None:
+        return None
+    return BaggageQuestion.reference(state, original) or "expired"
+
+
 class Itinerary(BaseModel, extra="forbid"):
     trip_id: str
     tz: str
@@ -205,6 +240,7 @@ class Itinerary(BaseModel, extra="forbid"):
     delay: Delay | None = None
     airport_taxi: Receipt | None = Field(default=None, exclude_if=lambda v: v is None)
     taxi_arrival: TaxiArrival | None = Field(default=None, exclude_if=lambda v: v is None)
+    baggage_question: BaggageQuestion | Literal["expired"] | None = Field(default=None, exclude_if=lambda v: v is None)
     settled: list[Proposal] | None = None
     clock: Literal["live", "demo", "gmail"] | None = None
 
@@ -250,6 +286,7 @@ class Itinerary(BaseModel, extra="forbid"):
             delay=session.get("active_delay"),
             airport_taxi=session.get("airport_taxi"),
             taxi_arrival=capture_arrival(session),
+            baggage_question=_baggage_question(session),
             trip_id=state.trip_id,
             tz=state.tz,
             items=items,

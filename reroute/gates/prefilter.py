@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from reroute.gates.recheck import pending_for_flight
+from reroute.gates.recheck import expire_cancelled_questions, pending_for_flight
 from reroute.gates.recurrence import preserve_pickups, review_pickups
 from reroute.pipeline.dedupe import dedupe
 from reroute.pipeline.normalize import normalize
@@ -17,6 +17,8 @@ UNKNOWN = ("마감 시각 확인 필요", "소요 시간 확인 필요")
 def gate_in(event: Event, state: TripState) -> dict[str, Any]:
     n = normalize(event, state)
     if n.status == "hold":
+        if event.type == "flight_cancelled":
+            expire_cancelled_questions(event, state)
         return {"pass": False, "decision": "hold", "reason": n.reason}
     if n.status == "unrelated":
         return {"pass": False, "decision": "silent_no_impact", "reason": n.reason}

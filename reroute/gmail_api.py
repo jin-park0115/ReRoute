@@ -14,7 +14,8 @@ from httplib2 import HttpLib2Error
 from reroute import flight_monitor as monitor
 from reroute.agent import agent, booking_extract
 from reroute.pipeline import gmail
-from reroute.tools.flight_match import departure_day, matching_flights
+from reroute.tools import schedule
+from reroute.tools.flight_match import departure_day, matching_flights, resolve_flight
 from reroute.tools.loader import load_trip_state
 from reroute.tools.timeutil import parse_aware
 from reroute.types import Event, TripState
@@ -185,7 +186,7 @@ def trip_booking(mails: list[gmail.Mail], state: TripState) -> dict | None:
 
 
 def _airport(s: dict) -> list[Event]:
-    """출발 당일 공항이 알려 준 새 도착 시각·결항 → 이벤트. 같은 보고는 ID(시각·상태)로 한 번만."""
+    """같은 편의 직전 유효 시각과 비교한다. 과거에 본 시각이라도 재지연·정시 복귀일 수 있다."""
     booking = s.get("gmail_booking")
     if not booking or not monitor.active or not (f := monitor.Flight.booking(booking)):
         return []
@@ -194,18 +195,51 @@ def _airport(s: dict) -> list[Event]:
     if not r or f.depart.date() != monitor.clock().date():
         return []
     cancelled = r.status == "cancelled"
-    if not cancelled and (not r.arrival or r.arrival == f.arrive):
+    # 비고에 지연이 남아도 도착 시각이 원래대로 정정될 수 있다. 빈 시각만 건너뛴다.
+    if not cancelled and r.arrival is None:
         return []
-    # ponytail: 메일과 공항 시각이 다를 때 공항 기준 위험을 따로 보여 주던 Inbox 표시는 옮기지 않았다. 관문이 최신 소식만 받는다
-    rid = f"kac-{f.key}-" + ("cancelled" if cancelled else f"{r.arrival:%H%M}")
-    if rid in s["gmail_seen"]:
+    rid = f"kac-{f.key}-" + ("cancelled" if cancelled else f"{r.checked.astimezone(UTC):%Y%m%dT%H%M%S%f}")
+    if rid in s.get("gmail_seen", ()):
         return []
     common = {"event_id": "EVT-" + rid, "source": "kac", "source_record_id": rid, "sender_verified": True,
               "trip_id": s["state"].trip_id, "flight": f.number, "occurred_at": r.checked}
+    event = Event(**common, type="flight_cancelled" if cancelled else "flight_arrival_changed",
+                  before=f.arrive, after=r.arrival)
+    item = resolve_flight(s["state"], event)
+    if not item or item.id in s.get("cancelled_arrivals", set()):
+        return []
+    notice = schedule._latest_arrival_notice(s["state"], item)
+    previous = parse_aware(notice["key"]["after"]) if notice else f.arrive
+    observed = parse_aware(notice["occurred_at"]) if notice else None
+    # 서버 재시작 후 승인한 견적의 최신 운항정보만 복원된 경우도 있다.
+    saved = s.get("taxi_arrival")
+    if (saved and saved.flight_id == item.id and saved.scheduled == f.arrive
+            and (not observed or (saved.observed_at and saved.observed_at > observed))):
+        previous, observed = saved.latest, saved.observed_at
+    last = s.get("kac_checked", {}).get(f.key)
+    if (last and r.checked <= last) or (observed and r.checked < observed):
+        return []
     if cancelled:
-        return [Event(**common, type="flight_cancelled", before=f.arrive, body=f"{f.number}편 공항 운항정보: 결항")]
-    return [Event(**common, type="flight_arrival_changed", before=f.arrive, after=r.arrival,
-                  body=f"{f.number}편 공항 도착 시각 {f.arrive:%H:%M}에서 {r.arrival:%H:%M}로 변경")]
+        event.body = f"{f.number}편 공항 운항정보: 결항"
+        return [event]
+    if r.arrival == previous:
+        # 변경이 없는 조회도 뒤늦게 도착한 과거 보고를 거를 기준이다.
+        s.setdefault("kac_checked", {})[f.key] = r.checked
+        return []
+    previous = previous.astimezone(f.arrive.tzinfo)
+    if previous.date() == f.arrive.date():  # 자정을 넘긴 지연도 원래 운항일의 예약에 연결한다.
+        event.before = previous
+    event.body = f"{f.number}편 공항 도착 시각 {previous:%H:%M}에서 {r.arrival:%H:%M}로 변경"
+    return [event]
+
+
+def pending_airport_change(s: dict, flight_id: str) -> Event | None:
+    """택시 요금 조회 중 감시 결과가 바뀌었는지 확인한다. 새 보고 처리는 다음 세션 요청에 맡긴다."""
+    for event in _airport(s):
+        item = resolve_flight(s["state"], event)
+        if item and item.id == flight_id:
+            return event
+    return None
 
 
 def _timeouts(state: TripState, seen: set) -> list[Event]:

@@ -252,3 +252,103 @@ def test_overlap_and_late_risk(room):
     assert "겹쳐" in notice(c)["blocked"] and "card" not in notice(c)
     change(w, "b", after=AT)
     assert "지각 위험" in notice(c)["card"]["impact"]
+
+
+MORNING = "2027-05-24T08:00:00+09:00"
+
+
+@pytest.mark.parametrize("whole", [True, False])
+def test_routie_asks_the_time_and_the_answer_still_needs_a_card(room, whole):
+    # 시각을 하나로 못 정한 말: 루티가 묻고, 사용자가 고른 시각도 일정을 바로 바꾸지 않는다(확정이면 확인 카드)
+    client, watch = room
+    before = api._S["state"].model_copy(deep=True)
+    change(watch, status="clue", after=None, question="친구와 저녁 약속 시각이 05/24 08:00 · 05/24 20:00 중 언제인가요?",
+           options=[MORNING, AT], confirm=whole)
+    asked = notice(client)
+    assert asked["question"].endswith("중 언제인가요?") and "card" not in asked
+    assert [o["label"] for o in asked["options"]] == ["05/24 08:00", "05/24 20:00"]
+    assert all(o["choice_id"].startswith("SLQ-") and "value" not in o for o in asked["options"])  # 원문 ID·값은 서버에만
+    r = client.post("/slack/watch", json={"action": "answer", "value": asked["options"][1]["choice_id"]})
+    assert r.is_success and "앱 일정은 아직 그대로" in r.json()["reply"]
+    assert api._S["state"].items == before.items
+    answered = notice(client)
+    assert "question" not in answered and "사용자가 시각을 고름" in answered["label"]
+    if not whole:
+        assert answered["phase"] == "clue" and "card" not in answered
+        return
+    assert answered["phase"] == "confirmed" and answered["card"]
+    assert confirm(client, answered["card"]["card_id"]).is_success
+    assert next(i for i in api._S["state"].items if i.id == "APT-1").at.startswith("2027-05-24T20:00")
+
+
+def test_stale_choice_is_refused(room):
+    client, _ = room
+    r = client.post("/slack/watch", json={"action": "answer", "value": "SLQ-" + "0" * 32})
+    assert r.status_code == 404
+
+
+# #266 악천후 이동 제한: Slack 합의 카드도 일반 채팅과 같은 날씨 검사를 거친다
+NOON = "2027-05-25T12:00:00+09:00"
+
+
+def _storm_room(monkeypatch, scenario):
+    for name in ("SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY", "REROUTE_SLACK_LIVE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("REROUTE_MODE", "cached")
+    monkeypatch.setattr(api, "_S", {})
+    client = TestClient(api.app)
+    assert client.post("/reset", json={"scenario_id": scenario}).is_success
+    watch = api._S["slack_watch"] = slack_watch.Watch()
+    watch.channel = slack_source.Channel("C123", "제주여행")
+    watch.generation = "start"
+    watch.signal = Event()
+    # "애월 해안 산책 정오 12시로 미룰까?" → "그래 ㅇㅋ"로 합의된 상태
+    change(watch, item_id="APT-1", item="애월 해안 산책", after=NOON)
+    return client, watch
+
+
+def _walk():
+    return next(i for i in api._S["state"].items if i.id == "APT-1")
+
+
+@pytest.mark.parametrize("scenario", ["S28", "S32"])
+def test_storm_blocks_the_slack_card(monkeypatch, scenario):
+    client, _ = _storm_room(monkeypatch, scenario)
+    before = _walk().model_dump()
+    held = notice(client)
+    assert "card" not in held and "이동 위험" in held["blocked"] and "날씨 때문에 시간 변경을 보류" in held["blocked"]
+    assert not any(w in held["blocked"] for w in ("대안", "다른 시간"))  # 변경을 유도하지 않는다
+    assert _walk().model_dump() == before and getattr(api._S["state"], "schedule_log", []) == []
+
+
+def test_restriction_after_the_card_is_refused_at_approval(monkeypatch):
+    from reroute.tools import weather
+
+    client, _ = _storm_room(monkeypatch, "S28")
+    check = weather.option_check
+    monkeypatch.setattr(weather, "option_check", lambda *a: ("", False))  # 카드를 띄울 때는 제한이 없었다
+    card = notice(client)["card"]["card_id"]
+    monkeypatch.setattr(weather, "option_check", check)  # 그 뒤 태풍으로 이동 제한
+    before, log = _walk().model_dump(), list(getattr(api._S["state"], "schedule_log", []))
+    r = confirm(client, card)
+    assert r.status_code == 409 and "이동 위험" in r.json()["reply"] and "적용하지 않았어요" in r.json()["reply"]
+    assert _walk().model_dump() == before and getattr(api._S["state"], "schedule_log", []) == log
+
+
+def test_caution_only_still_approves_with_the_weather_basis(monkeypatch):
+    client, _ = _storm_room(monkeypatch, "S25")  # 비 예보(주의)는 이동 제한이 아니다
+    shown = notice(client)
+    assert "강수 확률" in shown["card"]["impact"]
+    assert confirm(client, shown["card"]["card_id"]).is_success
+    assert _walk().at.startswith("2027-05-25T12:00")
+
+
+def test_declining_under_storm_keeps_the_schedule(monkeypatch):
+    from reroute.tools import weather
+
+    client, _ = _storm_room(monkeypatch, "S28")
+    monkeypatch.setattr(weather, "option_check", lambda *a: ("", False))
+    card = notice(client)["card"]["card_id"]
+    before = _walk().model_dump()
+    assert confirm(client, card, ok=False).is_success
+    assert _walk().model_dump() == before
