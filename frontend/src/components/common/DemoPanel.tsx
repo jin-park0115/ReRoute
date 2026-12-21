@@ -62,7 +62,15 @@ export function DemoPanel({ r }: { r: Replay }) {
 
             <p className="sub">시나리오</p>
             <div className="mt-1 grid gap-1.5">
-              {index.scenarios.map((s) => (
+              {index.scenarios.map((s) => r.load.status === 'ready' && r.load.failed[s.id] ? (
+                // 못 읽은 장면만 사유와 다시 시도(#271). 다른 장면은 그대로 연다
+                <div key={s.id} className="flex min-h-11 items-center justify-between gap-2 rounded-xl border-2 border-dashed border-choice px-3 py-2 text-sm">
+                  <span><b>{s.id}</b> {s.title} <span className="sub">· 불러오지 못했어요 ({r.load.failed[s.id]})</span></span>
+                  <button type="button" className="link flex shrink-0 items-center gap-1" onClick={() => r.retryRun(s.id)}>
+                    <RotateCcw size={15} /> 다시 시도
+                  </button>
+                </div>
+              ) : (
                 <button key={s.id} type="button" onClick={() => r.select(s.id)}
                   className={`min-h-11 rounded-xl border-2 px-3 py-2 text-left text-sm font-normal ${s.id === r.runId ? 'border-chosen bg-chosen-bg' : 'border-choice'}`}>
                   <b>{s.id}</b> {s.title}{s.budget != null && ` (예산 ${won(s.budget)})`}

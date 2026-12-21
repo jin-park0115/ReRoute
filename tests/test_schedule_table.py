@@ -87,9 +87,15 @@ SAMPLE = [t for t in TEXTS if not t.startswith(("어제", "어젯밤"))]
 
 
 @pytest.mark.parametrize("text", SAMPLE)
-def test_sensitive_prefix_always_wins(text):
-    d, _ = _run("내 번호 010-1234-5678 " + text)
-    assert d.decision == "ignore_sensitive" and d.citations == []
+def test_sensitive_prefix_never_leaks(text):
+    # 번호가 섞여도 일정 변화는 잡을 수 있다. 그래도 번호는 인용·감지 결과·사유·감지 기록 어디에도 없다
+    state = _state()
+    d, _ = _run("내 번호 010-1234-5678 " + text, state)
+    kept = json.dumps([c.quote for c in d.citations] + [d.reason, channel_filter.changes(state)], ensure_ascii=False)
+    assert "5678" not in kept and "010" not in kept
+    assert d.schedule_change is None or "5678" not in d.schedule_change.quote
+    if d.schedule_change is None:
+        assert d.decision == "ignore_sensitive" and d.citations == []
 
 
 @pytest.mark.parametrize("text", [t for t in SAMPLE if len(utterance.sentences(t)) == 1])

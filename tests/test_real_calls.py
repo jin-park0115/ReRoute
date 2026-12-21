@@ -98,3 +98,17 @@ def test_cache_miss_is_not_counted_as_replayed(provider, tmp_path, monkeypatch):
     (row,) = run_eval.run(["S1"], "cached", tmp_path / "out", meter)
     m = run_eval.manifest([row], meter, "cached", tmp_path / "out", run_eval.datetime.now(run_eval.UTC), {})
     assert row["status"] == "failed" and meter.total >= 1 and m["replayed_calls"] == 0
+    # 보고서·실행 기록 문구도 끝까지 재생된 단계(0)로 쓰고, 시도 수는 따로 적는다(#287 리뷰)
+    report = {"sets": {}}
+    assert "녹화 재생 0단계" in run_eval._calls(m) and f"시도 {meter.total}회" in run_eval._calls(m)
+    assert "녹화 재생 0단계" in run_eval.log_row(m, report)
+
+
+@pytest.mark.parametrize("small", ["gpt-6-luna", None])
+def test_cached_manifest_names_the_recorded_model(monkeypatch, tmp_path, small):
+    # .env가 애매한 판단을 Claude로 잡아도 cached 재생은 녹화 모델(make_model과 같은 기준)이다
+    monkeypatch.setattr(run_eval.config, "models", lambda: (small, "claude-sonnet-5-5"))
+    m = run_eval.manifest([], run_eval.CallMeter(), "cached", tmp_path, run_eval.datetime.now(run_eval.UTC), {})
+    assert m["models"] == {"small": agent_config.RECORDED_MODEL, "large": agent_config.RECORDED_MODEL}
+    m = run_eval.manifest([], run_eval.CallMeter(), "replay", tmp_path, run_eval.datetime.now(run_eval.UTC), {})
+    assert m["models"]["large"] == "claude-sonnet-5-5"

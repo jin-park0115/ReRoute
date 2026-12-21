@@ -25,6 +25,7 @@ from langchain_core.tracers.context import register_configure_hook
 
 from eval import grade
 from reroute import config
+from reroute.agent import cache
 from reroute.agent import config as agent_config
 from reroute.config import ModeError, resolve_mode
 from reroute.pipeline import runner
@@ -109,6 +110,7 @@ def run(ids: list[str], mode: str, out: Path, meter: CallMeter | None = None) ->
                              "llm_calls": 0})
                 continue
             meter.start()
+            before = dict(cache.ORIGIN)
             try:
                 res = runner.replay(sid, mode, out)
                 row = {"status": "ok", "reason": "", "path": Path(res["path"]).name,
@@ -117,7 +119,9 @@ def run(ids: list[str], mode: str, out: Path, meter: CallMeter | None = None) ->
                 row = {"status": "cap_exceeded", "reason": str(exc)}
             except Exception as exc:  # noqa: BLE001 — 녹화 없음·데이터 오류는 사유로 남기고 다음 시나리오로(run_many와 같음)
                 row = {"status": "failed", "reason": f"{type(exc).__name__}: {exc}"}
-            rows.append({"scenario_id": sid, **row, "llm_calls": meter.scenario})
+            # 실제 응답 출처(#268): 공급자 호출 수와 기록 재생 수. AI 호출 수(llm_calls)는 재생도 센다
+            origin = runner._origin(meter.scenario, cache.ORIGIN["cache"] - before["cache"])
+            rows.append({"scenario_id": sid, **row, "llm_calls": meter.scenario, "model_origin": origin})
     finally:
         _METER.reset(token)
     return rows
@@ -148,15 +152,16 @@ def manifest(rows, meter: CallMeter, mode: str, out: Path, started: datetime, pr
     cached = mode == "cached"
     cost = ({"amount": 0.0, "currency": prices.get("currency"), "missing_prices": []} if cached
             else estimate_cost(meter.tokens, prices))
-    if cached and not small:  # 키 없는 재생: 녹화한 모델 이름
+    if cached:  # cached는 .env와 상관없이 녹화한 모델로 재생한다(make_model과 같은 기준, #287 리뷰)
         small = large = agent_config.RECORDED_MODEL
     return {
         "run_id": out.name, "started_at": started.isoformat(), "finished_at": datetime.now(UTC).isoformat(),
         "commit": _git("rev-parse", "HEAD"), "dirty": bool(_git("status", "--porcelain", "--untracked-files=no")),
         "mode": mode, "models": {"small": small, "large": large},
         "caps": {"scenario": meter.scenario_cap, "run": meter.run_cap},
-        "llm_calls": meter.total,  # 상한 기준(모델 호출 시작 수). cached면 녹화 재생 단계 수
+        "llm_calls": meter.total,  # 상한 기준(모델 호출 시작 수). 재생 실패한 시도도 들어간다
         "paid_llm_calls": 0 if cached else meter.total, "replayed_calls": meter.ended if cached else 0,
+        "model_origin": {k: sum(r.get("model_origin", {}).get(k, 0) for r in rows) for k in ("provider", "cache")},
         "cap_exceeded": [r["scenario_id"] for r in rows if r["status"] == "cap_exceeded"],
         "tokens": {m: dict(c) for m, c in meter.tokens.items()},
         "cost_estimate": cost,
@@ -169,7 +174,9 @@ STATUS_KO = {"ok": "완료", "failed": "실패", "skipped": "건너뜀", "cap_ex
 
 def _calls(m: dict[str, Any]) -> str:
     if m["mode"] == "cached":
-        return f"유료 0회 · 녹화 재생 {m['llm_calls']}단계"
+        # 끝까지 재생된 단계만 센다. 녹화가 없어 멈춘 시도는 상한 집계(llm_calls)에만 남긴다(#287 리뷰)
+        tried = f" (시도 {m['llm_calls']}회)" if m["llm_calls"] != m["replayed_calls"] else ""
+        return f"유료 0회 · 녹화 재생 {m['replayed_calls']}단계{tried}"
     return f"{m['llm_calls']}회"
 
 
@@ -178,7 +185,9 @@ def report_md(m: dict[str, Any], report: dict[str, Any]) -> str:
     lines = [f"# 평가 실행 {m['run_id']}", "",
              f"- 커밋 `{m['commit'][:7]}`" + (" (커밋 안 된 변경 있음)" if m["dirty"] else ""),
              f"- 모드 `{m['mode']}` · 모델 `{m['models']['small']}` / 애매한 판단 `{m['models']['large']}`",
-             f"- AI 호출 {_calls(m)} (상한: 시나리오 {m['caps']['scenario']} · 전체 {m['caps']['run']})",
+             (f"- AI 호출 {_calls(m)} (상한: 시나리오 {m['caps']['scenario']} · 전체 {m['caps']['run']})"
+             f" · 실제 공급자 응답 {m['model_origin']['provider']} · 기록 재생 {m['model_origin']['cache']}"),
+             "- 실측으로 집계: " + _measured(report),
              "- 상한 초과: " + (", ".join(m["cap_exceeded"]) or "없음"),
              "- 추정 비용: " + (f"{cost['amount']} {cost['currency']}" if cost["amount"] is not None
                             else f"가격 미입력({', '.join(cost['missing_prices'])}), eval/prices.json에 넣으면 계산"),
@@ -186,6 +195,16 @@ def report_md(m: dict[str, Any], report: dict[str, Any]) -> str:
     lines += [f"| {r['scenario_id']} | {STATUS_KO[r['status']]} | {r['llm_calls']} | {r['reason'] or '—'} |"
               for r in m["scenarios"]]
     return "\n".join(lines) + "\n\n" + grade.markdown(report).replace("# 자동 채점 결과", "## 자동 채점", 1)
+
+
+def _measured(report) -> str:
+    """정확도에 들어간 실행 중 응답을 모두 공급자에서 받은 실행 수와 ID(#268). 규칙만 쓴 실행은 따로 센다."""
+    parts = []
+    for group, data in report["sets"].items():
+        runs, origins = data.get("measured_runs", []), data.get("origins", {})
+        parts.append(f"{group} 실측 {len(runs)}건" + (f"({', '.join(runs)})" if runs else "")
+                     + f" · 재생 {origins.get('cached', 0)} · 혼합 {origins.get('mixed', 0)} · 규칙만 {origins.get('rules', 0)}")
+    return " / ".join(parts) or "—"
 
 
 def _rate(report, group, key):
@@ -196,7 +215,8 @@ def _rate(report, group, key):
 def log_row(m: dict[str, Any], report: dict[str, Any]) -> str:
     cost = m["cost_estimate"]
     cells = [m["run_id"], m["started_at"][:16].replace("T", " "), f"`{m['commit'][:7]}`" + ("*" if m["dirty"] else ""),
-             m["mode"], _calls(m), ", ".join(m["cap_exceeded"]) or "0",
+             m["mode"], f"{_calls(m)} (실제 {m.get('model_origin', {}).get('provider', '?')})",
+             ", ".join(m["cap_exceeded"]) or "0",
              _rate(report, "dev", "accuracy"), _rate(report, "eval", "accuracy"),
              f"{cost['amount']} {cost['currency']}" if cost["amount"] is not None else "가격 미입력"]
     return "| " + " | ".join(cells) + " |"
@@ -204,7 +224,7 @@ def log_row(m: dict[str, Any], report: dict[str, Any]) -> str:
 
 LOG_HEADER = ("# 평가 실행 기록 (#114)\n\n실행 하나에 한 줄. 상세는 각 실행 폴더의 `report.md`·`manifest.json`. "
               "커밋 뒤 `*`는 커밋 안 된 변경이 있던 실행.\n\n"
-              "| 실행 ID | 시작(UTC) | 커밋 | 모드 | AI 호출 | 상한 초과 | dev 정확도 | eval 정확도 | 추정 비용 |\n"
+              "| 실행 ID | 시작(UTC) | 커밋 | 모드 | AI 호출(실제 공급자) | 상한 초과 | dev 정확도 | eval 정확도 | 추정 비용 |\n"
               "|---|---|---|---|---|---|---|---|---|\n")
 
 

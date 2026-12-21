@@ -294,6 +294,9 @@ export interface SlackNotice {
   summary: string
   evidence: string
   place: string
+  /** 결정이 필요할 때 루티가 묻는 말. options가 있으면 사용자가 고른다(고른 값도 확인 카드를 거친다) */
+  question?: string
+  options?: { choice_id: string; label: string }[]
 }
 
 export interface SlackStatus {
@@ -313,7 +316,7 @@ export interface SlackStatus {
   today?: string
   timezone?: string
 }
-export type SlackAction = 'select' | 'start' | 'stop' | 'status' | 'disconnect'
+export type SlackAction = 'select' | 'start' | 'stop' | 'status' | 'disconnect' | 'answer'
 export type SlackGroup = { id: string; name: string }
 export const beginSlack = () => call<{ url: string }>('/slack/oauth/start', postBody({}))
 export const finishSlack = (state: string, code: string) =>

@@ -67,6 +67,24 @@ it('제안은 승인 버튼 없이 표시하고 합의가 들어오면 앱 시�
   expect(inferred).not.toMatch(/바꾸기|승인|명시적 합의/)
 })
 
+it('결정이 필요하면 루티가 묻고 고르기 버튼은 서버 번호만 보낸다', async () => {
+  const trip: SlackStatus = { ...pending, phase: 'running', active: true, ticket: null, received: 1 }
+  const asked = render({ ...trip, notices: [{
+    title: '카약 투어', change: 'changed', label: '확인 전 단서', place: '', phase: 'clue',
+    summary: 'Slack 시각 미확인 / 앱 10:30', evidence: '#제주여행 · 동행자A · 09:31',
+    question: '카약 투어 시각이 05/25 08:00 · 05/25 20:00 중 언제인가요?',
+    options: [{ choice_id: 'SLQ-a', label: '05/25 08:00' }, { choice_id: 'SLQ-b', label: '05/25 20:00' }],
+  }] })
+  expect(asked).toContain('루티가 물어봐요')
+  expect(asked).toContain('중 언제인가요?')
+  expect(asked).toContain('05/25 20:00')
+  expect(asked).not.toMatch(/승인|앱 일정 변경/)  // 고르기만, 반영은 확인 카드에서
+  const fetcher = vi.fn(async (_path: string, _init: RequestInit) => Response.json({ reply: 'ok' }))
+  vi.stubGlobal('fetch', fetcher)
+  await controlSlack('answer', 'SLQ-b')
+  expect(JSON.parse(String(fetcher.mock.calls[0][1].body))).toEqual({ action: 'answer', value: 'SLQ-b' })
+})
+
 const agreement: SlackNotice = {
   title: '친구와 저녁 약속', change: 'changed', label: '명시적 합의', phase: 'confirmed', place: '',
   summary: 'Slack 20:00 / 앱 19:00', evidence: '#제주여행 · 동행자B · 14:02',

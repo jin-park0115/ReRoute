@@ -236,8 +236,8 @@ def run(event: Event, state: TripState, mode: Mode = "replay", model: BaseChatMo
     # 보류 → 질문 → 재개(#8): 모르는 값 때문에 결과가 갈릴 때만 질문 하나, AI 호출 0회
     if event.type == "user_answer":
         return _resume(event, state, mode, model, fallback_ground=fallback_ground)
-    if q := questions.needs_question(event, state, calc.propagate_delay):
-        return _ask(event, state, *q)
+    if d := ask_if_needed(event, state):
+        return d
     impact = notice_impact(state, event)
     if impact.transfer_time_unknown:
         return Decision(decision="hold", reason="환승 시간과 다음 편 출발 시각 확인 필요", impact=impact)
@@ -425,6 +425,13 @@ def _checked(event, state, impact, alts, o, shown, verified=(), retried=""):
         drafts=drafts, citations=cites, **shown,
     )
     return remember(state, event, decision)
+
+
+def ask_if_needed(event: Event, state: TripState) -> Decision | None:
+    """첫 판단과 여행 복원에서 같은 조건으로 질문과 원래 사건을 연결한다."""
+    if q := questions.needs_question(event, state, calc.propagate_delay):
+        return _ask(event, state, *q)
+    return None
 
 
 def _ask(event: Event, state: TripState, field: str, text: str) -> Decision:

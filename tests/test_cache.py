@@ -113,3 +113,15 @@ def test_cached_always_replays_with_the_recorded_model(monkeypatch):
     monkeypatch.setattr(agent, "_chat_model", lambda name, **kw: name)
     assert real_make_model("cached", ambiguous=True) == config.RECORDED_MODEL
     assert real_make_model("replay", ambiguous=True) == "claude-sonnet-5-5"
+
+
+def test_replayed_answers_are_counted(tmp_path, monkeypatch):
+    """#268: 기록에서 꺼낸 응답만 센다. 처음 녹화한 응답(실제 호출)은 세지 않는다."""
+    from reroute.agent import cache
+
+    monkeypatch.setitem(cache.ORIGIN, "cache", 0)
+    local, shipped = tmp_path / "local", tmp_path / "shipped"
+    record(local, "녹화")
+    assert cache.ORIGIN["cache"] == 0
+    replayer(local, shipped).invoke("S1 질문")
+    assert cache.ORIGIN["cache"] == 1

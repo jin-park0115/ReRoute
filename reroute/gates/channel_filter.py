@@ -1,6 +1,8 @@
 """동행 채널 프라이버시 필터 (#28, 선택): 동행 슬랙 메시지를 코드 규칙으로만 처리한다. AI를 부르지 않는다.
 
 1. 민감 정보(계좌·전화·주소·돈·비밀번호)가 있으면 일정 단서가 있어도 버린다 → ignore_sensitive
+   단, 실제 일정 변화("수수료 만원 내고 렌카 7시로 바꿨어")는 버리지 않는다. 판정은 규칙과 로컬 모델만 하고(외부 AI 없음),
+   기록에는 감지 결과와 민감한 말을 뺀 짧은 인용만 남는다. 변화가 없으면 그대로 버린다
 1-1. 건강·연애 같은 사정은 이유로만 보고 빼고, 일정 변화만 감지한다(#119). 발췌는 정해 둔 일정 낱말만이라
      사정은 기록에 남지 않는다. 일정 변화가 없으면 민감 정보로 버린다 → ignore_sensitive
 2. 일정 단서가 없으면 버린다 → ignore_private
@@ -71,7 +73,7 @@ CLUE_WORDS = [
 ]
 # 약속은 동행자와 함께 정하는 일정이라 지시가 아니라 일정 변화로 본다(#119)
 # 루티에게 시키는 말("…바꿔줘", "취소해")만 지시로 본다. 오타·줄임말("렌트카", "렌카")도 같은 예약이다
-COMMAND = re.compile(r"(렌터카|렌트카|렌트|렌카|숙소|호텔|항공|비행기|예약).*(취소해|변경해|바꿔|예약해)(?!서|도|야|봤|보)")
+COMMAND = re.compile(r"(렌터카|렌트카|렌트|렌카|숙소|호텔|항공|비행기|예약).*(취소해|변경해|바꿔|예약해)(?!서|도|야|봤|보|놨|놓|둠|뒀|둔|줬|준대|준다고|줌(?!\s*\?)|줄\s*수\s*있(?:냐고|대|다고)|버림|버렸)")  # "바꿔놨어"·"바꿔버림"·"업체가 바꿔준대"는 이미 한 일·전한 말("취소해버려"·"취소해줄 수 있어?"·"취소해줌?"은 지시)
 # 동행자끼리의 제안("렌터카 픽업 7시반으로 미루자", "비행기 9시꺼로 바꿀까?")은 지시가 아니라 대화로 바꾼 예약이다.
 # 예약은 메일이 먼저지만, 대화로 조정한 것은 대화에서 잡는다(#119, 희주 결정). 바로 바꾸지 않고 알림·확인만 한다
 # 항공편은 항공사 메일(공식 이벤트)이 기준이다. 대화의 항공 소식은 "바뀔 수도 있다"는 단서로만 남긴다(#119)
@@ -176,8 +178,8 @@ def _settle(event: Event, state: TripState, decision: Decision, pending: list[di
 
 def _handle(event: Event, state: TripState) -> Decision:
     text = getattr(event, "text", None) or ""
-    if any(re.search(p, text) for p in SENSITIVE_PATTERNS) or any(w in text for w in SENSITIVE_WORDS):
-        return _ignore(event, state, "ignore_sensitive", "sensitive")
+    if _sensitive(text):
+        return _sensitive_change(event, state, text) or _ignore(event, state, "ignore_sensitive", "sensitive")
     if not schedule_change.has_schedule_words(text) and (back := _recovered(event, state)):
         return back  # "다 나았어": 아파서 바뀐 일정이 되돌아갈 수 있다는 단서(알림만)
     if answer := _reply(event, state):
@@ -215,7 +217,13 @@ def _handle(event: Event, state: TripState) -> Decision:
         # 인용은 원문 전체가 아니라 감지에 쓴 짧은 발췌만(원문에 섞인 다른 이야기를 남기지 않게)
         return _schedule(event, state, change, _cite(event, change.quote), local_slack.tier(rule, change))
     if flight := _flight_clue(event, state):
-        return flight
+        return flight  # 항공편 소식은 항공사 메일이 정한다(#119): 로컬 모델 판정보다 먼저 단서로 남긴다
+    if local_slack.unrelated(event):
+        return _ignore(event, state, "ignore_private", "private")  # 로컬 모델이 우리 일정과 무관하다고 읽음(단서도 남기지 않는다)
+    if quote := local_slack.flagged(event):
+        # 로컬 모델이 우리 일정 이야기지만 어느 일정인지 못 정한 말로 읽음 → 사람이 볼 단서(인용은 근거 구절만)
+        return _raw_dropped(Decision(decision="clue_only_unverified", reason="확인되지 않은 일정 단서 · 로컬 모델이 읽음 · 알림·변경 없음",
+                                     citations=_cite(event, quote)), slack)
     if unread := schedule_change.unread_mention(event, state):
         # 우리 일정을 가리키는 말과 시각이 있는데 규칙이 못 읽음 → 버리지 않고 사람이 볼 단서로(일정은 그대로)
         return _schedule(event, state, unread, _cite(event, unread.quote))
@@ -231,6 +239,36 @@ def _handle(event: Event, state: TripState) -> Decision:
         return _raw_dropped(Decision(decision="clue_only_unverified", reason="확인되지 않은 일정 단서 · 알림·변경 없음",
                                      citations=cite), slack)
     return _raw_dropped(_plan(event, state, fact, cite), slack)
+
+
+def _sensitive(text: str) -> bool:
+    return any(re.search(p, text) for p in SENSITIVE_PATTERNS) or any(w in text for w in SENSITIVE_WORDS)
+
+
+def _sensitive_change(event: Event, state: TripState, text: str) -> Decision | None:
+    """민감한 말이 섞인 메시지에서 실제 일정 변화만 잡는다. 규칙만 쓴다: 로컬 모델(원격 서버일 수 있다)에 원문을 보내지 않는다(#288 리뷰).
+    지시·감정·잡담이면 None(버림). 인용은 남기지 않고 일정·시각만 남긴다. 변화가 없으면 None."""
+    if COMMAND.search(text) or any(w in text for w in EMOTION_WORDS) or _chatter(text):
+        return None
+    found = None
+    if schedule_change.has_schedule_words(text) and (rule := _detect(event, state)) is not None:
+        if _outside_trip(rule, state):
+            return None
+        found = _schedule(event, state, rule, [])
+    found = found or _flight_clue(event, state)  # 항공편 소식은 단서로(일정은 항공사 메일이 정한다)
+    if found is None or found.decision.startswith("ignore_"):
+        return None
+    return _unidentified(found)
+
+
+def _unidentified(decision: Decision) -> Decision:
+    """민감한 메시지의 결정: 자유 인용은 모두 빼고 quote는 일정·시각 요약으로 바꾼다(발췌만 다시 검사하면 앞의 '비번' 같은
+    말이 빠진 값이 남을 수 있다). 원문은 어디에도 남기지 않는다."""
+    change = decision.schedule_change
+    if change is not None:
+        when = "취소" if change.change == "cancelled" else (f"{change.after:%m/%d %H:%M}" if change.after else "시각 미상")
+        change = change.model_copy(update={"quote": f"{change.item} {when}"})
+    return _raw_dropped(decision.model_copy(update={"citations": [], "schedule_change": change}))
 
 
 def _flight_clue(event: Event, state: TripState) -> Decision | None:
@@ -257,11 +295,12 @@ def _flight_clue(event: Event, state: TripState) -> Decision | None:
     change = ScheduleChange(change="changed", status="clue", item_id=flight.id, item=_flight_name(flight),
                             before=_time(arrive, state) if arrive else None, who=getattr(event, "author", None),
                             why=news, quote=quote)
-    seen.append({"event_id": event.event_id, **change.model_dump(mode="json", exclude={"quote"})})
+    seen.append({"event_id": event.event_id, **change.model_dump(mode="json", exclude={"quote"}), "question": FLIGHT_QUESTION})
     return Decision(decision="clue_only_unverified", schedule_change=change, citations=cite,
                     reason=f"항공편 {news} (대화 단서) · {change.item} · 항공사 메일로 확인되면 그때 연쇄 계산, 일정 그대로")
 
 
+FLIGHT_QUESTION = "항공사에서 바뀐 시각을 메일이나 문자로 받으셨나요? 받으시면 그 메일로 이어지는 일정을 다시 계산해 드릴게요."
 _CODE = re.compile(r"(?<![A-Za-z])([A-Z]{2})\s?(\d{3,4})(?!\d)")
 
 
@@ -607,6 +646,9 @@ def _second_look(event: Event, state: TripState) -> Decision | None:
     if not local_slack.mentions_item(event.text or "", state):
         return None
     change = local_slack.review(event, state, None)
+    if change is None and (quote := local_slack.flagged(event)):
+        return _raw_dropped(Decision(decision="clue_only_unverified", reason="확인되지 않은 일정 단서 · 로컬 모델이 읽음 · 알림·변경 없음",
+                                     citations=_cite(event, quote)), event.source == "slack")
     if change is None or _outside_trip(change, state):
         return None
     return _schedule(event, state, change, _cite(event, change.quote), local_slack.tier(None, change))
@@ -753,7 +795,8 @@ def _schedule(event: Event, state: TripState, change: ScheduleChange, cite: list
     waits = change.status == "proposed" and schedule_change.suggestion(event.text or "")
     record = {"event_id": event.event_id, "at": str(event.occurred_at), **_talk(event), **change.model_dump(mode="json", exclude={"quote"}),
               **({"rel": rel} if rel is not None else {}), **({"place": place} if place else {}),
-              **({"open": True} if waits else {}), **(tier or {"tier": "rule"})}
+              **({"open": True} if waits else {}), **(tier or {"tier": "rule"}),
+              **(local_slack.asking(event) if tier and tier.get("tier") == "local" else {})}  # 시각 후보: 루티가 사용자에게 묻는다
     seen.append(record)
 
     when = " → ".join(_hm_day(t) for t in (change.before, change.after) if t) or "시각 미상"

@@ -3,14 +3,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { actOnServer, API_URL, getTrip, mergeTrip, processOnServer, resetTrip } from '../services/api'
 import { useWeather } from './useWeather'
 import { personal } from '../services/session'
-import { loadAll } from '../services/records'
+import { firstRun, loadAll, loadRun } from '../services/records'
 import { deriveView, nextEvent, userActions, type UserAction } from '../services/tripView'
 import type { RecordIndex, Run, RunLogLine, ServerTrip, TripEvent } from '../types/records'
 
 type Load =
   | { status: 'loading' }
   | { status: 'error' }
-  | { status: 'ready'; index: RecordIndex; runs: Record<string, Run> }
+  | { status: 'ready'; index: RecordIndex; runs: Record<string, Run>; failed: Record<string, string> }
 
 export type BusyKind = 'analyzing' | 'rechecking'
 /** server: 승인·거절을 서버가 처리함, record: 기록 재생 */
@@ -54,11 +54,28 @@ export function useReplay(demo: boolean) {
     setLoad({ status: 'loading' })
     loadAll()
       .then((d) => {
+        const id = firstRun(d.index, d.runs, demo)
+        if (!id) return setLoad({ status: 'error' })
         setLoad({ status: 'ready', ...d })
-        start(d.index.scenarios[0]?.id ?? '', d.runs)
+        start(id, d.runs)
       })
       .catch(() => setLoad({ status: 'error' }))
-  }, [start])
+  }, [start, demo])
+
+  /** 못 읽은 장면 하나만 다시 읽는다. 지금 보고 있는 장면은 그대로 */
+  const retryRun = useCallback((id: string) => {
+    if (load.status !== 'ready') return
+    const entry = load.index.scenarios.find((s) => s.id === id)
+    if (!entry) return
+    loadRun(entry).then(
+      (got) => setLoad((l) => {
+        if (l.status !== 'ready') return l
+        const { [id]: _, ...failed } = l.failed
+        return { ...l, runs: { ...l.runs, [id]: got }, failed }
+      }),
+      (e) => setLoad((l) => (l.status === 'ready' ? { ...l, failed: { ...l.failed, [id]: e instanceof Error ? e.message : String(e) } } : l)),
+    )
+  }, [load])
 
   useEffect(() => {
     fetchAll()
@@ -194,7 +211,7 @@ export function useReplay(demo: boolean) {
   return {
     personalTrip, connectionError, weather,
     load, runs, run, runId, pos, view, next, actions, busy, arrival, session,
-    retry: fetchAll,
+    retry: fetchAll, retryRun,
     resetAfterChat: () => { restart.current = false; start(runId, runs) },
     reset: () => { restart.current = true; start(runId, runs) },
     select: (id: string, at?: number) => { restart.current = !personal; start(id, runs, at) },

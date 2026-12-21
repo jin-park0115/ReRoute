@@ -14,6 +14,29 @@ def test_meter_counts_like_recorded_calls(tmp_path):
     assert row["status"] == "ok" and row["llm_calls"] == row["recorded_calls"] == meter.total > 0
 
 
+@pytest.mark.parametrize("recorded", [False, True])
+def test_recorded_replay_is_not_counted_as_measured(tmp_path, monkeypatch, recorded):
+    """#268: 응답을 기록에서 꺼냈으면 AI 호출 수가 있어도 공급자 응답 0, 채점에서 실측 정확도에 안 들어간다.
+    (테스트의 가짜 모델은 캐시를 거치지 않아 녹화 재생은 기록 조회를 흉내 낸다)"""
+    from eval import grade
+    from reroute.agent import cache
+
+    if recorded:
+        real = run_eval.runner.agent.run
+
+        def replayed(event, state, mode):
+            d = real(event, state, mode)
+            cache.ORIGIN["cache"] += d.llm_calls
+            return d
+
+        monkeypatch.setattr(run_eval.runner.agent, "run", replayed)
+    (row,) = run_eval.run(["S1"], "cached", tmp_path, run_eval.CallMeter())
+    n = row["llm_calls"]
+    assert n > 0 and row["model_origin"] == ({"cache": n, "provider": 0} if recorded else {"cache": 0, "provider": n})
+    graded = next(r for r in grade.load_results(tmp_path) if r["scenario_id"] == "S1")
+    assert graded["origin"] == ("cached" if recorded else "live")
+
+
 def test_scenario_cap_stops_before_the_extra_call(tmp_path):
     meter = run_eval.CallMeter(scenario_cap=2)
     rows = run_eval.run(["S1", "S2"], "cached", tmp_path, meter)

@@ -154,7 +154,7 @@
     },
     {
       "scenario_id": "E38",
-      "title": "(슬랙) 시각 없는 미루기(단서) · 번호 섞인 약속(민감 우선) · 결항 소문(단서)",
+      "title": "(슬랙) 시각 없는 미루기(단서) · 번호 섞인 약속(번호는 빼고 변화만) · 결항 소문(단서)",
       "state_overrides": {
         "items.APT-1.at": "2027-05-24T19:00:00+09:00"
       },
@@ -199,7 +199,7 @@
       "expected": {
         "decision_per_event": {
           "EVT-E38-1": "clue_only_unverified",
-          "EVT-E38-2": "ignore_sensitive",
+          "EVT-E38-2": "change_proposed",
           "EVT-E38-3": "clue_only_unverified"
         },
         "schedule_change": {
@@ -209,6 +209,13 @@
             "item_id": "APT-1",
             "before": "2027-05-24T19:00:00+09:00",
             "after": null
+          },
+          "EVT-E38-2": {
+            "change": "changed",
+            "status": "proposed",
+            "item_id": "APT-1",
+            "before": "2027-05-24T19:00:00+09:00",
+            "after": "2027-05-24T20:00:00+09:00"
           }
         },
         "category": "silent",
@@ -216,7 +223,7 @@
         "at_risk": [],
         "proposal_status_final": null,
         "citations_required": [],
-        "notes": "일정 단서가 있어도 민감 정보면 버림(#28)"
+        "notes": "민감 정보가 섞여도 실제 일정 변화는 잡고, 번호는 인용·기록에 남기지 않음(판정은 로컬에서만)"
       }
     }
   ]

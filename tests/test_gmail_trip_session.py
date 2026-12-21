@@ -1,5 +1,6 @@
 """시연 Gmail로 만든 여행: 예약 메일 → 카드 → 여행, 이후 소식 메일 → 같은 여행의 관문. Gmail·모델은 부르지 않는다."""
 from datetime import UTC, datetime, timedelta
+from email.message import EmailMessage
 
 import pytest
 from fastapi.testclient import TestClient
@@ -105,6 +106,7 @@ def test_mail_news_enters_the_same_trip_once(gmail_trip):
     assert booked.depart == "2027-01-15T09:30:00+09:00"
     assert not api._S["state"].alternatives  # 실제 메일에 예제 택시·리무진 운임을 빌리지 않는다.
     assert client.get("/trip").json()["taxi_airports"] == {booked.id: "CJU"}
+    api._S["state"].traveler["checked_bag"] = None
     inbox += [DELAY, OTHER]
     steps = client.get("/trip").json()["steps"]
     assert [s["after_event"] for s in steps] == ["EVT-MAIL-DELAY"]  # 다른 편명 소식은 넣지 않는다
@@ -113,9 +115,107 @@ def test_mail_news_enters_the_same_trip_once(gmail_trip):
     assert len(client.get("/trip").json()["steps"]) == 1  # 같은 메일은 한 번만
     # 루티 상태 답도 도착 변경을 알린다(예약 상태는 그대로라 예전엔 "예약대로"만 답했다)
     reply = client.post("/chat", json={"text": "렌터카 어떻게 됐어?"}).json()["reply"]
-    # 영업 마감 전 인수는 되지만 11:40 예약 시각은 못 지킨다: 둘을 구분해서 답한다
-    assert reply == ("RR901 도착이 10:40에서 12:40(으)로 바뀌었어요. 다시 계산해 보니 놓치거나 취소되는 일정은 없어요.\n"
-                     "제주공항점: 예약은 그대로지만 12:40 도착이라 11:40 픽업 시각에는 맞출 수 없어요. 영업 마감(21:00) 전에는 인수할 수 있어요.")
+    assert reply.startswith("RR901 도착이 10:40에서 12:40(으)로 바뀌었어요.")
+    assert "예약대로" not in reply and "11:40" in reply
+    assert reply.count("예약 시각보다 늦어요") == 1 and "마감(21:00)까지" in reply
+    assert "수하물 여부" not in reply and "놓치거나 취소되는 일정은 없어요" in reply
+
+
+@pytest.mark.parametrize("arrival,counter,done,expected", [
+    ("11:05", "11:40", "12:00", "예약 시각에 맞출 수"),
+    ("11:06", "11:41", "12:01", "예약 시각보다 늦"),
+    ("11:35", "12:10", "12:30", "예약 시각보다 늦"),
+    ("20:05", "20:40", "21:00", "예약 시각보다 늦"),
+    ("20:06", "20:41", "21:01", "마감을 넘겨"),
+])
+def test_counter_time_and_rental_deadline_are_separate(gmail_trip, arrival, counter, done, expected):
+    client, inbox = gmail_trip
+    data = client.get("/bookings").json()
+    assert client.post("/trip", json={"selected": {c["id"]: {} for c in data["cards"]}}).is_success
+    state = api._S["state"]
+    state.traveler["checked_bag"] = True
+    car = next(i for i in state.items if i.type == "rental")
+    before = car.model_dump()
+    inbox.append(mail("mail-delay", "RR901편 제주 도착 예정 시각 변경 안내",
+                      f"[ReRoute 연동 테스트]\n2027년 1월 15일 RR901편 제주 도착 예정 시각이 10:40에서 {arrival}으로 변경되었습니다.", 2))
+    client.get("/trip")
+    for question in ("렌터카 어떻게 됐어?", "오늘 일정에 변동 있어?", "바뀐 거 있어?", "변경 사항 없어?"):
+        reply = client.post("/chat", json={"text": question}).json()["reply"]
+        assert f"카운터 도착 예상은 {counter}" in reply and "11:40" in reply
+        assert expected in reply and f"인수 완료 예상은 {done}" in reply
+        assert ("마감(21:00)까지" in reply) is (done <= "21:00")
+        assert ("렌터카를 포함해 놓치거나 취소되는 일정은 없어요" in reply) is (counter <= "11:40")
+        assert ("렌터카 외에 놓치거나 취소되는 일정은 없어요" in reply) is (counter > "11:40" and done <= "21:00")
+        assert "예약대로" not in reply
+    assert car.model_dump() == before
+
+
+@pytest.mark.parametrize("after,timing,closing", [
+    ("11:05", "예약 시각에 맞출 수", "마감(21:00)까지"),
+    ("11:06", "예약 시각에 맞출 수 있을지는 위탁 수하물", "마감(21:00)까지"),
+    ("11:16", "예약 시각보다 늦어요", "마감(21:00)까지"),
+    ("20:05", "예약 시각보다 늦어요", "마감(21:00)까지"),
+    ("20:06", "예약 시각보다 늦어요", "마감(21:00)까지 인수할 수 있을지는 위탁 수하물"),
+    ("20:16", "예약 시각보다 늦어요", "마감을 넘겨"),
+])
+def test_unknown_bag_separates_booking_and_closing(after, timing, closing):
+    from reroute.agent.chat import status_text
+
+    state = build_trip(load_trip_state(), cards(), {c.id: {} for c in cards()})
+    state.traveler["checked_bag"] = None
+    car = next(i for i in state.items if i.type == "rental")
+    news = {"flight_id": "FLT-1", "flight": "RR901", "before": "2027-01-15T10:40:00+09:00",
+            "after": f"2027-01-15T{after}:00+09:00", "at_risk": [car.id] if after == "20:16" else []}
+    reply = status_text(state, car.id, news)
+    assert ("렌터카를 포함해" in reply) is (after == "11:05")
+    assert timing in reply and closing in reply
+    assert ("수하물 여부" in reply) == (after in ("11:06", "20:06"))
+    assert state.traveler["checked_bag"] is None
+
+
+@pytest.mark.parametrize("arrival", ["11:05", "11:35"])
+@pytest.mark.parametrize("missing", ["bag", "shuttle", "deadline", "no_leg"])
+def test_counter_time_unknown_is_not_a_promise(missing, arrival):
+    from reroute.agent import chat
+
+    state = build_trip(load_trip_state(), cards(), {c.id: {} for c in cards()})
+    state.traveler["checked_bag"] = None if missing == "bag" else True
+    if missing == "bag":
+        next(i for i in state.items if i.type == "flight").baggage_min_none = None
+    car = next(i for i in state.items if i.type == "rental")
+    if missing == "no_leg":
+        state.legs.clear()
+    if missing == "shuttle":
+        state.legs[0]["travel_min"] = None
+    if missing == "deadline":
+        car.closes = None
+    news = {"flight_id": "FLT-1", "flight": "RR901", "before": "2027-01-15T10:40:00+09:00",
+            "after": f"2027-01-15T{arrival}:00+09:00", "at_risk": []}
+    reply = chat.status_text(state, car.id, news)
+    assert "렌터카를 포함해" not in reply
+    assert "확인" in reply and "예약대로" not in reply and "인수할 수" not in reply
+    if missing == "no_leg":
+        news["after"] = "2027-01-15T12:40:00+09:00"
+        late = chat.status_text(state, car.id, news)
+        assert "예약 시각보다 늦어요" in late and "인수할 수" not in late
+    car.vendor_status = "waiting"
+    car.reply_deadline = "2027-01-15T12:00:00+09:00"
+    assert "업체 확인 대기" in chat.status_text(state, car.id, news)
+
+
+@pytest.mark.parametrize("open_24h,closes,on_time", [(True, None, True), (False, "12:00", True), (False, "11:59", False)])
+def test_on_time_summary_requires_pickup_before_closing(open_24h, closes, on_time):
+    from reroute.agent import chat
+
+    state = build_trip(load_trip_state(), cards(), {c.id: {} for c in cards()})
+    state.traveler["checked_bag"] = None
+    car = next(i for i in state.items if i.type == "rental")
+    car.open_24h, car.closes = open_24h, closes
+    news = {"flight_id": "FLT-1", "flight": "RR901", "before": "2027-01-15T10:40:00+09:00",
+            "after": "2027-01-15T11:05:00+09:00", "at_risk": []}
+    reply = chat.status_text(state, car.id, news)
+    assert "예약 시각에 맞출 수 있어요" in reply
+    assert ("렌터카를 포함해" in reply) is on_time
 
 
 def test_cancellation_after_delay_replaces_delay_news(gmail_trip):
@@ -262,6 +362,24 @@ def pending_trip(overnight_offset=None):
     ("Flight RR901 on January 15, 2027 was cancelled.", "P0"),
     ("2027년 1월 15일 및 1월 16일 RR901편이 결항되었습니다.", None),
     ("2027년 2월 30일 RR901편이 결항되었습니다.", None),
+    # #265: 회신에 인용된 예전 지연·예약 문구는 새 결항을 가리지 않고, 인용에만 있는 결항은 결항이 아니다
+    (f"2027년 1월 15일 RR901편이 결항되었습니다.\n> {DELAY.text.splitlines()[1]}", "P0"),
+    ("2027년 1월 15일 RR901편이 결항되었습니다.\n> 예약이 확정되었습니다.", "P0"),
+    ("2027년 1월 15일 RR901편이 결항되었습니다.\n1월 14일 (목) 오후 2:15, 고객님 작성:\n> " + DELAY.text.splitlines()[1], "P0"),
+    # '…작성:'/'wrote:' 아래에 기호 없이 예전 메일이 이어지는 형식(재리뷰 P1): 예전 지연이 새 결항을 가리지 않고,
+    # 예전 결항이 지금 제안을 철회하지 않는다
+    ("2027년 1월 15일 RR901편이 결항되었습니다.\n1월 14일 (목) 오후 2:15, 고객님 작성:\n" + DELAY.text.splitlines()[1], "P0"),
+    ("2027년 1월 15일 RR901편이 결항되었습니다.\nOn Thu, Jan 14, 2027 at 2:15 PM Customer wrote:\n" + DELAY.text.splitlines()[1],
+     "P0"),
+    ("문의 감사합니다.\n1월 14일 (목) 오후 2:15, 고객님 작성:\n2027년 1월 15일 RR901편이 결항되었습니다.", "unrelated"),
+    ("Thanks.\nOn Thu, Jan 14, 2027 at 2:15 PM Customer wrote:\n2027년 1월 15일 RR901편이 결항되었습니다.", "unrelated"),
+    (f"> {DELAY.text.splitlines()[1]}\n2027년 1월 15일 RR901편이 결항되었습니다.", "P0"),  # 인용 뒤에 새로 쓴 결항
+    ("2027년 1월 15일 RR901편이 결항되었습니다.\n-----Original Message-----\n" + DELAY.text.splitlines()[1], "P0"),
+    # 전달 메일: 전달한 새 결항은 읽고 그 안에 인용된 예전 지연은 뺀다(리뷰 P2)
+    ("---------- Forwarded message ---------\n보낸사람: 항공사\n2027년 1월 15일 RR901편이 결항되었습니다.\n> "
+     + DELAY.text.splitlines()[1], "P0"),
+    ("문의 감사합니다.\n> 2027년 1월 15일 RR901편이 결항되었습니다.", "unrelated"),
+    ("2027년 1월 15일 RR901편 결항 시 전액 환불됩니다.", "unrelated"),
 ])
 def test_cancellation_only_withdraws_the_matching_days_proposal(monkeypatch, text, expected):
     s = pending_trip()
@@ -274,10 +392,40 @@ def test_cancellation_only_withdraws_the_matching_days_proposal(monkeypatch, tex
             assert p.status == "approved"
         else:
             assert p.status == ("withdrawn" if p.proposal_id == expected else "pending_approval")
+    # 결항이 확정된 도착편은 택시 승인도 막힌다(#265)
+    assert bool(s.get("cancelled_arrivals")) == (expected in ("P0", "P1"))
     if expected == "unrelated":
         assert not s["steps"]  # 다른 운항일
     else:
         assert [(step["decision"], step["llm_calls"]) for step in s["steps"]] == [("hold", 0)]
+
+
+def test_reply_subject_and_forward_are_read_as_new_mail():
+    state = build_trip(load_trip_state(), cards(), {c.id: {} for c in cards()})
+    reply = mail("re", "", "2027년 1월 15일 RR901편이 결항되었습니다.\n> 예약이 확정되었습니다.").model_copy(
+        update={"subject": "Re: [ReRoute 테스트] 항공권 예약 확정"})
+    assert gmail.to_event(reply, state)[0].type == "flight_cancelled"  # 회신 제목의 "예약 확정"은 예전 메일 제목
+    forward = mail("fwd", "Fwd: 지연", "이거 봐\n---------- Forwarded message ---------\n> " + DELAY.text.splitlines()[1])
+    assert gmail.to_event(forward, state)[0].type == "flight_arrival_changed"  # 전달 메일은 전달한 내용이 소식
+
+
+@pytest.mark.parametrize(("html", "kind"), [
+    # HTML 인용(blockquote)에만 있는 결항은 결항이 아니다(리뷰 P1)
+    ("<p>문의 감사합니다.</p><blockquote>2027년 1월 15일 RR901편이 결항되었습니다.</blockquote>", None),
+    (f"<div>2027년 1월 15일 RR901편이 결항되었습니다.</div><blockquote><p>{DELAY.text.splitlines()[1]}</p></blockquote>",
+     "flight_cancelled"),
+    ("<blockquote><blockquote>2027년 1월 15일 RR901편이 결항되었습니다.</blockquote></blockquote><p>감사합니다</p>", None),
+])
+def test_html_quote_is_not_new_news(html, kind):
+    m = EmailMessage()
+    m["From"], m["Subject"] = "air@example.com", "Re: 항공권 예약 확정"
+    m["Date"], m["Message-ID"] = "Mon, 14 Dec 2026 15:30:00 +0900", "<html-quote@example.com>"
+    m["Authentication-Results"] = "mx.example; dkim=pass"
+    m.set_content(html, subtype="html")
+    notice = gmail.parse_mail(bytes(m), {"air@example.com": {"label": "항공사"}})
+    state = build_trip(load_trip_state(), cards(), {c.id: {} for c in cards()})
+    event, _ = gmail.to_event(notice, state)
+    assert (event.type if event else None) == kind
 
 
 def test_cancellation_with_ambiguous_booking_keeps_proposals(monkeypatch):
