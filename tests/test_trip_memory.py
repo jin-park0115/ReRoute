@@ -1,7 +1,9 @@
 """Supabase 요청 경계만 대체한다. 사용자 상태, 카드, 추천·삭제는 실제 경로를 지난다."""
 
+import base64
 from collections import OrderedDict
 from datetime import datetime, timedelta
+from email.message import EmailMessage
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -36,6 +38,8 @@ def db(monkeypatch, gmail_inbox):
             return httpx.Response(401)
         if url.endswith("/auth/v1/user"):
             return httpx.Response(200, json={"id": owner, "is_anonymous": False,
+                                             "email": headers["Authorization"][-1] + "@example.test",
+                                             "email_confirmed_at": "2026-12-21T01:00:00Z",
                                              "app_metadata": {"provider": "google"}, **flags.get("auth", {})})
         if url.endswith("/rest/v1/rpc/reserve_chat_llm_call"):
             if flags.get("no_budget_table"):  # 마이그레이션 전 DB
@@ -793,7 +797,102 @@ def test_failed_onboarding_does_not_publish_partial_preferences(db):
         assert trip(a)["traveler"]["checked_bag"] and trip(a)["traveler"]["max_extra_cost"] == 50000
 
 
-def test_reviews_restore_only_in_the_selected_trip(db):
+@pytest.fixture
+def personal_inbox(monkeypatch):
+    """두 계정의 Gmail 메시지 ID가 같아도 섞이지 않아야 한다."""
+    calls = []
+    client = httpx.Client
+
+    def respond(req):
+        assert req.method == "GET" and req.url.host == "gmail.googleapis.com"
+        account = req.headers["Authorization"].removeprefix("Bearer fake-")
+        path = req.url.path.removeprefix("/gmail/v1/users/me/")
+        calls.append((account, path))
+        if account == "expired":
+            return httpx.Response(401, text="private error")
+        if path == "profile":
+            return httpx.Response(200, json={"emailAddress": account.lower() + "@example.test"})
+        if path == "messages":
+            return httpx.Response(200, json={"messages": [{"id": "one"}, {"id": "unsigned"}]})
+        assert req.url.params["format"] == "raw"
+        msg = EmailMessage()
+        msg["From"] = "air@example.test"
+        msg["Date"] = "Mon, 21 Dec 2026 09:00:00 +0900"
+        msg["Subject"] = "항공권 예약 확정"
+        if path == "messages/one":
+            msg["Authentication-Results"] = "mx.google.com; dkim=pass"
+        msg.set_content("편명: RR901 김포(GMP) → 제주(CJU)\n출발: 2027년 1월 15일 09:30\n"
+                        "도착: 2027년 1월 15일 10:40\nprivate body")
+        return httpx.Response(200, json={"raw": base64.urlsafe_b64encode(msg.as_bytes()).decode(),
+                                         "internalDate": "1797811200000"})
+
+    monkeypatch.setattr(httpx, "Client", lambda **kw: client(transport=httpx.MockTransport(respond), **kw))
+    monkeypatch.setattr(api.personal_gmail.gmail, "load_senders", lambda: {"air@example.test": {"label": "항공사"}})
+    monkeypatch.setattr(gmail_api, "received", lambda: pytest.fail("공용 수신함 조회"))
+    monkeypatch.setattr(gmail_api, "booking_cards", lambda *a: pytest.fail("공용 카드 조회"))
+    monkeypatch.setattr(gmail_api.monitor, "track", lambda *args: None)
+    monkeypatch.setattr(gmail_api, "_airport", lambda s: [])
+    return calls
+
+
+def test_personal_gmail_verifies_owner_before_listing(db, personal_inbox):
+    a = start()
+    assert TestClient(api.app).get("/bookings").status_code == 401
+    assert a.get("/bookings").status_code == 403
+    assert not personal_inbox
+    for token in ("fake-B", "fake-expired"):
+        a.headers["X-Gmail-Access"] = token
+        for response in (a.get("/bookings"), a.post("/trip", json={"selected": {}})):
+            assert response.status_code == 403
+            assert "private error" not in response.text
+    assert all(path == "profile" for _, path in personal_inbox)
+    db[1]["auth"] = {"email_confirmed_at": None}
+    a.headers["X-Gmail-Access"] = "fake-A"
+    assert a.get("/bookings").status_code == 403
+
+
+def test_personal_gmail_period_isolation_create_restore(db, personal_inbox):
+    a, b = start(), start("B")
+    a.headers["X-Gmail-Access"], b.headers["X-Gmail-Access"] = "fake-A", "fake-B"
+    period = {"start": "2027-01-14", "end": "2027-01-16"}
+
+    def card(client, dates):
+        response = client.get("/bookings", params=dates)
+        assert response.status_code == 200, response.text
+        assert response.headers["cache-control"] == "no-store"
+        assert "private body" not in response.text
+        only, = response.json()["cards"]
+        return only
+
+    picked = card(a, period)
+    assert picked["status"] == "sure" and picked["title"] == "RR901"
+    assert card(a, dict(period, start="2027-01-16"))["status"] == "excluded"
+    assert card(b, period)["id"] != picked["id"]
+    body = {"selected": {picked["id"]: {}}, **period}
+    assert b.post("/trip", json=body).status_code in (412, 422)
+    created = a.post("/trip", json=body)
+    assert created.status_code == 200, created.text
+    a.headers["X-Trip-Id"] = created.json()["instance_id"]
+    trip_memory._active.clear()
+    del a.headers["X-Gmail-Access"]
+    assert trip(a)["instance_id"] == created.json()["instance_id"]
+    personal_inbox.clear()
+    a.headers["X-Gmail-Access"] = "fake-A"
+    trip(a)
+    trip(a)
+    assert personal_inbox.count(("A", "messages")) == 1
+    assert "private body" not in str(db) and "fake-A" not in str(db)
+
+
+@pytest.fixture
+def booking_fixture(monkeypatch):
+    """기존 예약 선택·복원 검사는 네트워크 경계에 예제 카드만 공급한다."""
+    def bookings(request, store, period):
+        return api._bookings(None)
+    monkeypatch.setattr(api.personal_gmail, "bookings", bookings)
+
+
+def test_reviews_restore_only_in_the_selected_trip(db, booking_fixture):
     rows, flags = db
     a, b, other = start(), start("B"), start()
     cards = a.get("/bookings").json()["cards"]
@@ -819,7 +918,7 @@ def test_reviews_restore_only_in_the_selected_trip(db):
     assert TestClient(api.app).get("/bookings").status_code == 401
 
 
-def test_review_failure_keeps_previous_session(db):
+def test_review_failure_keeps_previous_session(db, booking_fixture):
     rows, flags = db
     a = start()
     cards = a.get("/bookings").json()["cards"]
@@ -834,7 +933,7 @@ def test_review_failure_keeps_previous_session(db):
     assert a.get("/bookings").status_code == 503
 
 
-def test_checked_uncertain_card_and_stale_selection(db):
+def test_checked_uncertain_card_and_stale_selection(db, booking_fixture):
     a = start()
     cards = a.get("/bookings").json()["cards"]
     choice = next(c["id"] for c in cards if c["status"] == "check")
@@ -843,7 +942,7 @@ def test_checked_uncertain_card_and_stale_selection(db):
     assert a.post("/trip", json={"selected": {cards[0]["id"]: {}}}).status_code == 412
 
 
-def test_created_booking_trip_inherits_only_shared_taste(db):
+def test_created_booking_trip_inherits_only_shared_taste(db, booking_fixture):
     a, b = start(), start("B")
     original = a.headers["X-Trip-Id"]
     defaults = {"max_extra_cost": 48000, "buffer_min": 15, "preferred_transport": "taxi",
@@ -881,7 +980,7 @@ def test_created_booking_trip_inherits_only_shared_taste(db):
     assert trip(a)["traveler"]["max_extra_cost"] == 45000
 
 
-def test_reset_releases_only_own_previous_custom_trip(db):
+def test_reset_releases_only_own_previous_custom_trip(db, booking_fixture):
     from threading import Event
 
     from reroute.pipeline.slack_watch import Watch
@@ -1391,7 +1490,7 @@ def test_restored_ordinal_requests_fresh_options(db):
     assert c.post("/chat", json=pick).json()["card"]["action"]["type"] == "vendor_request"
 
 
-def test_old_booking_shows_reselection_without_changing_current_trip(db):
+def test_old_booking_shows_reselection_without_changing_current_trip(db, booking_fixture):
     rows, _ = db
     c = start()
     current = trip(c)["instance_id"]
@@ -1424,7 +1523,7 @@ def test_legacy_rejection_without_source_is_not_replayed_on_later_save(db):
     assert not trip(c)["proposals"]
 
 
-def test_gmail_booking_trip_reconnects_without_reopening_settled_news(db, monkeypatch):
+def test_gmail_booking_trip_reconnects_without_reopening_settled_news(db, booking_fixture, monkeypatch):
     rows, _ = db
     c = start()
     cards = c.get("/bookings").json()["cards"]
@@ -1440,7 +1539,7 @@ def test_gmail_booking_trip_reconnects_without_reopening_settled_news(db, monkey
     mail = Event(event_id="EVT-MAIL-OLD", source_record_id="mail-old", source="email",
                  type="flight_arrival_changed", trip_id=data["trip_id"], tz=data["tz"],
                  occurred_at=datetime.now(ZoneInfo(data["tz"])))
-    monkeypatch.setattr(gmail_api, "news", lambda s: [mail])
+    monkeypatch.setattr(gmail_api, "news", lambda s, **kwargs: [mail])
     monkeypatch.setattr(api, "_process", lambda *a: pytest.fail("끝난 사건을 다시 처리함"))
     trip_memory._active.clear()
     assert trip(c)["proposals"][0]["status"] == "rejected"
@@ -1449,7 +1548,7 @@ def test_gmail_booking_trip_reconnects_without_reopening_settled_news(db, monkey
 
 
 @pytest.mark.parametrize("delayed", [False, True])
-def test_airport_taxi_only_restores_approved_receipt_in_its_trip(db, monkeypatch, delayed):
+def test_airport_taxi_only_restores_approved_receipt_in_its_trip(db, booking_fixture, monkeypatch, delayed):
     from reroute.pipeline import routes
 
     rows, _ = db
@@ -1464,7 +1563,7 @@ def test_airport_taxi_only_restores_approved_receipt_in_its_trip(db, monkeypatch
     monkeypatch.setattr(gmail_api, "booking_cards", lambda mode, period=None: (cards, []))
     monkeypatch.setattr(gmail_api, "trip_booking", booking)
     monkeypatch.setattr(gmail_api, "received", list)
-    monkeypatch.setattr(gmail_api, "news", lambda s: [])
+    monkeypatch.setattr(gmail_api, "news", lambda s, **kwargs: [])
     monkeypatch.setattr(api, "_now", lambda s: datetime.fromisoformat("2027-05-24T17:50:00+09:00"))
     monkeypatch.setenv("REROUTE_KAKAO_REST_KEY", "fake-key")
     monkeypatch.setattr(routes, "taxi_summary", lambda *a, **kw: {"duration": 1200, "fare": {"taxi": 7000, "toll": 0}})

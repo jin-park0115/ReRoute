@@ -15,6 +15,7 @@ import { OnboardingPage } from './pages/OnboardingPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { API_URL, getTrip, keepSlackTab, type OnboardingTrip } from './services/api'
 import { personal } from './services/session'
+import { resumeBookings } from './services/googleAuth'
 import type { Traveler } from './services/onboarding'
 
 // 시연 모드: 주소에 ?demo가 있을 때만 시나리오 전환·기록 정보가 보인다
@@ -31,24 +32,26 @@ export default function App() {
 /** 첫 화면: 서버가 아직 온보딩 전이라고 하면 취향 설정(#167)부터, 아니면 루티.
  *  서버가 자고 있거나 꺼져 있으면 오래 기다리지 않고(5초) 루티를 연다 */
 function FirstScreen() {
+  const [onboarding, setOnboarding] = useState(false)
   const [checked, setChecked] = useState(!API_URL)
   useEffect(() => {
     if (!API_URL) return
     let active = true
     Promise.race([getTrip(), new Promise<null>((done) => { window.setTimeout(() => done(null), 5000) })]).then((t) => {
       if (!active) return
-      if (t?.onboarded === false && !t.chat.length) window.location.replace('?view=onboarding')
-      else setChecked(true)
+      // 전체 새로고침 없이 이동해야 동의한 탭의 Gmail 연결이 유지된다.
+      setOnboarding(t?.onboarded === false && !t.chat.length)
+      setChecked(true)
     }, () => { if (active) setChecked(true) })
     return () => { active = false }
   }, [])
   if (!checked) return <main className="mx-auto min-h-dvh max-w-[440px] bg-white px-[21px]"><Busy text="여행 준비를 하고 있어요" /></main>
-  return <ReplayHome startOnboarding={false} />
+  return <ReplayHome startOnboarding={onboarding} />
 }
 
 function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
   const r = useReplay(demo)
-  const entryPage = demo ? 'home' : personal && params.get('resume') === 'itinerary' ? 'itinerary' : 'chat'
+  const entryPage = demo ? 'home' : resumeBookings() ? 'bookings' : personal && params.get('resume') === 'itinerary' ? 'itinerary' : 'chat'
   const [page, setPage] = useState<Page>(entryPage)
   const [edits, setEdits] = useState<Record<string, string>>({})
   // 온보딩(#167): 서버가 처음이라고 하면 취향부터 고른다. 값은 고르기 전 설정

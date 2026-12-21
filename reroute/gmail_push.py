@@ -28,7 +28,7 @@ _restored = False
 
 
 def enabled() -> bool:
-    return os.getenv("GMAIL_PUSH_ENABLED") == "1"
+    return not os.getenv("SUPABASE_URL") and os.getenv("GMAIL_PUSH_ENABLED") == "1"
 
 
 def _db():

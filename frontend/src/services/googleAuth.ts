@@ -1,7 +1,22 @@
 import { authRequest, authUrl, locked, parseSession, readSession, storage } from './session'
 
 const pendingKey = storage + '.google.flow'
-interface Flow { verifier: string; started: number }
+interface Flow { verifier: string; started: number; gmail: boolean; owner?: string }
+
+// 제공자 토큰은 동의한 탭 메모리에서만 사용한다. Supabase 갱신 토큰과 섞지 않는다.
+let mailbox: { owner: string; token: string; until: number; reconnected: boolean } | undefined
+
+export function resumeBookings() {
+  return mailbox?.reconnected && mailbox.owner === readSession()?.user.id
+}
+
+export function clearGmail() { mailbox = undefined }
+
+export function gmailHeaders(owner: string, path: string): Record<string, string> {
+  if (!mailbox || mailbox.owner !== owner || readSession()?.user.id !== owner ||
+      Date.now() >= mailbox.until || !/^\/(bookings|trip)(\?|$)/.test(path)) return {}
+  return { 'X-Gmail-Access': mailbox.token }
+}
 
 export const accountEmail = () => readSession()?.user.email || ''
 
@@ -9,16 +24,21 @@ function base64url(bytes: Uint8Array) {
   return btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
 }
 
-export async function googleRedirect(origin: string) {
-  if (readSession()) throw new Error('먼저 로그아웃해 주세요.')
+export async function googleRedirect(origin: string, gmail = false) {
+  const current = readSession()
+  if (current && !gmail) throw new Error('먼저 로그아웃해 주세요.')
   const verifier = base64url(crypto.getRandomValues(new Uint8Array(32)))
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))
   const params = new URLSearchParams({
-    provider: 'google', redirect_to: origin + '/', prompt: 'select_account',
+    provider: 'google', redirect_to: origin + '/', prompt: gmail ? 'select_account consent' : 'select_account',
     code_challenge: base64url(new Uint8Array(digest)), code_challenge_method: 's256',
   })
+  if (gmail) {
+    params.set('scopes', 'openid email profile https://www.googleapis.com/auth/gmail.readonly')
+    if (current) params.set('login_hint', current.user.email)
+  }
   const target = authUrl('/authorize?' + params)
-  const flow: Flow = { verifier, started: Date.now() }
+  const flow: Flow = { verifier, started: Date.now(), gmail, owner: current?.user.id }
   sessionStorage.setItem(pendingKey, JSON.stringify(flow))
   return target
 }
@@ -42,12 +62,19 @@ export async function completeGoogle(callback: NonNullable<ReturnType<typeof tak
   }
   if (callback.error || !callback.code) throw new Error('Google 로그인을 완료하지 못했어요. 다시 시도해 주세요.')
   return locked(async () => {
-    if (readSession()) throw new Error('다른 탭에서 계정이 바뀌었어요.')
-    const result = await parseSession(await authRequest('/token?grant_type=pkce', {
+    if (readSession()?.user.id !== flow.owner) throw new Error('다른 탭에서 계정이 바뀌었어요.')
+    const response = await authRequest('/token?grant_type=pkce', {
       auth_code: callback.code, code_verifier: flow.verifier,
-    }))
-    if (readSession()) throw new Error('다른 탭에서 계정이 바뀌었어요.')
+    })
+    const result = await parseSession(response.clone())
+    const token = flow.gmail && (await response.json()).provider_token
+    if (readSession()?.user.id !== flow.owner) throw new Error('다른 탭에서 계정이 바뀌었어요.')
+    if (flow.owner && result.user.id !== flow.owner) throw new Error('현재 로그인한 Google 계정으로 연결해 주세요.')
     localStorage.setItem(storage, JSON.stringify(result))
+    clearGmail()
+    if (typeof token === 'string' && token) {
+      mailbox = { owner: result.user.id, token, until: Date.now() + 55 * 60_000, reconnected: !!flow.owner }
+    }
     return result.user.id
   })
 }
@@ -58,6 +85,7 @@ export async function signOut() {
     const current = readSession()
     if (!current?.user.email || current.user.id !== owner) return false
     sessionStorage.removeItem(pendingKey)
+    clearGmail()
     localStorage.removeItem(storage)
     // 네트워크가 끊겨도 이 브라우저에서는 즉시 세션을 버린다.
     try {

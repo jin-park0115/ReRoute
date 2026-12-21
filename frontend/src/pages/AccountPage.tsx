@@ -3,7 +3,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { Routie, myRoutie } from '../components/chat/Routie'
 import { Busy } from '../components/common/ui'
 import { clearAccountTab, resumeAccount } from '../services/api'
-import { accountEmail, completeGoogle, googleRedirect, signOut, takeCallback } from '../services/googleAuth'
+import { accountEmail, clearGmail, completeGoogle, googleRedirect, signOut, takeCallback } from '../services/googleAuth'
 import { authRequest, personal, readSession, storage, verifyAccount } from '../services/session'
 
 interface Screen { message?: string; retry?: boolean }
@@ -45,6 +45,7 @@ export function AccountGate({ boot, children }: { boot: Promise<Screen | null>; 
       const before = JSON.parse(e.oldValue ?? 'null')?.user
       const after = JSON.parse(e.newValue ?? 'null')?.user
       if (e.key && before?.id === after?.id && before?.email === after?.email) return
+      clearGmail()
       clearAccountTab()
       location.replace('/')
     }
@@ -80,7 +81,7 @@ function AccountPage({ message, retry }: Screen) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(message)
   const email = accountEmail()
-  async function run() {
+  async function run(gmail = false) {
     setBusy(true)
     setError('')
     try {
@@ -94,7 +95,7 @@ function AccountPage({ message, retry }: Screen) {
           setError('Google 로그인 설정을 확인해 주세요.')
           return
         }
-        location.assign(await googleRedirect(location.origin))
+        location.assign(await googleRedirect(location.origin, gmail))
       }
     } catch {
       setError('계정을 확인하지 못했어요. 연결 상태를 확인하고 다시 시도해 주세요.')
@@ -126,15 +127,16 @@ function AccountPage({ message, retry }: Screen) {
         {retry && <button className="primary" onClick={() => location.replace('/')}>다시 시도</button>}
         {email ? <>
           {!retry && <button className="primary" onClick={() => location.replace('/')}>내 여행으로 돌아가기</button>}
-          <button className="min-h-12 text-primary" disabled={busy} onClick={run}>이 기기에서 로그아웃</button>
+          <button className="min-h-12 text-primary" disabled={busy} onClick={() => run()}>이 기기에서 로그아웃</button>
         </> : <>
           <button className="flex min-h-13 items-center justify-center gap-3 rounded-full border border-[#747775] bg-white font-medium text-[#1f1f1f] disabled:opacity-50"
-            disabled={busy} onClick={run}>
-            <GoogleMark />Google로 로그인
+            disabled={busy} onClick={() => run(true)}>
+            <GoogleMark />Google로 로그인하고 내 Gmail 연결
           </button>
           <p className="mt-2 flex items-center justify-center gap-1.5 text-[13px] text-sub">
-            <ShieldCheck size={16} aria-hidden />로그인만으로 Gmail을 읽지 않아요.
+            <ShieldCheck size={16} aria-hidden />동의한 계정에서 여행 예약과 변경 메일만 찾아요.
           </p>
+          <button className="link min-h-11" disabled={busy} onClick={() => run()}>Gmail 없이 Google로 로그인</button>
         </>}
       </div>
     </main>

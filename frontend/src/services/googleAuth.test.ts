@@ -39,6 +39,61 @@ afterEach(() => {
   vi.unstubAllEnvs()
 })
 
+describe('개인 Gmail 동의', () => {
+  it('동의한 계정의 예약과 여행 요청만 같은 탭에서 한시적으로 허용한다', async () => {
+    const { googleRedirect, takeCallback, completeGoogle, gmailHeaders } = await import('./googleAuth')
+    const url = new URL(await googleRedirect(origin, true))
+    expect(url.searchParams.get('scopes')).toContain('https://www.googleapis.com/auth/gmail.readonly')
+    network.mockResolvedValueOnce(json(tokens('A')))
+    await completeGoogle(takeCallback()!)
+    expect(localStorage.getItem(storage)).not.toContain('do-not-save')
+    expect(sessionStorage.getItem(storage + '.google.flow')).toBeNull()
+    expect(gmailHeaders('A', '/bookings?start=2027-01-15')).toEqual({ 'X-Gmail-Access': 'do-not-save' })
+    expect(gmailHeaders('A', '/trip')).toEqual({ 'X-Gmail-Access': 'do-not-save' })
+    expect(gmailHeaders('B', '/trip')).toEqual({})
+    for (const path of ['/chat', '/trips', '/trip/reset', '/slack/oauth/start']) {
+      expect(gmailHeaders('A', path)).toEqual({})
+    }
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 56 * 60_000)
+    expect(gmailHeaders('A', '/trip')).toEqual({})
+    clock.mockRestore()
+  })
+
+  it('여행 기간은 계정별로 유지하고 조회에는 해당 Google 토큰과 Supabase 인증을 함께 쓴다', async () => {
+    const { googleRedirect, completeGoogle, takeCallback } = await import('./googleAuth')
+    await googleRedirect(origin, true)
+    network.mockResolvedValueOnce(json(tokens('A')))
+    await completeGoogle(takeCallback()!)
+    const { savePeriod, loadPeriod } = await import('./tripPeriod')
+    savePeriod({ start: '2027-01-14', end: '2027-01-16' })
+    sessionStorage.setItem(active, JSON.stringify({ owner: 'A', scenario: 'custom', id: 'trip-A' }))
+    const { getBookings } = await import('./api')
+    network.mockResolvedValueOnce(json({ cards: [] }))
+    await getBookings()
+    const [url, req] = network.mock.calls[1]
+    expect(url).toBe(backend + '/bookings?start=2027-01-14&end=2027-01-16')
+    expect(req.headers).toMatchObject({
+      'X-Trip-Id': 'trip-A', Authorization: 'Bearer access-A', 'X-Gmail-Access': 'do-not-save',
+    })
+    localStorage.setItem(storage, JSON.stringify(tokens('B')))
+    expect(loadPeriod()).toBeNull()
+  })
+
+  it('로그인만 한 경우와 다른 계정으로 재연결한 경우 Gmail 토큰을 쓰지 않는다', async () => {
+    const { googleRedirect, takeCallback, completeGoogle, gmailHeaders } = await import('./googleAuth')
+    await googleRedirect(origin)
+    network.mockResolvedValueOnce(json(tokens('A')))
+    await completeGoogle(takeCallback()!)
+    expect(gmailHeaders('A', '/trip')).toEqual({})
+    await googleRedirect(origin, true)
+    network.mockResolvedValueOnce(json(tokens('B')))
+    await expect(completeGoogle(takeCallback()!)).rejects.toThrow('현재 로그인한')
+    expect(JSON.parse(localStorage.getItem(storage)!).user.id).toBe('A')
+    expect(gmailHeaders('A', '/trip')).toEqual({})
+  })
+})
+
 describe('Google 로그인 필수', () => {
   it.each(['', '?demo', '?view=onboarding', '?view=routie'])('기존 익명 세션으로 %s을 열어도 로그인 전에는 여행을 읽거나 만들지 않는다', async path => {
     location.search = path

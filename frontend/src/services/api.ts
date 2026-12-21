@@ -1,6 +1,7 @@
 // 서버(#110, Render #125) 연결. 주소는 빌드 환경변수 VITE_API_URL로 받는다. 없거나 꺼져 있으면 화면은 기록 재생만 한다.
 // 시연 암호(X-Demo-Key)는 화면 코드에 넣지 않는다: 화면에서 부르는 서버는 항상 녹화 재생(cached)이다.
 import { authHeaders, forget, personal, readSession, remember, withTripScope, type Scope } from './session'
+import { gmailHeaders } from './googleAuth'
 import type { OptionName, Traveler } from './onboarding'
 import { loadPeriod, periodQuery } from './tripPeriod'
 import type { BookingRecord, Proposal, Run, RunLogLine, ServerStep, ServerTrip, Step, TaxiEstimate, TripEvent, WeatherPanelStatus } from '../types/records'
@@ -32,13 +33,19 @@ async function send<T>(path: string, init?: RequestInit, ms = 15000, scope = act
   if (personal && !API_URL) throw new ApiError(503, 'API 주소를 확인해 주세요.')
   const secure = personal && path !== '/openapi.json'
   if (secure && !scope) throw new ApiError(412, '먼저 여행을 열어 주세요.')
+  if (secure) {
+    const target = new URL(API_URL, globalThis.location?.origin)
+    if (target.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(target.hostname))
+      throw new ApiError(503, '개인 여행은 보안 연결이 필요해요.')
+  }
   const version = scope?.id ? revisions.get(scope.id) : undefined
   const headers = secure ? await authHeaders(scope!) : {}
   const check: Record<string, string> = secure && init?.method && version !== undefined
     ? { 'X-Trip-Revision': String(version) } : {}
   const res = await fetch(API_URL + path, {
     cache: 'no-store', redirect: 'error',
-    ...init, headers: { ...localTab(), ...headers, ...check, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(ms),
+    ...init, headers: { ...localTab(), ...headers, ...check,
+      ...(secure && scope ? gmailHeaders(scope.owner, path) : {}), 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(ms),
   })
   if (!res.ok && res.status !== 409) {
     if (secure && scope?.id && path === '/trip' && !init && [404, 410].includes(res.status)) {
@@ -103,7 +110,7 @@ function bookingScope(legacyId?: string) {
   return { owner: active.owner, scenario: 'custom', id: legacyId }
 }
 
-// Gmail 모드: 서버가 새로 켜진 뒤 첫 조회는 예약 메일을 모델로 읽어 15초를 넘는다(메일당 한 번). 그래서 60초
+// Gmail에서 후보 메일을 한 통씩 확인하므로 조회와 생성 모두 최대 60초를 기다린다.
 export async function getBookings(legacyId?: string) {
   if (personal && !active) await getTrip()
   const scope = active

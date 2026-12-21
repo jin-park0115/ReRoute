@@ -123,7 +123,7 @@ Python 버전과 `Asia/Seoul`이 출력되면 환경 확인이 끝납니다. 여
 
 ### 시연 화면 (#32)
 
-`frontend/`는 루티(여행 비서)와 오늘·내 일정 화면을 보여 주는 모바일 웹입니다(React, TypeScript, Vite, Tailwind). `VITE_API_URL`에 API 서버 주소를 설정하면 예약 확인 화면이 서버의 `GET /bookings`를 읽습니다. 서버에 시연 Gmail이 켜져 있으면(아래 'Gmail로 여행 만들기') 실제 메일함의 예약이 나옵니다. Node.js 22 이상이 필요합니다.
+`frontend/`는 루티(여행 비서)와 오늘·내 일정 화면을 보여 주는 모바일 웹입니다(React, TypeScript, Vite, Tailwind). `VITE_API_URL`에 API 서버 주소를 설정하면 예약 확인 화면이 서버의 `GET /bookings`를 읽습니다. 운영 앱에서는 Gmail 읽기에 동의한 로그인 계정의 예약만 나옵니다. Node.js 22 이상이 필요합니다.
 
 ```sh
 cd frontend
@@ -188,6 +188,8 @@ python scripts/export_demo.py
 - [2026 LangChain Personal Agent Hackathon](https://aifactory.space/ko/competitions/9326) 참가 프로젝트입니다.
 
 ### Gmail로 여행 만들기 (#133·#185)
+
+운영 앱은 [Google 로그인과 개인 Gmail 연결](docs/manual/google-login.md)을 사용한다. 여행 기간을 고르고 본인의 Gmail에서 예약을 확인한 뒤 고른 일정만 저장한다. 아래 절차는 Supabase가 없는 로컬 시연용이다.
 
 시연 전용 Gmail 계정 하나를 읽어 루티 여행을 만들고, 이후 소식을 같은 여행의 관문 → 에이전트 → 승인 흐름으로 처리한다. 읽기 전용이며 메일을 보내거나 지우지 않는다.
 

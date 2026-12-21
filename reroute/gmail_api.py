@@ -123,17 +123,19 @@ def accept(event: Event, state: TripState) -> bool:
             and any(word in event.body.lower() for word in ("도착", "arrival", "arrive")))
 
 
-def news(s: dict) -> Iterator[Event]:
+def news(s: dict, *, mails: list[gmail.Mail] | None = None) -> Iterator[Event]:
     """Gmail로 만든 여행이 아직 처리하지 않은 소식 메일 → 이벤트. 처리한 메일 ID는 api가 s["gmail_seen"]에 남긴다.
     한 건씩 내준다: 앞 메일(10:40→12:40)을 처리한 뒤에 다음 메일(12:40→20:40)을 읽어야 연속 지연으로 알아본다."""
     state, seen = s["state"], s.setdefault("gmail_seen", set())
-    for mail in received():
+    if mails is None and "instance_id" in s:
+        mails = []  # 개인 여행은 인증한 요청에서 받은 메일만 사용한다.
+    for mail in received() if mails is None else mails:
         if mail.record_id in seen:
             continue
         if mail.item:
             mail = mail.model_copy(update={"text": gmail.reply_text(mail.text)})
         try:
-            event, _ = gmail.to_event(mail, state, read=_read)
+            event, _ = gmail.to_event(mail, state, read=_read if mails is None else None)
         except (ValueError, OverflowError):
             event = None
         if not event or not accept(event, state):

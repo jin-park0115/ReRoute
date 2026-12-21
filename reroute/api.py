@@ -29,6 +29,7 @@ from reroute import (
     flight_monitor,
     gmail_api,
     gmail_push,
+    personal_gmail,
     trip_history,
     trip_memory,
     weather_monitor,
@@ -112,6 +113,8 @@ def _stop_slack():
 @app.middleware("http")
 async def trip_revision(request: Request, call_next):
     response = await call_next(request)
+    if request.url.path == "/bookings" or "X-Gmail-Access" in request.headers:
+        response.headers["Cache-Control"] = "no-store"
     if hasattr(request.state, "trip_revision"):
         response.headers["X-Trip-Revision"] = str(request.state.trip_revision)
         response.headers["Cache-Control"] = "no-store"
@@ -308,17 +311,18 @@ def _bookings(demo_key: str | None, period: tuple[date, date] | None = None) -> 
     return gmail_api.booking_cards(_gmail_mode(demo_key), period)
 
 
-def _gmail_news(s: dict, demo_key: str | None) -> None:
+def _gmail_news(s: dict, demo_key: str | None, mails=None) -> None:
     """Gmail로 만든 여행의 미처리 소식을 관문으로 보낸다."""
     if not s.get("gmail") or s.get("finished_at"):
         return
     seen = s.setdefault("gmail_seen", set())
     closed = {p.source_event_id for p in s["state"].proposals if p.status != "pending_approval"}
-    for event in gmail_api.news(s):
+    events = gmail_api.news(s) if mails is None else gmail_api.news(s, mails=mails)
+    for event in events:
         if event.event_id in closed or event.source_record_id in seen:
             seen.add(event.source_record_id)
             continue
-        s["mode"] = _gmail_mode(demo_key)
+        s["mode"] = "cached" if mails is not None else _gmail_mode(demo_key)
         try:
             _process(s, event)
         except HTTPException:  # 하루 호출 상한: 메일은 남겨 두고 다음 요청에서 다시 처리한다
@@ -367,9 +371,10 @@ def _initialize(s: dict, scenario_id: str, demo_key: str | None, memory: trip_me
                 s["saved_question"], events = "expired", []
             else:
                 s["saved_question"] = question
-        if clock == "gmail" and not s["finished_at"] and gmail_api.trip_enabled():
+        if clock == "gmail" and not s["finished_at"]:
             s["gmail"] = True
-            s["gmail_booking"] = gmail_api.trip_booking(gmail_api.received(), state)
+            # 복원 중에는 공용 수신함을 열지 않는다. 저장한 항공편으로 공항 감시를 이어간다.
+            s["gmail_booking"] = personal_gmail.restored_booking(state)
         if not s.get("restoring") and scenario_id != "custom" and not archive.approved:
             # 사용자가 명시적으로 시연을 다시 시작한 경우에만 새 요청으로 본다.
             state.proposals.clear()
@@ -406,7 +411,7 @@ def _initialize(s: dict, scenario_id: str, demo_key: str | None, memory: trip_me
             prefs.apply_preferences(state, prefs.defaults(scenario_id), s["shared"], s["overrides"])
         s["personalized"] = bool(memory.rejections or memory.cleared or trip_memory.Memory.capture(state) != initial)
         _transport_modes(state)
-    cards, mails, trip_id = _booking_records()
+    cards, mails, trip_id = ([], [], None) if scenario_id == "custom" else _booking_records()
     s.update(scenario_id=scenario_id, mode="cached" if s.get("restoring") else _mode(demo_key), state=state, steps=[], seq=0,
              events={e.event_id: e for e in events}, onboarded=False, chat_options=[],
              chat=[], cards={}, bookings=chat.booking_sources(cards, mails, trip_id, state.trip_id))
@@ -476,6 +481,12 @@ def _session(request: Request, demo_key: str | None, reset_id: str | None = None
 def _session_body(request: Request, demo_key: str | None, reset_id: str | None = None, *, require_open=False,
                   previous_trip_id: uuid.UUID | None = None, request_id=None, allow_finished=False):
     store = trip_memory.connect(request)
+    updates = []
+    if store:
+        with _LOCK:
+            poll = trip_memory.reserve_gmail_poll(store, request, monotonic())
+        if poll:
+            updates = personal_gmail.updates(request, store)
     with _LOCK:
         if store is None:
             _check_local_owner(request)
@@ -497,7 +508,8 @@ def _session_body(request: Request, demo_key: str | None, reset_id: str | None =
                                  request_id=request_id, allow_finished=allow_finished) as s:
             if s.pop("refresh_preferences", False):
                 _refresh_preferences(s)
-            _gmail_news(s, demo_key)
+            if s.get("gmail") and not s.get("finished_at"):
+                _gmail_news(s, demo_key, updates)
             yield s
         if previous_trip_id and reset_id and str(previous_trip_id) != s["instance_id"]:
             trip_memory.release_custom_watch(store, previous_trip_id)
@@ -1518,11 +1530,13 @@ def _review_key(card: dict) -> tuple[str, str]:
 def get_bookings(request: Request, demo_key: str | None = DemoKey, start: date | None = None, end: date | None = None) -> dict:
     """저장한 선택은 같은 사용자·여행에서만 복원한다. 원본 예제 파일은 그대로 둔다.
     start·end: 여행 기간(온보딩·메일 연결 화면에서 고름). 그 기간의 예약만 '확실'로 고른다."""
-    cards, _ = _bookings(demo_key, _period(start, end))
-    data = {"source": "gmail", "trip_id": None, "tz": load_trip_state().tz, "cards": cards}
     store = trip_memory.connect(request)
     if store:
         row = store.load(trip_memory.requested_trip(request))
+    period = _period(start, end)
+    cards, _ = personal_gmail.bookings(request, store, period) if store else _bookings(demo_key, period)
+    data = {"source": "gmail", "trip_id": None, "tz": load_trip_state().tz, "cards": cards}
+    if store:
         choices = store.booking_choices(row.id)
         data["cards"] = [c for c in data["cards"] if choices.get(_review_key(c)) is not False]
         data["picked"] = [c["id"] for c in data["cards"] if choices.get(_review_key(c))]
@@ -1540,8 +1554,9 @@ def create_trip(request: Request, body: CreateTripIn, demo_key: str | None = Dem
     """고른 예약 카드로 새 여행을 연다(#166). 실제 예약은 바꾸지 않고, 모델 호출 0회."""
     from reroute.agent.booking_extract import Card
 
-    cards, mails = _bookings(demo_key, _period(body.start, body.end))
     store = trip_memory.connect(request)
+    period = _period(body.start, body.end)
+    cards, mails = personal_gmail.bookings(request, store, period) if store else _bookings(demo_key, period)
     with _LOCK:
         template = load_trip_state()
         current = None
@@ -1575,9 +1590,9 @@ def create_trip(request: Request, body: CreateTripIn, demo_key: str | None = Dem
         except ValueError as e:
             raise HTTPException(422, str(e)) from e
         picked = [c for c in cards if c["id"] in body.selected]
-        s = {"scenario_id": "custom", "mode": _gmail_mode(demo_key), "state": state, "steps": [], "seq": 0, "events": {},
+        s = {"scenario_id": "custom", "mode": "cached" if store else _gmail_mode(demo_key), "state": state, "steps": [], "seq": 0, "events": {},
              "onboarded": onboarded, "chat": [], "cards": {}, "chat_options": [],
-             "bookings": chat.booking_sources(picked, mails, None, None)}  # 고른 예약 메일만 근거로
+             "bookings": {} if store else chat.booking_sources(picked, mails, None, None)}  # 고른 예약 메일만 근거로
         # 실제 메일함의 여행은 실제 시각으로 돈다. 이후 소식 메일은 세션을 열 때마다 관문·에이전트로 들어간다
         # 예제 택시·리무진 운임은 실제 메일 여행의 근거로 쓰지 않는다.
         state.alternatives = []
