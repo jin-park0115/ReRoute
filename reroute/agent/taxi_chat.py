@@ -104,7 +104,8 @@ def reply(s, text, button=None, *, now=None):
     if current.get("action", {}).get("type") == ACTION:
         ctx = current["_context"]
         if button:
-            if not taxi.available(s) or button[0] != last["card_id"]:
+            if (not taxi.available(s) or button[0] != last["card_id"]
+                    or not 0 <= button[1] < len(current["choices"])):
                 return _answer(STALE)
             return _pick(s, ctx, button[1])
         if re.fullmatch(r"(?:취소|거절|보류|싫어|아니)(?:해줘|할게|요)?", compact):
@@ -113,7 +114,7 @@ def reply(s, text, button=None, *, now=None):
             return _pick(s, ctx, int(m[1]) - 1) if taxi.available(s) else _answer(STALE)
         if "bag_question" in ctx and (m := re.fullmatch(r"(?:위탁)?(?:수하물|짐)(?:이)?(있|없)어(?:요)?", compact)):
             return _pick(s, ctx, int(m[1] == "없"))
-    entering = current.get("_context", {}).get("input_route")
+    entering = (current.get("_context") or {}).get("input_route")
     if button or re.search("버스|대중교통|리무진|말고|거절|취소|승인", compact):
         return None
     if "택시" not in compact and not (entering and "까지" in compact):
@@ -124,7 +125,7 @@ def reply(s, text, button=None, *, now=None):
                                (not s.get("airport_taxi") or saved.checked_at >= s["airport_taxi"].checked_at)):
             return place_taxi.saved(s, saved)
         return _saved(s)
-    if not taxi.available(s) or not (entering or re.search(r"공항(?:에서|택시)|택시(?:비|요금|견적)", compact)):
+    if not taxi.available(s) or not (entering or re.search(r"공항(?:에서|택시)|택시(?:비|요금|견적|로얼마)", compact)):
         return None
     if re.search(r"공항(?:으로|까지|가는|갈)|택시(?:비|요금)?(?:가|는)?(?:비싸|싫)|부르|불러|예약해|호출해", compact):
         return None

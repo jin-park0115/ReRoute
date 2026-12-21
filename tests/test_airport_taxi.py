@@ -704,6 +704,23 @@ def test_general_taxi_recent_place_requires_confirmation_and_budget(room):
     assert not api._S.get("place_taxi")
 
 
+def test_general_taxi_requires_current_button_and_cannot_save_after_deadline(room, monkeypatch):
+    c, _, requests, _, state = room
+    meeting, hotel = state.items[2:4]
+    meeting.name = "부산역"
+    meeting.place_coords = {"latitude": 35.115, "longitude": 129.04}
+    hotel.place_coords = {"latitude": 35.16, "longitude": 129.16}
+    hotel.checkin_until = (NOW + timedelta(minutes=31)).isoformat()
+    text = "부산역에서 숙소까지 택시로 얼마야?"
+    prompt = _ask(c, text)
+    invalid = _ask(c, "1번", card_id=prompt["card"]["card_id"], choice=0)
+    assert not invalid["card"] and not requests
+    quote = _confirm(c, _ask(c, text))
+    monkeypatch.setattr(api, "_now", lambda _: NOW + timedelta(minutes=1))
+    assert "마감" in _confirm(c, quote, status=409)["text"]
+    assert not api._S.get("place_taxi")
+
+
 def test_chat_taxi_no_guess_or_paid_calls(room, monkeypatch):
     c, _, requests, _, state = room
     monkeypatch.setattr(routes, "taxi_places", lambda _: [])
