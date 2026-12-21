@@ -458,7 +458,7 @@ def _initialize(s: dict, scenario_id: str, demo_key: str | None, memory: trip_me
                 if archive.taxi_arrival.cancelled:
                     s.setdefault("cancelled_arrivals", set()).add(archive.taxi_arrival.flight_id)
         clock = archive.clock or ("live" if scenario_id == "custom" else "demo")
-        s.update(label=archive.label, scenario_time=archive.scenario_time, approved=archive.approved, clock=clock,
+        s.update(label=archive.label, named=archive.named, scenario_time=archive.scenario_time, approved=archive.approved, clock=clock,
                  saved_ride=archive.ride)
         if clock == "demo" and archive.baggage_question:
             question = archive.baggage_question
@@ -988,7 +988,7 @@ def new_trip(request: Request, body: NewTrip):
         now = datetime.now(ZoneInfo(state.tz))
         s = {"scenario_id": "custom", "mode": "cached", "state": state, "steps": [], "seq": 0, "events": {},
              "onboarded": store.onboarded(), "chat": [], "cards": {}, "chat_options": [], "bookings": {},
-             "clock": "live", "scenario_time": now, "started": monotonic(), "label": f"{trip_history.clean(body.title)} · {now:%Y.%m.%d}"}
+             "clock": "live", "scenario_time": now, "started": monotonic(), "label": f"{trip_history.clean(body.title)} · {now:%Y.%m.%d}", "named": True}
         trip_memory.start_custom(store, s, None, None)
         request.state.trip_revision = 0
         return _trip(s)

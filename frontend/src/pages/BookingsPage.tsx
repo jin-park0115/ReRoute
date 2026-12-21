@@ -1,11 +1,15 @@
 import { ArrowLeft, LoaderCircle } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { BookingCard } from '../components/bookings/BookingCard'
+import { PeriodFields } from '../components/bookings/PeriodFields'
 import { BottomBar, Centered, ErrorState, type Page } from '../components/common/ui'
 import { accountEmail, gmailExpiresAt, googleRedirect, resumeBookings } from '../services/googleAuth'
 import { personal } from '../services/session'
 import { ApiError, createTrip, getBookings, type OnboardingTrip } from '../services/api'
-import type { BookingRecord, Snapshot } from '../types/records'
+import { loadPeriod, periodError, savePeriod, type TripPeriod } from '../services/tripPeriod'
+import type { BookingRecord } from '../types/records'
+
+const day = (ymd: string) => `${+ymd.slice(5, 7)}월 ${+ymd.slice(8, 10)}일`
 
 /** 예약 확인(#113). Gmail 예약 메일에서 읽은 카드를 고른다. 서버가 없으면 예제로 대신하지 않고 오류를 보인다 */
 export function BookingsPage({ go, onCreate, legacyId }: { legacyId?: string; onCreate: (t: OnboardingTrip) => void; go: (p: Page) => void }) {
@@ -13,13 +17,16 @@ export function BookingsPage({ go, onCreate, legacyId }: { legacyId?: string; on
   const [picked, setPicked] = useState<Record<string, boolean>>({})
   const [edits, setEdits] = useState<Record<string, Record<string, string>>>({})
   const [attempt, setAttempt] = useState(0)
-  const [created, setCreated] = useState<(Snapshot & { tz: string }) | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const needsConsent = personal && gmailExpiresAt() <= Date.now()
+  // 여행 기간을 먼저 고른다(그 기간의 예약만 '확실'). 예전 여행을 다시 고를 때는 기간을 묻지 않는다
+  const [period, setPeriod] = useState<TripPeriod | null>(() => legacyId ? null : loadPeriod())
+  const [draft, setDraft] = useState<TripPeriod>(() => loadPeriod() ?? { start: '', end: '' })
+  const asking = !legacyId && !period
 
   useEffect(() => {
-    if (needsConsent) return
+    if (needsConsent || asking) return
     let live = true
     getBookings(legacyId).then((d) => {
       if (!live) return
@@ -31,9 +38,9 @@ export function BookingsPage({ go, onCreate, legacyId }: { legacyId?: string; on
       setData('error')
     })
     return () => { live = false }
-  }, [attempt, legacyId, needsConsent])
+  }, [attempt, legacyId, needsConsent, asking])
 
-  if (personal && !created && (needsConsent || data === 'error')) return <>
+  if (personal && (needsConsent || data === 'error')) return <>
     <button className="link min-h-11" onClick={() => go('chat')}>루티로 돌아가기</button>
     <h1>내 Gmail에서 예약 불러오기</h1>
     <p className="sub break-all">{accountEmail()}</p>
@@ -59,24 +66,20 @@ export function BookingsPage({ go, onCreate, legacyId }: { legacyId?: string; on
     </>}
     <button className="link min-h-11 w-full text-center" onClick={() => go('chat')}>{needsConsent ? 'Gmail 없이 계속하기' : '나중에 다시 할게요'}</button>
   </>
+  if (asking) return <>
+    <button type="button" className="link flex items-center gap-1" onClick={() => go('home')}>
+      <ArrowLeft size={18} aria-hidden /> 홈으로
+    </button>
+    <h1>언제 여행하세요?</h1>
+    <p className="sub">이 기간에 쓰는 예약 메일만 골라 드려요.</p>
+    <div className="mt-6"><PeriodFields value={draft} onChange={setDraft} /></div>
+    <BottomBar page="bookings" go={go} cta={
+      <button type="button" className="primary" disabled={periodError(draft) !== null}
+        onClick={() => { savePeriod(draft); setData(null); setPeriod(draft) }}>이 기간 예약 찾기</button>
+    } />
+  </>
   if (data === 'error') return <ErrorState onRetry={() => { setData(null); setAttempt(attempt + 1) }} />
   if (!data) return <Centered><LoaderCircle size={36} className="animate-spin text-primary" aria-hidden /></Centered>
-  if (created) return <>
-    <h1>선택한 예약으로 여행을 만들었어요</h1>
-    <p className="sub">여행 일정표 · {created.tz}</p>
-    <section className="box">{created.items.map((item) => <div key={item.id} className="border-b border-line py-3">
-      <b>{item.name ?? item.flight ?? item.id}</b>
-      <p className="sub">{item.at ?? item.pickup_at ?? item.arrive ?? item.checkin_until ?? '시각 미정'}</p>
-    </div>)}</section>
-    <button className="link" onClick={() => {
-      setCreated(null)
-      setData(null)
-      setEdits({})
-      setAttempt(attempt + 1)
-    }}>예약 선택으로 돌아가기</button>
-    <BottomBar page="bookings" go={go} />
-  </>
-
   const card = (c: BookingRecord['cards'][number]) => (
     <BookingCard key={c.id} card={c} checked={!!picked[c.id]} onCheck={(on) => setPicked({ ...picked, [c.id]: on })}
       edits={edits[c.id] ?? {}} onEdit={(f, v) => setEdits({ ...edits, [c.id]: { ...edits[c.id], [f]: v } })} />
@@ -92,8 +95,8 @@ export function BookingsPage({ go, onCreate, legacyId }: { legacyId?: string; on
     try {
       const selected = Object.fromEntries(data.cards.filter((c) => picked[c.id]).map((c) => [c.id, edits[c.id] ?? {}]))
       const trip = await createTrip(selected, legacyId)
-      setCreated(trip)
       onCreate(trip)
+      go('itinerary') // 만든 여행은 내 일정 화면(지도·시간 순)에서 바로 본다
     } catch (e) {
       if (personal && e instanceof ApiError && e.status === 403) setData('error')
       setError(e instanceof Error ? e.message : '여행을 만들지 못했어요.')
@@ -111,7 +114,9 @@ export function BookingsPage({ go, onCreate, legacyId }: { legacyId?: string; on
       {legacyId && <p className="box">이전 버전에는 일정이 저장되지 않았어요. 남아 있는 예약을 다시 선택하면 새 여행을 만들어요. 기존 여행은 그대로 유지돼요.</p>}
       <p className="sub">메일에서 읽은 예약이에요. 원문에서 근거를 찾은 값만 채웠어요.</p>
 
-      {personal && <p className="sub break-all">{accountEmail()} · 최근 1년 예약 검색 결과 최대 25통</p>}
+      {period && <p className="sub">여행 기간 {day(period.start)} – {day(period.end)}{' '}
+        <button type="button" className="link min-h-11" onClick={() => { setDraft(period); setPeriod(null) }}>기간 바꾸기</button></p>}
+      {personal && <p className="sub break-all">{accountEmail()}</p>}
       {personal && !data.cards.length && <p className="box">날짜와 시각을 확인할 수 있는 예약이 없어요. 일정은 직접 추가할 수 있어요.</p>}
       <section className="box">{sure.map(card)}</section>
       {check.length > 0 && (

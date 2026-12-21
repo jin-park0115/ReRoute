@@ -82,7 +82,8 @@ function LocatedMap(props: MapProps & { center: [number, number] }) {
       const { center: c, zoom } = initialView(latest.current.pins, box.current.clientWidth, height, center, latest.current.focus)
       const m = L.map(box.current, { zoomControl: false, attributionControl: false, minZoom: ZMIN, maxZoom: ZMAX }).setView(c, zoom)
       // ponytail: OSM 공용 타일(키 없음). 사용자가 많아지면 정책상 유료 타일(카카오·MapTiler 등)로 바꾼다
-      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(m)
+      // 페이지는 no-referrer지만 OSM은 출처 없는 타일 요청을 403으로 막는다: 타일에만 사이트 주소(origin)를 보낸다
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, referrerPolicy: 'origin' }).addTo(m)
       map.current = m
       layer.current = L.layerGroup().addTo(m)
       setReady(true)

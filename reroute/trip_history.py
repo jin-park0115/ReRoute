@@ -23,6 +23,17 @@ from reroute.tools.timeutil import parse_aware
 from reroute.types import Event, Item, Proposal, TripState
 
 RETENTION = timedelta(days=30)
+CITY = {"CJU": "제주", "GMP": "김포", "ICN": "인천", "PUS": "부산"}  # 도착 공항 → 여행 이름(화면 labels.ts와 같은 표)
+
+def _instant(value) -> datetime | None:
+    """시간대가 있는 ISO 시각만. 빈 값·형식이 다른 글자는 None."""
+    try:
+        t = datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+    return t if t and t.tzinfo else None
+
+
 ITEM_FIELDS = {
     "id",
     "type",
@@ -238,6 +249,7 @@ class Itinerary(BaseModel, extra="forbid"):
     legs: list[dict]
     scenario_time: AwareDatetime
     label: str
+    named: bool = Field(default=False, exclude_if=lambda v: not v)  # 사용자가 직접 붙인 이름
     approved: bool = False  # 초기 버전은 승인 여부만 저장했다.
     ride: ApprovedRide | None = Field(default=None, exclude_if=lambda v: v is None)
     schedule_log: list[Change] = []
@@ -262,15 +274,17 @@ class Itinerary(BaseModel, extra="forbid"):
                 if isinstance(row.get(key), str):
                     row[key] = clean(row[key])
             items.append(row)
-        first = next((i for i in items if i["status"] != "cancelled"), {})
-        name = first.get("name") or first.get("flight") or "내 여행"
-        if "CJU" in (
-            first.get("arrival_airport"),
-            first.get("destination"),
-            first.get("location"),
-        ):
-            name = f"제주 {name}"
+        # 여행 이름: "제주 여행 · 2027.01.15". 메일 제목·편명은 이름으로 쓰지 않는다(내 일정 제목과 같은 규칙)
+        # 시각은 시간대가 있는 ISO만 본다(빈 값·"미정"은 건너뜀). 문자열이 아니라 실제 시각으로 비교한다
+        times = [(t, i) for i in items if i["status"] != "cancelled"
+                 for k in ("at", "depart", "arrive") if (t := _instant(i.get(k)))]
+        outbound = min(((t, i) for t, i in times if i.get("type") == "flight"), key=lambda x: x[0], default=None)
+        code = outbound and (outbound[1].get("arrival_airport") or outbound[1].get("destination")
+                             or outbound[1].get("location"))  # 가장 먼저 뜨는 편(가는 편)의 도착지
+        name = f"{CITY[code]} 여행" if code in CITY else "내 여행"
         day = session.get("scenario_time") or session["created_at"]
+        first = min((t for t, _ in times), default=None)
+        start = first.astimezone(ZoneInfo(state.tz)) if first else day  # 이름에는 여행지 시각의 첫날
         changes = []
         log = getattr(state, "schedule_log", [])
         for entry in log:
@@ -308,7 +322,9 @@ class Itinerary(BaseModel, extra="forbid"):
             settled=None if session.get("legacy_rejection") and not state.proposals else [
                 p for p in state.proposals if p.status != "pending_approval"
             ],
-            label=session.get("label") or f"{name[:36]} · {day:%Y.%m.%d}",
+            # 사용자가 붙인 이름만 그대로 둔다. 자동 이름은 저장할 때마다 새 규칙으로 다시 만든다
+            label=session["label"] if session.get("named") and session.get("label") else f"{name} · {start:%Y.%m.%d}",
+            named=bool(session.get("named")),
             approved=session.get("approved", False)
             or any(p.status == "approved" for p in state.proposals),
         )
