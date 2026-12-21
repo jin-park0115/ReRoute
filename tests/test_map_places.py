@@ -1,9 +1,12 @@
 """지도 제공사와 로컬 모델을 대체해 미확인 장소의 경계를 검사한다."""
 
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
+from reroute import external
 from reroute.pipeline import map_places as places
 from reroute.types import Item
 
@@ -15,7 +18,7 @@ PARK = places.Target("USR-1", 1, "한림공원 산책", "제주", True)
 def queries(monkeypatch):
     calls = []
     monkeypatch.setattr(places.routes, "allowed", lambda: True)
-    monkeypatch.setattr(places.routes, "taxi_places", lambda q: calls.append(q) or [])
+    monkeypatch.setattr(places.routes, "taxi_places", lambda q, **kw: calls.append(q) or [])
     return calls
 
 
@@ -26,13 +29,13 @@ def queries(monkeypatch):
     ("한림공원", POINT),
 ])
 def test_unverified_region_address_or_point_not_shown(queries, monkeypatch, label, point):
-    monkeypatch.setattr(places.routes, "taxi_places", lambda q: [(label, point)])
+    monkeypatch.setattr(places.routes, "taxi_places", lambda q, **kw: [(label, point)])
     assert places.lookup(PARK) == {}
 
 
 def test_ambiguous_never_uses_first_or_fallback(queries, monkeypatch):
     rows = [("한림공원 · 제주 A", POINT), ("한림공원 주차장 · 제주 B", POINT)]
-    monkeypatch.setattr(places.routes, "taxi_places", lambda q: rows)
+    monkeypatch.setattr(places.routes, "taxi_places", lambda q, **kw: rows)
     got = places.lookup(PARK)
     assert len(got["choices"]) == 2 and not got["automatic"]
     rows.pop(0)
@@ -57,7 +60,7 @@ def test_title_model_must_quote_and_never_supply_coordinates(queries, monkeypatc
     assert places.lookup(t) == {}
     assert not queries
     result.name = "한림공원"
-    monkeypatch.setattr(places.routes, "taxi_places", lambda q: queries.append(q) or [("한림공원 · 제주", POINT)])
+    monkeypatch.setattr(places.routes, "taxi_places", lambda q, **kw: queries.append(q) or [("한림공원 · 제주", POINT)])
     assert not places.lookup(t)["automatic"]
     assert queries == ["제주 한림공원"]
 
@@ -75,7 +78,7 @@ def test_saved_address_is_used_without_sending_title(queries, monkeypatch):
     address = "제주 제주시 한림로 300"
     item = Item(id="a", type="hotel", name="여행 예약자 홍길동", location=address)
     t = places.target({"label": "제주 여행"}, item)
-    monkeypatch.setattr(places.routes, "taxi_places", lambda q: queries.append(q) or [(address, POINT)])
+    monkeypatch.setattr(places.routes, "taxi_places", lambda q, **kw: queries.append(q) or [(address, POINT)])
     assert places.lookup(t)["automatic"]
     assert queries == [address]
     item.status = "cancelled"
@@ -97,7 +100,58 @@ def test_hidden_or_cancelled_place_is_not_searchable():
 def test_seogwipo_must_be_in_the_correct_city(queries, monkeypatch):
     t = places.Target("a", 1, "서귀포공원", "제주", True)
     rows = [("서귀포공원 · 제주특별자치도 서귀포시", POINT), ("서귀포공원 · 제주 제주시", POINT)]
-    monkeypatch.setattr(places.routes, "taxi_places", lambda q: rows)
+    monkeypatch.setattr(places.routes, "taxi_places", lambda q, **kw: rows)
     found = places.lookup(t)
     assert [c["label"] for c in found["choices"]] == [rows[0][0]]
     assert not found["automatic"]
+
+
+@pytest.mark.parametrize("city,wrong,right", [
+    ("제주 서귀포 여행", "제주시", "서귀포시"), ("제주 제주시 여행", "서귀포시", "제주시"),
+])
+def test_city_is_more_specific_than_province(city, wrong, right, queries, monkeypatch):
+    item = Item(id="x", type="hotel", name="푸른호텔", weather_area="제주")
+    target = places.target({"label": city}, item)
+    rows = [("푸른호텔 · 제주특별자치도 " + wrong + " 바다로", POINT)]
+    monkeypatch.setattr(places.routes, "taxi_places", lambda q, **kw: queries.append(q) or rows)
+    assert places.lookup(target) == {}
+    rows[0] = ("푸른호텔 · 제주특별자치도 " + right + " 바다로", POINT)
+    assert places.lookup(target)["automatic"]
+    assert all(q.startswith(right.removesuffix("시")) for q in queries)
+
+
+def test_title_context_is_never_a_query(queries, monkeypatch):
+    monkeypatch.setattr(places.agent, "local_model", lambda: pytest.fail("개인 문맥 전달"))
+    for name in ("홍길동 생일파티 강남카페", "홍길동 환영 강남카페", "김친구와 강남카페"):
+        item = Item(id="a", type="appointment", name=name)
+        t = places.target({"label": "서울 여행"}, item)
+        if t:
+            places.lookup(t)
+    assert queries == ["서울 강남카페"]
+
+
+def test_automatic_lookup_charges_each_request_and_reserves_transit(monkeypatch):
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.setenv("REROUTE_DAILY_MAP_CALLS", "8")
+    monkeypatch.setenv("REROUTE_KAKAO_REST_KEY", "fake")
+    monkeypatch.setenv("REROUTE_GOOGLE_PLACES_KEY", "fake")
+    calls = []
+
+    def fake(url, **kwargs):
+        calls.append(url)
+        return httpx.Response(200, request=httpx.Request("GET", url),
+                              json={"documents": [], "routes": [{"duration": "600s"}]})
+
+    monkeypatch.setattr(httpx, "get", fake)
+    monkeypatch.setattr(httpx, "post", fake)
+    places.lookup(PARK)
+    places.lookup(PARK)
+    assert len(calls) == 2 and external.usage()["remaining"] == 6
+    # 새 날짜에 다른 이동 요청이 먼저 한도를 거의 다 쓴 경우
+    external._USED.update(day=None)
+    for _ in range(7):
+        assert external.spend()
+    places.lookup(PARK)
+    assert len(calls) == 2 and external.usage()["remaining"] == 1
+    assert places.routes.transit(POINT, POINT, datetime.now(UTC))
+    assert calls[-1] == places.routes.GOOGLE and external.usage()["remaining"] == 0

@@ -183,12 +183,12 @@ def _coords(lat, lon):
     return {"latitude": lat, "longitude": lon} if -90 <= lat <= 90 and -180 <= lon <= 180 else None
 
 
-def _kakao_matches(text: str, size: int):
+def _kakao_matches(text: str, size: int, *, automatic=False):
     key = os.getenv("REROUTE_KAKAO_REST_KEY")
     if not key:
         return []
     for kind in ("address", "keyword"):  # 주소로 먼저, 없으면 장소명 검색
-        if not external.spend():
+        if not external.spend(automatic=automatic):
             return []
         try:
             docs = httpx.get(KAKAO_LOCAL.format(kind), headers={"Authorization": "KakaoAK " + key},
@@ -200,12 +200,12 @@ def _kakao_matches(text: str, size: int):
     return []
 
 
-def taxi_places(text: str) -> list[tuple[str, dict]]:
-    """사용자가 확인한 검색어만 보낸다. 동명 지점은 주소를 함께 표시한다."""
+def taxi_places(text: str, *, automatic=False) -> list[tuple[str, dict]]:
+    """동명 지점은 주소를 함께 표시한다. 자동 검색은 별도 상한도 적용한다."""
     if not allowed() or not isinstance(text, str) or not 2 <= len(text) <= 200:
         return []
     found = []
-    for doc in _kakao_matches(text, 5):
+    for doc in _kakao_matches(text, 5, automatic=automatic):
         try:
             name = doc.get("place_name")
             address = doc.get("road_address_name") or doc.get("address_name")

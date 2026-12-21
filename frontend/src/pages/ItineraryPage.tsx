@@ -5,6 +5,7 @@ import { airport, itemKind, VENDOR, rejectionSummary } from '../components/commo
 import { BottomBar, type LineProps, type PageProps } from '../components/common/ui'
 import { ChevronDown } from 'lucide-react'
 import { DayMap, MAP_MAX, type MapProps, type Pin } from '../components/itinerary/DayMap'
+import { continuousRoads, roadGroups } from '../components/itinerary/continuousRoads'
 import { groundRoute } from '../components/itinerary/groundRoute'
 import { MapLocations, useMapLocations } from '../components/itinerary/MapLocations'
 import { RouteMap } from '../components/itinerary/RouteMap'
@@ -274,16 +275,16 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
   })
   // 일정 사이 선은 실제 도로 경로. 서버가 길을 못 찾은 구간은 선을 긋지 않는다
   const knownPins = pins.filter(p => !lookup.picked[p.key]).slice(0, 12)
-  const pathKey = JSON.stringify(knownPins.map(p => [p.lat, p.lng]))
+  const pathKey = JSON.stringify(roadGroups(knownPins))
   const [road, setRoad] = useState<{ key: string; paths: MapProps['paths']; legs?: (RoadLeg | null)[] }>()
   useEffect(() => {
-    const points: [number, number][] = JSON.parse(pathKey)
-    if (points.length < 2) return
+    const groups: ReturnType<typeof roadGroups> = JSON.parse(pathKey)
+    if (!groups.length) return
     let live = true
-    roadPaths(points).then((r) => { if (live) setRoad({ key: pathKey, ...r }) }, () => {})
+    continuousRoads(groups, roadPaths).then((r) => { if (live) setRoad({ key: pathKey, ...r }) }, () => {})
     return () => { live = false }
   }, [pathKey])
-  // 지도에서 좌표 없는 일정을 건너뛰더라도 목록에서는 이웃한 두 장소만 연결한다.
+  // 목록도 지도와 같은 구간에만 이동 시간을 표시한다.
   const legs = new Map<string, RoadLeg>()
   if (road?.key === pathKey) {
     road.legs?.forEach((leg, i) => {
@@ -297,7 +298,7 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
   }
   const plan = status === 'approved' ? '변경한 이동 계획' : status === 'pending_approval' ? '이동편 승인 전' : '내 일정'
   const route = day && !grid ? groundRoute({ ...v, items: mapItems }, day, trip) : undefined
-  const showMap = !grid && (route ? route.display === 'map' : pins.length > 0)
+  const showMap = !grid && (pins.length > 0 || !!(route?.origin.point || route?.pickup?.point || route?.destination.point))
   const map = {
     pins, title: `day ${dayNumber} 일정 지도`, still: dragging, height: 260 - lift,
     onPin: (p: Pin) => { if (lift < 0) setLift(0); goRow(p.key, lift < 0 ? 340 : 0) },

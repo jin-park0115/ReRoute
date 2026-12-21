@@ -1556,6 +1556,63 @@ def test_weather_edit_survives_reopen_without_replaying_card(db, choice):
     assert c.post("/chat/confirm", json=action).status_code == 404
 
 
+def _map_trip(c, title="제주 여행", name="한림공원"):
+    c.headers["X-Trip-Id"] = c.post("/trips", json={"title": title}).json()["instance_id"]
+    added = c.post("/items", json={"name": name, "at": "2028-05-25T10:00"})
+    assert added.is_success
+    return {"item_ids": [added.json()["trip"]["items"][0]["id"]]}
+
+
+def test_map_results_are_transient_and_private(db, monkeypatch):
+    coords = {"latitude": 33.39, "longitude": 126.23}
+    calls = []
+    monkeypatch.setattr(api.routes, "allowed", lambda: True)
+    monkeypatch.setattr(api.routes, "taxi_places", lambda q, **kw: calls.append(q) or [("한림공원 · 제주 제주시 한림읍", coords)])
+    c = start()
+    url = "/trip/locations"
+    assert c.post(url, json={"item_ids": ["H1"]}).status_code == 412
+    search = _map_trip(c)
+    item_id = search["item_ids"][0]
+    before = c.get("/trip")
+    other = start("B")
+    other.headers["X-Trip-Id"] = c.headers["X-Trip-Id"]
+    assert other.post(url, json=search).status_code == 404
+    assert c.post(url, json={**search, "query": "다른 장소"}).status_code == 422
+    reply = c.post(url, json=search)
+    assert reply.status_code == 200, reply.text
+    place = reply.json()["locations"][item_id]
+    assert place["automatic"] and place["choices"][0]["point"] == coords
+    assert reply.headers["X-Trip-Revision"] == before.headers["X-Trip-Revision"]
+    assert reply.headers["Cache-Control"] == "no-store"
+    assert not trip(c)["items"][0].get("place_coords")
+    assert "한림읍" not in str(db[0])
+    trip_memory._active.clear()
+    assert not trip(c)["items"][0].get("coords")
+    assert c.post(url, json=search).is_success
+    assert calls == ["제주 한림공원"] * 2
+
+
+def test_overseas_trip_gets_search_link_only(db, monkeypatch):
+    monkeypatch.setattr(api.routes, "taxi_places", lambda q, **kw: pytest.fail("해외 주소를 국내 API로 보내면 안 됨"))
+    c = start()
+    body = _map_trip(c, "도쿄 여행", "도쿄타워")
+    locations = c.post("/trip/locations", json=body).json()["locations"]
+    assert locations[body["item_ids"][0]] == {"maps_query": "도쿄타워"}
+
+
+def test_map_ignores_result_after_item_removed(db, monkeypatch):
+    c = start()
+    body = _map_trip(c)
+
+    def delayed(t):
+        assert c.delete("/items/" + t.item_id).is_success
+        return {"maps_query": "한림공원"}
+
+    monkeypatch.setattr(api.map_places, "lookup", delayed)
+    assert c.post("/trip/locations", json=body).json() == {"locations": {}}
+    assert not any(i.get("place_coords") for i in trip(c)["items"])
+
+
 @pytest.mark.parametrize("coords,valid", [
     ({"latitude": 33.41, "longitude": 126.35}, True),
     ({"latitude": 34, "longitude": 135}, True),
@@ -2598,60 +2655,3 @@ def test_gmail_priority_verify_without_model(monkeypatch, bag):
     assert not calls and plan["calls"] == api._used_today() == 0
     advice = api.gmail_priority.advice(context, plan)
     assert "공항" in advice and ("짐을 찾고" in advice) == (bag is True)
-
-
-def _map_trip(c, title="제주 여행", name="한림공원"):
-    c.headers["X-Trip-Id"] = c.post("/trips", json={"title": title}).json()["instance_id"]
-    added = c.post("/items", json={"name": name, "at": "2028-05-25T10:00"})
-    assert added.is_success
-    return {"item_ids": [added.json()["trip"]["items"][0]["id"]]}
-
-
-def test_map_results_are_transient_and_private(db, monkeypatch):
-    coords = {"latitude": 33.39, "longitude": 126.23}
-    calls = []
-    monkeypatch.setattr(api.routes, "allowed", lambda: True)
-    monkeypatch.setattr(api.routes, "taxi_places", lambda q: calls.append(q) or [("한림공원 · 제주 제주시 한림읍", coords)])
-    c = start()
-    url = "/trip/locations"
-    assert c.post(url, json={"item_ids": ["H1"]}).status_code == 412
-    search = _map_trip(c)
-    item_id = search["item_ids"][0]
-    before = c.get("/trip")
-    other = start("B")
-    other.headers["X-Trip-Id"] = c.headers["X-Trip-Id"]
-    assert other.post(url, json=search).status_code == 404
-    assert c.post(url, json={**search, "query": "다른 장소"}).status_code == 422
-    reply = c.post(url, json=search)
-    assert reply.status_code == 200, reply.text
-    place = reply.json()["locations"][item_id]
-    assert place["automatic"] and place["choices"][0]["point"] == coords
-    assert reply.headers["X-Trip-Revision"] == before.headers["X-Trip-Revision"]
-    assert reply.headers["Cache-Control"] == "no-store"
-    assert not trip(c)["items"][0].get("place_coords")
-    assert "한림읍" not in str(db[0])
-    trip_memory._active.clear()
-    assert not trip(c)["items"][0].get("coords")
-    assert c.post(url, json=search).is_success
-    assert calls == ["제주 한림공원"] * 2
-
-
-def test_overseas_trip_gets_search_link_only(db, monkeypatch):
-    monkeypatch.setattr(api.routes, "taxi_places", lambda q: pytest.fail("해외 주소를 국내 API로 보내면 안 됨"))
-    c = start()
-    body = _map_trip(c, "도쿄 여행", "도쿄타워")
-    locations = c.post("/trip/locations", json=body).json()["locations"]
-    assert locations[body["item_ids"][0]] == {"maps_query": "도쿄타워"}
-
-
-def test_map_ignores_result_after_item_removed(db, monkeypatch):
-    c = start()
-    body = _map_trip(c)
-
-    def delayed(t):
-        assert c.delete("/items/" + t.item_id).is_success
-        return {"maps_query": "한림공원"}
-
-    monkeypatch.setattr(api.map_places, "lookup", delayed)
-    assert c.post("/trip/locations", json=body).json() == {"locations": {}}
-    assert not any(i.get("place_coords") for i in trip(c)["items"])
