@@ -22,6 +22,10 @@ _NEWS = "in:inbox smaller:5M newer_than:30d {지연 결항 변경 취소 delayed
 _RECONNECT = "로그인한 계정으로 Gmail 읽기를 다시 허용해 주세요."
 
 
+def record_id(owner, mid):
+    return "mail-" + hashlib.sha256(f"{owner}:{mid}".encode()).hexdigest()[:24]
+
+
 def _get(client, path, **params):
     response = client.get(path, params=params)
     if response.status_code in (401, 403):
@@ -58,7 +62,7 @@ def inbox(request: Request, store, *, news=False) -> list[gmail.Mail]:
                 except (ValueError, LookupError, OverflowError, TypeError, AttributeError, OSError):
                     continue
                 # 메일 헤더의 Message-ID가 같아도 다른 계정의 선택과 섞지 않는다.
-                mail.record_id = "mail-" + hashlib.sha256(f"{store.owner}:{mid}".encode()).hexdigest()[:24]
+                mail.record_id = record_id(store.owner, mid)
                 if mail.signed and (not news or mail.verified):
                     mails.append(mail)
             return sorted(mails, key=lambda m: m.received_at)

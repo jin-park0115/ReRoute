@@ -329,7 +329,7 @@ def start_custom(store: Store, session: dict, previous: str | None, reviews: lis
     _remember(store, row, session)
 
 
-def reserve_gmail_poll(store: Store, request: Request, now: float) -> bool:
+def reserve_gmail_poll(store: Store, request: Request, now: float, *, interval=60) -> bool:
     """잠금 안에서 조회 차례만 정한다. 메일은 잠금을 풀고 읽는다."""
     if request.method != "GET" or request.url.path != "/trip" or not request.headers.get("X-Gmail-Access"):
         return False
@@ -338,7 +338,7 @@ def reserve_gmail_poll(store: Store, request: Request, now: float) -> bool:
         return False
     if now < current.get("gmail_next_poll", 0):
         return False
-    current["gmail_next_poll"] = now + 60
+    current["gmail_next_poll"] = now + interval
     return True
 
 

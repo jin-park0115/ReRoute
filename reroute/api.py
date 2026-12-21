@@ -6,14 +6,15 @@
 
 import hmac
 import json
+import logging
 import os
 import uuid
 from contextlib import ExitStack, contextmanager
 from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache
 from hashlib import sha256
-from itertools import pairwise
-from threading import Timer
+from itertools import chain, pairwise
+from threading import Lock, Timer
 from time import monotonic
 from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
@@ -30,6 +31,7 @@ from reroute import (
     flight_monitor,
     gmail_api,
     gmail_push,
+    gmail_watch,
     personal_gmail,
     trip_history,
     trip_memory,
@@ -42,6 +44,7 @@ from reroute.agent import (
     chat,
     chat_sequence,
     chat_undo,
+    gmail_priority,
     indoor_chat,
     nearby_chat,
     taxi_chat,
@@ -92,6 +95,7 @@ def start_gmail_push():
     load_dotenv()
     flight_monitor.start()
     gmail_push.start()
+    gmail_watch.start(_background_gmail)
     if weather_monitor.enabled() and _weather is None:
         _weather = weather_monitor.Monitor(_LOCK, _weather_sessions, _process)
         _weather.thread.start()
@@ -107,6 +111,7 @@ def stop_gmail_push():
         if _weather:
             cleanup.callback(_weather.shutdown)
             _weather = None
+        cleanup.callback(gmail_watch.stop)
         gmail_push.stop()
 
 
@@ -120,7 +125,7 @@ def _stop_slack():
 @app.middleware("http")
 async def trip_revision(request: Request, call_next):
     response = await call_next(request)
-    if request.url.path == "/bookings" or "X-Gmail-Access" in request.headers:
+    if request.url.path in ("/bookings", "/gmail/watch") or "X-Gmail-Access" in request.headers:
         response.headers["Cache-Control"] = "no-store"
     if hasattr(request.state, "trip_revision"):
         response.headers["X-Trip-Revision"] = str(request.state.trip_revision)
@@ -167,6 +172,63 @@ def _gmail_mode(demo_key: str | None) -> str:
     """Gmail로 만든 여행: 녹화가 있을 수 없는 실제 메일이라, REROUTE_GMAIL_LIVE=1이면 공개 서버도 실제 모델(하루 상한 안에서)."""
     mode = _mode(demo_key)
     return resolve_mode().mode if mode == "cached" and os.getenv("REROUTE_GMAIL_LIVE") == "1" else mode
+
+
+# 워커는 메일함 잠금 안에서 실행된다. 여행 잠금을 기다리지 않고 호출 한도만 선점한다.
+_budget_lock = Lock()
+
+
+def _gmail_priority(context):
+    if os.getenv("REROUTE_GMAIL_LIVE") != "1" or _gmail_mode(None) == "cached":
+        return None
+    if check := gmail_priority.verification(context):
+        return check
+    with _budget_lock:
+        limit = max(0, min(gmail_priority.MAX_CALLS, DAILY_LLM_CALLS - _used_today()))
+        day = _USED["day"]
+        _USED["calls"] += limit
+    plan = None
+    try:
+        plan = gmail_priority.run(context, limit)
+        return plan
+    finally:
+        with _budget_lock:
+            if plan and day == _USED["day"]:
+                _USED["calls"] -= limit - plan["calls"]
+
+
+def _background_gmail(row, data, known):
+    """닫힌 여행은 저장된 일정으로 관문만 복원한다. 변경·승인·외부 작업을 실행하지 않는다."""
+    if os.getenv("REROUTE_GMAIL_LIVE") != "1":
+        return
+    archive = trip_history.Itinerary.model_validate(row["itinerary"])
+    if archive.clock != "gmail" or archive.trip_id != data["state"]["trip_id"]:
+        return
+    state = TripState(trip_id=archive.trip_id, tz=archive.tz, traveler={}, items=[])
+    archive.restore(state)
+    memory = trip_memory.Memory.model_validate(row["memory"])
+    memory.restore(state)
+    prefs.apply_preferences(state, prefs.defaults("custom"), row["shared"], memory.explicit_keys())
+    closed = {p.source_event_id for p in state.proposals}
+    latest, cancelled = {}, set()
+    for record in data["events"]:
+        event = Event.model_validate(record)
+        flight = resolve_flight(state, event)
+        if not flight or flight.id in cancelled:
+            continue
+        gate = gate_in(event, state)
+        if event.type == "flight_cancelled" and event.before:
+            cancelled.add(flight.id)
+        if gate["decision"] == "silent_duplicate":
+            continue
+        latest.pop(flight.id, None)
+        if event.source_record_id in known or event.event_id in closed:
+            continue
+        if context := gmail_priority.inputs(event, state, gate):
+            latest[flight.id] = event.source_record_id, context
+    for rid, context in latest.values():
+        if plan := _gmail_priority(context):
+            data.setdefault("plans", {})[rid] = plan
 
 
 def _news(state: TripState, event: Event, d: Decision) -> dict | None:
@@ -228,10 +290,11 @@ def _decide(s: dict, event: Event, state: TripState, gate: dict) -> Decision:
     return agent.run(event, state, s["mode"])
 
 
-def _process(s: dict, event: Event) -> Decision:
+def _process(s: dict, event: Event, *, personal=False, saved_plan=None) -> Decision:
     """runner.replay의 이벤트 한 건 처리와 같은 순서: 동행 채널 필터 / 관문 → 에이전트."""
     # shortcut: runner.replay 루프 안의 분기를 옮겨 둠, runner에 '이벤트 한 건 처리' 함수가 생기면 그걸 부른다
     state = s["state"]
+    context = plan = None
     paid = s["mode"] != "cached" and event.source not in ("weather", "slack")  # 날씨·Slack은 유료 모델을 부르지 않는다(X4c)
     if paid and _used_today() >= DAILY_LLM_CALLS:  # 이벤트마다 호출 전에 본다: 넘쳐도 이벤트 하나(최대 12회)까지
         raise HTTPException(429, f"오늘 실제 모델 호출 상한({DAILY_LLM_CALLS}회)에 닿았습니다. 시연 암호 없이 부르면 녹화 재생으로 동작합니다.")
@@ -274,6 +337,8 @@ def _process(s: dict, event: Event) -> Decision:
                 replay["proofs"][event.event_id] = slack_evidence.evidence(event, d, channel_filter.changes(state))
     else:
         gate = gate_in(event, state)
+        if personal:
+            context = gmail_priority.inputs(event, state, gate)
         if (event.type == "flight_cancelled" and (s.get("gmail") or airport_taxi.available(s))
                 and event.source in ("email", "kac") and event.sender_verified and event.before
                 and (flight := resolve_flight(state, event))):
@@ -287,11 +352,29 @@ def _process(s: dict, event: Event) -> Decision:
             d = Decision(decision="hold", reason="녹화된 모델 응답이 없어 보류해요(유료 호출 없음)")
         except agent.provider_errors():  # 모델 제공자 오류·시간 초과(X8): 이 이벤트만 보류
             d = Decision(decision="hold", reason="모델 호출이 실패해 보류해요. 같은 편의 다음 소식이 오면 다시 판정해요")
+    if paid:
+        # 기본 판단만 여기서 집계한다. 우선 판단은 _gmail_priority에서 남은 한도를 선점·정산한다.
+        with _budget_lock:
+            _used_today()
+            _USED["calls"] += d.llm_calls
+    if context and not d.proposal:
+        # 같은 소식에 승인 카드가 있으면 별도 조치를 권하지 않는다. 늦은 워커 결과도 연결하지 않는다.
+        plan = saved_plan
+        if not plan and s.get("gmail_watch", {}).get("status") not in ("active", "retry", "unavailable"):
+            plan = _gmail_priority(context)
+        # 원문은 세션에 남기지 않는다. 탭의 조회가 Push 처리보다 앞서면 저장 결과만 나중에 연결한다.
+        summary = event.model_copy(update={"body": context["notice"]["evidence"], "sender": "항공사"})
+        s.setdefault("gmail_priorities", {})[event.source_record_id] = (summary, plan)
+    if plan:
+        # 모델은 우선 조치만 정한다. 결항·시간 미확인 보류와 승인 상태를 바꾸지 않는다.
+        guidance = gmail_priority.advice(context, plan)
+        d.reason += " · " + guidance
+        if not saved_plan:
+            d.llm_calls += plan["calls"]
+            d.tool_calls.extend(plan["tools"])
     if d.decision == "intervene" and not d.proposal and no_meeting_route(d.alternatives):
         s.setdefault("unavailable", set()).add(event.event_id)
         s.setdefault("events", {})[event.event_id] = event
-    if paid:  # shortcut: 실패한 이벤트 도중의 호출은 못 셈(이벤트당 상한 12회가 막음)
-        _USED["calls"] += d.llm_calls
     if d.proposal:
         if "records" in s:
             # 같은 예제의 같은 이벤트라도 새 제안은 이전 승인·거절 요청과 구분한다.
@@ -302,6 +385,9 @@ def _process(s: dict, event: Event) -> Decision:
         "after_event": event.event_id, "decision": d.decision, "reason": d.reason,
         "proposal_status": d.proposal.status if d.proposal else None, "llm_calls": d.llm_calls,
         "shown": shown(state, event, d),
+        **({"gmail_priority": {"status": plan["status"], "choice": plan["choice"],
+                               "calls": plan["calls"], "tools": plan["tools"],
+                               "origin": "watch" if saved_plan else "tab"}} if plan else {}),
         # 챗봇 상태 답용 도착 변경 요약: 지연이 와도 예약 상태는 그대로라 이것으로 알린다
         **({"news": news} if (news := _news(state, event, d)) else {}),
         # Gmail로 만든 여행은 녹화 기록이 없어, 화면이 이 소식을 그릴 수 있게 이벤트 요약을 함께 둔다(원문 제외)
@@ -330,20 +416,28 @@ def _bookings(demo_key: str | None, period: tuple[date, date] | None = None) -> 
     return gmail_api.booking_cards(_gmail_mode(demo_key), period)
 
 
-def _gmail_news(s: dict, demo_key: str | None, mails=None) -> None:
+def _gmail_news(s: dict, demo_key: str | None, mails=None, *, detected=(), plans=None) -> None:
     """Gmail로 만든 여행의 미처리 소식을 관문으로 보낸다."""
     if not s.get("gmail") or s.get("finished_at"):
         return
     seen = s.setdefault("gmail_seen", set())
     closed = {p.source_event_id for p in s["state"].proposals if p.status != "pending_approval"}
     events = gmail_api.news(s) if mails is None else gmail_api.news(s, mails=mails)
-    for event in events:
+    for event in chain(detected, events):
+        plan = (plans or {}).get(event.source_record_id)
+        if plan and (saved := s.get("gmail_priorities", {}).get(event.source_record_id)) and not saved[1]:
+            s["gmail_priorities"][event.source_record_id] = (saved[0], plan)
         if event.event_id in closed or event.source_record_id in seen:
+            seen.add(event.source_record_id)
+            continue
+        if (mails is not None and event.type in ("flight_arrival_changed", "flight_cancelled") and event.before
+                and (flight := resolve_flight(s["state"], event))
+                and flight.id in s.get("cancelled_arrivals", set())):
             seen.add(event.source_record_id)
             continue
         s["mode"] = "cached" if mails is not None else _gmail_mode(demo_key)
         try:
-            _process(s, event)
+            _process(s, event, personal=mails is not None, saved_plan=plan)
         except HTTPException:  # 하루 호출 상한: 메일은 남겨 두고 다음 요청에서 다시 처리한다
             return
         seen.add(event.source_record_id)
@@ -579,9 +673,17 @@ def _session_body(request: Request, demo_key: str | None, reset_id: str | None =
                   previous_trip_id: uuid.UUID | None = None, request_id=None, allow_finished=False):
     store = trip_memory.connect(request)
     updates = []
+    watch, detected, plans = None, [], {}
     if store:
+        if gmail_watch.enabled() and request.headers.get("X-Trip-Id"):
+            watch, detected = gmail_watch.snapshot(gmail_watch.key(store, trip_memory.requested_trip(request)),
+                                                   store.google_email, plans=plans)
+            request.state.watch_owner = store.google_email
+            request.state.watch_key = gmail_watch.key(store, trip_memory.requested_trip(request))
         with _LOCK:
-            poll = trip_memory.reserve_gmail_poll(store, request, monotonic())
+            # 서버 감지 중에는 탭의 정기 조회도 누락 복구용으로만 남긴다.
+            interval = 300 if watch and watch["status"] == "active" else 60
+            poll = trip_memory.reserve_gmail_poll(store, request, monotonic(), interval=interval)
         if poll:
             try:
                 updates = personal_gmail.inbox(request, store, news=True)
@@ -610,7 +712,12 @@ def _session_body(request: Request, demo_key: str | None, reset_id: str | None =
             if s.pop("refresh_preferences", False):
                 _refresh_preferences(s)
             if s.get("gmail") and not s.get("finished_at"):
-                _gmail_news(s, demo_key, updates)
+                if watch:
+                    s["gmail_watch"] = watch
+                else:
+                    s.pop("gmail_watch", None)
+                applicable = [e for e in detected if resolve_flight(s["state"], e)]
+                _gmail_news(s, demo_key, updates, detected=applicable, plans=plans)
             yield s
         if previous_trip_id and reset_id and str(previous_trip_id) != s["instance_id"]:
             trip_memory.release_custom_watch(store, previous_trip_id)
@@ -660,6 +767,19 @@ def _trip(s: dict) -> dict:
         end = s.get("finished_at")
         if s.get("gmail") and not end:
             extra["gmail_monitor"] = {"missing": personal_gmail.missing_info(state)}
+            if gmail_watch.enabled() and any(i.type == "flight" and i.status != "cancelled" for i in state.items):
+                extra["gmail_monitor"]["watch"] = s.get("gmail_watch", {"status": "off"})
+            for step in reversed(s["steps"]):
+                e = step.get("event", {})
+                if e.get("source") in ("email", "kac") and step.get("news"):
+                    if e["source"] == "email" and step["decision"] != "silent_duplicate":
+                        notice = dict(step["news"])
+                        if (saved := s.get("gmail_priorities", {}).get(e["source_record_id"])) and saved[1]:
+                            event, plan = saved
+                            context = gmail_priority.inputs(event, state, {"pass": True})
+                            notice["priority"] = gmail_priority.advice(context, plan)
+                        extra["gmail_monitor"]["notice"] = notice
+                    break
         extra.update(instance_id=s["instance_id"], options=trip_memory.Memory.capture(state).options,
                      label=trip_history.Itinerary.capture(s).label,
                      expires_at=(end + trip_history.RETENTION).isoformat() if end else None,
@@ -763,7 +883,7 @@ def get_trip(request: Request, demo_key: str | None = DemoKey) -> dict:
         data = _trip(s)
         if "gmail_monitor" in data:
             error = getattr(request.state, "gmail_error", None)
-            if not request.headers.get("X-Gmail-Access"):
+            if not request.headers.get("X-Gmail-Access") and s.get("gmail_watch", {}).get("status") not in ("active", "retry"):
                 error = "reconnect"
             if error:
                 data["gmail_monitor"]["error"] = error
@@ -967,6 +1087,49 @@ def _personal(request):
     return store
 
 
+@app.get("/gmail/watch")
+def watch_status(request: Request):
+    store = _personal(request)
+    if not gmail_watch.enabled():
+        raise HTTPException(404)
+    uid = gmail_watch.key(store, trip_memory.requested_trip(request))
+    return gmail_watch.snapshot(uid, store.google_email)[0]
+
+
+@app.post("/gmail/watch")
+def enable_watch(request: Request):
+    store = _personal(request)
+    trip = trip_memory.requested_trip(request)
+    if not gmail_watch.enabled():
+        raise HTTPException(404)
+    # 검증 실패 시 FastAPI가 요청 본문이나 비밀값을 되돌려 주지 않게 한다.
+    refresh = request.headers.get("X-Gmail-Refresh", "")
+    if (request.headers.get("X-Gmail-Consent") != "flight-watch-v1"
+            or not refresh or len(refresh) > 4096 or not refresh.isascii() or any(c.isspace() for c in refresh)):
+        raise HTTPException(400, "자동 감지에 따로 동의해 주세요.")
+    try:
+        gmail_watch.enroll(store, trip, refresh)
+    except HTTPException:
+        raise
+    except gmail_watch.Reconnect:
+        raise HTTPException(403, "로그인한 계정으로 Gmail 감지에 다시 동의해 주세요.") from None
+    except gmail_watch.FAILURES:
+        raise HTTPException(503, "자동 감지를 시작할 수 없어요. 잠시 뒤 다시 시도해 주세요.") from None
+    return {"status": "active"}
+
+
+@app.delete("/gmail/watch")
+def disable_watch(request: Request):
+    store = _personal(request)
+    if not gmail_watch.enabled():
+        raise HTTPException(404)
+    try:
+        gmail_watch.remove(gmail_watch.key(store, trip_memory.requested_trip(request)), store.google_email)
+    except gmail_watch.StoreError:
+        raise HTTPException(503, "감지 중지를 확인하지 못했어요. 다시 시도해 주세요.") from None
+    return {"status": "off"}
+
+
 @app.get("/trips")
 def list_trips(request: Request):
     return _personal(request).trips()
@@ -1022,7 +1185,13 @@ def finish_trip(request: Request):
         if "instance_id" not in s:
             raise HTTPException(401, "개인 여행 계정이 필요해요.")
         s["finish"] = True
-        return {"finished": True}
+    if hasattr(request.state, "watch_key"):
+        try:
+            gmail_watch.remove(request.state.watch_key, request.state.watch_owner)
+        except gmail_watch.StoreError:
+            # 종료가 저장된 여행은 DB가 감지 대상에서 빼고 정리한다.
+            logging.getLogger(__name__).warning("종료된 여행의 Gmail 감지 정리를 DB에서 재시도합니다")
+    return {"finished": True}
 
 
 class ChatIn(BaseModel):

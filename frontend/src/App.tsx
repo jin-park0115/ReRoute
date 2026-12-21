@@ -187,7 +187,8 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
       <Header onMenu={personal && API_URL ? () => setMenu(true) : undefined} onSettings={trip && page !== 'settings' ? () => go('settings') : undefined}
         onBookings={() => go('bookings')} />
       {personal && !demo && page !== 'bookings' && page !== 'chat' && r.personalTrip?.gmail_monitor &&
-        <GmailNotice key={r.personalTrip.instance_id} monitor={r.personalTrip.gmail_monitor} compact={page === 'settings'} />}
+        <GmailNotice key={r.personalTrip.instance_id} monitor={r.personalTrip.gmail_monitor}
+          compact={page === 'settings'} tripId={r.personalTrip.instance_id} onUpdate={r.busy ? undefined : r.sync} />}
       {r.connectionError && <p role="alert" className="box text-warn">{r.connectionError}</p>}
       {body}
       {bare && <BottomBar page={page} go={go} />}

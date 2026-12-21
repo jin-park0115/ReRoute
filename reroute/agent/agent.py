@@ -107,7 +107,7 @@ def make_model(mode: Mode = "replay", ambiguous: bool = False, **limits) -> Base
     # replay·live: 캐시는 쓰기 전용(#267) → 호출 수 = 실제 요청 수. temperature는 지정하지 않음: 추론형 모델은 기본값(1) 외에는 400 에러
     # shortcut: SDK 자동 재시도(일시 오류 때 최대 2번)는 콜백 없이 다시 요청해 호출 수·상한에서 빠진다.
     # max_retries를 바꾸면 녹화 키(llm_string)도 바뀌어 cached 재생이 깨지므로 그대로 둔다. 정확히 세야 하면 HTTP 단에서 센다
-    return _chat_model(name, cache=FileLLMCache(), **limits)
+    return _chat_model(name, cache=limits.pop("cache") if "cache" in limits else FileLLMCache(), **limits)
 
 
 def input_token_limit(max_tokens: int):
@@ -161,11 +161,12 @@ def build_agent(
     retry: bool = False,
     max_calls: int = config.MAX_LLM_CALLS_PER_EVENT,
     max_input_tokens: int = config.MAX_INPUT_TOKENS_PER_EVENT,
+    system_prompt: str = SYSTEM_PROMPT,
 ):
     return create_deep_agent(
         model=model or make_model(mode),
         tools=tools,
-        system_prompt=SYSTEM_PROMPT,
+        system_prompt=system_prompt,
         response_format=response_format,
         middleware=[
             TodoListMiddleware(),  # 계획(write_todos): deepagents 0.7.49는 기본으로 넣지 않음

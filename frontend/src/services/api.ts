@@ -4,7 +4,7 @@ import { authHeaders, forget, personal, readSession, remember, withTripScope, ty
 import { discardGmailToken, gmailHeaders } from './googleAuth'
 import type { OptionName, Traveler } from './onboarding'
 import { loadPeriod, periodQuery } from './tripPeriod'
-import type { BookingRecord, Proposal, Run, RunLogLine, ServerStep, ServerTrip, Step, TripEvent, WeatherPanelStatus } from '../types/records'
+import type { BookingRecord, GmailWatch, Proposal, Run, RunLogLine, ServerStep, ServerTrip, Step, TripEvent, WeatherPanelStatus } from '../types/records'
 
 export const API_URL = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '')
 
@@ -45,7 +45,7 @@ async function send<T>(path: string, init?: RequestInit, ms = 15000, scope = act
   const gmail = secure && scope ? gmailHeaders(scope.owner, path) : {}
   const res = await fetch(API_URL + path, {
     cache: 'no-store', redirect: 'error',
-    ...init, headers: { ...localTab(), ...headers, ...check,
+    ...init, headers: { ...(path === '/gmail/watch' ? init?.headers : {}), ...localTab(), ...headers, ...check,
       ...gmail, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(ms),
   })
   if (res.status === 403 && gmail['X-Gmail-Access'] && scope?.owner === readSession()?.user.id) discardGmailToken()
@@ -71,6 +71,23 @@ async function send<T>(path: string, init?: RequestInit, ms = 15000, scope = act
   return { held: res.status === 409, body: body as T }
 }
 const call = async <T,>(path: string, init?: RequestInit, ms?: number) => (await send<T>(path, init, ms)).body
+export async function enableGmailWatch(owner: string, trip: string, refresh: string) {
+  if (!personal || active?.owner !== owner || active.id !== trip || active.scenario !== 'custom')
+    throw new Error('여행이 바뀌어 자동 감지를 시작하지 않았어요.')
+  const status = await call<GmailWatch>('/gmail/watch', { method: 'POST', headers: {
+    'X-Gmail-Refresh': refresh, 'X-Gmail-Consent': 'flight-watch-v1',
+  } }, 30000)
+  if (status.status !== 'active') throw new Error('자동 감지를 시작하지 못했어요.')
+}
+
+export async function gmailWatch(id: string, stop = false) {
+  const current = active
+  if (!personal || !current || current.id !== id) throw new Error('여행이 바뀌었어요.')
+  const status = await call<GmailWatch>('/gmail/watch', stop ? { method: 'DELETE' } : undefined)
+  if (current.id !== active?.id || current.owner !== active.owner) throw new Error('여행이 바뀌었어요.')
+  return status
+}
+
 const postBody = (body: object): RequestInit => ({ method: 'POST', body: JSON.stringify(body) })
 
 // 단일 여행 모드에서 연결한 탭만 살아 있음을 알린다. Slack 메시지는 읽지 않는다.
