@@ -183,11 +183,12 @@ def panel(session, now: datetime):
 
 def confirm(session, card_id, ok, now):
     """여행 잠금 안에서 호출한다. 다시 읽기부터 적용까지 감지 작업의 갱신도 잠시 막는다."""
-    if card_id not in session.get("slack_pending", {}).values():
+    signature = next((sig for sig, cid in session.get("slack_pending", {}).items() if cid == card_id), None)
+    if signature is None:
         return "이미 처리했거나 이 여행에서 유효하지 않은 카드예요.", 404
     watch = session.get("slack_watch")
     verified = set()
-    if ok and watch and not watch.refresh_before_approval(session["state"], verified=verified):
+    if ok and watch and not watch.refresh_before_approval(session["state"], verified=verified, sources=signature[4]):
         return "Slack의 최신 대화를 확인할 수 없어 적용을 보류했어요. 감지 상태를 확인해 주세요.", 409
     with watch.lock if watch else nullcontext():
         _, trials = _build(session, now)  # 승인 직전에 날씨·일정·근거를 다시 검사한다

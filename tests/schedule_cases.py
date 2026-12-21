@@ -252,7 +252,7 @@ CASES += [
     ('ko-chrono', '약속 이틀 미루자', 'change_proposed', 'changed', 'proposed', 'APT-1', '05-26 19:00'),
     ('ko-chrono', '30분 늦게 시작', 'change_proposed', 'changed', 'proposed', 'APT-1', '05-24 19:30'),
     ('ko-chrono', '한 시간 앞당기자', 'change_proposed', 'changed', 'proposed', 'APT-1', '05-24 18:00'),
-    ('ko-chrono', '약속 일주일 연기', 'change_proposed', 'changed', 'proposed', 'APT-1', '05-31 19:00'),
+    ('ko-chrono', '약속 일주일 연기', 'clue_only_unverified', 'changed', 'clue', 'APT-1', '05-31 19:00'),
     ('ko-chrono', '10분 일찍 시작하자', 'change_proposed', 'changed', 'proposed', 'APT-1', '05-24 18:50'),
     ('ko-chrono', '약속 한 시간 뒤로 미루자', 'change_proposed', 'changed', 'proposed', 'APT-1', '05-24 20:00'),
     ('ko-chrono', '약속 한 시간 앞으로 당기자', 'change_proposed', 'changed', 'proposed', 'APT-1', '05-24 18:00'),
@@ -332,8 +332,8 @@ CASES += [
     ('오전 오후 없음', '8시에 보자', 'change_proposed', 'changed', 'proposed', 'APT-1', '05-24 20:00'),  # 가리키는 말 없이 시각만 → 확정하지 않음
     ('오전 오후 없음', '내일 10시에 공항에서 보자', 'change_proposed', 'new', 'proposed', None, '05-25 10:00'),
     ('이동 날짜', '약속 하루 앞당기자', 'clue_only_unverified', 'changed', 'clue', 'APT-1', None),  # 약속이 오늘이라 어제로 감
-    ('이동 날짜', '약속 사흘 미루자', 'change_proposed', 'changed', 'proposed', 'APT-1', '05-27 19:00'),
-    ('이동 날짜', '약속 일주일 뒤로 미루자', 'change_proposed', 'changed', 'proposed', 'APT-1', '05-31 19:00'),
+    ('이동 날짜', '약속 사흘 미루자', 'clue_only_unverified', 'changed', 'clue', 'APT-1', '05-27 19:00'),
+    ('이동 날짜', '약속 일주일 뒤로 미루자', 'clue_only_unverified', 'changed', 'clue', 'APT-1', '05-31 19:00'),
     ('이동 시간', '약속 한 시간 반 뒤로 미루자', 'change_proposed', 'changed', 'proposed', 'APT-1', '05-24 20:30'),
     ('변화 없음', '정오의 햇살 좋다', None, *NO),
 ]

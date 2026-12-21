@@ -60,7 +60,7 @@ def evidence(event, decision, rows=()):
     unrelated = bool(short and text.strip(" !.~ㅋㅎ👍") != quote and
                      not re.search(r"\d+\s*시|\d+:\d+|약속|일정|시간|나도|나는|난\s|그렇게|그때", text))
     return {"alias": alias, "quote": hit[0] if hit and not unrelated else "", "at": event.occurred_at,
-            "source": event.source_record_id, "uncertain": unrelated}
+            "source": event.source_record_id, "thread": getattr(event, "thread", None), "uncertain": unrelated}
 
 
 def _time(value, zone):
@@ -157,6 +157,8 @@ def notices(session, rows, proofs, channel, targets=None):
         summary = f"Slack {value} / 앱 {app_text}"
         if different and app:
             summary += f" · 앱 기준일 {app:%Y-%m-%d}"
+        if row.get("trip_check"):
+            summary += f" · {row['trip_check']}"
         citation = f"#{channel} · {proof['alias']} · {at:%Y-%m-%d %H:%M} ({state.tz})"
         if proof["quote"]:
             citation += f" · “{proof['quote']}”"
