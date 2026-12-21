@@ -15,7 +15,7 @@ from eval import run_eval
 from reroute.agent import agent
 from reroute.agent import config as agent_config
 from reroute.agent.agent import make_model as real_make_model
-from reroute.agent.cache import SHIPPED_DIR, FileLLMCache
+from reroute.agent.cache import SHIPPED_DIR, CacheMiss, FileLLMCache
 from reroute.pipeline import runner
 
 # 예제 녹화를 재생할 때 시나리오별 모델 단계 수(#267 재현 숫자)
@@ -102,6 +102,29 @@ def test_cache_miss_is_not_counted_as_replayed(provider, tmp_path, monkeypatch):
     report = {"sets": {}}
     assert "녹화 재생 0단계" in run_eval._calls(m) and f"시도 {meter.total}회" in run_eval._calls(m)
     assert "녹화 재생 0단계" in run_eval.log_row(m, report)
+    # 멈춘 시도는 공급자 응답도 아니다: 보고서·실행 기록에 '실제 0'(#287 재리뷰)
+    assert row["model_origin"] == m["model_origin"] == {"provider": 0, "cache": 0}
+    assert "(실제 0)" in run_eval.log_row(m, report)
+
+
+def test_cache_miss_mid_scenario_counts_only_replayed_steps(provider, tmp_path, monkeypatch):
+    """세 번째 조회에서 녹화가 없으면 재생 2단계, 공급자 응답 0(시도 3회는 상한 집계에만)"""
+    real = FileLLMCache.lookup
+    seen = []
+
+    def third_missing(self, prompt, llm_string):
+        seen.append(1)
+        if len(seen) >= 3:
+            raise CacheMiss("세 번째 녹화 없음")
+        return real(self, prompt, llm_string)
+
+    monkeypatch.setattr(FileLLMCache, "lookup", third_missing)
+    meter = run_eval.CallMeter()
+    (row,) = run_eval.run(["S1"], "cached", tmp_path / "out", meter)
+    m = run_eval.manifest([row], meter, "cached", tmp_path / "out", run_eval.datetime.now(run_eval.UTC), {})
+    assert row["status"] == "failed" and provider == [] and meter.total == 3
+    assert row["model_origin"] == m["model_origin"] == {"provider": 0, "cache": 2}
+    assert m["replayed_calls"] == 2 and "(실제 0)" in run_eval.log_row(m, {"sets": {}})
 
 
 @pytest.mark.parametrize("small", ["gpt-6-luna", None])

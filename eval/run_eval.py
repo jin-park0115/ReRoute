@@ -110,7 +110,7 @@ def run(ids: list[str], mode: str, out: Path, meter: CallMeter | None = None) ->
                              "llm_calls": 0})
                 continue
             meter.start()
-            before = dict(cache.ORIGIN)
+            before, ended = dict(cache.ORIGIN), meter.ended
             try:
                 res = runner.replay(sid, mode, out)
                 row = {"status": "ok", "reason": "", "path": Path(res["path"]).name,
@@ -119,8 +119,8 @@ def run(ids: list[str], mode: str, out: Path, meter: CallMeter | None = None) ->
                 row = {"status": "cap_exceeded", "reason": str(exc)}
             except Exception as exc:  # noqa: BLE001 — 녹화 없음·데이터 오류는 사유로 남기고 다음 시나리오로(run_many와 같음)
                 row = {"status": "failed", "reason": f"{type(exc).__name__}: {exc}"}
-            # 실제 응답 출처(#268): 공급자 호출 수와 기록 재생 수. AI 호출 수(llm_calls)는 재생도 센다
-            origin = runner._origin(meter.scenario, cache.ORIGIN["cache"] - before["cache"])
+            # 실제 응답 출처(#268): 응답까지 온 호출만 나눈다. 녹화가 없어 멈춘 시도는 공급자 응답이 아니다(#287 재리뷰)
+            origin = runner._origin(meter.ended - ended, cache.ORIGIN["cache"] - before["cache"])
             rows.append({"scenario_id": sid, **row, "llm_calls": meter.scenario, "model_origin": origin})
     finally:
         _METER.reset(token)
