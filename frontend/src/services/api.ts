@@ -346,10 +346,10 @@ export function clearAccountTab() {
 }
 
 /** 새 기기에서는 /reset으로 빈 여행을 만들기 전에 본인의 최신 진행 중 여행을 찾는다. */
-export async function resumeAccount(returningGuest = false) {
+export async function resumeAccount() {
   const user = readSession()?.user
   if (active && active.owner !== user?.id) clearAccountTab()
-  if (!user || (!user.email && !returningGuest) || active?.id) return
+  if (!user || active?.id) return
   const { body } = await send<TripSummary[]>('/trips', undefined, 30000, { owner: user.id, scenario: 'S1' })
   const current = body.find(t => !t.finished_at && !t.needs_reselection)
   if (!current) return

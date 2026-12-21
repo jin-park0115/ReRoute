@@ -2,15 +2,27 @@
 const url = (import.meta.env.VITE_SUPABASE_URL ?? '').replace(/\/+$/, '')
 const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ?? ''
 export const personal = !!(url || key)
-export const storage = 'reroute.session.' + url
+// 기존 익명 세션을 재사용하거나 삭제하지 않는다.
+export const storage = 'reroute.google.' + url
 export interface Session {
   access_token: string; refresh_token: string; expires_at: number
-  user: { id: string; email?: string; is_anonymous?: boolean }
+  user: { id: string; email: string; is_anonymous: false; app_metadata: { provider: 'google' } }
 }
 export interface Scope { owner: string; id?: string; scenario: string }
 
 export function readSession(): Session | null {
-  return JSON.parse(localStorage.getItem(storage) ?? 'null')
+  try {
+    const saved = JSON.parse(localStorage.getItem(storage) ?? 'null')
+    return isGoogle(saved?.user) && saved.access_token && saved.refresh_token && Number.isFinite(saved.expires_at)
+      ? saved : null
+  } catch (e) {
+    if (e instanceof SyntaxError) return null
+    throw e
+  }
+}
+
+function isGoogle(user?: Session['user']) {
+  return user?.id && user.email && user.is_anonymous === false && user.app_metadata?.provider === 'google'
 }
 
 export function authUrl(path: string) {
@@ -32,49 +44,50 @@ export async function parseSession(response: Response): Promise<Session> {
   if (!response.ok) throw new Error('여행 계정 연결 실패')
   const result = await response.json()
   const expires = result.expires_at ?? Math.floor(Date.now() / 1000) + result.expires_in
-  if (!result.access_token || !result.refresh_token || !result.user?.id || !Number.isFinite(expires)) {
+  if (!result.access_token || !result.refresh_token || !isGoogle(result.user) || !Number.isFinite(expires)) {
     throw new Error('여행 계정 확인 실패')
   }
-  const { id, email, is_anonymous } = result.user
+  const { id, email } = result.user
   return { access_token: result.access_token, refresh_token: result.refresh_token, expires_at: expires,
-    user: { id, email, is_anonymous } }
+    user: { id, email, is_anonymous: false, app_metadata: { provider: 'google' } } }
 }
 
-async function authenticate(): Promise<Session> {
+async function authenticate(owner: string): Promise<Session> {
   const previous = readSession()
-  const now = Math.floor(Date.now() / 1000)
-  if (previous && previous.expires_at > now + 60) return previous
-
-  // 갱신 실패 때 새 익명 계정을 자동 생성하면 전에 저장한 여행을 잃어버린 것처럼 보인다.
-  const path = previous ? '/token?grant_type=refresh_token' : '/signup'
-  const response = await authRequest(path, previous ? { refresh_token: previous.refresh_token } : { data: {} })
-  const session = await parseSession(response)
-  if ((previous && previous.user.id !== session.user.id) || previous?.refresh_token !== readSession()?.refresh_token) {
+  if (!previous || previous.user.id !== owner) throw new Error('Google 로그인이 필요해요.')
+  if (previous.expires_at > Date.now() / 1000 + 60) return previous
+  const response = await authRequest('/token?grant_type=refresh_token', { refresh_token: previous.refresh_token })
+  const current = await parseSession(response)
+  if (owner !== current.user.id || previous.refresh_token !== readSession()?.refresh_token) {
     throw new Error('여행 계정이 변경됐어요.')
   }
-  localStorage.setItem(storage, JSON.stringify(session))
-  return session
+  localStorage.setItem(storage, JSON.stringify(current))
+  return current
 }
 
-// 같은 브라우저에서 동시에 열린 탭끼리 익명 로그인과 갱신을 직렬화한다.
+// 같은 브라우저에서 동시에 열린 탭끼리 로그인과 갱신을 직렬화한다.
 let pending: Promise<Session> | undefined
 export function locked<T>(action: () => Promise<T>): Promise<T> {
   return navigator.locks ? navigator.locks.request(storage, action) : action()
 }
 
-export function session() {
-  if (!pending) {
-    const owner = readSession()?.user.id
-    pending = locked(async () => {
-      // 갱신 대기 중 다른 탭에서 로그아웃하면 이전 화면이 새 게스트를 만들지 않는다.
-      const current = readSession()
-      if (owner !== current?.user.id && (owner || current?.user.email)) {
-        throw new Error('여행 계정이 변경됐어요.')
-      }
-      return authenticate()
-    }).finally(() => { pending = undefined })
+export async function session() {
+  const owner = readSession()?.user.id
+  if (!owner) throw new Error('Google 로그인이 필요해요.')
+  pending ??= locked(() => authenticate(owner)).finally(() => { pending = undefined })
+  const current = await pending
+  if (current.user.id !== owner || readSession()?.user.id !== owner) throw new Error('여행 계정이 변경됐어요.')
+  return current
+}
+
+/** 이미 선택한 여행이나 시연 화면을 열 때도 서버에서 계정 상태를 확인한다. */
+export async function verifyAccount() {
+  const current = await session()
+  const response = await authRequest('/user', undefined, current.access_token)
+  const user = response.ok && await response.json()
+  if (!isGoogle(user) || user.id !== current.user.id || readSession()?.user.id !== user.id) {
+    throw new Error('Google 계정을 다시 확인해 주세요.')
   }
-  return pending
 }
 
 const tripKey = (scope: Scope) => [storage, scope.owner, scope.scenario].join('.')

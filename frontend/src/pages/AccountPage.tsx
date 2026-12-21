@@ -3,8 +3,8 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { Routie, myRoutie } from '../components/chat/Routie'
 import { Busy } from '../components/common/ui'
 import { clearAccountTab, resumeAccount } from '../services/api'
-import { accountEmail, completeGoogle, googleAvailable, googleRedirect, hasGuest, openGuest, signOut, takeCallback } from '../services/googleAuth'
-import { personal, readSession, session, storage } from '../services/session'
+import { accountEmail, completeGoogle, googleRedirect, signOut, takeCallback } from '../services/googleAuth'
+import { authRequest, personal, readSession, storage, verifyAccount } from '../services/session'
 
 interface Screen { message?: string; retry?: boolean }
 const frame = 'mx-auto flex min-h-dvh max-w-[440px] flex-col bg-white px-6 min-[600px]:shadow-[0_0_55px_#173c431a]'
@@ -12,7 +12,10 @@ const frame = 'mx-auto flex min-h-dvh max-w-[440px] flex-col bg-white px-6 min-[
 // React StrictMode가 다시 마운트해도 일회용 코드는 한 번만 교환한다.
 export async function startAccount(): Promise<Screen | null> {
   const callback = takeCallback()
-  if (!personal) return null
+  if (!personal) {
+    const offline = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)
+    return offline ? null : { message: 'Google 로그인 설정을 확인해 주세요.', retry: true }
+  }
   const params = new URLSearchParams(location.search)
   if (callback) {
     try {
@@ -21,21 +24,10 @@ export async function startAccount(): Promise<Screen | null> {
       return { message: e instanceof Error && /[가-힣]/.test(e.message) ? e.message : 'Google 로그인에 실패했어요. 다시 시도해 주세요.' }
     }
   }
-  if (params.has('demo')) return null
-  if (params.has('account')) return {}
-  const current = readSession()
-  if (!current) {
-    // Google을 켜기 전에는 기존 게스트 온보딩을 유지한다.
-    try {
-      if (hasGuest() || await googleAvailable()) return {}
-    } catch {
-      return { message: '로그인 설정을 불러오지 못했어요. 다시 시도하거나 게스트로 시작할 수 있어요.', retry: true }
-    }
-  }
+  if (params.has('account') || !readSession()) return {}
   try {
-    // 이전 탭에서 여행을 골라 둔 경우에도 만료된 세션을 먼저 확인한다.
-    if (current?.user.email && current.expires_at <= Date.now() / 1000 + 60) await session()
-    await resumeAccount(params.has('resumeGuest'))
+    if (!callback) await verifyAccount()
+    if (!params.has('demo')) await resumeAccount()
   } catch {
     return { message: '저장된 여행을 불러오지 못했어요. 연결을 확인하고 다시 시도해 주세요.', retry: true }
   }
@@ -88,31 +80,24 @@ function AccountPage({ message, retry }: Screen) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(message)
   const email = accountEmail()
-  const guest = !email && !!readSession()
-  const [existing, setExisting] = useState(false)
-  const link = guest && !existing
-  async function run(action: 'login' | 'link' | 'guest' | 'logout') {
+  async function run() {
     setBusy(true)
     setError('')
     try {
-      if (action === 'logout') {
+      if (email) {
         clearAccountTab()
         if (await signOut()) location.replace('/?account')
         else setError('이 기기에서 로그아웃했어요. 서버의 세션 종료 여부는 확인하지 못했어요.')
-      } else if (action === 'guest') {
-        const returning = hasGuest()
-        await openGuest()
-        location.replace(returning ? '/?resumeGuest' : '/')
       } else {
-        if (!await googleAvailable()) {
-          setError('아직 Google 로그인이 설정되지 않았어요. 게스트로 이용할 수 있어요.')
+        const response = await authRequest('/settings', undefined, undefined, 5000)
+        if (!response.ok || !(await response.json()).external?.google) {
+          setError('Google 로그인 설정을 확인해 주세요.')
           return
         }
-        location.assign(await googleRedirect(action, location.origin))
+        location.assign(await googleRedirect(location.origin))
       }
     } catch {
-      setError(action === 'link' ? 'Google 연결을 시작하지 못했어요. 현재 여행은 그대로예요.' :
-        '계정을 확인하지 못했어요. 연결 상태를 확인하고 다시 시도해 주세요.')
+      setError('계정을 확인하지 못했어요. 연결 상태를 확인하고 다시 시도해 주세요.')
     } finally {
       setBusy(false)
     }
@@ -132,29 +117,20 @@ function AccountPage({ message, retry }: Screen) {
           <MapPin className="absolute top-[13%] right-[5%] text-primary" size={28} />
           <div className="relative"><Routie sheet={myRoutie()} size={128} /></div>
         </div>
-        <h1 className="text-[28px]">{email ? '내 여행 계정' : link ? '이 여행을 Google에 연결해요' :
-          existing ? '기존 계정으로 로그인' : '어디서든 내 여행 이어보기'}</h1>
+        <h1 className="text-[28px]">{email ? '내 여행 계정' : '어디서든 내 여행 이어보기'}</h1>
         <p className="mt-3 text-[16px] leading-6 text-sub">{email ? <span className="break-all">{email}</span>
-          : link ? '지금까지 만든 여행과 취향을 다른 기기에서도 그대로 볼 수 있어요.'
-          : existing ? '이 기기의 게스트 여행은 따로 보관해요. 계정의 여행과 합쳐지지 않아요.'
-          : <>바뀐 일정부터 루티와 나눈 대화까지<br />Google 계정으로 다시 불러올 수 있어요.</>}</p>
+          : <>Google로 로그인하면 내 일정과 루티와 나눈 대화를<br />다른 기기에서도 이어 볼 수 있어요.</>}</p>
       </div>
       <div className="flex flex-col gap-2">
         {error && <p role="alert" className="mb-2 rounded-2xl bg-warn-bg p-4 text-sm text-warn">{error}</p>}
         {retry && <button className="primary" onClick={() => location.replace('/')}>다시 시도</button>}
         {email ? <>
           {!retry && <button className="primary" onClick={() => location.replace('/')}>내 여행으로 돌아가기</button>}
-          <button className="min-h-12 text-primary" disabled={busy} onClick={() => run('logout')}>이 기기에서 로그아웃</button>
+          <button className="min-h-12 text-primary" disabled={busy} onClick={run}>이 기기에서 로그아웃</button>
         </> : <>
           <button className="flex min-h-13 items-center justify-center gap-3 rounded-full border border-[#747775] bg-white font-medium text-[#1f1f1f] disabled:opacity-50"
-            disabled={busy} onClick={() => run(link ? 'link' : 'login')}>
-            <GoogleMark />{link ? 'Google 계정 연결' : 'Google로 로그인'}
-          </button>
-          {guest && <button disabled={busy} className="min-h-11 text-primary" onClick={() => setExisting(!existing)}>
-            {existing ? '현재 여행을 Google에 연결하기' : '이미 쓰고 있는 계정으로 로그인'}
-          </button>}
-          <button className="min-h-12 text-sub" disabled={busy} onClick={() => guest ? location.replace('/') : run('guest')}>
-            {guest ? '현재 여행으로 돌아가기' : hasGuest() ? '이 기기의 게스트 여행 열기' : '게스트로 시작하기'}
+            disabled={busy} onClick={run}>
+            <GoogleMark />Google로 로그인
           </button>
           <p className="mt-2 flex items-center justify-center gap-1.5 text-[13px] text-sub">
             <ShieldCheck size={16} aria-hidden />로그인만으로 Gmail을 읽지 않아요.

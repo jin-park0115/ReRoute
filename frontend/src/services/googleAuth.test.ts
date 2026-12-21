@@ -3,12 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const auth = 'https://project.supabase.co'
 const backend = 'https://api.example'
 const origin = 'http://localhost:5173'
-const storage = 'reroute.session.' + auth
+const storage = 'reroute.google.' + auth
 const active = 'reroute.active.custom.' + backend
 const tokens = (id: string, guest = false) => ({
   access_token: 'access-' + id, refresh_token: 'refresh-' + id, expires_in: 3600,
   expires_at: Math.floor(Date.now() / 1000) + 3600, provider_token: 'do-not-save',
-  user: { id, is_anonymous: guest, email: guest ? '' : id + '@example.test' },
+  user: { id, app_metadata: { provider: guest ? 'anonymous' : 'google' }, is_anonymous: guest, email: guest ? '' : id + '@example.test' },
 })
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
 const network = vi.fn()
@@ -39,22 +39,35 @@ afterEach(() => {
   vi.unstubAllEnvs()
 })
 
-describe('Google 로그인과 게스트 여행', () => {
-  it.each([
-    ['키 없는 시연', false, false, 0],
-    ['Google 미설정', true, false, 1],
-    ['첫 로그인', true, true, 1],
-  ] as const)('%s에서는 여행 생성 전에 로그인 화면 표시 여부를 정한다', async (_, configured, google, count) => {
-    location.search = ''
-    if (!configured) {
-      vi.stubEnv('VITE_SUPABASE_URL', '')
-      vi.stubEnv('VITE_SUPABASE_PUBLISHABLE_KEY', '')
-    }
-    network.mockResolvedValueOnce(json({ external: { google } }))
+describe('Google 로그인 필수', () => {
+  it.each(['', '?demo', '?view=onboarding', '?view=routie'])('기존 익명 세션으로 %s을 열어도 로그인 전에는 여행을 읽거나 만들지 않는다', async path => {
+    location.search = path
+    localStorage.setItem('reroute.session.' + auth, JSON.stringify(tokens('old', true)))
+    localStorage.setItem(storage, JSON.stringify(tokens('anon', true)))
     const { startAccount } = await import('../pages/AccountPage')
-    expect(await startAccount()).toEqual(google ? {} : null)
-    expect(network).toHaveBeenCalledTimes(count)
-    if (count) expect(network.mock.calls[0][0]).toBe(auth + '/auth/v1/settings')
+    expect(await startAccount()).toEqual({})
+    await expect((await import('./api')).getTrip()).rejects.toThrow('Google')
+    expect(network).not.toHaveBeenCalled()
+  })
+
+  it('Supabase 없는 로컬 재생만 허용하고 배포 설정이 없으면 중단한다', async () => {
+    vi.stubEnv('VITE_SUPABASE_URL', '')
+    vi.stubEnv('VITE_SUPABASE_PUBLISHABLE_KEY', '')
+    location.search = ''
+    const { startAccount } = await import('../pages/AccountPage')
+    expect(await startAccount()).toBeNull()
+    vi.stubGlobal('location', new URL('https://app.example/?demo'))
+    expect(await startAccount()).toMatchObject({ retry: true })
+    expect(network).not.toHaveBeenCalled()
+  })
+
+  it('다른 탭에서 종료된 세션으로 시연 화면도 열지 않는다', async () => {
+    location.search = '?demo'
+    localStorage.setItem(storage, JSON.stringify(tokens('A')))
+    network.mockResolvedValueOnce(json({}, 401))
+    const { startAccount } = await import('../pages/AccountPage')
+    expect(await startAccount()).toMatchObject({ retry: true })
+    expect(network.mock.calls.map(([url]) => url)).toEqual([auth + '/auth/v1/user'])
   })
 
   it('인증 잠금을 기다리다 다른 탭에서 로그아웃하면 게스트를 자동 생성하지 않는다', async () => {
@@ -64,7 +77,7 @@ describe('Google 로그인과 게스트 여행', () => {
       return run()
     } } })
     const { session } = await import('./session')
-    await expect(session()).rejects.toThrow('계정이 변경')
+    await expect(session()).rejects.toThrow('로그인')
     expect(network).not.toHaveBeenCalled()
   })
 
@@ -78,18 +91,9 @@ describe('Google 로그인과 게스트 여행', () => {
     expect(network.mock.calls.map(([url]) => url)).toEqual([auth + '/auth/v1/token?grant_type=refresh_token'])
   })
 
-  it('게스트 갱신 응답의 소유자가 다르면 보관한 여행 계정을 바꾸지 않는다', async () => {
-    const backup = JSON.stringify({ ...tokens('A', true), expires_at: 1 })
-    localStorage.setItem(storage + '.guest', backup)
-    network.mockResolvedValueOnce(json(tokens('B', true)))
-    await expect((await import('./googleAuth')).openGuest()).rejects.toThrow()
-    expect(localStorage.getItem(storage + '.guest')).toBe(backup)
-    expect(localStorage.getItem(storage)).toBeNull()
-  })
-
   it('Google 로그인은 탭에 보관한 PKCE 검증값으로 한 번만 교환하고 Gmail 권한과 공급자 토큰을 쓰지 않는다', async () => {
     const { googleRedirect, takeCallback, completeGoogle } = await import('./googleAuth')
-    const url = new URL(await googleRedirect('login', origin))
+    const url = new URL(await googleRedirect(origin))
     expect(url.pathname).toBe('/auth/v1/authorize')
     expect(url.searchParams.get('provider')).toBe('google')
     expect(url.searchParams.get('redirect_to')).toBe(origin + '/')
@@ -111,36 +115,19 @@ describe('Google 로그인과 게스트 여행', () => {
     expect(network).toHaveBeenCalledTimes(1)
   })
 
-  it('기존 게스트 연결에는 현재 토큰을 쓰며 같은 소유자의 여행을 유지한다', async () => {
+  it.each(['익명', '다른 공급자', '취소', '만료', '다른 탭', '교환 실패'])('%s이면 세션을 덮어쓰지 않는다', async reason => {
     const a = await import('./googleAuth')
-    localStorage.setItem(storage, JSON.stringify(tokens('A', true)))
-    const link = 'https://accounts.google.com/o/oauth2/v2/auth?stub=1'
-    network.mockResolvedValueOnce(json({ url: link })).mockResolvedValueOnce(json(tokens('A')))
-    expect(await a.googleRedirect('link', origin)).toBe(link)
-    const [url, req] = network.mock.calls[0]
-    expect(url).toContain('/user/identities/authorize?')
-    expect(url).not.toContain('access-A')
-    expect(req.headers.Authorization).toBe('Bearer access-A')
-    await a.completeGoogle(a.takeCallback()!)
-    expect(a.accountEmail()).toBe('A@example.test')
-    expect(a.hasGuest()).toBe(false)
-  })
-
-  it.each(['다른 소유자', '이미 연결', '취소', '만료', '다른 탭', '교환 실패'])('%s이면 기존 세션을 유지한다', async reason => {
-    const a = await import('./googleAuth')
-    const guest = JSON.stringify(tokens('A', true))
-    localStorage.setItem(storage, guest)
-    network.mockResolvedValueOnce(json({ url: 'https://accounts.google.com/' }))
-    await a.googleRedirect('link', origin)
-    if (reason === '이미 연결') location.hash = '#error_code=identity_already_exists'
+    await a.googleRedirect(origin)
     if (reason === '취소') location.search = '?error=access_denied'
     if (reason === '만료') vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 3600_000)
     if (reason === '다른 탭') localStorage.setItem(storage, JSON.stringify(tokens('C')))
     const prior = localStorage.getItem(storage)
-    network.mockResolvedValueOnce(reason === '교환 실패' ? json({}, 400) : json(tokens('B')))
+    const next = tokens('B', reason === '익명')
+    if (reason === '다른 공급자') next.user.app_metadata.provider = 'email'
+    network.mockResolvedValueOnce(reason === '교환 실패' ? json({}, 400) : json(next))
     await expect(a.completeGoogle(a.takeCallback()!)).rejects.toThrow()
     expect(localStorage.getItem(storage)).toEqual(prior)
-    if (reason !== '다른 소유자' && reason !== '교환 실패') expect(network).toHaveBeenCalledTimes(1)
+    if (['취소', '만료', '다른 탭'].includes(reason)) expect(network).not.toHaveBeenCalled()
     vi.restoreAllMocks()
   })
 
@@ -177,22 +164,15 @@ describe('Google 로그인과 게스트 여행', () => {
     expect(sessionStorage.getItem(active)).toBeNull()
   })
 
-  it('별도 로그인과 로그아웃 뒤 게스트 복귀는 명시적으로만 한다', async () => {
+  it('로그아웃 뒤 게스트로 전환하지 않고 로그인 화면을 보여 준다', async () => {
+    localStorage.setItem(storage, JSON.stringify(tokens('A')))
+    network.mockResolvedValueOnce(json({}))
     const a = await import('./googleAuth')
-    const { readSession } = await import('./session')
-    localStorage.setItem(storage, JSON.stringify(tokens('guest', true)))
-    network.mockResolvedValueOnce(json(tokens('A'))).mockResolvedValueOnce(json({}))
-      .mockResolvedValueOnce(json({ id: 'guest', is_anonymous: true }))
-    await a.googleRedirect('login', origin)
-    await a.completeGoogle(a.takeCallback()!)
-    expect(a.hasGuest()).toBe(true)
-    expect(readSession()?.user.id).toBe('A')
     expect(await a.signOut()).toBe(true)
-    expect(network.mock.calls[1][0]).toBe(auth + '/auth/v1/logout?scope=local')
-    expect(readSession()).toBeNull()
-    await a.openGuest()
-    expect(readSession()?.user.id).toBe('guest')
-    expect(a.hasGuest()).toBe(false)
+    expect(network.mock.calls[0][0]).toBe(auth + '/auth/v1/logout?scope=local')
+    location.search = ''
+    expect(await (await import('../pages/AccountPage')).startAccount()).toEqual({})
+    expect(network).toHaveBeenCalledTimes(1)
   })
 
   it('서버가 응답하지 않아도 이 기기의 Google 세션은 지운다', async () => {
@@ -202,16 +182,6 @@ describe('Google 로그인과 게스트 여행', () => {
     expect(localStorage.getItem(storage)).toBeNull()
   })
 
-  it('다른 계정에서 게스트로 돌아오면 기존에 만든 여행을 복원한다', async () => {
-    const api = await import('./api')
-    localStorage.setItem(storage, JSON.stringify(tokens('guest', true)))
-    await api.resumeAccount()
-    expect(network).not.toHaveBeenCalled()
-    network.mockResolvedValueOnce(json([{ id: 'jeju', scenario_id: 'custom' }]))
-    await api.resumeAccount(true)
-    expect(JSON.parse(sessionStorage.getItem(active)!)).toMatchObject({ owner: 'guest', id: 'jeju' })
-  })
-
   it('이 탭에서 시작하지 않은 콜백은 주소에서 지우고 교환하지 않는다', async () => {
     const a = await import('./googleAuth')
     await expect(a.completeGoogle(a.takeCallback()!)).rejects.toThrow('만료')
@@ -219,12 +189,4 @@ describe('Google 로그인과 게스트 여행', () => {
     expect(network).not.toHaveBeenCalled()
   })
 
-  it('예전 버전의 ID만 저장된 게스트도 같은 여행에 Google을 연결할 수 있다', async () => {
-    const a = await import('./googleAuth')
-    localStorage.setItem(storage, JSON.stringify({ ...tokens('A', true), user: { id: 'A' } }))
-    network.mockResolvedValueOnce(json({ url: 'https://accounts.google.com/' })).mockResolvedValueOnce(json(tokens('A')))
-    await a.googleRedirect('link', origin)
-    expect(await a.completeGoogle(a.takeCallback()!)).toBe('A')
-    expect(a.hasGuest()).toBe(false)
-  })
 })

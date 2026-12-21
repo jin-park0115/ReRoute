@@ -68,8 +68,8 @@ function AccountLink() {
   const email = accountEmail()
   return <a href="?account" className="mt-4 flex min-h-16 items-center gap-3 rounded-2xl bg-chosen-bg p-4">
     <span className="min-w-0 flex-1">
-      <b className="block truncate">{email || '게스트로 이용 중'}</b>
-      <span className="text-sm text-sub">{email ? '계정 관리 및 로그아웃' : 'Google로 로그인하거나 이 여행 연결하기'}</span>
+      <b className="block truncate">{email || 'Google 로그인 필요'}</b>
+      <span className="text-sm text-sub">{email ? '계정 관리 및 로그아웃' : 'Google로 로그인'}</span>
     </span>
     <ArrowLeft className="rotate-180 text-primary" size={18} aria-hidden />
   </a>

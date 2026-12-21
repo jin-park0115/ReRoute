@@ -34,7 +34,8 @@ def db(monkeypatch):
         if not owner:
             return httpx.Response(401)
         if url.endswith("/auth/v1/user"):
-            return httpx.Response(200, json={"id": owner})
+            return httpx.Response(200, json={"id": owner, "is_anonymous": False,
+                                             "app_metadata": {"provider": "google"}, **flags.get("auth", {})})
         if url.endswith("/rest/v1/rpc/reserve_chat_llm_call"):
             if flags.get("no_budget_table"):  # 마이그레이션 전 DB
                 return httpx.Response(404)
@@ -251,6 +252,23 @@ def test_baggage_question_does_not_cross_users_or_trips(db):
     assert pending.post("/chat", json={"text": "수하물 있어"}).is_success
     assert len(trip(pending)["proposals"]) == 1
     assert trip(other_user)["traveler"]["checked_bag"] is False
+
+
+@pytest.mark.parametrize("auth", [
+    {"is_anonymous": True},
+    {"app_metadata": {"provider": "email"}, "user_metadata": {"provider": "google"}},
+    {"app_metadata": {}},
+    {"app_metadata": None},
+])
+def test_personal_trips_require_google_before_read_or_write(db, auth):
+    rows, flags = db
+    client = start()
+    before = len(rows)
+    flags["auth"] = auth
+    assert client.get("/trips").status_code == 401
+    assert client.get("/trip").status_code == 401
+    assert client.post("/reset", json={"scenario_id": "S1"}).status_code == 401
+    assert len(rows) == before
 
 
 def test_identity_and_trip_boundaries(db):

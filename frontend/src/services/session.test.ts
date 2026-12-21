@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const apiUrl = 'https://server.example'
 const authUrl = 'https://project.supabase.co'
 const identity = (id: string, expiry = 4102444800) => ({
-  access_token: 'test-' + id, refresh_token: 'renew-' + id, user: { id }, expires_at: expiry,
+  access_token: 'test-' + id, refresh_token: 'renew-' + id, user: { id, email: id + '@example.test', is_anonymous: false, app_metadata: { provider: 'google' } }, expires_at: expiry,
 })
 const result = (body: object, status = 200) => new Response(JSON.stringify(body), { status })
 const memory = new Map<string, string>()
@@ -11,6 +11,7 @@ const memory = new Map<string, string>()
 beforeEach(() => {
   vi.resetModules()
   memory.clear()
+  memory.set('reroute.google.' + authUrl, JSON.stringify(identity('A', 1)))
   vi.stubGlobal('localStorage', {
     getItem: (k: string) => memory.get(k) ?? null,
     setItem: (k: string, v: string) => memory.set(k, v),
@@ -109,7 +110,7 @@ describe('개인 여행 세션', () => {
 
   it('첫 요청을 합치고 브라우저를 다시 열면 같은 여행에서 시작한다', async () => {
     const network = vi.fn(async (url: string, init: RequestInit) => {
-      if (url === authUrl + '/auth/v1/signup') return result(identity('A'))
+      if (url === authUrl + '/auth/v1/token?grant_type=refresh_token') return result(identity('A'))
       const headers = new Headers(init.headers)
       expect(headers.get('Authorization')).toBe('Bearer test-A')
       expect(headers.get('X-Trip-Id')).toBe(url.endsWith('/reset') ? null : 'trip-A')
@@ -122,7 +123,7 @@ describe('개인 여행 세션', () => {
     vi.resetModules()
     await (await import('./api')).getTrip('S5')
     expect(network.mock.calls.map(([url]) => url)).toEqual([
-      authUrl + '/auth/v1/signup', apiUrl + '/reset', apiUrl + '/trip',
+      authUrl + '/auth/v1/token?grant_type=refresh_token', apiUrl + '/reset', apiUrl + '/trip',
     ])
   })
 
@@ -140,7 +141,7 @@ describe('개인 여행 세션', () => {
     const second = await import('./api')
     let created = 0
     const network = vi.fn(async (url: string, init: RequestInit) => {
-      if (url.endsWith('/signup')) return result(identity('A'))
+      if (url.endsWith('/token?grant_type=refresh_token')) return result(identity('A'))
       const id = new Headers(init.headers).get('X-Trip-Id')
       if (url.endsWith('/reset')) {
         const instance_id = 'trip-' + ++created
@@ -157,7 +158,7 @@ describe('개인 여행 세션', () => {
     vi.resetModules()
     expect((await (await import('./api')).getTrip('S5')).instance_id).toBe('trip-1')
     expect(network.mock.calls.map(([url]) => url)).toEqual([
-      authUrl + '/auth/v1/signup', apiUrl + '/reset', apiUrl + '/trip', apiUrl + '/trip',
+      authUrl + '/auth/v1/token?grant_type=refresh_token', apiUrl + '/reset', apiUrl + '/trip', apiUrl + '/trip',
     ])
   })
 
@@ -228,7 +229,7 @@ describe('개인 여행 세션', () => {
     const { withTripScope, remember, authHeaders } = await import('./session')
     const a = await withTripScope('S5', async (scope) => scope)
     remember(a, 'trip-A')
-    memory.delete('reroute.session.' + authUrl)
+    memory.set('reroute.google.' + authUrl, JSON.stringify(identity('B', 1)))
     const b = await withTripScope('S5', async (scope) => scope)
     expect(b.id).toBeUndefined()
     await expect(authHeaders(a)).rejects.toThrow()

@@ -122,6 +122,9 @@ class Store:
         data = self._request("GET", "/auth/v1/user")
         try:
             self.owner = UUID(data["id"])
+            # 공급자는 Supabase가 관리하는 필드로만 확인한다. 이용자 입력 프로필은 신뢰하지 않는다.
+            if data.get("is_anonymous") is not False or data["app_metadata"]["provider"] != "google":
+                raise HTTPException(401, "Google 로그인이 필요해요.")
         except (KeyError, ValueError, TypeError, AttributeError):
             raise HTTPException(401, "사용자를 확인할 수 없어요.") from None
 
