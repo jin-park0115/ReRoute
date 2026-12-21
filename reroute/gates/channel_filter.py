@@ -155,7 +155,7 @@ def _settle(event: Event, state: TripState, decision: Decision, pending: list[di
     who = getattr(event, "author", None)
     sc = decision.schedule_change
     for rec in pending:
-        if rec["status"] != "proposed":
+        if rec["status"] != "proposed" or (decision.reason == _OUTSIDE_PLAN and _same_talk(event, rec)):
             rec.pop("open", None)
             continue
         if not _same_talk(event, rec):
@@ -381,18 +381,48 @@ def _outside_trip(change: ScheduleChange, state: TripState) -> bool:
     return not first - TRIP_MARGIN <= change.after.astimezone(ZoneInfo(state.tz)).date() <= last + TRIP_MARGIN
 
 
+def _mentions_flight(text: str, state: TripState) -> bool:
+    for item in state.items:
+        code = getattr(item, "flight", None)
+        if item.type == "flight" and isinstance(code, str) and code.strip() and re.search(
+                rf"(?<![A-Z0-9]){re.escape(code.strip())}(?![A-Z0-9])", text, re.IGNORECASE):
+            return True
+    return False
+
+
+_OUTSIDE_PLAN = "여행 기간 밖의 별도 계획"
+
+
+def _separate_plan(text: str, sent: datetime, dates: tuple, change: ScheduleChange, state: TripState) -> bool:
+    """보낸 날 기준으로 날짜가 분명한 별도 계획만 제외한다. 모델이 추정한 변경 시각만으로 버리지 않는다."""
+    if change.change != "changed" or not (schedule_change._STANDALONE_DAY.search(text)
+                                          or schedule_change.MONTH_DAY.search(text) or _FULL_DATE.search(text)):
+        return False
+    if (schedule_change.MOVE.search(text) or schedule_change.CANCEL.search(text) or schedule_change.STAY.search(text)
+            or schedule_change.DAY_TO.search(text) or schedule_change.relative_shift(text) is not None
+            or re.search(r"기존|원래|예약한|잡아\s*둔|연장|변동", text)
+            or change.item in text or _mentions_flight(text, state)):
+        return False
+    day = schedule_change._day(text, sent, single=True)
+    first, last = dates
+    return day is not None and not first - TRIP_MARGIN <= day <= last + TRIP_MARGIN
+
+
 def _trip_check(event: Event, state: TripState, change: ScheduleChange, tier: dict | None) -> str | None:
     """조회 시작일과 별개로, 이 여행에 연결할 근거가 부족한 변경은 단서로만 표시한다."""
     if event.source != "slack" or not (dates := _trip_dates(state)):
         return None
     first, last = dates
     zone = ZoneInfo(state.tz)
+    sent = parse_aware(event.occurred_at).astimezone(zone)
+    text = event.text or ""
+    reply = tier and tier.get("proposal_event_id")
+    if not reply and _separate_plan(text, sent, dates, change, state):
+        return _OUTSIDE_PLAN
     if change.after and not first - TRIP_MARGIN <= change.after.astimezone(zone).date() <= last + TRIP_MARGIN:
         return "변경 시각이 여행 기간을 벗어나요"
-    sent = parse_aware(event.occurred_at).astimezone(zone)
-    if sent.date() >= first or (tier and tier.get("proposal_event_id")):
+    if sent.date() >= first or reply:
         return None  # 짧은 동의는 이미 확인한 제안에만 연결한다.
-    text = event.text or ""
     if match := _FULL_DATE.search(text):
         try:
             day = datetime(*map(int, match.groups())).date()
@@ -402,11 +432,8 @@ def _trip_check(event: Event, state: TripState, change: ScheduleChange, tier: di
         day = schedule_change._day_rules(text, sent)
     if day is not None:
         return None if first <= day <= last else "대화에서 말한 날짜가 여행 기간과 달라요"
-    for item in state.items:
-        code = getattr(item, "flight", None)
-        if item.type == "flight" and isinstance(code, str) and code.strip() and re.search(
-                rf"(?<![A-Z0-9]){re.escape(code.strip())}(?![A-Z0-9])", text, re.IGNORECASE):
-            return None
+    if _mentions_flight(text, state):
+        return None
     return "이 여행에 관한 대화인지 확인해 주세요"
 
 
@@ -435,6 +462,8 @@ def _open_talk(event: Event, state: TripState) -> dict | None:
         if not rec.get("at"):
             continue
         if not timedelta(0) <= now - parse_aware(rec["at"]) <= REPLY_WINDOW:
+            return None
+        if getattr(event, "thread", None) in rec.get("closed_replies", ()) and _same_talk(event, rec):
             return None
         if rec.get("trip_check") and _same_talk(event, rec):
             # 불명확한 대화 뒤의 맞장구가 그보다 앞선 별도 제안에 붙지 않게 한다.
@@ -858,6 +887,12 @@ def _schedule(event: Event, state: TripState, change: ScheduleChange, cite: list
                 state.ignored_log.append({"event_id": event.event_id, "reason": "past_date"})
                 return _raw_dropped(Decision(decision="silent_no_impact", reason="이미 지난 날짜만 언급해 일정에서 제외"))
     check = _trip_check(event, state, change, tier)
+    if check == _OUTSIDE_PLAN:
+        state.ignored_log.append({"event_id": event.event_id, "reason": "outside_trip"})
+        # 별도 계획 뒤의 짧은 동의를 이전 제안에 붙이지 않는다. 원글의 개별 스레드는 독립적이다.
+        if prev := _open_talk(event, state):
+            prev.setdefault("closed_replies", []).append(getattr(event, "thread", None))
+        return _raw_dropped(Decision(decision="silent_no_impact", reason=check))
     if check:
         change = change.model_copy(update={"status": "clue"})
     seen = changes(state)

@@ -873,10 +873,12 @@ def _kdt(text: str, sent: datetime) -> list:
     return parse_all(text, now=sent.replace(tzinfo=None))
 
 
-def _day(text: str, sent: datetime):
+def _day(text: str, sent: datetime, *, single: bool = False):
     """말한 날짜. 여러 번 말하면 마지막("오늘 말고 내일" → 내일). 라이브러리가 못 읽으면 우리 규칙."""
     dated = [r for r in _kdt(text, sent) if r.kind in (Kind.DATE, Kind.DATETIME)
              and r.grain in (Grain.DAY, Grain.HOUR, Grain.MINUTE)]
+    if single and (len(dated) != 1 or Ambiguity.MULTI_DAY_TIME in dated[0].ambiguities):
+        return None  # 날짜가 여러 개거나 분명하지 않으면 별도 계획으로 단정하지 않는다.
     if dated:
         r = dated[-1]  # 범위("6월 1일 3시부터 5시까지")는 시작 날짜
         if Ambiguity.SAME_WEEKDAY in r.ambiguities:

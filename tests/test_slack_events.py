@@ -323,7 +323,7 @@ def test_pretrip_discussion_needs_trip_evidence(create, monkeypatch, text, reply
 
 @pytest.mark.parametrize("text,kind,when", [
     ("부산 렌터카 인수 11시로 당기자", "rental", "11시"),
-    ("내일 저녁 9시 30분에 제주도 신라 호텔 숙박", "hotel", "내일 저녁 9시 30분"),
+    ("내일 저녁 9시 30분으로 숙소 체크인 변경하자", "hotel", "내일 저녁 9시 30분"),
 ])
 def test_pretrip_local_proposal_stays_a_clue(monkeypatch, text, kind, when):
     state, _ = load_scenario_inputs("S1")
@@ -352,3 +352,55 @@ def test_slack_past_date_is_not_private_chat():
     assert decision.decision == "silent_no_impact" and channel_filter.ignored(decision)
     assert state.ignored_log[-1]["reason"] == "past_date"
     assert not channel_filter.changes(state)
+
+
+@pytest.mark.parametrize("model", [False, True])
+@pytest.mark.parametrize("day", ["내일", "12월 22일"])
+def test_separate_plan_outside_trip_is_not_a_hotel_change(monkeypatch, model, day):
+    state, _ = load_scenario_inputs("S1")
+    state = type(state).model_validate_json(state.model_dump_json().replace("2027-05-24", "2027-01-15")
+                                           .replace("2027-05-25", "2027-01-16"))
+    hotel = next(i for i in state.items if i.type == "hotel")
+    when = f"{day} 저녁 9시 30분"
+    text = f"{when}에 제주도 신라 호텔 숙박"
+    label = local_slack.Label(decision="proposed", item=hotel.id, quote=text, after=when, when=when)
+    monkeypatch.setattr(local_slack, "enabled", lambda: model)
+    monkeypatch.setattr(local_slack, "ask", lambda message, *_: label if model and message == text else None)
+    ts = datetime(2026, 12, 21, tzinfo=UTC).timestamp()
+    first, reply = slack.to_events([{"user": "UA", "ts": str(ts), "text": text},
+                                    {"user": "UB", "ts": str(ts + 5), "text": "좋아"}], "C123", state)
+    result = channel_filter.handle(first, state)
+    assert result.decision == "silent_no_impact" and channel_filter.ignored(result)
+    assert not result.citations and state.ignored_log[-1]["reason"] == "outside_trip"
+    channel_filter.handle(reply, state)
+    assert not channel_filter.changes(state)
+
+
+def test_separate_plan_blocks_agreement_with_earlier_proposal(create, monkeypatch):
+    session, watch = create()
+    start = datetime(2026, 12, 21, tzinfo=UTC)
+    watch.started_at = start
+    watch.since, _ = slack_watch._history("2026-12-01", start, session["state"].tz)
+    ts = start.timestamp() - 60
+    poll(monkeypatch, watch, [
+        {**PROPOSAL, "ts": str(ts), "text": "5월 24일 렌터카 인수 1시간 늦추자"},
+        {**PROPOSAL, "ts": str(ts + 5), "text": "내일 저녁 9시 30분에 제주도 신라 호텔 숙박"},
+        {"user": "UB", "ts": str(ts + 10), "text": "좋아"},
+    ])
+    assert watch.history_count == 3
+    assert [c["status"] for c in watch.changes] == ["proposed"]
+
+
+@pytest.mark.parametrize("text", [
+    "내일 저녁 9시 30분으로 숙소 체크인 미루자",
+    "내일 저녁 9시 30분에 해솔 스테이 호텔 숙박",
+    "5월 24일 또는 12월 22일 저녁 9시 30분에 제주도 신라 호텔 숙박",
+    "5월 23일 저녁 9시 30분에 제주도 신라 호텔 숙박",
+])
+def test_keep_existing_or_ambiguous_hotel_clue(monkeypatch, text):
+    state, _ = load_scenario_inputs("S1")
+    monkeypatch.setattr(local_slack, "enabled", lambda: False)
+    ts = datetime(2026, 12, 21, tzinfo=UTC).timestamp()
+    first, = slack.to_events([{"user": "UA", "ts": str(ts), "text": text}], "C123", state)
+    result = channel_filter.handle(first, state)
+    assert result.schedule_change and result.schedule_change.status == "clue"
