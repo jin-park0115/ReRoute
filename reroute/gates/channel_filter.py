@@ -176,6 +176,7 @@ def _settle(event: Event, state: TripState, decision: Decision, pending: list[di
         rec.pop("open", None)
 
 
+_FULL_DATE = re.compile(r"(?<!\d)(\d{4})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})(?!\d)")
 _CANCEL_QUESTION = re.compile(
     r"(?:취소|캔슬)\s*(?:(?:된|한)\s*(?:거|것)\s*(?:야|지|예요|에요|니|맞아)?|(?:됐|했)(?:어|나요|어요|나|니)?)\s*[?？]"
 )
@@ -363,36 +364,6 @@ def trip_span(state: TripState) -> tuple[datetime, datetime] | None:
     times = [parse_aware(v) for item in state.items for v in item.model_dump().values()
              if isinstance(v, str) and _ISO.match(v)]
     return (min(times), max(times)) if times else None
-
-
-_FULL_DATE = re.compile(r"(?<!\d)(\d{4})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})(?!\d)")
-
-
-def history_matches_trip(event: Event, state: TripState, span) -> bool:
-    """여행 기간 밖의 과거 대화는 날짜·편명이나 그에 이어진 짧은 답이 있어야 연결한다."""
-    if not span:
-        return True
-    zone = ZoneInfo(state.tz)
-    first, last = (t.astimezone(zone).date() for t in span)
-    sent = event.occurred_at.astimezone(zone)
-    text = (event.text or "").strip()
-    if date := _FULL_DATE.search(text):
-        try:
-            day = datetime(*map(int, date.groups())).date()
-        except ValueError:
-            return False
-    else:
-        day = schedule_change._day_rules(text, sent)
-    if day is not None:
-        return first - TRIP_MARGIN <= day <= last + TRIP_MARGIN
-    if first - TRIP_MARGIN <= sent.date() <= last + TRIP_MARGIN:
-        return True
-    flights = (getattr(item, "flight", None) for item in state.items if item.type == "flight")
-    if any(isinstance(code, str) and code.strip() and
-           re.search(rf"(?<![A-Z0-9]){re.escape(code.strip())}(?![A-Z0-9])", text, re.IGNORECASE) for code in flights):
-        return True
-    return (len(text) <= REPLY_MAX_LEN and bool(_AGREE.search(text) or _DISAGREE.search(text) or _gave_up(text))
-            and _open_talk(event, state) is not None)
 
 
 def _outside_trip(change: ScheduleChange, state: TripState) -> bool:
@@ -841,6 +812,13 @@ def _schedule(event: Event, state: TripState, change: ScheduleChange, cite: list
               tier: dict | None = None) -> Decision:
     """감지만 기록한다. 일정 반영은 #33 확인 카드(edit_item·add_item)가 changes(state)를 읽어 처리한다.
     tier: 어느 단계가 판단했는지(local_slack.tier). 없으면 규칙."""
+    # 판정 후에도 시각을 못 정한 단서가 명시적으로 지난 날짜만 가리키면 다음 해의 예약에 붙이지 않는다.
+    if event.source == "slack" and change.status == "clue" and change.after is None:
+        dates = _FULL_DATE.findall(event.text or "")
+        if dates:
+            sent = event.occurred_at.astimezone(ZoneInfo(state.tz)).date()
+            if all(tuple(map(int, parts)) < (sent.year, sent.month, sent.day) for parts in dates):
+                return _ignore(event, state, "ignore_private", "private")
     seen = changes(state)
     after = change.after.isoformat() if change.after else None
     rank = STATUS_RANK[change.status]

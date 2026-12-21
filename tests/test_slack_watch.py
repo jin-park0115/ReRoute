@@ -13,6 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from reroute import api
+from reroute.gates import local_slack
 from reroute.pipeline import slack_oauth as oauth
 from reroute.pipeline import slack_source as source
 from reroute.pipeline import slack_watch as watch
@@ -392,3 +393,63 @@ def test_history_with_141_reads_old_thread_once_and_resumes_after_failure(monkey
     assert [e.text for e in second] == ["확인"]
     assert starts[0] == starts[1] < float(boundary) < starts[2]
     assert threads == [boundary, boundary]
+
+
+@pytest.mark.parametrize("day", ["2026-12-01", "2026-12-21"])
+def test_selected_date_starts_at_local_midnight_even_before_trip(monkeypatch, day):
+    """출발 전 대화도 선택한 날짜부터 판정한다. 원문 확인 때도 같은 경계를 쓴다."""
+    state, _ = load_scenario_inputs("S1")
+    original = state.model_dump()
+    start = datetime(2026, 12, 21, 5, tzinfo=UTC)
+    since, label = watch._history(day, start, state.tz)
+    assert since == datetime.fromisoformat(day + "T00:00:00+09:00")
+    worker = watch.Watch()
+    monkeypatch.setenv("REROUTE_SLACK_LIVE", "1")
+    worker.started_at, worker.since, worker.range_label = start, since, label
+    worker.signal = threading.Event()
+    worker.channel = source.Channel("C123", "그룹 DM", True, _account())
+    session = {"state": state, "slack_watch": worker}
+    boundary = f"{since.timestamp():.6f}"
+    first = {"ts": boundary, "user": "U1", "text": "렌터카 인수 1시간 늦추자", "reply_count": 1}
+    reply = {"ts": f"{since.timestamp() + 30:.6f}", "user": "U2", "text": "좋아", "thread_ts": boundary}
+    rows = [{"ts": f"{since.timestamp() - 0.000001:.6f}", "user": "U1", "text": "저녁 약속 취소하자"},
+            first, *({"ts": f"{since.timestamp() + 60 + n:.6f}", "user": "U1", "text": "ㅎㅎ"} for n in range(100))]
+    calls, reviewed, judged = [], [], []
+    handle = watch.channel_filter.handle
+
+    def count(event, state):
+        judged.append(event.event_id)
+        return handle(event, state)
+
+    def page(request, **kwargs):
+        url = urlsplit(request.full_url)
+        params = parse_qs(url.query)
+        oldest = float(params["oldest"][0])
+        if url.path.endswith(".history"):
+            calls.append(oldest)
+            messages = [m for m in rows if float(m["ts"]) > oldest]
+        else:
+            assert url.path.endswith(".replies") and params["ts"] == [boundary]
+            messages = [reply]
+        return io.BytesIO(json.dumps({"ok": True, "messages": messages}).encode())
+
+    monkeypatch.setattr(source, "deployed", lambda: False)
+    monkeypatch.setattr(source.urllib.request, "urlopen", page)
+    monkeypatch.setattr(watch.channel_filter, "handle", count)
+    monkeypatch.setattr(local_slack, "enabled", lambda: True)
+    monkeypatch.setattr(local_slack, "ask", lambda text, *_: reviewed.append(text))
+    worker._poll(worker.signal, worker.channel, state, start, since)
+    assert worker.history_count == worker.count == len(judged) == 102
+    assert reviewed == [first["text"]]
+    notice, = worker.status(session)["notices"]
+    assert notice["phase"] == "confirmed" and "렌터카" in notice["title"]
+    assert state.model_dump() == original
+    # 정기 조회는 짧은 범위로 돌아가지만 승인 때 쓰는 답글 커서는 보존한다.
+    worker._poll(worker.signal, worker.channel, state, start, since)
+    assert worker.cursor["threads"][boundary] == reply["ts"]
+    verified = set()
+    assert worker.refresh_before_approval(state, verified=verified)
+    assert set(judged) == verified
+    assert len(judged) == worker.count == 102
+    assert calls[0] == calls[2] == float(boundary) - 0.000001
+    assert calls[1] >= calls[0]

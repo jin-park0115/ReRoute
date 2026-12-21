@@ -102,16 +102,17 @@ def poll(monkeypatch, watch, messages, during=None, *, approve=False):
 
 
 @pytest.mark.parametrize("prefix,related", [
-    ("", False), ("2026년 5월 24일 ", False), ("5월 24일 ", True), ("2027-05-24 ", True), ("KE1207 ", True),
+    ("", True), ("2026년 5월 24일 ", False), ("5월 24일 ", True), ("2027-05-24 ", True), ("KE1207 ", True),
 ])
-def test_old_dm_needs_trip_evidence_but_keeps_related_replies(create, monkeypatch, prefix, related):
+def test_history_discussion_without_flight_or_date_keeps_objection(create, monkeypatch, prefix, related):
     session, watch = create()
     start = datetime(2026, 12, 20, tzinfo=UTC)
     watch.started_at = start
+    watch.since, watch.range_label = slack_watch._history("2026-12-01", start, session["state"].tz)
     first = str(start.timestamp() - 86400)
     if not prefix:
         # 편명이 없는 여행도 이전 대화 조회를 계속할 수 있어야 한다.
-        for item in session["state"].items:
+        for item in watch.latest.items:
             if item.type == "flight":
                 del item.flight
     messages = [
