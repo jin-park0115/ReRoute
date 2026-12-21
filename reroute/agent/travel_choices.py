@@ -126,6 +126,73 @@ def _checkin_margin(state, arrival):
     return f"체크인 마감({deadline:%H:%M})까지 {gap}분 여유가 있어요."
 
 
+MODES = ("콜택시", "택시", "리무진", "시내버스")
+
+
+def _lodging_reply(s, choices, modes, *, show_margin, flight_delay=0, delay=0, affected=None,
+                   total=None, base=None, withdraw=False, last_train=False):
+    """공항→숙소 직행 기준으로 수단별 소요 시간·비용·도착 예상을 문장으로 만든다."""
+    options = {a["id"]: a for a in s["state"].alternatives}
+    durations = []
+    lines, costs = ["공항에서 숙소로 바로 가는 기준이에요."], []
+    if flight_delay:
+        lines.append(f"항공편 도착이 기존 예상보다 {flight_delay}분 더 늦어진다고 가정했어요.")
+    if withdraw:
+        lines.append("수하물 지연 가정을 빼고 원래 예상 시간으로 계산했어요.")
+    if total is not None:
+        difference = f"추가 지연은 {delay}분이에요." if delay >= 0 else f"{-delay}분 빨라져요."
+        lines.append(f"수하물 총 {total}분으로 가정했어요. 기존 {base}분 대비 {difference}")
+    elif delay < 0:
+        lines.append(f"공항에서 기존 예상보다 {-delay}분 일찍 출발한다고 가정했어요.")
+    elif delay and (affected is None or affected in modes):
+        basis = f"{affected} 탑승" if affected else ("수하물 수령" if flight_delay else "공항 출발")
+        lines.append(f"{basis}이 {delay}분 더 늦어지고 이동 시간은 같다고 가정했어요.")
+    for mode in dict.fromkeys(modes):
+        rows = [a for a in choices if options.get(a["id"], {}).get("name", "").startswith(mode)]
+        if len(rows) != 1:
+            lines.append(f"{mode}의 현재 비용과 도착 시각은 확인할 수 없어요.")
+            continue
+        row = rows[0]
+        costs.append(row["cost"])
+        minutes = options[row["id"]].get("travel_min")
+        timing = "소요 시간 확인 필요" if minutes is None else f"약 {minutes}분"
+        if minutes is not None:
+            durations.append((minutes, mode))
+        shift = flight_delay + (delay if affected is None or affected == mode else 0)
+        eta = add_minutes(parse_aware(row["arrive"]), shift).isoformat()
+        lines.append(f"{mode} {timing} · 예상 비용 {row['cost']:,}원 · 숙소 도착 예상 {chat._hm(eta, s['state'], '%m/%d %H:%M')}")
+        if show_margin:
+            lines.append(_checkin_margin(s["state"], eta))
+    if len(durations) == 2:
+        (fast, name), (slow, _) = sorted(durations)
+        lines.append(f"{name} 이용 시 {slow - fast}분 더 빨라요." if fast != slow else "예상 소요 시간은 같아요.")
+    if len(costs) == 2:
+        lines.append(f"비용 차이는 {abs(costs[0] - costs[1]):,}원이에요.")
+    if last_train or "리무진" in modes or "시내버스" in modes:
+        lines.append("실제 운행 여부와 막차 시각은 확인이 필요해요.")
+    return "\n".join(lines)
+
+
+def lodging_transport(s, *, modes=None, include_margin=False):
+    """문장 해석 없이 공항→숙소 이동 정보를 계산한다. 세션은 바꾸지 않는다.
+
+    다음 질문이 이어받을 문맥은 reply 경로와 같이 out["_travel_info"]로 돌려주고 api가 세션에 저장한다.
+    """
+    modes = list(MODES if modes is None else modes)
+    if unknown := set(modes) - set(MODES):
+        raise ValueError(f"지원하지 않는 이동 수단: {sorted(unknown)}")
+    if not modes:
+        return None
+    out = {"card": None, "action": None, "llm_calls": 0, "by": "rules",
+           "intent": {"kind": "ask", "query": None}}
+    proposal, choices = _options(s)
+    if not proposal:
+        return {**out, "reply": "지금 비교할 수 있는 이동 제안이 없어요. 최신 일정을 확인해 주세요."}
+    out["_travel_info"] = (proposal.proposal_id, "direct", tuple(dict.fromkeys(modes)), (0, None),
+                           False, _version(s["state"]), 0)
+    return {**out, "reply": _lodging_reply(s, choices, modes, show_margin=include_margin)}
+
+
 def _travel_info(s, text):
     """이동편 질문은 현재 유효한 후보의 정보만 보여 주고 승인 카드는 만들지 않는다."""
     t = re.sub(r"\s+", "", text)
@@ -255,45 +322,23 @@ def _travel_info(s, text):
     if scope == "via":
         return {**out, "reply": "현재 이동 제안은 공항에서 숙소로 바로 가는 기준이에요. "
                 "경유하려면 들를 장소와 그곳에서 출발할 시각을 확인해야 해요. 어디에 몇 시까지 계실 예정인가요?"}
-    options = {a["id"]: a for a in s["state"].alternatives}
-    durations = []
-    lines, costs = ["공항에서 숙소로 바로 가는 기준이에요."], []
-    if flight_delay:
-        lines.append(f"항공편 도착이 기존 예상보다 {flight_delay}분 더 늦어진다고 가정했어요.")
-    if withdraw:
-        lines.append("수하물 지연 가정을 빼고 원래 예상 시간으로 계산했어요.")
-    if total is not None:
-        difference = f"추가 지연은 {delay}분이에요." if delay >= 0 else f"{-delay}분 빨라져요."
-        lines.append(f"수하물 총 {total}분으로 가정했어요. 기존 {base}분 대비 {difference}")
-    elif delay < 0:
-        lines.append(f"공항에서 기존 예상보다 {-delay}분 일찍 출발한다고 가정했어요.")
-    elif delay and (affected is None or affected in modes):
-        basis = f"{affected} 탑승" if affected else ("수하물 수령" if flight_delay else "공항 출발")
-        lines.append(f"{basis}이 {delay}분 더 늦어지고 이동 시간은 같다고 가정했어요.")
-    for mode in dict.fromkeys(modes):
-        rows = [a for a in choices if options.get(a["id"], {}).get("name", "").startswith(mode)]
-        if len(rows) != 1:
-            lines.append(f"{mode}의 현재 비용과 도착 시각은 확인할 수 없어요.")
-            continue
-        row = rows[0]
-        costs.append(row["cost"])
-        minutes = options[row["id"]].get("travel_min")
-        timing = "소요 시간 확인 필요" if minutes is None else f"약 {minutes}분"
-        if minutes is not None:
-            durations.append((minutes, mode))
-        shift = flight_delay + (delay if affected is None or affected == mode else 0)
-        eta = add_minutes(parse_aware(row["arrive"]), shift).isoformat()
-        lines.append(f"{mode} {timing} · 예상 비용 {row['cost']:,}원 · 숙소 도착 예상 {chat._hm(eta, s['state'], '%m/%d %H:%M')}")
-        if margin or arrival or follow:
-            lines.append(_checkin_margin(s["state"], eta))
-    if len(durations) == 2:
-        (fast, name), (slow, _) = sorted(durations)
-        lines.append(f"{name} 이용 시 {slow - fast}분 더 빨라요." if fast != slow else "예상 소요 시간은 같아요.")
-    if len(costs) == 2:
-        lines.append(f"비용 차이는 {abs(costs[0] - costs[1]):,}원이에요.")
-    if "막차" in t or "리무진" in modes or "시내버스" in modes:
-        lines.append("실제 운행 여부와 막차 시각은 확인이 필요해요.")
-    return {**out, "reply": "\n".join(lines)}
+    return {**out, "reply": _lodging_reply(s, choices, modes, show_margin=bool(margin or arrival or follow),
+                                           flight_delay=flight_delay, delay=delay, affected=affected,
+                                           total=total, base=base if total is not None else None,
+                                           withdraw=bool(withdraw), last_train="막차" in t)}
+
+
+def _answer(message):
+    return {"reply": message, "card": None, "action": None, "by": "rules", "llm_calls": 0,
+            "intent": {"kind": "pick"}}
+
+
+def transport_options(s, *, cheaper_only=False):
+    """문장 해석 없이 이동 대안 카드를 만든다('이동 대안 보여줘'/'더 싼 건?'와 같다). 세션은 바꾸지 않는다.
+
+    카드 저장용 후보 id는 reply 경로와 같이 out["_choice_ids"]로 돌려주고 api가 attach로 저장한다.
+    """
+    return _choose(s, "cheaper" if cheaper_only else "list")
 
 
 def reply(s, text):
@@ -302,27 +347,26 @@ def reply(s, text):
     query = travel_query.parse(text)
     if query is None:
         return None
-
-    def answer(message):
-        return {"reply": message, "card": None, "action": None, "by": "rules", "llm_calls": 0,
-                "intent": {"kind": "pick"}}
-
     if isinstance(query, int) and s.get("chat_options"):
         # 일정 충돌 후보의 순서와 이동 대안의 순서가 섞이지 않게 한다.
         picked = chat.pick_option(f"{query}번", s["chat_options"])
-        result = {**answer(picked["reply"]), **picked} if picked else answer(
+        result = {**_answer(picked["reply"]), **picked} if picked else _answer(
             f"앞서 보여 드린 일정 후보는 {len(s['chat_options'])}개예요.")
         if not result["card"]:
             result["_retry_schedule"] = True
         return result
     if query == "clarify":
-        return answer("어떤 후보를 원하시나요? 선택할 번호나 이동 수단을 하나만 알려 주세요.")
+        return _answer("어떤 후보를 원하시나요? 선택할 번호나 이동 수단을 하나만 알려 주세요.")
+    return _choose(s, query)
+
+
+def _choose(s, query):
     state = s["state"]
     proposal, choices = _options(s)
     if isinstance(query, int) and not proposal:
-        return answer("선택할 후보가 없어요. 원래 요청을 다시 보내 최신 후보를 확인해 주세요.")
+        return _answer("선택할 후보가 없어요. 원래 요청을 다시 보내 최신 후보를 확인해 주세요.")
     if not proposal:
-        return answer("지금 비교할 수 있는 이동 제안이 없어요. 최신 일정과 대기 중인 제안을 확인해 주세요.")
+        return _answer("지금 비교할 수 있는 이동 제안이 없어요. 최신 일정과 대기 중인 제안을 확인해 주세요.")
     selected = proposal.alternative_id
     if query != "list":
         last = s["chat"][-1].get("card") if s["chat"] else None
@@ -331,21 +375,21 @@ def reply(s, text):
         previous = s["cards"].get(key)
         if (not previous or "_choice_ids" not in previous or (not previous["_choice_ids"] and query != "cheaper")
                 or not _matches(s, previous, proposal, choices)):
-            return answer("원래 요청을 다시 보내 최신 후보를 확인해 주세요. 이동편은 ‘이동 대안 보여줘’로 비교할 수 있어요.")
+            return _answer("원래 요청을 다시 보내 최신 후보를 확인해 주세요. 이동편은 ‘이동 대안 보여줘’로 비교할 수 있어요.")
         ids = previous["_choice_ids"]
         by_id = {a["id"]: a for a in choices}
         if not set(ids) <= by_id.keys():
-            return answer("이동 조건이 바뀌었어요. 최신 대안을 다시 확인해 주세요.")
+            return _answer("이동 조건이 바뀌었어요. 최신 대안을 다시 확인해 주세요.")
         if query == "cheaper":
             reference = previous["action"].get("chosen_instead", selected)
             choices = [a for a in choices if a["cost"] < by_id[reference]["cost"]]
             if not choices:
-                return answer("지금 조건에 맞는 이동 대안 중 더 저렴한 후보는 없어요.")
+                return _answer("지금 조건에 맞는 이동 대안 중 더 저렴한 후보는 없어요.")
             choices.sort(key=lambda a: a["cost"])
             selected = choices[0]["id"]
         else:
             if query > len(ids):
-                return {**answer(f"앞서 보여 드린 이동 후보는 {len(ids)}개예요. 번호를 다시 확인해 주세요."),
+                return {**_answer(f"앞서 보여 드린 이동 후보는 {len(ids)}개예요. 번호를 다시 확인해 주세요."),
                         "_retry_card": key}
             selected = ids[query - 1]
             choices = [by_id[key] for key in ids]
@@ -353,7 +397,7 @@ def reply(s, text):
     result = chat.respond(chat.Intent(kind="approve", alternative_id=selected), state)
     card = result["card"]
     if not card:
-        return answer(result["reply"])
+        return _answer(result["reply"])
     names = {a["id"]: a["name"] for a in state.alternatives}
     if selected != proposal.alternative_id:
         card["text"] = (f"{names[proposal.alternative_id]} 추천을 거절하고 선호 대안으로 "
@@ -365,4 +409,4 @@ def reply(s, text):
          "reason": a["reason"], "recommended": a["id"] == proposal.alternative_id}
         for a in choices
     ]
-    return {**answer(card["text"]), "card": card, "_choice_ids": [a["id"] for a in choices]}
+    return {**_answer(card["text"]), "card": card, "_choice_ids": [a["id"] for a in choices]}

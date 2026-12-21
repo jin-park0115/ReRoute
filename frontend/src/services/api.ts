@@ -66,7 +66,7 @@ async function send<T>(path: string, init?: RequestInit, ms = 15000, scope = act
   if (path === '/trip' && mail && body.gmail_monitor?.error === 'reconnect') forgetGmail()
   const revision = res.headers?.get?.('X-Trip-Revision')
   const id = body.instance_id ?? body.trip?.instance_id ?? scope?.id
-  if (secure && id && revision != null && (init?.method || path === '/trip')) {
+  if (secure && id && path !== '/trip/locations' && revision != null && (init?.method || path === '/trip')) {
     revisions.set(id, Number(revision))
   }
   return { held: res.status === 409, body: body as T }
@@ -460,6 +460,18 @@ export const finishOnboarding = (options?: Traveler, shared_revision?: number) =
 export const followCommon = (name: string) => call<OnboardingTrip>('/options/' + name, { method: 'DELETE' })
 /** 직접 추가(#167). at은 여행지 시각(2027-05-25T10:00) */
 export const addItem = (name: string, at: string) => call<{ message: string; trip: OnboardingTrip }>('/items', postBody({ name, at }))
+
+export type MapChoice = { label: string; point: { latitude: number; longitude: number } }
+export type MapLocationsResult = Record<string, { choices?: MapChoice[]; automatic?: boolean; maps_query?: string }>
+
+export async function locateItems(tripId: string, ids: string[]) {
+  const scope = active
+  if (!personal || scope?.scenario !== 'custom' || scope.id !== tripId)
+    throw new ApiError(412, '지도에 표시할 여행을 다시 확인해 주세요.')
+  const { body } = await send<{ locations: MapLocationsResult }>('/trip/locations', postBody({ item_ids: ids }), 60000, scope)
+  if (active?.id !== tripId) throw new ApiError(412, '여행이 바뀌었어요.')
+  return body.locations
+}
 
 /** 내 일정 지도: 이어진 장소 사이 도로 경로. 길을 못 찾은 구간은 null */
 export interface RoadLeg { minutes: number; meters?: number }
