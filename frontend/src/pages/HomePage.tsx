@@ -205,6 +205,9 @@ export function HomePage({ r, trip, go, demo }: PageProps) {
           </div>
         )}
 
+        {r.personalTrip?.chat?.at(-1)?.card?.action?.type === 'move_items' && (
+          <button type="button" className="link block" onClick={() => go('chat')}>루티가 찾은 약속의 새 시각 보기 →</button>
+        )}
         {offer && offer.drafts.length > 0 && (
           <button type="button" className="link" onClick={() => go('messages')}>{v.chosen?.kind === 'flight' ? '항공사 문의와 일정 공유 초안 보기' : '업체와 약속 상대에게 보낼 문구 보기'} →</button>
         )}
