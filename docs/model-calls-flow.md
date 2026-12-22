@@ -91,7 +91,7 @@ flowchart TD
 | 우선 조치 | 실제 Gmail의 지연·결항에서 먼저 할 일 하나를 고른다. 안내 문장만 바뀌고 카드·일정은 그대로다. | `gmail_priority.run` (4.4) |
 | Slack 확인 질문 | 합의로 판정이 끝난 변경만 루티 채팅에서 한 번 묻는다. 판정은 규칙과 Gemma가 끝낸 뒤다. | `slack_guide.ask_text` (7.6) |
 
-**유료 모델을 부르는 곳은 여섯 군데다.** ② 이벤트 판정(AG·R9M), 우선 조치(PR), 예약 메일 읽기(G8), 루티 Deep Agent(CA), 챗봇 기존 해석(C11M), Slack 확인 질문(SQ4). 메일 읽기(G4)는 늘 녹화 재생이라 유료 호출이 없다. 예약 메일은 여행을 만들 때의 예약 카드에서도 같은 방식(메일당 1회)으로 읽는다.
+**유료 모델을 부르는 곳은 여섯 군데다.** ② 이벤트 판정(AG·R9M), 우선 조치(PR), 예약 메일 읽기(G8), 루티 Deep Agent(CA), 챗봇 기존 해석(C11M), Slack 확인 질문(SQ4). 메일 읽기(G4)는 늘 녹화 재생이라 유료 호출이 없다. 예약 메일은 여행을 만들 때의 예약 카드에서도 같은 방식(메일당 1회)으로 읽는다. 로그인한 사용자의 여행 중 메일은 유료 모델 없이 규칙으로만 읽는다(G8P).
 
 로컬 모델(Gemma)은 Slack 말고 두 곳에서 더 쓴다: 챗봇 기존 해석(C10)과, 내 일정 지도에서 문장형 제목("성산일출봉에서 해돋이")의 장소 이름을 뽑을 때(`map_places._extract`, `LOCAL_MODEL`이 있을 때만). 메일 분류 그림자(G4S)는 기록만 한다.
 
@@ -527,7 +527,7 @@ flowchart TD
     G2 -- booking --> NOEV["이벤트 없음 · 사유 '예약 메일'"]
     G2 -- cancel --> EVC["이벤트 flight_cancelled"]
     G2 -- vendor --> EVV["이벤트 vendor_reply"]
-    G2 -- none --> G3{"G3 [규칙]<br/>mail.verified and mail.has_signal?<br/>등록 발신자이고 편명이나 시각이 보임"}
+    G2 -- none --> G3{"G3 [규칙]<br/>mail.verified and mail.has_signal<br/>and not session.owned_trip?<br/>등록 발신자이고 편명이나 시각이 보임"}
     G3 -- 아니오 --> NOUN["이벤트 없음 · 무관 · 유료 0"]
     G3 -- 예 --> G4["G4 [유료LLM · 늘 cached]<br/>메일 읽기 1회 · 메일 ID로 기억"]
     G4 -. "env.REROUTE_LOCAL_MAIL_SHADOW and not public" .-> G4S["G4S [Gemma]<br/>메일 분류 · 20초 · 기록만 · X24"]
@@ -539,7 +539,11 @@ flowchart TD
     G6 -- 예 --> TG_SYNC["T_G_SYNC [규칙]<br/>→ 일정 맞추기 판정서"]
     G6 -- 아니오 --> G7{"G7 [규칙]<br/>mail.is_booking_mail?"}
     G7 -- 아니오 --> G9
-    G7 -- 예 --> G8["G8 [유료LLM · A6 모드]<br/>예약 메일 읽기 1회 · 상한에 안 셈 · X4d"]
+    G7 -- 예 --> G7P{"G7P [규칙]<br/>session.owned_trip?<br/>로그인한 사용자의 개인 Gmail"}
+    G7P -- 예 --> G8P{"G8P [규칙]<br/>이름표 붙은 날짜·시각을 규칙으로 읽음?<br/>모델 없음 · 다시 읽지 않음 · X42"}
+    G8P -- 예 --> TG_SYNC
+    G8P -- 아니오 --> G9
+    G7P -- 아니오 --> G8["G8 [유료LLM · A6 모드]<br/>예약 메일 읽기 1회 · 상한에 안 셈 · X4d"]
     G8 --> G8X{"G8X outcomes.booking_read"}
     G8X -- "error · booking_tries 2 미만" --> TG_RETRY["T_G_RETRY [규칙]<br/>다음 요청에 다시 읽음 · X3e"]
     G8X -- "error · booking_tries 2 이상" --> TG_GIVE["T_G_GIVEUP [규칙]<br/>버림(3번 실패)"]
@@ -551,7 +555,7 @@ flowchart TD
     classDef rule fill:#eeeeee,stroke:#888
     classDef gemma fill:#d8f3dc,stroke:#2d6a4f
     classDef llm fill:#ffe5cc,stroke:#d9480f
-    class G1,G2,G3,G4X,G5,G6,G7,G8X,G9,EVF,NOEV,EVC,EVV,EVU,EVR,NOUN,TG_DROP,TG_SYNC,TG_RETRY,TG_GIVE,TG_SEEN rule
+    class G1,G2,G3,G4X,G5,G6,G7,G7P,G8P,G8X,G9,EVF,NOEV,EVC,EVV,EVU,EVR,NOUN,TG_DROP,TG_SYNC,TG_RETRY,TG_GIVE,TG_SEEN rule
     class G4S gemma
     class G4,G8 llm
 ```
@@ -560,15 +564,19 @@ flowchart TD
 |---|---|---|---|
 | G1 | `mail.signed` (서명 확인). 서명은 있지만 등록 발신자가 아니면(`verified == false`) `item`을 지우고 발신자를 "미확인 발신자"로 둔 채 G2로 | G2 | T_G_DROP |
 | G2 | `mail.rule_hit`: 항공 변경 문장·변경 전/후 표(flight_change·table) → 변경 이벤트, 예약 메일(booking) → 이벤트 없음, 결항(cancel), 업체 회신(vendor), 없음(none) → G3 | — | — |
-| G3 | `mail.verified` and `mail.has_signal` | G4 | G5 (이벤트 없음 "여행 소식 아님") |
+| G3 | `mail.verified` and `mail.has_signal` and not `session.owned_trip` (개인 Gmail 메일은 모델로 읽지 않음) | G4 | G5 (이벤트 없음 "여행 소식 아님") |
 | G4 | 유료 LLM 노드지만 **늘 cached**라 유료 0. `outcomes.mail_read` | — | — |
 | G5 | `mail.verified` and (이벤트 없음, 또는 booking_cancelled, 또는 vendor_reply이고 `mail.accept == false`) | G6 | G9 |
 | G6 | `mail.update_notice` | T_G_SYNC | G7 |
-| G7 | `mail.is_booking_mail` | G8 | G9 |
+| G7 | `mail.is_booking_mail` | G7P | G9 |
+| G7P | `session.owned_trip` | G8P | G8 |
+| G8P | `outcomes.booking_read == "ok"` (규칙 읽기 `personal_gmail.read_booking`, 유료 0). 날짜나 시각이 없거나 숙소인데 체크인 마감이 없으면 실패 | T_G_SYNC | G9 |
 | G8X | `outcomes.booking_read == "ok"` | T_G_SYNC | `booking_tries` 2 미만이면 T_G_RETRY, 아니면 T_G_GIVEUP |
 | G9 | 이벤트가 있고 `mail.accept` (문의 대기 업체 · 우리 편 · 1일 안 · 늦어졌거나 이전 안내가 있음 · 도착 낱말) | E1 | T_G_SEEN |
 
 **등록 발신자가 아닌 서명 메일** (G1 아래 `verified == false`): 규칙이 항공 변경 문장을 읽으면 이벤트는 만들어지지만 `sender_verified == false`라 관문이 보류한다(1.1 순서 2). 모델 읽기(G4)와 일정 맞추기(G6~G8)는 하지 않는다. 이런 메일은 여행 만들기의 예약 카드(`gmail_api.booking_cards`)에만 쓰인다.
+
+**로그인한 사용자의 개인 Gmail 여행** (`session.owned_trip`, #291): 여행 중 메일은 시연 모델·공용 기억·다시 읽기 목록으로 보내지 않는다. 그래서 G4와 G8을 부르지 않고 규칙(G2·G6·G8P)으로만 읽는다. 여행을 만들 때의 예약 카드는 다르다: 실제 모델을 쓸 수 있으면 모델로 읽고(`_booking_ai`, 하루 상한에 셈), 아니면 규칙으로 읽는다.
 
 booking_cancelled·rebooked 이벤트는 G6과 G9를 **둘 다** 지난다(일정 맞추기 + 관문 보류). 재예약(rebooked)은 G5가 아니라 재예약 소식 규칙으로 일정 맞추기에도 간다.
 
@@ -1279,7 +1287,7 @@ flowchart TD
 **예 4: 공개 서버의 Gmail 예약 메일, 읽기 두 번째 실패.** public, 암호 없음, gmail_trip, `REROUTE_GMAIL_LIVE` 꺼짐 → cached. 등록 발신자의 서명 메일(`signed`·`verified`), 규칙은 예약 메일, 변경 문장 아님, `booking_read = error`, `booking_tries = 1`.
 
 ```json
-{"mode": "cached", "path": ["A1","A2","A3","A4","A5","A6","G1","G2","G5","G6","G7","G8","G8X","T_G_RETRY"],
+{"mode": "cached", "path": ["A1","A2","A3","A4","A5","A6","G1","G2","G5","G6","G7","G7P","G8","G8X","T_G_RETRY"],
  "paid_llm_calls": 0, "gemma_calls": 0, "counted_in_daily_cap": false, "result": "다음 요청에 다시 읽음", "scenario": "X3e"}
 ```
 
@@ -1350,6 +1358,7 @@ flowchart TD
 | X27 | 규칙이 못 읽는 항공 메일이 실제 Gmail로 옴(`REROUTE_GMAIL_LIVE=1`) | 모델로 읽기 | ⚠️ 메일 읽기 모델은 **늘 녹화 재생**이라 실제 메일은 언제나 "못 읽음" 보류. 코드 주석은 "공개 서버는 녹화만"이라 적혀 있어 실제 동작과 다름 |
 | X28 | 메일 읽기가 한 번 실패(녹화 없음·형식) | 나중에 다시 | ⚠️ 서버가 켜져 있는 동안 실패 결과를 기억해 다시 읽지 않음. 예약 메일 읽기는 3번까지 다시 읽음 |
 | X29 | 같은 메일 재수집 | 한 번만 | ✅ |
+| X42 | 로그인한 사용자의 여행 중 메일을 규칙이 못 읽음(새 예약·재예약·모르는 형식의 항공 메일) | 못 읽었다고 안내 | ⚠️ 모델로 읽지 않고 안내 없이 지나감. 다시 읽지도 않음 |
 | X30 | 메일 한 통에 예약 여러 건 | 모두 읽기 | ⚠️ 한 건만 읽고 안내를 붙임(H13) |
 
 ### 9.5 챗봇·Slack
