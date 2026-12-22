@@ -704,8 +704,9 @@ def _session_body(request: Request, demo_key: str | None, reset_id: str | None =
             poll = trip_memory.reserve_gmail_poll(store, request, monotonic(), interval=interval)
         if poll:
             try:
-                updates = personal_gmail.inbox(request, store, news=True)
+                updates = personal_gmail.inbox(request, store, news=poll)
             except HTTPException as exc:
+                poll = None
                 # 메일 권한은 탭마다 다르다. 해당 응답에만 표시하고 일정은 계속 연다.
                 request.state.gmail_error = "reconnect" if exc.status_code == 403 else "unavailable"
     with _LOCK:
@@ -736,6 +737,8 @@ def _session_body(request: Request, demo_key: str | None, reset_id: str | None =
                     s.pop("gmail_watch", None)
                 applicable = [e for e in detected if resolve_flight(s["state"], e)]
                 _gmail_news(s, demo_key, updates, detected=applicable, plans=plans)
+                if poll and poll.skipped:
+                    s.setdefault("gmail_seen", set()).update(poll.skipped)
             yield s
         if previous_trip_id and reset_id and str(previous_trip_id) != s["instance_id"]:
             trip_memory.release_custom_watch(store, previous_trip_id)

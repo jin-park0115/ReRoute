@@ -3,6 +3,7 @@ import base64
 import hashlib
 import logging
 import re
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from time import monotonic
 from urllib.parse import quote
@@ -20,6 +21,34 @@ _BASE = "https://gmail.googleapis.com/gmail/v1/users/me/"
 _BOOKING = "in:inbox smaller:5M newer_than:1y {예약 예매 확정 이티켓 e-ticket reservation booking confirmation itinerary}"
 _NEWS = "in:inbox smaller:5M newer_than:30d {지연 결항 변경 정정 취소 delayed cancelled canceled rescheduled}"
 _RECONNECT = "로그인한 계정으로 Gmail 읽기를 다시 허용해 주세요."
+NEWS_BATCH = 8
+
+
+@dataclass
+class NewsPoll:
+    """여행별 조회 시점의 처리 기록. 원문이나 Gmail 원본 ID는 남기지 않는다."""
+    seen: frozenset[str]
+    skipped: set[str] = field(default_factory=set)
+
+
+def news_ids(fetch, added=None) -> list[str]:
+    """검색 결과의 ID만 페이지 끝까지 모은다. 오래된 공지부터 처리해 연속 지연을 잇는다."""
+    args = {"q": _NEWS, "maxResults": 100}
+    ids = {}
+    tokens = set()
+    while True:
+        page = fetch(**args)
+        for row in page.get("messages", []):
+            mid = row["id"]
+            if (added is None or mid in added) and re.fullmatch(r"[a-zA-Z0-9_-]+", mid):
+                ids[mid] = None
+        token = page.get("nextPageToken")
+        if not token or (added is not None and len(ids) == len(added)):
+            return list(reversed(ids))
+        if token in tokens:
+            raise ValueError("Gmail 검색 페이지가 반복됩니다.")
+        tokens.add(token)
+        args["pageToken"] = token
 
 
 def record_id(owner, mid):
@@ -40,7 +69,7 @@ def token(request: Request, store) -> str:
     return found[0] if found else ""
 
 
-def inbox(request: Request, store, *, news=False) -> list[gmail.Mail]:
+def inbox(request: Request, store, *, news: NewsPoll | None = None) -> list[gmail.Mail]:
     """서버 세션의 토큰을 이 요청에만 쓴다. 메일을 찾기 전에 Supabase 계정과 실제 메일함을 대조한다."""
     access = token(request, store)
     if not access or not access.isascii() or any(c.isspace() for c in access) or not store.google_email:
@@ -51,26 +80,47 @@ def inbox(request: Request, store, *, news=False) -> list[gmail.Mail]:
             address = _get(client, "profile")["emailAddress"]
             if not isinstance(address, str) or address.casefold() != store.google_email.casefold():
                 raise HTTPException(403, _RECONNECT)
-            result = _get(client, "messages", q=_NEWS if news else _BOOKING, maxResults=8 if news else 25)
             deadline = monotonic() + (12 if news else 42)
-            senders = gmail.load_senders()
-            mails = []
-            for row in result.get("messages", []):
+
+            def page(**params):
                 if monotonic() >= deadline:
                     raise HTTPException(503, "Gmail 조회가 지연되고 있어요. 다시 시도해 주세요.")
-                mid = row["id"]
+                return _get(client, "messages", **params)
+
+            if news:
+                ids = [mid for mid in news_ids(page) if record_id(store.owner, mid) not in news.seen][:NEWS_BATCH]
+            else:
+                ids = [row["id"] for row in page(q=_BOOKING, maxResults=25).get("messages", [])]
+            senders = gmail.load_senders()
+            mails = []
+            for mid in ids:
+                if monotonic() >= deadline:
+                    if news and (mails or news.skipped):
+                        break  # 읽은 것부터 판정하고 나머지는 다음 조회에서 이어 간다.
+                    raise HTTPException(503, "Gmail 조회가 지연되고 있어요. 다시 시도해 주세요.")
                 if not re.fullmatch(r"[a-zA-Z0-9_-]+", mid):
                     continue
-                message = _get(client, "messages/" + quote(mid, safe=""), format="raw")
+                rid = record_id(store.owner, mid)
+                try:
+                    message = _get(client, "messages/" + quote(mid, safe=""), format="raw")
+                except httpx.HTTPStatusError as exc:
+                    if not news or exc.response.status_code != 404:
+                        raise
+                    news.skipped.add(rid)
+                    continue
                 try:
                     mail = gmail.parse_mail(base64.urlsafe_b64decode(message["raw"]), senders)
                     mail.received_at = datetime.fromtimestamp(int(message["internalDate"]) / 1000, UTC)
                 except (ValueError, LookupError, OverflowError, TypeError, AttributeError, OSError):
+                    if news:
+                        news.skipped.add(rid)
                     continue
                 # 메일 헤더의 Message-ID가 같아도 다른 계정의 선택과 섞지 않는다.
-                mail.record_id = record_id(store.owner, mid)
+                mail.record_id = rid
                 if mail.signed and (not news or mail.verified):
                     mails.append(mail)
+                elif news:
+                    news.skipped.add(rid)
             return sorted(mails, key=lambda m: m.received_at)
     except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, OSError):
         raise HTTPException(503, "내 Gmail을 읽지 못했어요. 잠시 뒤 다시 시도해 주세요.") from None
