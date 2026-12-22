@@ -86,6 +86,7 @@ def test_outdoor_plan_is_watched_and_recommended_without_asking(trip):
     c = trip["client"]
     first = row(c)
     assert first["area"] == "서귀포" and first["recommend"]["status"] == "needed" and not trip["searches"]
+    assert not api._S["chat"]  # 추천 카드와 같은 내용을 대화 글로 또 남기지 않는다
     rec = recommend(c)
     card = rec["card"]
     assert rec["status"] == "ready" and card["kind"] == "place" and "감귤 박물관" in card["title"]
@@ -117,25 +118,42 @@ def test_auto_watch_only_when_clear(trip, name, extra, watched):
 def test_stopped_watch_stays_off(trip):
     c = trip["client"]
     row(c)
-    assert c.get("/weather/watch").json()["asks"] == []  # 자동으로 켜졌으면 묻지 않는다
+    assert c.get("/weather/watch").json()["off"] == []  # 자동으로 켜졌으면 묻지 않는다
     assert c.post("/weather/watch", json={"action": "stop", "item_id": "WALK"}).json()["watches"] == []
     data = c.get("/weather/watch").json()
-    assert data["watches"] == [] and data["asks"] == [{"item_id": "WALK", "area": "서귀포"}]  # 다시 켤 수 있다
-    data = c.post("/weather/watch", json={"action": "start", "item_id": "WALK", "area": "서귀포"}).json()
-    assert data["watches"][0]["area"] == "서귀포" and data["asks"] == []
+    assert data["watches"] == [] and data["off"] == [{"item_id": "WALK", "area": "서귀포", "ask": False}]
 
 
-@pytest.mark.parametrize(("extra", "asked"), [
-    ({"name": "해변 산책"}, True), ({"name": "서울에서 부산 해변 산책"}, True),
-    ({"name": "저녁 약속"}, False), ({"name": "박물관"}, False), ({"name": "서귀포 해변 산책"}, False),
-    ({"name": "해변 산책", "coords": {"latitude": 37.8, "longitude": 128.9}}, False),  # 예보하지 않는 지역
-    ({"name": "해변 산책", "status": "cancelled"}, False), ({"name": "해변 산책", "at": NOW - timedelta(hours=1)}, False),
+def test_unclear_plan_can_be_turned_on_off_and_on_again(trip):
+    c = trip["client"]
+    api._S["state"].items[:] = [Item(id="X", type="appointment", name="친구와 약속", at=AT, status="booked", location="서귀포")]
+    start = {"action": "start", "item_id": "X", "area": "서귀포"}
+    data = c.get("/weather/watch").json()
+    assert data["watches"] == [] and data["off"] == [{"item_id": "X", "area": "서귀포", "ask": False}]  # 먼저 묻지는 않는다
+    for _ in range(2):
+        data = c.post("/weather/watch", json=start).json()
+        assert [w["area"] for w in data["watches"]] == ["서귀포"] and data["off"] == []
+        c.post("/weather/watch", json={"action": "stop", "item_id": "X"})
+        data = c.get("/weather/watch").json()
+        assert data["watches"] == [] and data["off"] == [{"item_id": "X", "area": "서귀포", "ask": False}]
+
+
+@pytest.mark.parametrize(("extra", "off"), [
+    ({"name": "해변 산책"}, (None, True)), ({"name": "서울에서 부산 해변 산책"}, (None, True)),
+    ({"name": "저녁 약속"}, (None, False)), ({"name": "부산 박물관", "type": "ticket"}, ("부산", False)),
+    ({"name": "서귀포 해변 산책"}, None),  # 자동으로 켜진다
+    ({"name": "해변 산책", "coords": {"latitude": 37.8, "longitude": 128.9}}, None),  # 예보하지 않는 지역
+    ({"name": "해변 산책", "status": "cancelled"}, None), ({"name": "해변 산책", "at": NOW - timedelta(hours=1)}, None),
 ])
-def test_asks_area_only_for_unclear_outdoor_plan(trip, extra, asked):
+def test_unwatched_plans(trip, extra, off):
     api._S["state"].items[:] = [Item(**{"id": "X", "type": "appointment", "at": AT, "status": "booked", **extra})]
-    assert trip["client"].get("/weather/watch").json()["asks"] == ([{"item_id": "X", "area": None}] if asked else [])
-    api._S.update(scenario_id="S25", clock="demo")  # 고정 날짜 예제에는 묻지 않는다
-    assert trip["client"].get("/weather/watch").json()["asks"] == []
+    assert trip["client"].get("/weather/watch").json()["off"] == ([{"item_id": "X", "area": off[0], "ask": off[1]}] if off else [])
+    if off and off[1]:  # 켰다가 끈 일정은 다시 묻지 않는다
+        for action in ("start", "stop"):
+            data = trip["client"].post("/weather/watch", json={"action": action, "item_id": "X", "area": "부산"}).json()
+        assert data["off"] == [{"item_id": "X", "area": off[0], "ask": False}]
+    api._S.update(scenario_id="S25", clock="demo")  # 고정 날짜 예제에는 실제 예보를 붙이지 않는다
+    assert trip["client"].get("/weather/watch").json()["off"] == []
 
 
 def test_time_change_when_rain_stops(trip):

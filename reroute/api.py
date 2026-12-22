@@ -373,7 +373,8 @@ def _process(s: dict, event: Event, *, personal=False, saved_plan=None) -> Decis
                             "decision": d.decision, "reason": d.reason, "tool_calls": d.tool_calls,
                             "llm_calls": d.llm_calls, "body": event.body, "shown": shown(state, event, d)})
             del history[:-24]
-        if (d.decision == "intervene" and d.weather and "chat" in s and not s.get("restoring")
+        # 실시간 예보는 추천 카드가 대신한다. 같은 내용을 대화 글로 또 남기지 않는다
+        if (d.decision == "intervene" and d.weather and "chat" in s and not s.get("restoring") and not getattr(event, "weather_item", None)
                 and not (s["chat"] and s["chat"][-1].get("card"))):
             items = {i.id: i for i in state.items}
             open_names = [a.name for a in d.weather if a.item_id in items

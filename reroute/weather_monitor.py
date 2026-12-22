@@ -130,20 +130,19 @@ def _real(session) -> bool:
     return session.get("clock") in ("live", "gmail") or session.get("scenario_id") == "weather-live"
 
 
-def asks(session, now) -> list[dict]:
-    """자동으로 켜지 못한 야외 일정: 지역을 모르거나(area 없음) 사용자가 껐다."""
+def unwatched(session, now) -> list[dict]:
+    """직접 켤 수 있는 일정. ask는 루티가 먼저 물을 일정: 야외인데 지역을 모르고(area 없음) 사용자가 끄지 않았다."""
     if not _real(session):
         return []
     rows = []
     for item in session["state"].items:
-        if (item.id in session.get("weather_watches", {}) or not outdoor(item)
-                or not _item(session, item.id) or as_utc(item.at) <= now):
+        if item.id in session.get("weather_watches", {}) or not _item(session, item.id) or as_utc(item.at) <= now:
             continue
         area = area_for(item)
         if not area and routes.point(item):  # 위치는 아는데 예보하지 않는 지역이다. 다른 지역을 고르게 하지 않는다
             continue
-        if not area or getattr(item, "weather_off", False):
-            rows.append({"item_id": item.id, "area": area})
+        ask = outdoor(item) and not area and not getattr(item, "weather_off", False)
+        rows.append({"item_id": item.id, "area": area, "ask": ask})
     return rows
 
 
@@ -207,7 +206,7 @@ def panel(session):
                      "peak_pct": watch.peak if status == "ok" else None,
                      "advice": watch.advice if status == "ok" else None})
     return {"trip_key": session.get("instance_id") or session["state"].trip_id,
-            "areas": list(open_meteo.AREAS), "watches": rows, "asks": asks(session, now),
+            "areas": list(open_meteo.AREAS), "watches": rows, "off": unwatched(session, now),
             "history": session.get("weather_log", []), "now": now.isoformat()}
 
 

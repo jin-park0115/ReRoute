@@ -5,10 +5,10 @@ import { ApiError, confirmCard, getTrip, isOpenTrip, type OnboardingTrip, type W
 import type { WeatherPanelStatus, WeatherPick } from '../../types/records'
 import { Badge } from './ui'
 
-const SELECTION: Record<WeatherPick['selection'], string> = { agent: '루티 추천', rule: '기본 규칙 추천', safety: '안전 우선' }
+const SELECTION: Partial<Record<WeatherPick['selection'], string>> = { agent: '루티 추천', safety: '안전 우선' } // 규칙이 고른 것은 '자세히'에 적는다
 const button = 'min-h-11 flex-1 rounded-xl border border-field bg-white px-3 disabled:opacity-45'
 
-/** 비·강풍 예보가 있는 야외 일정에 루티가 고른 대응 하나. 홈과 대화가 같이 쓴다. */
+/** 비·강풍 예보가 있는 야외 일정에 루티가 고른 대응 하나. 이유와 주의는 첫 줄만, 나머지는 WeatherNotice의 '자세히'에 있다 */
 export function WeatherRecommendation({ watch, weather, busy, onTrip }: {
   watch: WeatherPanelStatus['watches'][number]
   weather: Pick<Weather, 'recommend' | 'recommendState'>
@@ -71,15 +71,15 @@ export function WeatherRecommendation({ watch, weather, busy, onTrip }: {
   const again = !loading && (status === 'expired' || status === 'needed')
   if (!loading && !card && !again && !message) return null
   return (
-    <section className="box" aria-label="루티의 날씨 대응 추천" aria-live="polite" aria-busy={loading || working}>
+    <div className="mt-3" role="group" aria-label="루티의 날씨 대응 추천" aria-live="polite" aria-busy={loading || working}>
       {loading ? (
         <p className="flex items-center gap-2 text-sm"><LoaderCircle size={16} className="shrink-0 animate-spin" aria-hidden />
           루티가 다른 시간과 실내 장소를 비교하고 있어요.</p>
       ) : card ? <>
-        <Badge tone={card.selection === 'safety' ? 'warn' : card.selection === 'agent' ? 'ok' : 'neutral'}>{SELECTION[card.selection]}</Badge>
+        {SELECTION[card.selection] && <Badge tone={card.selection === 'safety' ? 'warn' : 'ok'}>{SELECTION[card.selection]}</Badge>}
         <h2 className="mt-2">{card.title}</h2>
-        <ul className="mt-2 list-disc space-y-1 pl-5 text-sm">{card.reasons.map(t => <li key={t}>{t}</li>)}</ul>
-        {card.warnings.map(t => <p key={t} className="mt-2 text-sm text-warn">{t}</p>)}
+        {card.reasons[0] && <p className="mt-1 text-sm">{card.reasons[0]}</p>}
+        {card.warnings[0] && <p className="mt-1 text-sm text-sub">{card.warnings[0]}</p>}
         {card.place && <a className="link inline-flex items-center" href={card.place.url} target="_blank" rel="noreferrer">{card.place.name} 지도에서 보기</a>}
         <div className="mt-3 flex flex-wrap gap-2">
           {card.can_apply && <button type="button" disabled={off} onClick={() => void apply(card.card_id)}
@@ -103,6 +103,6 @@ export function WeatherRecommendation({ watch, weather, busy, onTrip }: {
         <button type="button" disabled={off} className={button + ' mt-3 w-full'} onClick={() => void ask('initial')}>다시 확인하기</button>
       </>}
       {!loading && alert && <p role="alert" className="mt-2 text-sm text-warn">{alert}</p>}
-    </section>
+    </div>
   )
 }

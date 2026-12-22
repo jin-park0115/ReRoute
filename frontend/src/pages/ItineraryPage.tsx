@@ -1,4 +1,4 @@
-import { MapPin, Plus, Trash2 } from 'lucide-react'
+import { CloudRain, MapPin, Plus, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { FlightBooking } from '../components/flight/FlightBooking'
 import { airport, itemKind, VENDOR, rejectionSummary } from '../components/common/labels'
@@ -10,6 +10,7 @@ import { groundRoute } from '../components/itinerary/groundRoute'
 import { MapLocations, useMapLocations } from '../components/itinerary/MapLocations'
 import { RouteMap } from '../components/itinerary/RouteMap'
 import { TimeGrid } from '../components/itinerary/TimeGrid'
+import { WeatherSwitch } from '../components/itinerary/WeatherSwitch'
 import { AIRPORTS, placePoint } from '../services/places'
 import { Timeline, type TimelineDay, type TimelineRow } from '../components/itinerary/Timeline'
 import { missedItems, needsNewTime } from '../services/alerts'
@@ -38,6 +39,7 @@ export function selectDay(days: TimelineDay[], key: string | null) {
 
 export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & { toast: (t: string) => void; onAdd?: () => void }) {
   const [asking, setAsking] = useState<string | null>(null) // 지울지 묻는 일정
+  const [weatherOf, setWeatherOf] = useState<string | null>(null) // 날씨 확인을 켜고 끌 일정
   const [focus, setFocus] = useState<string | null>(null) // 시간표 번호를 눌러 지도에서 가까이 볼 일정
   const toMap = (key: string) => {
     setFocus(key)
@@ -145,6 +147,9 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
   const applied = status === 'approved' ? c : null
   const meetings = v.items.filter(i => i.type === 'appointment' && i.status !== 'cancelled' && i.at && ride?.meeting_ids.includes(i.id))
   const rows: Row[] = []
+  const live = r.weather?.linked && r.weather.data?.off ? r.weather.data : undefined // 구버전 서버면 켜기 버튼을 숨긴다
+  const watched = (id: string) => !!live?.watches.some((w) => w.item_id === id)
+  const hasWeather = (id: string) => watched(id) || !!live?.off?.some((o) => o.item_id === id)
   // 새 도착보다 먼저 잡혀 있던 일정. 새 시각은 업체·상대와 정해야 하니 원래 시각에 취소선만 긋는다
   const missed = missedItems(v.items, v.arrivals)
   const unchecked = needsNewTime(v.items, missed, !!v.impact, r.personalTrip?.gmail_monitor?.notice?.after)
@@ -156,16 +161,18 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
     const icon = itemKind(i.type, i.name).icon
     const warning = delayWarning(v, i)
     const at = i.at ?? i.pickup_at ?? i.checkin_until
-    const deleteAction = canDelete && i.type === 'appointment' && (
-      <button type="button" aria-label={i.name + ' 지우기'} onClick={() => setAsking(i.id)}
-        className="-mr-2.5 grid size-11 flex-none place-items-center rounded-full text-mute"><Trash2 size={18} aria-hidden /></button>
-    )
+    const actions = <>
+      {hasWeather(i.id) && <button type="button" aria-label={`${i.name} 날씨 확인 ${watched(i.id) ? '켜짐' : '꺼짐'}`} onClick={() => { setAsking(null); setWeatherOf(i.id) }}
+        className={`-mr-2.5 grid size-11 flex-none place-items-center rounded-full ${watched(i.id) ? 'bg-chosen-bg text-chosen' : 'text-mute'}`}><CloudRain size={18} aria-hidden /></button>}
+      {canDelete && i.type === 'appointment' && <button type="button" aria-label={i.name + ' 지우기'} onClick={() => { setWeatherOf(null); setAsking(i.id) }}
+        className="-mr-2.5 grid size-11 flex-none place-items-center rounded-full text-mute"><Trash2 size={18} aria-hidden /></button>}
+    </>
     if (warning && at) {
       rows.push({
         key: i.id, at, icon, time: hhmm(at, tz), title: i.type === 'hotel' ? i.name + ' 체크인 마감' : i.name,
         detail: warning === '이동 시간 확인 필요' ? i.location : '루티에서 다음 조치를 확인해 주세요.',
         badge: { text: warning, tone: 'warn' },
-        action: deleteAction,
+        action: actions,
       })
     } else if (i.type === 'flight' && i.arrive) {
       if (appliedFlight && c.depart && c.airport_arrive && i.flight === c.flight) {
@@ -206,7 +213,7 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
         detail: risk ? '새 시간 정하기 · 약속 상대에게 연락' : i.location === i.name ? undefined : i.location || (placePoint(i) ? '지도에서 위치 보기' : '장소 미정'),
         badge: risk || late ? { text: '연락 필요', tone: 'warn' } : i.schedule_change ? { text: i.schedule_change, tone: 'neutral' }
           : i.chat_edited && !i.added_by ? { text: '루티가 변경', tone: 'neutral' } : undefined,
-        action: deleteAction })
+        action: actions })
     } else if (i.type === 'hotel' && i.checkin_until) {
       const over = late || (offer && v.impact?.at_risk.includes(i.id))
       if (appliedFlight && c.kept?.some((id) => v.items.find((item) => item.id === id)?.type === 'rental')) {
@@ -225,7 +232,7 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
       }
     } else if (i.at) {
       rows.push({ key: i.id, at: i.at, icon, time: late ? old(i.at) : hhmm(i.at, tz), title: i.name ?? i.type,
-        badge: late ? { text: '변경 필요', tone: 'warn' } : undefined })
+        badge: late ? { text: '변경 필요', tone: 'warn' } : undefined, action: actions })
     }
   }
   if (applied && applied.kind !== 'flight' && t.airport_exit) {
@@ -397,7 +404,10 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
               </label>}
             <button type="button" className="min-h-11 text-[14px] text-sub" onClick={() => setGrid(!grid)}>{grid ? '하루씩 보기' : '전체 시간표'}</button>
           </div>
-        {grid ? <TimeGrid days={days} tz={tz} open={openRow} /> : shownDay && <Timeline single now={now} nextKey={nextKey} legs={legs} days={[shownDay]} renderRow={(row) => asking === row.key ? (
+        {grid ? <TimeGrid days={days} tz={tz} open={openRow} /> : shownDay && <Timeline single now={now} nextKey={nextKey} legs={legs} days={[shownDay]} renderRow={(row) => weatherOf === row.key && hasWeather(row.key) ? (
+          <WeatherSwitch id={row.key} name={v.items.find((i) => i.id === row.key)?.name ?? ''} weather={r.weather}
+            onClose={() => setWeatherOf(null)} onDone={(message) => { setWeatherOf(null); toast(message) }} />
+        ) : asking === row.key ? (
           <div role="group" aria-label="일정 지우기" className="ml-[60px] flex items-center gap-2 rounded-2xl bg-white p-3 shadow-[0_2px_10px_rgb(21_44_54/0.07)]">
             <b className="min-w-0 flex-1 truncate text-sm">{row.title} 일정을 지울까요?</b>
             <button type="button" disabled={deleting} onClick={() => setAsking(null)} className="min-h-11 rounded-xl border border-field px-3.5 text-sm">취소</button>
@@ -411,6 +421,7 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
             <Plus size={18} aria-hidden /> 일정 추가
           </button>
         )}
+        {!!(live?.watches.length || live?.off?.length) && <p className="sub mt-4">구름 버튼을 누르면 그 일정의 날씨 확인을 켜거나 끌 수 있어요.</p>}
         {canDelete && <p className="sub mt-4">직접 넣은 일정은 휴지통 버튼으로 지울 수 있어요. 항공·숙소·렌터카·입장권은 실제 예약이라 여기서 지울 수 없어요. 취소는 예약한 곳에서 해 주세요.</p>}
         {status !== 'rejected' && c?.kind !== 'flight' && <p className="sub mt-4">앱 일정에만 반영돼요. 차량 예약 변경과 메시지 발송은 직접 진행해 주세요.</p>}
       </div>

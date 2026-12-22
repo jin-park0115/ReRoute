@@ -276,11 +276,7 @@ export function ChatPage({ headerSlot, r, go, askBooking, onReselect, onConnect,
               )}
             </>
           )}
-          {trip && notices.map(w => live?.watches.length
-            ? <a key={w.item_id} className="box block text-sm font-semibold text-primary" href={`#weather-${w.item_id}`}>
-              {w.name} · {w.hazards?.join(' · ') ?? '비'} · {w.restrict_travel ? '이동 추천 보류' : '예보 보기 ↓'}
-            </a>
-            : <WeatherNotice key={w.item_id} advice={w} tz={trip.tz} />)}
+          {trip && !live?.watches.length && notices.map(w => <WeatherNotice key={w.item_id} advice={w} tz={trip.tz} />)}
           {missing.length > 0 && <p className="box">{missing.join(', ')} 일정은 예보가 부족해 이동 추천을 보류해요.</p>}
           {trip && <ChatLog animateLatest={replies > 0} key={trip.instance_id} chat={trip.chat} tz={trip.tz} heldAt={heldAt} busy={busy} replyAnchor={replyAnchor}
             onConfirm={confirm} onChoose={(choice, pick) => deliver(choice, trip, false, pick)} />}
