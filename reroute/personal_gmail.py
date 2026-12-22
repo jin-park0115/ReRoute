@@ -280,6 +280,7 @@ def missing_info(state) -> list[str]:
     flights = [i for i in items if i.type == "flight"]
     missing = []
     if any(getattr(i, "baggage_min_checked", None) is None or getattr(i, "baggage_min_none", None) is None
+           or getattr(i, "baggage_assumed", False)
            for i in flights):
         missing.append("공항 수하물 소요 시간")
     if any(not getattr(i, "closes", None) and not getattr(i, "open_24h", False) for i in cars):

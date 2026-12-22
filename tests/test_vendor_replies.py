@@ -208,3 +208,100 @@ def test_rejected_sender_and_duplicate_refs(session):
     session["vendor_links"]["d"] = Link(received=NOW, ref=vr._key("d", row, "HL-0115"), thread="")
     vr.consume(session, row)
     assert not vr.summary(session, NOW)
+
+
+@pytest.fixture
+def receive(session, monkeypatch):
+    monkeypatch.setattr(gmail_api, "_airport", lambda s: [])
+    monkeypatch.setattr(api, "_now", lambda s: NOW)
+    return lambda *rows: api._gmail_news(session, None, list(rows))
+
+
+@pytest.mark.parametrize("wording", [
+    "14시 30분으로 변경했습니다", "오후 2시 30분으로 변경했습니다", "오후 2:30으로 변경했습니다",
+    "14:30으로 변경하였습니다", "14:30으로 변경 처리되었습니다", "14:30으로 변경됩니다",
+])
+def test_confirmed_pickup_formats(session, receive, wording):
+    receive(mail("한라렌터카 회신 (HL-0115)", "픽업을 " + wording))
+    card, = session["booking_suggestions"].values()
+    assert card.item_id == "r" and card.action == "update" and "14:30" in card.value
+
+
+@pytest.mark.parametrize("wording", [
+    "변경했는지 확인 중입니다", "변경 완료 전입니다", "변경 완료하려면 회신해 주세요",
+    "변경됐다는 안내는 잘못 나간 것입니다",
+])
+def test_tentative_pickup_never_becomes_confirmation(session, receive, wording):
+    receive(mail("한라렌터카 변경 안내 (HL-0115)", "픽업을 14:30으로 " + wording))
+    assert not session["cards"] and vr.summary(session, NOW)
+
+
+def test_place_and_unlinked_changes_reach_booking_sync(session, receive):
+    receive(mail("한라렌터카 회신 (HL-0115)", "픽업 장소가 신제주점으로 변경되었습니다"))
+    place, = session["booking_suggestions"].values()
+    assert place.action == "relocate" and place.extra["location"] == "신제주점"
+    receive(mail("한라렌터카 회신", "한라렌터카 픽업 시간을 11:40에서 14:30으로 변경했습니다", 2))
+    card, = session["booking_suggestions"].values()
+    assert card.action == "update" and "14:30" in card.value
+
+
+def test_unlinked_korean_time_and_quoted_time(session, receive):
+    receive(mail("한라렌터카 회신", "한라렌터카 픽업을 오후 2시 30분으로 변경했습니다."))
+    card, = session["booking_suggestions"].values()
+    assert "14:30" in card.value
+    receive(mail("한라렌터카 회신", "감사합니다.\n> 15:30으로 변경했습니다.", 2))
+    assert list(session["booking_suggestions"].values()) == [card]
+
+
+def test_unread_reaches_regular_mail_handler(session, receive, monkeypatch):
+    calls = []
+    monkeypatch.setattr(gmail_api, "_booking_mail", lambda s, mail, *a, **kw: calls.append(mail.record_id))
+    unread = mail("한라렌터카 변경 안내 (HL-0115)", "픽업 시간이 바뀌었습니다.")
+    receive(unread, unread)
+    assert calls == [unread.record_id]
+
+
+@pytest.mark.parametrize("change,gap", [("23:00으로 연장했습니다", "140분"), ("20:00으로 변경되었습니다", "도착 어려움")])
+def test_hotel_cutoff_change(session, receive, change, gap):
+    receive(mail("중문 숙소 회신 (JM-2201)", "체크인 마감은 22:00입니다"))
+    assert "80분" in str(vr.summary(session, NOW))
+    receive(mail("중문 숙소 회신 (JM-2201)", "체크인 마감이 22:00에서 " + change, 2))
+    assert gap in str(vr.summary(session, NOW)) and "80분" not in str(vr.summary(session, NOW))
+    card, = session["booking_suggestions"].values()
+    assert card.item_id == "h" and card.action == "update" and change[:5] in card.value
+    assert "22:00" in session["state"].items[2].checkin_until
+
+
+def test_denial_closes_card_and_rejects_stale_approval(session, receive, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(api, "_S", session)
+    monkeypatch.setenv("REROUTE_MODE", "cached")
+    client = TestClient(api.app)
+    receive(mail("한라렌터카 회신 (HL-0115)", "14:30으로 변경했습니다."))
+    cid, = session["booking_suggestions"]
+    old, card = session["booking_suggestions"][cid], session["cards"][cid]
+    receive(mail("한라렌터카 회신 (HL-0115)", "14:30 변경 불가 및 16:00 가능", 2))
+    assert not session["cards"] and not session["booking_suggestions"]
+    assert all(not m.get("card") for m in session["chat"])
+    assert "16:00" in str(vr.summary(session, NOW))
+    session["gmail"] = False  # 요청 시작 시 재조회 없이 승인 자체의 방어도 확인한다.
+    body = {"card_id": cid, "ok": True}
+    assert client.post("/chat/confirm", json=body).status_code == 404
+    session["booking_suggestions"][cid], session["cards"][cid] = old, card
+    assert client.post("/chat/confirm", json=body).status_code == 409
+    assert "11:40" in session["state"].items[0].pickup_at
+
+
+@pytest.mark.parametrize("order", ["one", "reverse", "separate"])
+def test_denial_wins_over_older_mail(session, receive, order):
+    accepted = mail("한라렌터카 회신 (HL-0115)", "14:30으로 변경했습니다.")
+    denied = mail("한라렌터카 회신 (HL-0115)", "14:30 변경 불가 및 16:00 가능", 2)
+    if order == "separate":
+        receive(denied)
+        receive(accepted)
+    else:
+        receive(*([accepted, denied] if order == "one" else [denied, accepted]))
+    assert not session["cards"]
+    receive(mail("한라렌터카 회신 (HL-0115)", "14:30으로 변경 확정했습니다.", 3))
+    assert len(session["cards"]) == 1

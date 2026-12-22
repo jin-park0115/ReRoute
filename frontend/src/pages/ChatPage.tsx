@@ -6,7 +6,8 @@ import { createPortal } from 'react-dom'
 import { ChatLog, UserBubble } from '../components/chat/ChatLog'
 import { chooseRoutie, myRoutie, Routie, ROUTIE_NAMES, type RoutieSheet } from '../components/chat/Routie'
 import { Badge, BottomBar, type PageProps } from '../components/common/ui'
-import { API_URL, ApiError, confirmCard, controlSlack, getTrip, replayReply, resetTrip, sendChat, type ChatResult, type OnboardingTrip } from '../services/api'
+import { API_URL, ApiError, confirmCard, controlSlack, getTrip, replayReply, resetTrip, reviewChanges, sendChat, type ChatResult, type OnboardingTrip } from '../services/api'
+import { ChangeReview } from '../components/ChangeReview'
 import { VendorReplies } from '../components/chat/VendorReplies'
 import { SlackPanel, SlackNoticeTarget } from '../components/chat/SlackPanel'
 import { TripPicker } from '../components/chat/TripPicker'
@@ -285,6 +286,20 @@ export function ChatPage({ headerSlot, r, go, askBooking, onReselect, onConnect,
           {missing.length > 0 && <p className="box">{missing.join(', ')} 일정은 예보가 부족해 이동 추천을 보류해요.</p>}
           {trip && <ChatLog animateLatest={replies > 0} key={trip.instance_id} chat={trip.chat} tz={trip.tz} heldAt={heldAt} busy={busy} replyAnchor={replyAnchor}
             onConfirm={confirm} onChoose={(choice, pick) => deliver(choice, trip, false, pick)} />}
+          {trip?.response_review && !trip.expires_at && (
+            <ChangeReview review={trip.response_review} busy={busy} onAction={async action => {
+              setBusy(true)
+              setError(null)
+              try {
+                show(await reviewChanges(trip, action))
+              } catch (e) {
+                setError(reason(e))
+                if (e instanceof ApiError && e.status === 412) open()
+              } finally {
+                setBusy(false)
+              }
+            }} />
+          )}
           {trip?.airport_taxi_notice && last?.text !== trip.airport_taxi_notice && <p role="status" className="my-5 text-base leading-[1.65]">{trip.airport_taxi_notice}</p>}
           {sending && <UserBubble text={sending} />}
           {(busy || (API_URL && !trip && !error)) && (

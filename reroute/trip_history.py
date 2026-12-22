@@ -63,6 +63,7 @@ ITEM_FIELDS = {
     "destination",
     "baggage_min_checked",
     "baggage_min_none",
+    "baggage_assumed",
     "pickup_at",
     "checkin_at",
     "checkin_until",
@@ -172,6 +173,7 @@ class ApprovedRide(BaseModel, extra="forbid"):
     transfers: int
     meeting_ids: list[str] = []
     pickup: dict[str, AwareDatetime] = {}
+    name: str | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 def approved_ride(session) -> ApprovedRide | None:
@@ -200,7 +202,7 @@ def approved_ride(session) -> ApprovedRide | None:
                 proposal_id=p.proposal_id, alternative_id=p.alternative_id, hotel_id=hotels[0].id,
                 flight_id=flights[0].id, airport_arrive=times[flights[0].id], depart=times["airport_exit"],
                 arrive=ride["arrive"], cost=ride["cost"], transfers=ride["transfers"],
-                meeting_ids=ride.get("kept") or [],
+                meeting_ids=ride.get("kept") or [], name=ride.get("name"),
                 pickup={i.id: times[i.id] for i in state.items if i.type == "rental" and i.id in times
                         and getattr(i, "vendor_proposal_id", None) == p.proposal_id},
             )
