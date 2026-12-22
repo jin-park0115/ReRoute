@@ -74,7 +74,8 @@ function NextSlide({ next, v, base }: { next?: { item: Item; at: string }; v: Tr
   )
 }
 
-export function HeroCarousel({ alerts, next, v, base, go }: {
+export function HeroCarousel({ alerts, next, v, base, go, status }: {
+  status?: string
   alerts: HomeAlert[]; next?: { item: Item; at: string }; v: TripView; base: string; go: (p: Page) => void
 }) {
   const track = useRef<HTMLDivElement>(null)
@@ -84,7 +85,9 @@ export function HeroCarousel({ alerts, next, v, base, go }: {
   // 알림 카드가 앞에, 맨 뒤는 늘 지금 일정(항공편 도착 또는 가장 가까운 다음 일정)
   const slides = [
     ...alerts.map((a) => ({ key: a.id, label: a.title, body: <Slide a={a} v={v} go={go} /> })),
-    { key: 'next', label: '다음 일정', body: <NextSlide next={next} v={v} base={base} /> },
+    { key: 'next', label: '다음 일정', body: status && v.flight
+      ? <HeroFrame code={v.flight.location} at={v.flight.arrive ?? base} tz={v.tz}><b>{status}</b></HeroFrame>
+      : <NextSlide next={next} v={v} base={base} /> },
   ]
   const GAP = 12 // gap-3
   const show = (k: number) => track.current?.scrollTo({ left: k * (track.current.clientWidth + GAP), behavior: 'smooth' })

@@ -2,6 +2,7 @@
 import hashlib
 import json
 import re
+from datetime import timedelta
 from zoneinfo import ZoneInfo
 
 from langchain_core.tools import StructuredTool
@@ -9,8 +10,9 @@ from langsmith import tracing_context
 from pydantic import BaseModel, Field
 
 from reroute.agent import agent
+from reroute.tools import calc
 from reroute.tools.flight_match import resolve_flight
-from reroute.tools.timeutil import parse_aware
+from reroute.tools.timeutil import as_utc, parse_aware
 
 MAX_CALLS = 5
 PROMPT = """항공편 변경을 받은 여행자가 지금 먼저 할 일 하나를 결정한다.
@@ -18,6 +20,7 @@ read_email로 변경 근거, get_trip_state로 예약과 선호, check_options�
 미룰 수 없는 일정, 시간 여유와 확정된 충돌을 우선한다. 모르는 이동시간을 가정하지 않는다.
 결항은 항공사 확인이 필요하며 예약 취소나 변경을 실행하지 않는다.
 FlightPriority로 선택한 번호와 읽은 evidence를 정확히 반환한다. 선택 근거가 부족하면 번호 0으로 보류한다."""
+_SHORT_GAP = timedelta(minutes=15)  # 이동 시간 미확정 때 확인 안내만 한다. 지각 판정에는 쓰지 않는다.
 _FIELDS = {"rental": ("pickup_at", "렌터카 인수"), "hotel": ("checkin_until", "숙소 체크인 마감"),
            "ticket": ("at", "입장권"),
            "appointment": ("at", "약속"), "flight": ("depart", "연결편 출발")}
@@ -68,6 +71,10 @@ def _targets(state, flight, arrival):
     else:
         return {item.id for item in state.items if item.type != "flight"}
 
+    # 개인 Gmail처럼 이동 구간이 없으면 _stops가 예약 도착부터 다음 편 출발까지로 한정한다.
+    if not state.legs:
+        return {item.id for item in state.items}
+
     # 같은 날 여러 편이 있으면 연결된 구간만 따라가고, 다음 편 너머로는 넘어가지 않는다.
     links = {}
     for leg in state.legs:
@@ -80,6 +87,70 @@ def _targets(state, flight, arrival):
                 if dest not in flights:
                     pending.append(dest)
     return targets
+
+
+def _stops(state, flight, arrival, after):
+    """모델 후보와 화면이 같은 운항일·연결 구간의 예약만 보도록 한다."""
+    targets = _targets(state, flight, arrival)
+    # 자정을 넘긴 지연도 새 도착 직후까지 본다. 다음 항공편 너머의 일정은 섞지 않는다.
+    end = as_utc(after) + _SHORT_GAP if after else None
+    departures = (parse_aware(i.depart) for i in state.items if i.type == "flight" and i.id != flight.id
+                  and i.status != "cancelled" and getattr(i, "depart", None))
+    next_depart = min((t for t in departures if t > arrival), default=None)
+    for item in state.items:
+        if item.id == flight.id or item.id not in targets or item.status == "cancelled" or item.type not in _FIELDS:
+            continue
+        field, _ = _FIELDS[item.type]
+        if stamp := getattr(item, field, None):
+            at = parse_aware(stamp).astimezone(arrival.tzinfo)
+            if as_utc(at) < as_utc(arrival) or (next_depart and at > next_depart):
+                continue
+            if at.date() == arrival.date() or (end and at <= end):
+                yield item, stamp, at
+
+
+def related(state, news, item_id):
+    """경고가 없는 일정도 같은 도착편의 검토 범위에 속하는지 확인한다."""
+    flight = next((i for i in state.items if i.type == "flight" and i.id == news.get("flight_id")), None)
+    if not flight or not getattr(flight, "arrive", None):
+        return False
+    arrival = parse_aware(flight.arrive).astimezone(ZoneInfo(state.tz))
+    after = parse_aware(news["after"]) if news.get("after") else None
+    return any(item.id == item_id for item, _, _ in _stops(state, flight, arrival, after))
+
+
+def warnings(state, flight, news):
+    """도착만으로 알 수 있는 영향과 이동 시간이 필요한 판단을 구분한다."""
+    arrival = parse_aware(flight.arrive).astimezone(ZoneInfo(state.tz))
+    after = parse_aware(news["after"]) if news.get("after") else None
+    if not news.get("cancelled") and (not after or as_utc(after) <= as_utc(arrival)):
+        return {}
+    result = {}
+    updated_risks = None
+    for item, _, at in _stops(state, flight, arrival, after):
+        if news.get("cancelled"):
+            result[item.id] = "결항 · 예약 확인"
+        elif as_utc(after) > as_utc(at):
+            result[item.id] = {"hotel": "체크인 마감 초과", "rental": "픽업 시각 초과",
+                               "ticket": "입장 시각 초과", "flight": "연결편 출발 시각 초과"}.get(item.type, "약속 시각 초과")
+        else:
+            # 이전 지연 당시의 위험은 변경 전 픽업 기준일 수 있다. 확정 시각과 현재 이동 조건으로 다시 본다.
+            risks = news["at_risk"]
+            if calc.confirmed_pickup(item):
+                if updated_risks is None:
+                    updated_risks = calc.impact_for_flight(state, flight, after).at_risk
+                risks = updated_risks
+            if item.id in risks:
+                result[item.id] = "조정 필요"
+            elif as_utc(after) == as_utc(at):
+                result[item.id] = "도착과 동시 · 이동 확인"
+            elif news.get("unknown"):
+                gap = as_utc(at) - as_utc(after)
+                label = {"hotel": "마감", "appointment": "약속", "ticket": "입장",
+                         "rental": "픽업", "flight": "연결편 출발"}.get(item.type)
+                if label and (item.type == "hotel" or gap <= _SHORT_GAP):
+                    result[item.id] = f"{label}까지 {int(gap.total_seconds() // 60)}분 · 이동 확인"
+    return result
 
 
 def inputs(event, state, gate):
@@ -100,21 +171,12 @@ def inputs(event, state, gate):
     # 정정 공지의 변경 전 시각은 직전 공지 기준이다. 남은 지연은 예약 시각으로 판단한다.
     if not cancelled and (not event.after or event.after <= arrival):
         return
-    targets = _targets(state, flight, arrival)
     rows, subjects = [], [flight.id, flight.arrive]
-    for item in state.items:
-        if item.id == flight.id or item.id not in targets or item.status == "cancelled" or item.type not in _FIELDS:
-            continue
-        field, _ = _FIELDS[item.type]
-        if not (stamp := getattr(item, field, None)):
-            continue
-        at = parse_aware(stamp).astimezone(zone)
-        if at < arrival or at.date() != arrival.date():
-            continue
+    for item, stamp, at in _stops(state, flight, arrival, event.after):
         subjects.append((item.id, stamp))
-        rows.append({"kind": item.type, "time": at.strftime("%H:%M"),
+        rows.append({"kind": item.type, "time": at.strftime("%H:%M" if at.date() == arrival.date() else "%m/%d %H:%M"),
                      "essential": item.id in state.traveler.get("must_keep", []),
-                     "missed": bool(not cancelled and event.after > at)})
+                     "missed": bool(not cancelled and as_utc(event.after) > as_utc(at))})
     options = [i for i, row in enumerate(rows, 1) if row["missed"] or cancelled]
     if not options:
         # 조정할 일정이 없으면 모델 호출 없이 확인 방법만 안내한다.
@@ -180,7 +242,7 @@ def _missed(context, skip=0):
     """새 도착 시각(또는 결항)으로 이미 지나는 일정. 코드가 계산한 사실이라 모델 없이도 보여 준다."""
     rows = context["schedule"]
     return sorted((rows[i - 1] for i in context["options"] if i != skip and rows[i - 1]["kind"] != "verify"),
-                  key=lambda r: r["time"] or "")
+                  key=lambda r: (" " in r["time"], r["time"]))
 
 
 def advice(context, plan):
