@@ -3,7 +3,7 @@ import { useEffect, useEffectEvent, useState } from 'react'
 import { GmailNotice } from './components/bookings/GmailNotice'
 import { DemoPanel } from './components/common/DemoPanel'
 import { decisionToast } from './components/common/labels'
-import { BottomBar, Busy, EmptyState, ErrorState, Header, useToast, type Page } from './components/common/ui'
+import { BottomBar, Busy, EmptyState, ErrorState, Header, RoutieNews, useToast, type Page } from './components/common/ui'
 import { useReplay } from './hooks/useReplay'
 import { AddItemPage } from './pages/AddItemPage'
 import { AlternativesPage } from './pages/AlternativesPage'
@@ -17,6 +17,8 @@ import { OnboardingPage } from './pages/OnboardingPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { API_URL, chooseTrip, getTrip, keepSlackTab, type OnboardingTrip, type SlackStatus, type TripSummary } from './services/api'
 import { ConnectHint, useConnectHint } from './components/chat/ConnectHint'
+import { RoutieCall, useFlash, useOutsideCall } from './components/chat/RoutieCall'
+import { demoNews } from './services/news'
 import { TripMenu } from './components/common/TripMenu'
 import { personal } from './services/session'
 import { loadGmail, resumeBookings, resumeLegacyId } from './services/googleAuth'
@@ -25,6 +27,7 @@ import { needsOnboarding, type Traveler } from './services/onboarding'
 // 시연 모드: 주소에 ?demo가 있을 때만 시나리오 전환·기록 정보가 보인다
 const params = new URLSearchParams(window.location.search)
 const demo = params.has('demo')
+const opened = Date.now() // 같은 시연 소식도 화면을 새로 열면 새 소식으로 다룬다
 const view = params.get('view')
 
 export default function App() {
@@ -127,11 +130,22 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
     setResumed(null)
   }, [resumed, r.run, r.sync])
 
+  // 루티가 먼저 거는 말: 시연은 화면의 기록에서, 내 여행은 서버가 준 소식에서
+  const [heard, setHeard] = useState<string[]>([]) // 닫았거나 루티 화면에서 본 시연 소식
+  const [jump, setJump] = useState(false) // 말풍선을 눌러 들어가면 그 소식으로 옮긴다
+  const told = demo && !r.busy && r.run && r.view ? demoNews(r.run, r.pos, r.view) : null
+  const story = told && { ...told, key: `demo:${opened}:${r.session}:${told.key}` }
+  const hear = (key: string) => setHeard(old => old.includes(key) ? old : [...old, key])
+  const outside = useOutsideCall(demo ? null : r.personalTrip as OnboardingTrip | null, r.weather.data, page === 'chat' && !filling)
+  const call = story ? (heard.includes(story.key) ? null : story) : outside
+  const flash = useFlash(page === 'chat' ? null : call)
+  useEffect(() => { if (page === 'chat' && story && !story.urgent) hear(story.key) }, [page, story?.key, story?.urgent])
+
   // 이벤트를 처리하면 결과를 알리고 해당 화면으로
   const arrival = r.arrival
   // 후속 일정이 바뀌어도 이미 처리한 알림을 다시 띄우지 않는다.
   const notify = useEffectEvent(() => {
-    if (arrival) toast(decisionToast(arrival.log, arrival.event, r.view?.openRisks.length ?? 0))
+    if (arrival && !(story && arrival.event.source !== 'user')) toast(decisionToast(arrival.log, arrival.event, r.view?.openRisks.length ?? 0))
   })
   useEffect(() => {
     if (!arrival) return
@@ -185,7 +199,7 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
           : page === 'chat' && filling === 'add' ? <AddItemPage {...props} from={addFrom} onDone={(p) => { setAskBooking(false); go(p === 'chat' ? addFrom : p); setAddFrom('chat') }} />
           : page === 'chat' && filling === 'connect' ? <ConnectPage go={go} onGmail={() => { setAskBooking(false); go('bookings') }}
             onSlack={() => { setAskBooking(false); setFilling(null); setLinking('chat') }} />
-          : page === 'chat' ? <ChatPage headerSlot={headerSlot} key={r.session} {...props} askBooking={askBooking} linking={!!linking}
+          : page === 'chat' ? <ChatPage headerSlot={headerSlot} key={r.session} {...props} story={story} heard={!!story && heard.includes(story.key)} onHeard={() => { if (story) hear(story.key) }} jump={jump} onJumped={() => setJump(false)} askBooking={askBooking} linking={!!linking}
             needsLink={missing} onSlack={setSlack} onLinked={() => { const back = linking; setLinking(null); if (back && back !== 'chat') navigate(back) }}
             onReselect={id => { go('bookings'); setLegacyId(id) }} onConnect={() => { setFilling('connect'); window.scrollTo(0, 0) }}
             onAdd={() => { setFilling('add'); setAddFrom('chat'); window.scrollTo(0, 0) }}
@@ -214,7 +228,10 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
   }
 
   return (
+    <RoutieNews value={{ mark: call ? call.urgent ? 'urgent' : 'new' : undefined,
+      bubble: call && flash && <RoutieCall key={call.key} call={call} onOpen={() => { setJump(call.urgent); go('chat') }} /> }}>
     <main className="mx-auto min-h-dvh max-w-[440px] bg-white px-[21px] pb-[calc(184px+env(safe-area-inset-bottom))] min-[600px]:shadow-[0_0_40px_#16252b0f] max-[370px]:px-3.5">
+      <p role="status" className="sr-only">{call && page !== 'chat' && `루티 소식. ${call.say.join(' ')}`}</p>
       {demo && <DemoPanel r={r} />}
       <Header actionRef={setHeaderSlot} onHome={() => go('home')} onMenu={() => setMenu(true)}
         onConnections={API_URL && trip && v && !demo && (page !== 'chat' || filling) ? openConnections : undefined} alert={missing} />
@@ -239,5 +256,6 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
         ]} />}
       {toastNode}
     </main>
+    </RoutieNews>
   )
 }

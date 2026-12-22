@@ -1,6 +1,6 @@
 // 목업의 공통 조각: 머리말, 일정 줄, 배지, 하단 고정 영역, 알림, 상태 화면
 import { CalendarDays, ChevronLeft, CornerUpRight, Headset, House, Inbox, Link2, LoaderCircle, Menu, RefreshCw, type LucideIcon } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Replay } from '../../hooks/useReplay'
 import type { Trip, TripView } from '../../services/tripView'
 import type { Citation } from '../../types/records'
@@ -86,24 +86,30 @@ const NAV: [Page, string, LucideIcon][] = [
   ['home', '홈', House], ['chat', '루티', Headset], ['itinerary', '내 일정', CalendarDays],
 ]
 
+/** 루티에게 아직 보지 않은 소식이 있으면 아래 바의 루티 탭에 뱃지를 달고, 막 왔을 때는 말풍선도 띄운다 */
+export const RoutieNews = createContext<{ mark?: 'urgent' | 'new'; bubble?: ReactNode }>({})
+
 /** 하단 고정 CTA + 탭. 본문은 이 높이만큼 아래 여백을 둔다(main의 pb) */
 export function BottomBar({ page, go, cta, showChat = true }: {
   page: Page; go: (p: Page) => void; cta?: ReactNode; showChat?: boolean
 }) {
+  const news = useContext(RoutieNews)
   return (
     <footer className="fixed bottom-0 left-1/2 z-20 w-[min(440px,100%)] -translate-x-1/2 bg-white px-[21px] pt-2.5 pb-[max(10px,env(safe-area-inset-bottom))] shadow-[0_-8px_20px_#12333311] max-[370px]:px-3.5">
       {cta}
-      <nav className={`mt-2 flex items-end ${cta ? 'h-20' : 'h-[60px]'}`}>
+      <nav className={`relative mt-2 flex items-end ${cta ? 'h-20' : 'h-[60px]'}`}>
+        {page !== 'chat' && news.bubble}
         {NAV.filter(([p]) => showChat || p !== 'chat').map(([p, label, Icon]) => (
           <button key={p} type="button" onClick={() => go(p)} aria-current={page === p ? 'page' : undefined}
             className={`min-h-11 flex-1 p-1 text-xs transition-colors duration-200 ${page === p ? 'text-primary' : 'text-mute'}`}>
             {p === 'chat' ? (
               // 가운데 챗봇만 바 위로 솟은 둥근 버튼. 색은 늘 루티 초록, 지금 탭이면 바깥 테두리로 표시
-              <span className={`mx-auto mb-0.5 grid size-[58px] place-items-center rounded-full border-4 border-white bg-primary text-white shadow-[0_3px_10px_#12333340] ${page === p ? 'ring-2 ring-primary' : ''}`}>
+              <span className={`relative mx-auto mb-0.5 grid size-[58px] place-items-center rounded-full border-4 border-white bg-primary text-white shadow-[0_3px_10px_#12333340] ${page === p ? 'ring-2 ring-primary' : ''}`}>
                 <Icon size={26} strokeWidth={2} aria-hidden />
+                {news.mark && page !== 'chat' && <span className={`absolute -top-1 -right-1 grid size-5 place-items-center rounded-full border-2 border-white text-[11px] leading-none font-bold text-white ${news.mark === 'urgent' ? 'bg-alert' : 'bg-[#1d6fc0]'}`} aria-hidden>{news.mark === 'urgent' ? '!' : 'N'}</span>}
               </span>
             ) : <Icon size={22} strokeWidth={1.8} className="mx-auto mb-[3px] block" aria-hidden />}
-            {label}
+            {label}{p === 'chat' && news.mark && page !== 'chat' && <span className="sr-only">, 새 소식 있음</span>}
           </button>
         ))}
       </nav>
