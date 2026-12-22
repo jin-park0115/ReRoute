@@ -39,7 +39,8 @@ export interface TripView {
   stage: Stage
   items: Item[]
   flight?: Item
-  arrival?: string // 현재 도착 예정
+  arrival?: string // flight의 현재 도착 예정
+  arrivals: Record<string, string> // 항공편마다 현재 도착 예정(항목 id 기준). 왕복이면 늦어진 편만 새 시각이다
   arrivalSource?: Citation
   impact: Impact | null
   impactCitations: Citation[]
@@ -245,6 +246,15 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
   const chosen = offer?.alternatives.find((a) => a.id === chosenId && a.pass) ?? null
 
   const appliedFlight = status === 'approved' && chosen?.kind === 'flight' && chosen.flight === flight?.flight
+  const arrivals: Record<string, string> = {}
+  const flights = snap.items.filter((i) => i.type === 'flight')
+  for (const i of flights) {
+    const applied = appliedFlight && i === flight
+    const step = applied ? undefined : findLast(steps, (s) => s.event.type === 'flight_arrival_changed'
+      && logOf(s)?.decision !== 'silent_duplicate' && (flights.length === 1 || s.event.flight === i.flight))
+    const at = step?.event.after ?? (!applied && i === flight ? ride?.airport_arrive : undefined) ?? i.arrive
+    if (at) arrivals[i.id] = at
+  }
   const last = steps.length ? logOf(steps[steps.length - 1]) ?? null : null
   // ponytail: 질문 문구는 판단 사유의 "질문: " 뒤에서 읽는다. 기록에 질문 필드가 생기면 그 값으로 바꾼다
   const question = last?.decision === 'hold' && last.reason.startsWith('질문:')
@@ -289,7 +299,7 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
   return {
     tz, budget: run.record.budget, maxTransfers: run.entry.options?.max_transfers ?? trip.max_transfers, stage, items: snap.items, flight,
     ride,
-    arrival: appliedFlight ? flight?.arrive : flightStep?.event.after ?? ride?.airport_arrive ?? flight?.arrive ?? undefined,
+    arrival: flight && arrivals[flight.id], arrivals,
     arrivalSource: !appliedFlight && flightStep?.event.body ? { source_record_id: flightStep.event.source_record_id, quote: flightStep.event.body } : undefined,
     impact, impactCitations: analysis ? logOf(analysis)?.citations ?? [] : [],
     openRisks, delayImpact, offer, chosen, rejection, question, vendor, last, sources, weather: weatherNotices(steps, snap.items),
