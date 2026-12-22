@@ -106,7 +106,8 @@ export function HomePage({ r, trip, go, demo }: PageProps) {
   // 개인 Gmail 항공사 메일: 영향 계산을 보류해도 지연·결항 자체는 '예정대로'로 덮지 않는다
   const monitor = r.personalTrip?.gmail_monitor
   const notices = flightNotices(monitor)
-  const mail = notices.find(n => n.cancelled || n.unclear || n.after !== n.before) ?? monitor?.notice
+  const cancellation = needsDelayFollowup ? notices.find(n => n.cancelled) : undefined
+  const mail = cancellation ?? notices.find(n => n.cancelled || n.unclear || n.after !== n.before) ?? monitor?.notice
   const status = flightStatus(monitor, mail)
   const mailChange = v.stage === 'normal' && mail && !mail.unclear
     && (mail.cancelled || (!!mail.after && !!mail.before && Date.parse(mail.after) !== Date.parse(mail.before))) ? mail : null
@@ -118,8 +119,12 @@ export function HomePage({ r, trip, go, demo }: PageProps) {
   const weatherOnly = hasWeather && v.stage === 'normal' && !hasRisk && !needsDelayFollowup && !mailChange && !mail?.unclear
   // 공항에서 나오는 시간을 몰라 확실히 늦는 일정만 찾은 경우에는 택시 견적보다 메일의 새 도착 시각과 우선 조치를 먼저 보여 준다
   const taxiHelp = v.stage === 'normal' && hasRisk && !exitUnknown(v.impact, v.items) && !mail?.cancelled && Object.keys(r.personalTrip?.taxi_airports ?? {}).length
-  const [title, sub] = needsDelayFollowup
-    ? [mailTitle ?? '지각 영향으로\n확인할 일정이 있어요', '루티에서 남은 일정과 다음 조치를 확인해 주세요.']
+  const delayTitle = '지각 영향으로\n확인할 일정이 있어요'
+  const followup = '루티에서 남은 일정과 다음 조치를 확인해 주세요.'
+  const [title, sub] = cancellation
+    ? [`${cancellation.flight} 결항\n안내를 받았어요`, `${delayTitle.replace('\n', ' ')}. ${followup}`]
+    : needsDelayFollowup
+    ? [delayTitle, mailTitle ? `${mailTitle.replace('\n', ' ')}. ${followup}` : followup]
     : noMeetingRoute
       ? ['약속에 맞는 이동편을\n찾지 못했어요', '이동 방법별 도착 시각과 제외 이유를 확인해 주세요.']
     : weatherOnly

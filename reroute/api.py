@@ -600,6 +600,75 @@ def _booking_card(suggestion: booking_sync.Suggestion) -> dict:
             "buttons": buttons}
 
 
+def _booking_flight_note(s, suggestion):
+    """제안된 시각을 이 일정에 앞선 항공편의 최신 도착 시각과 비교한다."""
+    if suggestion.action == "bulk":
+        return "".join(dict.fromkeys(_booking_flight_note(s, p) for p in suggestion.extra["parts"]))
+    if suggestion.action not in ("update", "restore", "offer") or not suggestion.value:
+        return ""
+    state, chains = s["state"], s.get("gmail_chains")
+    zone = ZoneInfo(state.tz)
+    when = parse_aware(suggestion.value).astimezone(zone)
+    # 승인 전에는 원본을 건드리지 않고, 제안한 날짜·시각으로 연결되는 항공편을 찾는다.
+    item = next((i for i in state.items if i.id == suggestion.item_id), None)
+    if not item or item.type == "flight":
+        return ""
+    changes = {booking_sync.field_of(item): suggestion.value}
+    if suggestion.action == "restore":
+        changes["status"] = "booked"
+    proposed = item.model_copy(update=changes)
+    preview = state.model_copy(update={"items": [proposed if i is item else i for i in state.items]})
+    for flight in state.items:
+        if flight.type != "flight" or not getattr(flight, "arrive", None) or not getattr(flight, "flight", None):
+            continue
+        adopted = chains and chains.adopted.get(flight.id)
+        after = adopted.after if adopted else parse_aware(schedule._latest_after(state, flight))
+        news = {"flight_id": flight.id, "after": after.isoformat()}
+        if not gmail_priority.related(preview, news, suggestion.item_id, overnight_hotel=True):
+            continue
+        if flight.id in s.get("cancelled_arrivals", ()) or flight.status == "cancelled":
+            return f"\n{flight.flight} 결항으로 변경한 일정에 갈 수 있는지 다시 확인해 주세요."
+        if chains and flight.id in chains.unclear:
+            return f"\n{flight.flight} 도착 시각이 불확실해요. 항공사 안내를 먼저 확인해 주세요."
+        if after == parse_aware(flight.arrive):
+            continue
+        arrival = after.astimezone(zone)
+        label = f"\n{flight.flight} 도착 예정 {arrival:%m/%d %H:%M}."
+        if arrival >= when:
+            return f"{label} {when:%m/%d %H:%M}까지 가기 어려워요. 업체에 다시 확인해 주세요."
+        return f"{label} 수하물과 이동 시간을 확인해 주세요."
+    return ""
+
+
+def _show_booking(s, suggestion, note):
+    card = _booking_card(suggestion)
+    card["text"] += note
+    card["text"] += booking_sync.preview(s["state"], s["provenance"], suggestion, _now(s))
+    _save_chat_card(s, card, None)
+    cid = card["card_id"]
+    s["cards"][cid]["_flight_note"] = note
+    s["booking_suggestions"][cid] = suggestion
+    _say(s, "assistant", card["text"], card=card, external=True)
+
+
+def _refresh_booking(s, cid, suggestion):
+    """여행 버전이 그대로여도 도착 정보가 달라지면 이전 승인 버튼을 폐기한다."""
+    card = s["cards"].get(cid)
+    if not card:
+        return False
+    note = _booking_flight_note(s, suggestion)
+    if card.get("_flight_note", "") == note:
+        return False
+    s["cards"].pop(cid)
+    s["booking_suggestions"].pop(cid)
+    for msg in s["chat"]:
+        if (msg.get("card") or {}).get("card_id") == cid:
+            msg.pop("card")
+            msg["text"] = "항공편 소식이 바뀌어 이전 제안을 닫았어요. 새 카드를 확인해 주세요."
+    _show_booking(s, suggestion, note)
+    return True
+
+
 def _booking_sync(s: dict, notices: list) -> None:
     """예약 소식 → 판정 → 확인 카드(docs/schedule-sources-scenarios.md). 앱 일정은 승인할 때만 바뀐다.
     같은 예약에 새 소식이 오면 그 예약의 이전 카드는 닫는다(H1: 예전 카드를 승인해 옛 값이 들어가지 않게)."""
@@ -613,7 +682,8 @@ def _booking_sync(s: dict, notices: list) -> None:
         s["cards"].pop(card_id, None)
         return pending.pop(card_id)
 
-    for cid, old in list(pending.items()):
+    existing = list(pending.items())
+    for cid, old in existing:
         if vendor_replies.invalidated(s, old):
             close(cid)
             for msg in s["chat"]:
@@ -660,11 +730,9 @@ def _booking_sync(s: dict, notices: list) -> None:
             continue
         if not suggestion.needs_card:
             continue
-        card = _booking_card(suggestion)
-        card["text"] += booking_sync.preview(state, provenance, suggestion, _now(s))  # 승인하면 뒤 일정에 생길 문제
-        _save_chat_card(s, card, None)
-        pending[card["card_id"]] = suggestion
-        _say(s, "assistant", card["text"], card=card, external=True)
+        _show_booking(s, suggestion, _booking_flight_note(s, suggestion))
+    for cid, suggestion in existing:
+        _refresh_booking(s, cid, suggestion)
 
 
 def _touch(s: dict, before, source: str = "user") -> None:
@@ -2228,12 +2296,17 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
 
 def _confirm_booking(s: dict, body) -> JSONResponse:
     """예약 맞추기 카드: 승인하면 그새 일정이 바뀌지 않았을 때만 반영한다. "같은 예약인가요?"를 거절하면 추가할지 묻는다."""
-    suggestion = s.setdefault("booking_suggestions", {}).pop(body.card_id, None)
-    s["cards"].pop(body.card_id, None)
+    suggestion = s.setdefault("booking_suggestions", {}).get(body.card_id)
     if suggestion is None:
         raise HTTPException(404, "더 새 소식이 있어 이 카드는 닫혔어요. 최신 알림을 확인해 주세요.")
     if body.ok and vendor_replies.invalidated(s, suggestion):
+        s["cards"].pop(body.card_id, None)
+        s["booking_suggestions"].pop(body.card_id)
         raise HTTPException(409, "업체가 해당 시각은 불가능하다고 알려왔어요. 최신 회신을 확인해 주세요.")
+    if body.ok and _refresh_booking(s, body.card_id, suggestion):
+        return JSONResponse({"reply": "항공편 소식이 바뀌었어요. 새 카드를 확인해 주세요.", "trip": _trip(s)}, status_code=409)
+    s["cards"].pop(body.card_id, None)
+    s["booking_suggestions"].pop(body.card_id)
     status, next_card = 200, None
     if not body.ok:
         text = "취소했어요. 바뀐 것은 없어요."

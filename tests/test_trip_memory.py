@@ -3790,6 +3790,35 @@ def test_confirmed_pickup_uses_current_shuttle_and_ignores_old_risks():
     assert car.id not in api.gmail_priority.warnings(state, flight, news)
 
 
+@pytest.mark.parametrize("own_notice", [False, True, "delayed", "cancelled", "unclear"])
+def test_connection_warning_does_not_claim_on_schedule(own_notice):
+    state, event = _round_trip_delay()
+    state.legs = []
+    flight = api.resolve_flight(state, event)
+    other = state.items[-1]
+    other.depart = "2027-05-24T23:05:00+09:00"
+    other.arrive = "2027-05-25T00:15:00+09:00"
+    news = {"flight_id": flight.id, "flight": flight.flight, "before": flight.arrive,
+            "after": event.after.isoformat(), "at_risk": [], "unknown": True}
+    news["warnings"] = api.gmail_priority.warnings(state, flight, news)
+    if own_notice:
+        own = {"flight_id": other.id, "flight": other.flight, "before": other.arrive,
+               "after": other.arrive, "at_risk": []}
+        if own_notice == "delayed":
+            own["after"] = "2027-05-25T03:15:00+09:00"
+        elif own_notice in ("cancelled", "unclear"):
+            own[own_notice] = True
+            own.pop("after")
+        news = {**own, "flights": [own, news]}
+    answer = api.chat.status_text(state, other.id, news)
+    if own_notice in ("cancelled", "unclear"):
+        assert "KE1208" in answer and ("결항" if own_notice == "cancelled" else "확인 중") in answer
+        return
+    if own_notice == "delayed":
+        assert "KE1208" in answer and "03:15" in answer and "KE1207" in answer and "23:30" in answer
+    assert "연결편 출발 시각 초과" in answer and "항공사" in answer and "예약대로" not in answer
+
+
 def test_gmail_priority_midnight_and_ticket():
     from datetime import timedelta
 

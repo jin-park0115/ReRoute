@@ -633,6 +633,14 @@ def _alt_name(state: TripState, alt_id: str | None) -> str:
     return next((a["name"] for a in state.alternatives if a["id"] == alt_id), alt_id or "?")
 
 
+def _arrival_text(news, state):
+    fmt = "%H:%M" if _hm(news["before"], state, "%m/%d") == _hm(news["after"], state, "%m/%d") else "%m/%d %H:%M"
+    before, after = (_hm(news[k], state, fmt) for k in ("before", "after"))
+    if news["before"] == news["after"]:
+        return f"{news['flight']} 도착이 예약 시각 {after}(으)로 돌아왔어요."
+    return f"{news['flight']} 도착이 {before}에서 {after}(으)로 바뀌었어요."
+
+
 def _no_ride_yet(state: TripState, news: dict | None) -> bool:
     """공항에서 나오는 시간을 몰라 이동 대안을 낼 수 없는 소식인지. 이때는 제안 카드가 없어 챗봇이 소식을 직접 말해야 한다."""
     return bool(news) and any(
@@ -645,9 +653,14 @@ def status_text(state: TripState, item_id: str | None, news: dict | None = None)
     base = _item_status(state, item_id)
     if not news:
         return base
+    connection = None
     if flights := news.get("flights"):
         # 다른 편의 정시 복귀로 문의한 일정의 경고를 덮지 않는다.
         targeted = next((n for n in flights if item_id and item_id == n.get("flight_id")), None)
+        # 연결편 자체가 정시여도 앞 비행기가 출발 시각을 넘길 수 있다.
+        incoming = next((n for n in flights if item_id and item_id in n.get("warnings", {})), None)
+        if targeted and incoming and not targeted.get("cancelled") and not targeted.get("unclear"):
+            connection, targeted = targeted, incoming
         if item_id and not targeted:
             targeted = next((n for n in flights if item_id in n.get("warnings", {}) or item_id in n.get("at_risk", [])), None)
         if item_id and not targeted:
@@ -655,22 +668,22 @@ def status_text(state: TripState, item_id: str | None, news: dict | None = None)
         news = targeted or next((n for n in flights if n.get("cancelled") or n.get("unclear")
                                  or n.get("warnings") or n.get("at_risk")), news)
     item = next((i for i in state.items if i.id == item_id), None) or next((i for i in state.items if i.type == "rental"), None)
+    if item and item.type == "flight" and item.id in news.get("warnings", {}) and item.status != "cancelled":
+        base = f"{item.display_name} 탑승 가능 여부와 변경 방법을 항공사에 확인해 주세요."
+        if connection:
+            base = f"{_arrival_text(connection, state)} {base}"
     if news.get("cancelled"):
         head = f"{news['flight']}편 결항 소식을 받았어요. 대체 항공편과 이후 일정을 확인해 주세요."
         # 결항된 항공편을 물었으면 예약 상태('예약대로')를 덧붙이지 않는다
         return head if item is not None and getattr(item, "flight", None) == news["flight"] else f"{head}\n{base}"
     if news.get("unclear"):
         return f"{news['flight']} 변경 안내를 받았지만 바뀐 시각을 확인하지 못했어요. 일정 영향은 아직 확인 중이에요.\n{base}"
-    fmt ="%H:%M" if _hm(news["before"], state, "%d") == _hm(news["after"], state, "%d") else "%m/%d %H:%M"  # 날을 넘기면 날짜도
-    before, after = (_hm(news[k], state, fmt) for k in ("before", "after"))
-    head = f"{news['flight']} 도착이 {before}에서 {after}(으)로 바뀌었어요."
+    head = _arrival_text(news, state)
     live = {i.id: i for i in state.items if i.status in ("booked", "at_risk")
             and (not getattr(i, "chat_edited", False) or news.get("revisions", {}).get(i.id) == i.revision)}
     if item is not None and (item.id == news["flight_id"] if news.get("flight_id")
                              else getattr(item, "flight", None) == news["flight"]):
         base = f"{news['flight']} 예약은 취소되지 않았어요."  # '바뀌었어요' 뒤에 '예약대로'가 붙으면 서로 어긋나 보인다
-    if news["before"] == news["after"]:
-        head = f"{news['flight']} 도착이 예약 시각 {after}(으)로 돌아왔어요."
     if news.get("unknown") and item and item.status == "booked" and item.type in ("appointment", "ticket", "hotel"):
         if item.id in news.get("warnings", {}):
             base = f"{item.display_name} 예약은 그대로예요. 변경이 필요하면 업체에 확인해 주세요."

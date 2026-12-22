@@ -861,6 +861,19 @@ describe('개인 Gmail 항공편 상태', () => {
     expect(html).not.toContain('다음 날 픽업 확인')
   })
 
+  it.each([false, true])('개인 지각과 항공편 소식을 함께 알리되 결항은 제목에 남긴다 (결항 %s)', (cancelled) => {
+    const run = load('S1')
+    const view = deriveView(run, 0, index.trip)
+    view.delayImpact = { at_risk: [view.items.find(i => i.type === 'appointment')!.id], unconfirmed: [] }
+    const notice = { flight: 'KE1207', before: view.flight!.arrive!, cancelled, after: cancelled ? undefined : '2027-05-24T20:40:00+09:00' }
+    const r = { view, run, pos: 0, actions: [], weather: { linked: false },
+      personalTrip: { gmail_monitor: { missing: [], notice } } } as unknown as Replay
+    const html = renderToStaticMarkup(<HomePage r={r} go={() => {}} trip={index.trip} demo />)
+    expect(html.match(/<h1[^>]*>(.*?)<\/h1>/s)?.[1]).toContain(cancelled ? 'KE1207 결항' : '지각 영향')
+    expect(html).toContain(cancelled ? '지각 영향' : '20:40으로 늦어졌어요')
+    expect(html).toContain('루티에서 남은 일정과 다음 조치를 확인해 주세요')
+  })
+
   it('귀국편 정시 복귀 뒤에도 출국편 경고를 유지하고 각 편의 근거를 구분한다', () => {
     const view = deriveView(load('S1'), 0, index.trip)
     const warnings = { [view.items.find(i => i.type === 'rental')!.id]: '픽업 시각 초과' }
