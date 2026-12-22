@@ -545,6 +545,17 @@ def _gmail_news(s: dict, demo_key: str | None, mails=None, *, detected=(), plans
             if notice is not None and not (notice.kind in ("time_change", "place_change")
                                            and vendor_replies.change_request(event.body)):
                 s.setdefault("booking_notices", []).append(notice)
+    # 재시작하면 처리 기록이 비어, 철회된 추천의 공지도 위에서 건너뛴다. 그 공지가 아직 최신 도착 시각이면 다시 처리한다
+    decided = {p.source_event_id for p in s["state"].proposals if p.status != "withdrawn"}
+    handled = {n.get("event_id") for n in s["state"].notified} | decided
+    for flight_id, event in list(chains.adopted.items()):
+        if (event.event_id in closed - handled
+                and flight_id not in chains.unclear | s.get("cancelled_arrivals", set())):
+            s["mode"] = "cached" if mails is not None else _gmail_mode(demo_key)
+            try:
+                _process(s, event, personal=mails is not None, saved_plan=(plans or {}).get(event.source_record_id))
+            except HTTPException:  # 하루 호출 상한: 다음 요청에서 다시 처리한다
+                return
     for flight_id in sorted(chains.unclear - waiting - s.get("cancelled_arrivals", set())):
         # 이번에 읽은 메일을 모두 이어 봐도 시각을 정하지 못했다: 이전 시각으로 안심시키지 않고 확인을 요청한다
         last = max(chains.notices[flight_id].values(), key=lambda e: e.occurred_at)
