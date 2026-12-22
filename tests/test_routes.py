@@ -260,6 +260,19 @@ def test_enrich_compare_and_transit_mode(monkeypatch):
     assert row["one_way_min"] is None and row["mode"] is None
 
 
+@pytest.mark.parametrize(("hour", "basis", "steps", "ok"), [
+    (20, routes.NO_TIMETABLE, [{}], True), (21, routes.NO_TIMETABLE, [{}], False),  # 21:00 출발 → 22:00 돌아오는 길
+    (21, "출발 시각 예측", [{}], True), (21, routes.NO_TIMETABLE, [], True)])  # 시간표가 있거나 걸어가면 막차와 무관
+def test_night_return_without_timetable_is_not_recommended(monkeypatch, hour, basis, steps, ok):
+    monkeypatch.setattr(routes, "leg_for_mode", lambda *a, **k: {
+        "mode": "대중교통", "minutes": 30, "fare": 1500, "basis": basis, "provider": "카카오맵", "steps": steps})
+    start = NOW.replace(hour=hour)
+    row = {"coords": B, "one_way_min": None, "visit_min": 30, "price_krw": 0}
+    indoor_routes.enrich([row], A, start, start, C, "transit")
+    assert (row["one_way_min"] is not None) == ok
+    assert ("막차" in indoor_routes.transit_reason(row, start, None, "Asia/Seoul")) != ok
+
+
 def test_enrich_routes_nearest_first(monkeypatch):
     seen = []
     monkeypatch.setattr(routes, "leg", lambda o, d, t, n: seen.append(d) or {

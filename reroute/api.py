@@ -57,7 +57,7 @@ from reroute.agent import (
 from reroute.agent.cache import CacheMiss
 from reroute.config import resolve_mode
 from reroute.gates import channel_filter
-from reroute.gates.prefilter import _impacts, gate_in, no_impact
+from reroute.gates.prefilter import _impacts, gate_in, is_new, no_impact
 from reroute.gates.recheck import pending_for_flight, superseded_question
 from reroute.pipeline import (
     airport_taxi,
@@ -356,7 +356,7 @@ def _process(s: dict, event: Event, *, personal=False, saved_plan=None) -> Decis
             if event.channel == replay["channel"]:
                 replay["proofs"][event.event_id] = slack_evidence.evidence(event, d, channel_filter.changes(state))
     else:
-        if s.get("gmail"):
+        if s.get("gmail") and is_new(event, state):  # 미확인 발신자·중복·과거 소식으로 조회하거나 후보를 바꾸지 않는다
             ground_rides.refresh(state, event)  # 관문의 체크인 위험 계산에도 실제 이동 시간이 필요하다
         gate = gate_in(event, state)
         if personal:
@@ -2058,6 +2058,10 @@ def _recalculate(s: dict, affected: set[str] | None = None) -> None:
                     d.reason += f" · {choice.reason}"
                     d.proposal.source_event_id = source
                     d.proposal.rental_item_ids = [x.item_id for x in d.drafts if x.kind == "vendor_request"]
+        if s.get("gmail") and not d.proposal and d.decision != "silent_no_impact" and d.impact:
+            left = d.impact.new_times.get("airport_exit") or d.impact.new_times.get("if_bag.airport_exit")
+            if left and left < ground_rides.routes.clock():
+                d.reason = "공항 출발 예상 시각이 지나 이동편을 추천하지 않아요. 지금 위치에서 이동 방법을 확인해 주세요."
         unavailable = s.setdefault("unavailable", set())
         if d.proposal:
             if private or affected is not None or any(p.proposal_id == d.proposal.proposal_id for p in state.proposals):

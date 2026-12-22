@@ -12,6 +12,7 @@ from reroute.tools.timeutil import as_utc, parse_aware
 from reroute.types import Event, TripState
 
 EXIT_MIN = {"baggage_min_checked": 20, "baggage_min_none": 10}  # 예상값: 제주 예제와 같다(사용자 결정). 화면에 '예상값'으로 밝힌다
+ENTRY_MIN = 45  # 예상값: 국제선 입국심사. ICAO 권고 상한이고 인천공항 실측이 아니다(붐비면 80분 넘게 걸린 보도도 있다)
 
 
 def _asked(state: TripState, event: Event) -> tuple[TripState, Event | None]:
@@ -36,7 +37,8 @@ def refresh(state: TripState, event: Event) -> None:
     flight = next(i for i in probe.items if i.id == booked.id)
     mine = [a for a in state.alternatives if a.get("flight_id") == flight.id]
     others = [a for a in state.alternatives if a.get("flight_id") != flight.id]
-    missing = {k: v for k, v in EXIT_MIN.items() if getattr(flight, k, None) is None}
+    entry = ENTRY_MIN if calc.from_abroad(flight) else 0
+    missing = {k: v + entry for k, v in EXIT_MIN.items() if getattr(flight, k, None) is None}
     for key, value in missing.items():
         setattr(flight, key, value)
     probe.alternatives = []
@@ -62,11 +64,11 @@ def _options(state: TripState, event: Event, flight, known: list[dict]) -> list[
     if not depart:
         return []
     route = [*target.values(), depart.isoformat()]
+    now = routes.clock()
+    if as_utc(depart) < now:  # 조회해 둔 이동편도 출발 시각이 지나면 다시 권하지 않는다
+        return []
     if known and known[0]["route"] == route:
         return known
-    now = routes.clock()
-    if as_utc(depart) < now:
-        return []
     origin = {"latitude": airport[0], "longitude": airport[1]}
     common = {"flight_id": flight.id, "route": route}
     found = []

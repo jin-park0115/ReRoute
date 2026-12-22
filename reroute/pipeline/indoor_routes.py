@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 from reroute import external
 from reroute.pipeline import routes
+from reroute.tools.alternatives import no_last_ride
 
 
 def _km(a, b) -> float:
@@ -35,14 +36,21 @@ def enrich(rows, origin, start, now, destination=None, mode=None, budget=None, d
 
     def lookup(row, how=None):
         target = row["coords"]
+        row.pop("late_ride", None)
         if mode == "transit":
             row.update(one_way_min=None, return_min=None, mode=None, steps=None)
         leg = (lambda a, b, when: routes.leg_for_mode(a, b, when, now, "transit")) if how == "transit" else go
         out = leg(origin, target, start)
         if not out:
             return
-        back = leg(target, destination, start + timedelta(minutes=out["minutes"] + row["visit_min"]))
+        leave = start + timedelta(minutes=out["minutes"] + row["visit_min"])
+        back = leg(target, destination, leave)
         if not back or back["mode"] != out["mode"]:
+            return
+        # 공항 이동편과 같은 기준: 막차를 모르는 대중교통을 밤에 타야 하면 추천하지 않는다
+        if any(no_last_ride({"no_timetable": ride["basis"] == routes.NO_TIMETABLE and ride.get("steps") != []}, at, "Asia/Seoul")
+               for ride, at in ((out, start), (back, leave))):
+            row["late_ride"] = True
             return
         fare = out["fare"] + back["fare"] if out["fare"] is not None and back["fare"] is not None else None
         admission = row.get("admission", row["price_krw"])
@@ -122,6 +130,8 @@ def transit_reason(row, start, deadline, tz, limit_label="다음 일정") -> str
     그 밖의 이유(영업시간·예산)는 빈 문자열: 부르는 쪽이 기존 안내를 쓴다."""
     if row is None:
         return "이 장소를 다시 찾지 못했어요."
+    if row.get("late_ride"):
+        return "밤 10시~새벽 6시에 대중교통을 타야 하는데 막차를 확인할 수 없어요."
     if row.get("one_way_min") is None or row.get("return_min") is None:
         if external.limited():  # 경로가 비었을 때만: 마지막 허용 호출로 조회에 성공한 경우를 한도로 오해하지 않게
             return f"오늘 지도 조회 한도({external.daily_limit()}회)에 닿아 대중교통 경로를 확인하지 못했어요."

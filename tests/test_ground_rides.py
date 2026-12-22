@@ -181,6 +181,53 @@ def test_baggage_answer_uses_the_new_departure(rides):
     assert rides[1][0][2] == AT("2027-01-15T20:30:00+09:00") + timedelta(minutes=10)
 
 
+@pytest.mark.parametrize("known", [False, True])
+def test_unverified_mail_neither_looks_up_nor_changes_rides(rides, known):
+    s = session(trip())
+    if known:
+        api._process(s, delay())
+    before = s["state"].model_dump(mode="json", include={"items", "alternatives"}), len(rides[1])
+    mail = delay(after="2027-01-15T21:30:00+09:00", rid="fake").model_copy(update={"sender_verified": False})
+    assert api._process(s, mail).decision == "hold"
+    assert (s["state"].model_dump(mode="json", include={"items", "alternatives"}), len(rides[1])) == before
+
+
+def test_late_old_mail_does_not_replace_the_current_rides(rides):
+    s = session(trip())
+    api._process(s, delay())
+    before = list(s["state"].alternatives), len(rides[1])
+    old = delay(after="2027-01-15T19:30:00+09:00", rid="old").model_copy(update={"occurred_at": AT("2027-01-15T08:00:00+09:00")})
+    assert api._process(s, old).decision == "silent_duplicate"
+    assert (s["state"].alternatives, len(rides[1])) == before
+
+
+@pytest.mark.parametrize(("clock", "left"), [("20:50", True), ("20:51", False), ("21:55", False)])
+def test_departed_ride_is_not_recommended_again(rides, monkeypatch, clock, left):
+    s = session(trip())
+    api._process(s, delay())
+    monkeypatch.setattr(routes, "clock", lambda: AT(f"2027-01-15T{clock}:00+09:00"))
+    s["state"].traveler["preferred_transport"] = "taxi"
+    s["overrides"].add("preferred_transport")
+    api._recalculate(s)
+    step = s["steps"][-1]
+    pending = [p for p in s["state"].proposals if p.status == "pending_approval"]
+    assert bool(pending) == bool(s["state"].alternatives) == bool(step["shown"]["alternatives"]) == left
+    assert ("출발 예상 시각이 지나" in step["reason"]) != left
+    assert len(rides[1]) == 2
+
+
+@pytest.mark.parametrize(("airport", "origin", "minutes", "label"), [
+    ("ICN", None, 65, "입국심사·수하물 65분(예상값)"), ("ICN", "NRT", 65, "입국심사·수하물 65분(예상값)"),
+    ("ICN", "PUS", 20, "+ 수하물 20분(예상값)"), ("CJU", "NRT", 65, "입국심사·수하물 65분(예상값)"),
+    ("CJU", None, 20, "+ 수하물 20분(예상값)")])
+def test_entry_time_is_added_for_flights_from_abroad(rides, airport, origin, minutes, label):
+    state = trip()
+    state.items[0].arrival_airport, state.items[0].departure_airport = airport, origin
+    ground_rides.refresh(state, delay())
+    assert rides[1][0][2] == AT("2027-01-15T20:30:00+09:00") + timedelta(minutes=minutes)
+    assert label in api.calc.propagate_delay(state, delay()).calc_steps[0]
+
+
 def test_other_trips_never_look_up(rides, monkeypatch):
     monkeypatch.setenv("REROUTE_MODE", "cached")
     monkeypatch.setattr(gmail_api, "trip_enabled", lambda: False)

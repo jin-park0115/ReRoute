@@ -140,13 +140,26 @@ def _pickup(state: TripState, flight: Item, car: Item, depart: datetime, result:
     result.calc_steps.append(f"{car.id} {step}" if multiple else step)
 
 
+KOREA = {"ICN", "GMP", "CJU", "PUS", "TAE", "CJJ", "KWJ", "RSU", "USN", "KPO", "WJU", "MWX", "HIN", "KUV", "YNY"}
+
+
+def from_abroad(flight: Item) -> bool:
+    """입국심사가 있는 편인지. 출발 공항을 모르면 거의 국제선인 인천 도착만 그렇게 본다."""
+    origin = getattr(flight, "departure_airport", None) or getattr(flight, "origin", None)
+    if origin:
+        return str(origin).strip().upper() not in KOREA
+    return "ICN" in (getattr(flight, "arrival_airport", None), getattr(flight, "destination", None))
+
+
 def _calculate(state: TripState, flight: Item, arrival: datetime, bag: bool) -> Impact:
     baggage = flight.baggage_min_checked if bag else flight.baggage_min_none
     depart = add_minutes(arrival, baggage)
-    assumed = "(예상값)" if getattr(flight, "baggage_assumed", False) else ""
+    guess = getattr(flight, "baggage_assumed", False)
+    assumed = "(예상값)" if guess else ""
+    label = "입국심사·수하물" if guess and from_abroad(flight) else "수하물"
     result = Impact(
         at_risk=[], new_times={flight.id: arrival, "airport_exit": depart},
-        calc_steps=[f"{arrival:%H:%M} + 수하물 {baggage}분{assumed} = {depart:%H:%M} 공항 출발"],
+        calc_steps=[f"{arrival:%H:%M} + {label} {baggage}분{assumed} = {depart:%H:%M} 공항 출발"],
     )
     taxi = next((a for a in state.alternatives if a["id"] == "ALT-TAXI" and a.get("flight_id") in (None, flight.id)), None)
     multiple = sum(i.type == "rental" for i in state.items) > 1
