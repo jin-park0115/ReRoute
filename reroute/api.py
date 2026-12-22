@@ -67,6 +67,7 @@ from reroute.pipeline import (
     slack_cards,
     slack_events,
     slack_evidence,
+    slack_guide,
     slack_oauth,
     slack_source,
     slack_watch,
@@ -813,7 +814,8 @@ def _trip(s: dict) -> dict:
     if "delay_impact" in s:
         extra["delay_impact"] = s["delay_impact"]
     if "slack_watch" in s or "slack_replay" in s or s.get("slack_plans"):
-        extra["slack"] = slack_cards.panel(s, _now(s))
+        extra["slack"] = slack_cards.panel(s, _now(s))  # 채팅 질문은 /slack/watch 조회 때만 올린다(대화 순서가 섞이지 않게)
+        extra["slack"]["asked"] = len(s.get("slack_asked", []))
     return {"scenario_id": s["scenario_id"], "mode": s["mode"], "trip_id": state.trip_id, "tz": state.tz,
             "onboarded": s["onboarded"], "traveler": state.traveler,
             **snapshot(state), **extra, "steps": s["steps"], "chat": s["chat"],
@@ -1417,7 +1419,34 @@ def _slack(request: Request, s: dict, action: str, value: str, lookback: str = "
 def get_slack_watch(request: Request) -> dict:
     _check_slack_access(request)
     with _session(request, None, require_open=True) as s:
-        return slack_cards.panel(s, _now(s))
+        shown = slack_cards.panel(s, _now(s))
+        _ask_slack_changes(s)
+        return {**shown, "asked": len(s.get("slack_asked", []))}  # 늘면 화면이 채팅을 다시 읽는다
+
+
+def _slack_ask_model():
+    """루티 채팅의 확인 질문을 쓸 GPT. 키가 없거나(cached) 공개 서버거나 하루 한도를 넘으면 None(틀 문장)."""
+    mode = resolve_mode().mode
+    if mode == "cached" or external.public() or _used_today() >= DAILY_LLM_CALLS:
+        return None
+    _USED["calls"] += 1
+    return agent.make_model(mode, timeout=10, max_retries=0)
+
+
+def _ask_slack_changes(s: dict) -> None:
+    """Slack에서 정해진 것 같은 일정 변경을 루티 채팅에서 한 번씩 확인차 묻는다(승인 카드를 붙여서).
+    GPT에는 '어느 일정을 어떻게'만 보낸다. 문장이 준비되기 전에는 다음 조회 때 붙인다."""
+    asked = s.setdefault("slack_asked", [])
+    for card_id, (facts, fallback, _title, impact) in (s.get("slack_asks") or {}).items():
+        if card_id in asked:
+            continue
+        text = slack_guide.ask_text(card_id, facts, fallback, _slack_ask_model)
+        if text is None:
+            continue
+        asked.append(card_id)
+        card = {"card_id": card_id, "action": {"type": "slack_change"}, "buttons": ["앱 일정에 반영", "그대로 두기"],
+                "impact": impact}
+        _say(s, "assistant", text, card=card)
 
 
 @app.post("/slack/watch")

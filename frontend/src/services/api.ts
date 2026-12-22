@@ -313,6 +313,7 @@ export interface SlackNotice {
 }
 
 export interface SlackStatus {
+  asked?: number  // 루티 채팅에 올린 확인 질문 수
   connected?: boolean
   events_enabled?: boolean
   last_push?: string | null
@@ -334,7 +335,7 @@ export interface SlackStatus {
   today?: string
   timezone?: string
 }
-export type SlackPlan = { summary: string; who: string | null; at: string; agreed: string[]; objected: string[] }
+export type SlackPlan = { summary: string; who: string | null; at: string; agreed: string[]; objected: string[]; guide?: string }
 export type SlackAction = 'select' | 'start' | 'stop' | 'status' | 'disconnect' | 'answer'
 export type SlackGroup = { id: string; name: string }
 export const beginSlack = () => call<{ url: string }>('/slack/oauth/start', postBody({}))

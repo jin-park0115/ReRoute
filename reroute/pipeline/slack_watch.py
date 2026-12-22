@@ -10,7 +10,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from reroute.gates import channel_filter, trip_plan
-from reroute.pipeline import slack_events
+from reroute.pipeline import slack_events, slack_guide
 from reroute.pipeline import slack_evidence as evidence
 from reroute.pipeline import slack_source as source
 from reroute.pipeline.slack_oauth import Account
@@ -104,7 +104,7 @@ class Watch:
         """감지 잠금 안에서 순서대로 기록한다. 일시 장애 시 같은 결과를 다시 쓴다."""
         if not self.write_plans:
             return
-        plans = trip_plan.validated([*self.archive, *self.plans])
+        plans = trip_plan.validated([*self.archive, *(p for p in self.plans if not (isinstance(p, dict) and p.get("dated")))])
         if plans == self.persisted and not self.save_failed:
             return
         self.save_failed = not self.write_plans(plans)
@@ -132,7 +132,9 @@ class Watch:
                 "last_ok": self.last_ok, "received": self.count,
                 "history_count": self.history_count, "range_label": self.range_label, "tally": dict(self.tally),
                 # 여행 기간이 없는 여행의 기획 기록(trip_plan). 원문 없이 뽑은 값만
-                "plans": [p.display() for p in saved_plans(session)] if session else [],
+                # 아무도 동의하지 않은 기획은 저장만 하고 보이지 않는다(침묵). 동의가 붙으면 그때 보인다
+                "plans": [{**p.display(), "guide": slack_guide.plan_text(p.model_dump(mode="json"))}
+                          for p in saved_plans(session) if p.agreed] if session else [],
             }
 
     def prepare(self, target):
@@ -233,7 +235,7 @@ class Watch:
                 # 읽은 메시지가 어디서 멈췄는지 센다(원문 없이): 화면이 "찾은 일정 없음"과 그 이유를 말할 수 있게
                 tally["found" if len(changes) > before
                       else "skipped" if decision.reason in channel_filter.OUT_OF_TRIP
-                      else "planned" if decision.reason.startswith(trip_plan.LABEL)
+                      else "planned" if decision.reason.startswith(trip_plan.LABEL) or trip_plan.has(batch, event.event_id)
                       else "ignored" if decision.decision.startswith("ignore") else "other"] += 1
         records = changes[-100:]
         retained = {r[key] for r in records for key in ("event_id", "settled_by") if key in r}
