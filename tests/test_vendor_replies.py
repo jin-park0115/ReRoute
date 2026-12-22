@@ -327,6 +327,8 @@ def test_change_request_cannot_become_a_card(session, receive, wording, linked):
 @pytest.mark.parametrize("subject,firm,limit,clock", [
     ("중문 숙소 회신 (JM-2201)", "체크인 마감을 23:00으로 연장했습니다.", "23:00 이후 입실은 불가합니다.", "23:00"),
     ("한라렌터카 회신 (HL-0115)", "픽업을 14:30으로 변경했습니다.", "14:30 이전 방문은 어렵습니다.", "14:30"),
+    ("한라렌터카 회신 (HL-0115)", "픽업을 14:30으로 변경했습니다.", "14:30보다 늦으면 인수가 어렵습니다.", "14:30"),
+    ("한라렌터카 회신 (HL-0115)", "픽업을 14:30으로 변경했습니다.", "이미 확정된 픽업 시간은 추가 변경이 불가합니다.", "14:30"),
 ])
 @pytest.mark.parametrize("separate", [False, True])
 def test_boundary_is_not_denial(session, receive, subject, firm, limit, clock, separate):
@@ -371,3 +373,73 @@ def test_vendor_daypart(session, receive, wording, expected):
     receive(mail("한라렌터카 회신 (HL-0115)", f"픽업을 {wording}으로 변경했습니다."))
     card, = session["booking_suggestions"].values()
     assert expected in card.value
+
+
+@pytest.mark.parametrize("wording", [
+    "변경 요청에 따라 픽업 시간을 14:30으로 변경했습니다.",
+    "변경 신청하신 픽업 시간을 14:30으로 변경 완료했습니다.",
+])
+@pytest.mark.parametrize("linked", [False, True])
+def test_confirmed_after_request(session, receive, wording, linked):
+    receive(mail("한라렌터카 회신" + (" (HL-0115)" if linked else ""), wording))
+    card, = session["booking_suggestions"].values()
+    assert card.item_id == "r" and "14:30" in card.value
+
+
+def test_confirmed_location_after_request(session, receive):
+    receive(mail("한라렌터카 회신 (HL-0115)", "변경 요청에 따라 픽업 장소가 신제주점으로 변경되었습니다."))
+    card, = session["booking_suggestions"].values()
+    assert card.action == "relocate" and card.extra["location"] == "신제주점"
+
+
+@pytest.mark.parametrize("proposal", ["연장 가능합니다", "연장할 수 있습니다", "연장할까요"])
+def test_optional_extension_is_not_a_deadline(session, receive, proposal):
+    subject = "중문 숙소 회신 (JM-2201)"
+    receive(mail(subject, "체크인 마감은 22:00입니다."))
+    receive(mail(subject, f"체크인 마감을 23:00으로 {proposal}. 원하시면 회신해 주세요.", 2))
+    text = str(vr.summary(session, NOW))
+    assert "23:00 입실 가능 · 업체 확정 필요" in text and "80분" in text
+    assert "140분" not in text and not session["cards"]
+
+
+@pytest.mark.parametrize("change", [
+    "1월 15일 체크인 마감을 22:00에서 00:30으로 연장했습니다.",
+    "체크인 마감을 22:00에서 1월 16일 00:30으로 연장했습니다.",
+    "체크인 마감을 00:30으로 연장했습니다.",
+])
+@pytest.mark.parametrize("withdraw", [False, True])
+def test_overnight_deadline_approval(session, receive, monkeypatch, change, withdraw):
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(api, "_S", session)
+    monkeypatch.setenv("REROUTE_MODE", "cached")
+    session.update(onboarded=True, scenario_id="custom", mode="cached", events={}, seq=0)
+    state = session["state"]
+    state.legs = []
+    state.notified[0].update(event_id="test", revision=1)
+    state.items.append(Item(id="back", type="flight", flight="RR902", arrive="2027-01-16T19:00:00+09:00"))
+    client = TestClient(api.app)
+    subject = "중문 숙소 회신 (JM-2201)"
+    receive(mail(subject, change))
+    cid, = session["booking_suggestions"]
+    old, card = session["booking_suggestions"][cid], session["cards"][cid]
+    assert "01-16T00:30" in old.value and "230분" in str(vr.summary(session, NOW))
+    body = {"card_id": cid, "ok": True}
+    if withdraw:
+        receive(mail(subject, "00:30까지 연장은 불가합니다.", 2))
+        assert not session["cards"] and not session["booking_suggestions"]
+        session["gmail"] = False
+        assert client.post("/chat/confirm", json=body).status_code == 404
+        session["booking_suggestions"][cid], session["cards"][cid] = old, card
+        assert client.post("/chat/confirm", json=body).status_code == 409
+        assert "01-15T22:00" in state.items[2].checkin_until
+        return
+    session["gmail"] = False
+    assert client.post("/chat/confirm", json=body).status_code == 200
+    assert "01-16T00:30" in session["state"].items[2].checkin_until
+    assert "230분" in str(vr.summary(session, NOW))
+    session["state"].notified[0]["key"]["after"] = "2027-01-15T22:30:00+09:00"
+    assert "120분" in str(vr.summary(session, NOW))
+    session["gmail"] = True
+    receive(mail(subject, "체크인 마감을 00:30에서 01:00으로 연장했습니다.", 3))
+    assert "150분" in str(vr.summary(session, NOW))

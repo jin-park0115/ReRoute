@@ -3,7 +3,7 @@
 import hashlib
 import re
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from pydantic import AwareDatetime, BaseModel, Field
@@ -24,8 +24,11 @@ _UNCERTAIN = re.compile(r"했는지|됐는지|확인\s*중|완료\s*(?:전|하�
 _REQUEST = re.compile(
     r"(?:변경|조정|연장|확정)\s*(?:을?\s*(?:원하|희망|요청(?!하신)|신청)|해\s*주(?:세|시|실|십)|부탁|바랍|할까요|하시려면"
     r"|(?:했|됐|하였|되었)(?:으면|다가|는지|다는)|(?:처리\s*)?완료\s*(?:전|하려면))")
-_REVOKES_PRIOR = re.compile(r"(?:앞서|기존|이전|먼저|종전|이미|당초).{0,12}확정.{0,18}(?:시간|시각|픽업|인수|마감|연장|변경)")
-_BOUNDARY = re.compile(r"\s*(?:이후|이전|넘|부터|뒤|전(?:에|\s)|후(?:에|\s))")
+_REVOKES_PRIOR = re.compile(
+    r"(?:앞서|기존|이전|먼저|종전|이미|당초).{0,12}확정.{0,18}(?:시간|시각|픽업|인수|마감|연장|변경)\s*(?:으로|로)")
+_NO_MORE_CHANGES = re.compile(r"(?:추가\s*변경|재변경|다시\s*변경)")
+_OPTIONAL = re.compile(r"(?:연장|변경|조정)\s*(?:이?\s*가능|할\s*수\s*있|할까요)")
+_BOUNDARY = re.compile(r"\s*(?:이후|이전|보다|넘|부터|뒤|전(?:에|\s)|후(?:에|\s))")
 _OFFER = re.compile(r"가능|할\s*수\s*있|제안|권해|권장|추천|괜찮")
 _ADVICE = re.compile(r"수하물|이동|문의|연락|권장|권해|입실|도착|확인해")
 
@@ -66,8 +69,14 @@ def body_text(mail):
 def change_request(text):
     """기존 예약 파서가 고른 변경 문장만 검사한다. 뒤에 붙은 문의 안내는 무시한다."""
     for line in re.split(r"[.!?。]\s+|[;\n]", text):
-        if booking_sync._PLACE.search(line) or booking_sync._DATE_DONE.search(line) or booking_sync._DONE.search(line):
-            return bool(_REQUEST.search(line))
+        done = booking_sync._PLACE.search(line) or booking_sync._DATE_DONE.search(line) or booking_sync._DONE.search(line)
+        if done:
+            # “변경 요청에 따라 … 변경했습니다”에서 실제 변경 동사부터 살핀다.
+            verbs = list(re.finditer(r"변경|조정|연장|확정", done[0]))
+            if not verbs:
+                return False
+            start = done.start() + verbs[-1].start()
+            return bool(_REQUEST.match(line, start) or _OPTIONAL.match(line, start))
     return False
 
 
@@ -91,6 +100,7 @@ def links(state, selected, mails):
 class Reply:
     received: datetime
     times: tuple[datetime, ...]
+    arrival_day: date | None = None
 
 
 def _day(match, base, received):
@@ -113,7 +123,7 @@ def _read(text, base, received, *, hotel):
     for line in re.split(r"[.!?。]\s+|[;\n]", text):
         marks = list(_CLOCK.finditer(line))
         before = line[:marks[0].start()] if marks else line
-        if _NO.search(before):
+        if _NO.search(before) and not _NO_MORE_CHANGES.search(before):
             rows.setdefault("denied", [])
             if _REVOKES_PRIOR.search(before):
                 rows["withdrawn"] = []
@@ -122,7 +132,7 @@ def _read(text, base, received, *, hotel):
                 day = _day(match, base, received)
             continue
         cursor = 0
-        changing_cutoff = False
+        prior_cutoff = None
         for n, mark in enumerate(marks):
             prefix = line[cursor:mark.start()]
             for match in _DAY.finditer(prefix):
@@ -131,10 +141,12 @@ def _read(text, base, received, *, hotel):
             suffix = line[cursor:marks[n + 1].start() if n + 1 < len(marks) else None]
             at = base.replace(year=day.year, month=day.month, day=day.day, hour=int(mark[1]), minute=int(mark[2]),
                               second=0, microsecond=0)
-            cutoff = changing_cutoff or _CUTOFF.search(prefix[-14:]) or (hotel and "연장" in suffix)
-            if hotel and not dates and base.hour >= 18 and at.hour < 6:
+            cutoff = prior_cutoff or _CUTOFF.search(prefix[-14:]) or (hotel and "연장" in suffix)
+            # “1월 15일 22:00에서 00:30”의 날짜는 이전 마감에 붙는다. 새 시각의 명시 날짜가 우선이다.
+            implicit_day = not dates or (prior_cutoff and not _DAY.search(prefix) and day == base.date())
+            if hotel and implicit_day and at.hour < 6 and (prior_cutoff or base).hour >= 18:
                 at += timedelta(days=1)
-            changing_cutoff = bool(cutoff and re.match(r"\s*에서", suffix))
+            prior_cutoff = at if cutoff and re.match(r"\s*에서", suffix) else None
             if re.match(r"\s*(?:도착|출발|에서|부터|기준)", suffix) or re.search(r"(?:공항|항공편)\s*(?:도착)?\s*$", prefix):
                 continue
             firm = _DONE.search(suffix) and not re.search(r"문의|가능", suffix)
@@ -144,6 +156,8 @@ def _read(text, base, received, *, hotel):
                     rows.setdefault("advice", [])
                     continue
                 kind = "denied"
+            elif _OPTIONAL.search(suffix):
+                kind = "offer"
             elif _REQUEST.search(suffix) or (_UNCERTAIN.search(suffix) and (firm or cutoff or "변경" in suffix)):
                 kind = "advice"
             elif cutoff or re.match(r"\s*(?:에\s*)?(?:마감|영업 종료|마지막 주문)", suffix):
@@ -198,7 +212,8 @@ def consume(s, mail):
         return True
     if fresh is None:
         return True
-    if booking_sync._PLACE.search(body) and not _UNCERTAIN.search(body) and not change_request(body):
+    place = booking_sync._PLACE.search(body)
+    if place and not _UNCERTAIN.search(body, place.start()) and not change_request(body):
         notice = booking_sync.update_notice(body, state, s.get("provenance", {}), mail.received_at,
                                             "EVT-" + mail.record_id.upper(), item_id=key, source="vendor_reply")
         if notice:
@@ -220,6 +235,11 @@ def consume(s, mail):
                 denied[when] = max(reply.received, denied.get(when, reply.received))
         if kind in saved and saved[kind].received > reply.received:
             continue
+        if kind == "cutoff" and item.type == "hotel":
+            # 연장 승인 뒤 다시 연장돼도 처음 숙소와 연결한 도착일을 유지한다.
+            prior = saved.get(kind)
+            day = prior.arrival_day if prior and at in prior.times else at.astimezone(zone).date()
+            reply = Reply(reply.received, reply.times, day)
         saved[kind] = reply
         # 호텔은 기존 동기화 대상이 입실 시각이 아닌 체크인 마감이다.
         if kind == "confirmed" and len(reply.times) == 1 and (item.type != "hotel" or reply is change):
@@ -273,7 +293,9 @@ def summary(s, now):
             continue
         zone = ZoneInfo(state.tz)
         day = at.astimezone(zone).date()
-        arrival = _arrival(s, day, zone)
+        # 마감이 다음 날로 넘어가도 승인 전과 같은 도착일의 최신 운항 정보를 쓴다.
+        cutoff = rows.get("cutoff")
+        arrival = _arrival(s, cutoff.arrival_day if cutoff and cutoff.arrival_day else day, zone)
         messages = []
         if (offer := rows.get("offer")) and not any(
                 rows[k].received > offer.received for k in ("confirmed", "denied") if k in rows):
@@ -285,7 +307,7 @@ def summary(s, now):
                 if arrival and when <= arrival:
                     text += f" · 항공편이 {arrival:%H:%M} 도착 예정이라 이용하기 어려워요."
                 messages.append(text)
-        if (cutoff := rows.get("cutoff")) and len(cutoff.times) == 1 and (limit := cutoff.times[0]) > now:
+        if cutoff and len(cutoff.times) == 1 and (limit := cutoff.times[0]) > now:
             label = {"rental": "인수 마감", "hotel": "체크인 마감"}.get(item.type, "마감")
             text = f"{label} {limit:%m/%d %H:%M}"
             if _revoked(s, item.id, limit, cutoff.received):
