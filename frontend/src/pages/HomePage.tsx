@@ -1,7 +1,7 @@
 import { itemKind, VENDOR, rejectionSummary } from '../components/common/labels'
 import { BottomBar, Evidence, Line, type LineProps, type PageProps } from '../components/common/ui'
 import { HeroCarousel } from '../components/home/HeroCarousel'
-import { deriveAlerts, itemTime, nextItem, openAlerts } from '../services/alerts'
+import { deriveAlerts, itemTime, missedItems, nextItem, openAlerts } from '../services/alerts'
 import { activeWeather, allMissCheckin, altName, dayKey, dayLabel, delayWarning, hhmm, minutesBetween, when, type Trip, type TripView } from '../services/tripView'
 import type { Item } from '../types/records'
 import { WeatherNotice } from '../components/common/WeatherNotice'
@@ -28,9 +28,9 @@ const HEAD: Record<TripView['stage'], (v: TripView, trip: Trip) => [string, stri
 }
 
 /** 오늘 일정 한 줄. 시각은 기록 값, 상태 배지는 기록의 위험 항목·업체 상태 */
-function itemLine(i: Item, v: TripView, trip: Trip, base: string): LineProps | null {
+function itemLine(i: Item, v: TripView, trip: Trip, base: string, missed: string[]): LineProps | null {
   const t = v.impact?.new_times ?? {}
-  const risk = v.openRisks.includes(i.id)
+  const risk = v.openRisks.includes(i.id) || missed.includes(i.id)
   const icon = itemKind(i.type, i.name).icon
   const warning = delayWarning(v, i)
   const at = i.at ?? i.pickup_at ?? i.checkin_until
@@ -51,7 +51,7 @@ function itemLine(i: Item, v: TripView, trip: Trip, base: string): LineProps | n
       badge: risk ? { text: '지각 예상', tone: 'warn' } : i.chat_edited && !i.added_by ? { text: '루티가 변경', tone: 'neutral' } : undefined }
   }
   if (i.type === 'hotel' && i.checkin_until) {
-    const late = v.offer && v.impact?.at_risk.includes(i.id)
+    const late = (v.offer && v.impact?.at_risk.includes(i.id)) || missed.includes(i.id)
     const c = v.chosen
     return {
       icon, time: hhmm(i.checkin_until, v.tz), title: '체크인 마감',
@@ -109,10 +109,15 @@ export function HomePage({ r, trip, go, demo }: PageProps) {
   const alerts = openAlerts(deriveAlerts(run, r.pos, v.tz))
   // 시연의 '지금'은 마지막으로 받은 소식의 시각(처음이면 첫 소식 직전)
   const now = (r.pos ? run.record.steps[r.pos - 1] : run.record.steps[0])?.event.occurred_at ?? live?.now ?? base
+  // v.arrival을 바꾼 소식의 편명. 왕복이면 첫 항공편이 아닐 수 있다
+  const changed = run.record.steps.slice(0, r.pos).findLast((s) => s.event.type === 'flight_arrival_changed' && s.event.after === v.arrival)?.event.flight
+  const missed = missedItems(v.items, v.arrival, changed)
+  // 영향 계산이 보류된 항공사 메일 지연만 목록에 표시한다. 계산했으면 그 결과(마감 전이면 늦게 가도 됨)를 따른다
+  const unchecked = mailChange && !v.impact ? missed : []
   const shown = homeDay(v.items, demo ? now : live?.now ?? new Date().toISOString(), v.tz)
   const onDay = (i: Item) => { const at = i.at ?? i.pickup_at ?? i.checkin_until; return !!at && dayKey(at, v.tz) === shown.day }
   const lines = (weatherOnly ? v.items : v.items.filter(onDay))
-    .map((i) => itemLine(i, v, trip, weatherOnly ? base : shown.anchor)).filter((l): l is LineProps => !!l)
+    .map((i) => itemLine(i, v, trip, weatherOnly ? base : shown.anchor, unchecked)).filter((l): l is LineProps => !!l)
   const q = v.question
   const answers = [true, false].map((value) => ({
     value, action: r.actions.find((a) => a.event.type === 'user_answer' && a.event.field === q?.field && a.event.value === value),
@@ -133,7 +138,7 @@ export function HomePage({ r, trip, go, demo }: PageProps) {
         <p className="sub">{sub}</p>
         {weather.map((w) => <WeatherNotice key={w.item_id} advice={w} tz={v.tz} />)}
         {missing.length > 0 && <p className="box">{missing.join(', ')} 일정은 예보가 부족해 이동 추천을 보류해요.</p>}
-        <HeroCarousel alerts={alerts} next={nextItem(v.items, now, v.arrival, v.impact?.at_risk)} v={v} base={now} go={go} />
+        <HeroCarousel alerts={alerts} next={nextItem(v.items, now, v.arrival, [...v.impact?.at_risk ?? [], ...missed])} v={v} base={now} go={go} />
 
         {q && (
           <div className="box">

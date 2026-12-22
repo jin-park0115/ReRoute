@@ -766,3 +766,21 @@ it('개인 Gmail 지연 메일은 영향 계산을 보류해도 홈에서 예정
   }
   expect(render()).toContain('예정대로예요')
 })
+
+it('영향 계산이 보류된 지연 메일은 도착 전 일정을 목록에 표시하고, 계산했으면 그 결과를 따른다', () => {
+  const home = (run: Run, pos: number, notice?: object) => {
+    const r = { view: deriveView(run, pos, index.trip), run, pos, actions: [], weather: { linked: false },
+      personalTrip: { gmail_monitor: { missing: [], notice } } } as unknown as Replay
+    return renderToStaticMarkup(<HomePage r={r} go={() => {}} trip={index.trip} demo />)
+  }
+  const s1 = load('S1')
+  const [step] = s1.record.steps
+  const held: Run = { ...s1, record: { ...s1.record, steps: [{ ...step, ...s1.record.initial, shown: { ...step.shown, impact: null, alternatives: [], drafts: [] } }] },
+    log: s1.log.map((l) => l.event_id === step.after_event ? { ...l, decision: 'hold', reason: '공항 수하물 소요 시간 확인 필요' } : l) } as Run
+  const notice = (after: string) => ({ flight: 'KE1207', before: '2027-05-24T18:00:00+09:00', after })
+  const late = home(held, 1, notice('2027-05-24T20:30:00+09:00'))
+  expect(late).toContain('변경 필요') // 19:00 픽업
+  expect(late).not.toContain('지각 예상') // 20:45 약속은 새 도착 뒤
+  // S3: 19:10 도착, 19:00 픽업이지만 20:00 마감 전이라 위험 없음으로 계산했다
+  expect(home(load('S3'), 2, notice('2027-05-24T19:10:00+09:00'))).not.toContain('변경 필요')
+})

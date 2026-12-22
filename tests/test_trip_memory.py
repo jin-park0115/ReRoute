@@ -2562,6 +2562,7 @@ def test_offline_gmail_correction_keeps_only_remaining_conflicts(background_mail
         result = trip(c)
         notice = result["gmail_monitor"]["notice"]
         assert notice["after"].endswith(f"{after}:00+09:00")
+        assert notice["before"].endswith("10:40:00+09:00")  # 홈의 늦어짐·앞당겨짐은 직전 공지가 아니라 예약 시각 기준
         return notice.get("priority", "")
 
     assert "19:00 약속" in change("10:40", "20:40", "first")
@@ -2670,6 +2671,135 @@ def test_gmail_corrected_wording_replaces_the_earlier_delay(background_mail):
         watch.drain()
     assert trip(g.client)["gmail_monitor"]["notice"]["after"].endswith("20:40:00+09:00")
     assert "정정" in api.personal_gmail._NEWS  # 이 말만 있는 메일도 찾아온다
+
+
+def _changes(g, *rows):
+    for name, before, after in rows:
+        g.add(name, f"2027년 1월 15일 RR901편 도착 시각 {before}에서 {after}으로 변경")
+
+
+REVERSED = [("c", "20:40", "22:30"), ("d", "22:30", "20:40"), ("b", "13:10", "20:40"), ("a", "10:40", "13:10")]
+
+
+@pytest.mark.parametrize("together", [True, False])
+@pytest.mark.parametrize("restart", [True, False])
+def test_reversed_gmail_notices_settle_on_the_linked_time(background_mail, together, restart):
+    """#351 앞 공지가 나중에 와도 마지막으로 처리한 13:10이 아니라 이어진 20:40이 남는다."""
+    from reroute import gmail_watch as watch
+
+    g = background_mail
+    c = g.client
+    assert c.post("/gmail/watch", headers=g.headers).is_success
+    watch.drain()
+    for row in [REVERSED] if together else [[r] for r in REVERSED]:
+        _changes(g, *row)
+        g.signal()
+        watch.drain()
+        if restart:
+            trip_memory._active.clear()
+        result = trip(c)
+        if row[-1][0] != "a":  # 직전 시각을 모르는 동안에는 정시로 안심시키지 않는다
+            assert result["gmail_monitor"]["notice"] == {"flight": "RR901", "unclear": True}
+    notice = result["gmail_monitor"]["notice"]
+    assert notice["after"].endswith("20:40:00+09:00") and "unclear" not in notice
+    assert trip(c)["gmail_monitor"]["notice"] == notice
+
+
+def test_old_duplicate_does_not_clear_an_ambiguous_delay(background_mail):
+    from reroute import gmail_watch as watch
+
+    g = background_mail
+    c = g.client
+    assert c.post("/gmail/watch", headers=g.headers).is_success
+    first, again = ("a", "10:40", "20:40"), ("b", "20:40", "22:30")
+    for row, unclear in [(first, False), (again, False), (("c", "22:30", "20:40"), False),
+                         (("b2", *again[1:]), True), (("a2", *first[1:]), True), (("d", "22:30", "21:30"), False)]:
+        _changes(g, row)
+        g.signal()
+        watch.drain()
+        notice = trip(c)["gmail_monitor"]["notice"]
+        assert notice.get("unclear", False) == unclear, row
+        session = next(s for s in trip_memory._active.values() if s["instance_id"] == c.headers["X-Trip-Id"])
+        assert bool(session["gmail_chains"].unclear) == unclear, row  # 승인 차단도 같이 유지한다
+    assert notice["after"].endswith("21:30:00+09:00")
+
+
+def test_reversed_gmail_notices_from_tab_reading(background_mail, monkeypatch):
+    """백그라운드 감지 없이 탭이 읽어도 같은 결과다."""
+    g = background_mail
+    c = g.client
+    _changes(g, *REVERSED)
+    mails = []
+    for mid in g.ids:
+        mail = api.personal_gmail.gmail.parse_mail(base64.urlsafe_b64decode(g.mails[mid]["raw"]),
+                                                   {"air@example.test": {"label": "항공사"}})
+        mails.append(mail.model_copy(update={
+            "record_id": mid, "received_at": datetime.fromtimestamp(int(g.mails[mid]["internalDate"]) / 1000, api.UTC)}))
+    monkeypatch.setattr(api.personal_gmail, "inbox", lambda *a, **k: mails)
+    monkeypatch.setattr(api.trip_memory, "reserve_gmail_poll", lambda *a, **k: True)
+    assert trip(c)["gmail_monitor"]["notice"]["after"].endswith("20:40:00+09:00")
+    before = len(trip(c)["steps"])
+    assert len(trip(c)["steps"]) == before  # 다시 읽어도 같은 공지를 또 알리지 않는다
+
+
+def test_reversed_gmail_notices_plan_uses_the_linked_time(background_mail, db, monkeypatch):
+    from reroute import gmail_watch as watch
+
+    g = background_mail
+    c = g.client
+    archive = db[0][c.headers["X-Trip-Id"]]["itinerary"]
+    archive["items"].append({"id": "USR-1", "type": "appointment", "name": "저녁", "at": "2027-01-15T19:00:00+09:00"})
+    archive["items"].append({"id": "CAR-1", "type": "rental", "name": "렌터카", "pickup_at": "2027-01-15T11:40:00+09:00"})
+    trip_memory._active.clear()
+    assert c.post("/gmail/watch", headers=g.headers).is_success
+    watch.drain()
+    calls = _priority_model(monkeypatch, "13:10에서 20:40")
+    for row in [("b", "13:10", "20:40"), ("a", "10:40", "13:10")]:
+        _changes(g, row)
+        g.signal()
+        watch.drain()
+        if row[0] == "b":
+            assert not calls  # 이어지기 전에는 모델에 묻지 않는다
+    row, = g.rows.values()
+    assert list(watch._open(row)["plans"]) == [api.personal_gmail.record_id(watch._open(row)["owner"], "b")]
+    assert "19:00 약속" in trip(c)["gmail_monitor"]["notice"]["priority"]
+
+
+def test_approval_waits_while_flight_notices_conflict(db):
+    c = start()
+    pid = trip(c)["proposals"][0]["proposal_id"]
+    session = next(iter(trip_memory._active.values()))
+    chains = session["gmail_chains"] = api.notice_chain.Chains()
+    chains.unclear.add(next(i.id for i in session["state"].items if i.type == "flight"))
+    for wanted in (pid, "first_proposal"):
+        blocked = c.post("/approve", json={"proposal_id": wanted})
+        assert blocked.status_code == 409 and "도착 시각" in blocked.text
+    assert trip(c)["proposals"][0]["status"] == "pending_approval"
+    next(iter(trip_memory._active.values()))["gmail_chains"].unclear.clear()
+    approved = c.post("/approve", json={"proposal_id": pid})
+    assert approved.is_success, approved.text
+
+
+def test_gmail_notice_gap_asks_and_departure_change_does_not_block(background_mail):
+    from reroute import gmail_watch as watch
+
+    g = background_mail
+    c = g.client
+    assert c.post("/gmail/watch", headers=g.headers).is_success
+    g.add("departure", "2027년 1월 15일 RR901편 출발 시각 09:30에서 11:30으로 변경")
+    _changes(g, ("a", "10:40", "13:10"))
+    g.add("otherday", "2027년 1월 18일 RR901편 도착 시각 15:00에서 18:00으로 변경")
+    g.signal()
+    watch.drain()
+    assert trip(c)["gmail_monitor"]["notice"]["after"].endswith("13:10:00+09:00")
+    _changes(g, ("gap", "15:00", "18:00"))
+    g.signal()
+    watch.drain()
+    assert trip(c)["gmail_monitor"]["notice"]["unclear"]
+    g.add("cancelled", "2027년 1월 15일 RR901편 결항되었습니다")
+    g.signal()
+    watch.drain()
+    assert trip(c)["gmail_monitor"]["notice"]["cancelled"]
 
 
 def _round_trip_delay():
