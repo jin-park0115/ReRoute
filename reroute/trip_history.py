@@ -166,6 +166,7 @@ class PlaceBefore(BaseModel, extra="forbid"):
 
 class Change(BaseModel, extra="forbid"):
     undo: bool = Field(default=False, exclude_if=lambda v: not v)
+    batch: int | None = Field(default=None, exclude_if=lambda v: v is None)  # 한 번에 함께 옮긴 일정 수
     item_id: str
     before: AwareDatetime | None
     after: AwareDatetime | None

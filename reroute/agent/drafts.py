@@ -57,9 +57,8 @@ def build_drafts(event: Event, state: TripState, impact: Impact,
             Draft(kind="schedule_diff", text="\n".join(lines), citations=[event_cite]),
         ]
 
-    by_type = {i.type: i for i in state.items if i.id in impact.at_risk}
     cars = [i for i in state.items if i.type == "rental" and i.id in impact.at_risk]
-    apt = by_type.get("appointment")
+    apts = sorted((i for i in state.items if i.type == "appointment" and i.id in impact.at_risk), key=lambda i: _dt(i.at))
     hotel = next((i for i in state.items if i.type == "hotel"), None)
     after = hm(event.after)
     alt_name = _alt_name(state, alternative)
@@ -89,7 +88,7 @@ def build_drafts(event: Event, state: TripState, impact: Impact,
     if alternative:
         lines.append(f"- 숙소 이동: {'렌터카 → ' if cars else ''}{alt_name}, {hm(alternative.arrive)} 도착 예상"
                      f" (약 {alternative.cost:,}원)")
-    if apt:
+    for apt in apts:
         lines.append(f"- {apt.name} {hm(_dt(apt.at))}: 늦을 가능성 높음")
     drafts = [Draft(kind="schedule_diff", text="[변경 일정표]\n" + "\n".join(lines), citations=[event_cite])]
 
@@ -109,10 +108,11 @@ def build_drafts(event: Event, state: TripState, impact: Impact,
                             citations=[event_cite] + ([reservation] if reservation else [])))
 
     # 3) 약속 지각 안내
-    if apt:
-        text = (f"미안해, 비행기 도착이 {after}으로 늦어져서 {hm(_dt(apt.at))} 약속에 늦을 것 같아. "
+    for apt in apts:  # 늦는 약속이 여럿이면 상대가 다를 수 있어 약속마다 이름을 넣어 따로 쓴다
+        several = len(apts) > 1
+        text = (f"미안해, 비행기 도착이 {after}으로 늦어져서 {hm(_dt(apt.at))} {apt.name if several else '약속'}에 늦을 것 같아. "
                 "공항에서 나오면 바로 다시 연락할게.")
-        drafts.append(Draft(kind="late_notice", text=text, citations=[event_cite]))
+        drafts.append(Draft(kind="late_notice", item_id=apt.id if several else None, text=text, citations=[event_cite]))
 
     # 4) 숙소 안내 — 도착 예상이 체크인 마감을 넘길 때만
     if hotel and alternative and alternative.arrive > _dt(hotel.checkin_until):

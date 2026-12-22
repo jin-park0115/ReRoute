@@ -69,6 +69,7 @@ from reroute.pipeline import (
     map_places,
     notice_chain,
     place_search,
+    reschedule,
     routes,
     slack_cards,
     slack_events,
@@ -477,6 +478,11 @@ def _process(s: dict, event: Event, *, personal=False, saved_plan=None) -> Decis
            if s.get("gmail") and event.source != "user" else {}),
     })
     alerts.update(s.setdefault("alerts", []), state, event, d)
+    if (s.get("gmail") and "chat" in s and event.type == "flight_arrival_changed" and d.decision != "silent_duplicate"
+            and (moves := reschedule.announce(s, _now(s)))):
+        # 지킬 수 없게 된 약속은 묻기 전에 새 시각을 먼저 제안한다. 일정은 카드를 승인할 때만 바뀐다
+        _save_chat_card(s, moves["card"], None)
+        _say(s, "assistant", moves["reply"], **({"card": moves["card"]} if moves["card"] else {}))
     return d
 
 
@@ -1916,6 +1922,7 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
             out = (indoor_chat.reply(s, body.text, _now(s), button)
                    or nearby_chat.reply(s, body.text, _now(s))
                    # 번호만 말한 고르기('2번으로')는 직전 카드의 후보 목록에 묶인 후속이라 규칙이 처리한다
+                   or (None if use_agent else reschedule.reply(s, body.text, _now(s)))
                    or (None if use_agent and not _travel_pick(s, body.text) else travel_choices.reply(s, body.text))
                    or _booking_said(s, body.text)
                    or _schedule_request(body.text, s["state"], _now(s)))
@@ -1946,7 +1953,7 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
                     else:
                         s[key] = value
             elif tried:  # 에이전트 실패: 유료 재호출 없이 규칙만(이동 안내 → 기존 해석 규칙)
-                out = (travel_choices.reply(s, body.text)
+                out = (reschedule.reply(s, body.text, _now(s)) or travel_choices.reply(s, body.text)
                        or chat.reply(query, s["state"], None, _now(s), cards, s.get("bookings"),
                                      s.get("chat_options"), news=news))
                 out["agent"] = tried["agent"]
@@ -2064,13 +2071,15 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
             text = "취소했어요. 바뀐 것은 없어요."
         elif (action := dict(card["action"])).pop("type") == "set_option":
             text, status = _chat_option(s, action["name"], action["value"])
-        elif weather_card or card["action"]["type"] in ("edit_item", "add_item", "undo_schedule"):
+        elif weather_card or card["action"]["type"] in ("edit_item", "add_item", "undo_schedule", reschedule.ACTION):
             # 그새 상태·시각이 바뀌었을 수 있어 확인 때 다시 검사한다
             before, now = s["state"], _now(s)
             if weather_card:
                 r = indoor_chat.apply(s, card, now)
             elif card["action"]["type"] == "undo_schedule":
                 r = chat_undo.confirm(before, card["action"], now)
+            elif card["action"]["type"] == reschedule.ACTION:
+                r = reschedule.apply(before, action["moves"], now)
             elif card["action"]["type"] == "edit_item":
                 r = schedule.edit_item(before, action["item_id"], action["changes"], now, action.get("revision"))
                 if r.ok:
@@ -2084,7 +2093,8 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
                 r = schedule.add_item(before, action["item"], now)
                 if r.ok and card.get("_note"):  # 승인 직전 재조회로 바뀐 비용을 알린다
                     r.message += card["_note"]
-            text, status = (f"바꿨어요. {r.message}" if r.ok else r.message), 200 if r.ok else 409
+            gap = "\n" if card["action"]["type"] == reschedule.ACTION else " "
+            text, status = (f"바꿨어요.{gap}{r.message}" if r.ok else r.message), 200 if r.ok else 409
             note = r.ok and card["action"]["type"] == "edit_item" and _appointment_notice(before, r.state, action["item_id"])
             if r.ok:
                 s["state"] = r.state
@@ -2098,6 +2108,10 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
                         note = _weather_notice(before, r.state, context, action["index"])
                         action["item_id"] = context["item_id"]
                 revised = _recalculate_after_chat_edit(s, before)
+                for change in action.get("moves", []):  # 함께 옮긴 약속은 상대가 다를 수 있어 문구를 따로 만든다
+                    if words := _appointment_notice(before, r.state, change["item_id"]):
+                        _attach_appointment_draft(s, change["item_id"], words)
+                        text += f"\n[상대에게 보낼 문구 초안 · 복사해서 직접 보내세요] \"{words}\""
                 if note:
                     where = "연락 초안에서 복사해" if _attach_appointment_draft(s, action["item_id"], note) else "복사해서"
                     text += f"\n[상대에게 보낼 문구 초안 · {where} 직접 보내세요] \"{note}\""
@@ -2340,7 +2354,8 @@ def _recalculate_after_chat_edit(s: dict, before) -> list[str]:
     pending = {p.source_event_id for p in before.proposals if p.status == "pending_approval"}
     candidates = pending | s.get("unavailable", set())
     after, affected = s["state"], set()
-    edited = after.schedule_log[-1]["item_id"]
+    log = after.schedule_log
+    edited = {entry["item_id"] for entry in log[-(log[-1].get("batch") or 1):]}  # 함께 옮긴 약속은 모두 본다
     required = set(after.traveler.get("must_keep", []))
 
     def candidate_terms(state, impact, event):
@@ -2361,7 +2376,7 @@ def _recalculate_after_chat_edit(s: dict, before) -> list[str]:
             ground_rides.refresh(after, event)  # 숙소를 바꿨으면 이전 숙소까지의 요금을 쓰지 않는다
         old, new = calc.propagate_delay(before, event), calc.propagate_delay(after, event)
         # 무관한 장소 미정 안내는 기존 제안을 교체할 근거가 아니다.
-        if (edited in old.at_risk or edited in new.at_risk or old.at_risk != new.at_risk
+        if (edited.intersection([*old.at_risk, *new.at_risk]) or old.at_risk != new.at_risk
                 or old.new_times != new.new_times or old.transfer_time_unknown != new.transfer_time_unknown
                 or candidate_terms(before, old, event) != candidate_terms(after, new, event)):
             affected.add(source)
@@ -2376,7 +2391,7 @@ def _recalculate_after_chat_edit(s: dict, before) -> list[str]:
     messages = []
     for step, source in steps:
         data = step["shown"]
-        added = [a for a in data["alternatives"] if a["pass"] and edited in (a.get("kept") or [])
+        added = [a for a in data["alternatives"] if a["pass"] and edited.intersection(a.get("kept") or [])
                  and a["id"] not in prior[source]]
         if added and data.get("proposal_id"):
             for option in added:
