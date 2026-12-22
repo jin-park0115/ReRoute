@@ -40,7 +40,7 @@ def gemma(monkeypatch):
         monkeypatch.delenv(key, raising=False)
     answer = {"calls": 0}
 
-    def ask(text, state, now):
+    def ask(text, state, now, context=None):
         answer["calls"] += 1
         return answer.get("label")
     monkeypatch.setattr(local_slack, "ask", ask)
@@ -214,3 +214,17 @@ def test_move_without_known_item_is_not_a_new_confirmed_plan(monkeypatch, text):
     monkeypatch.delenv("REROUTE_LOCAL_SLACK", raising=False)
     d, _ = run(text)
     assert d.decision != "change_confirmed"
+
+
+def test_agree_word_leading_a_new_proposal_is_not_agreement(monkeypatch):
+    # 12/21 테스트방: 숙소 제안 → "싫어" → 같은 사람의 "그래 바다앞 가게 찾아보자"(가게 이야기)를 숙소 확정으로 읽었다
+    monkeypatch.delenv("REROUTE_LOCAL_SLACK", raising=False)
+    state = _state()
+    cf.handle(_msg("저녁 약속 9시로 미루자", 0).model_copy(update={"author": "동행자A"}), state)
+    cf.handle(_msg("싫어", 1).model_copy(update={"author": "동행자B"}), state)
+    d = cf.handle(_msg("그래 바다앞 가게 찾아보자", 2).model_copy(update={"author": "동행자B"}), state)
+    assert d.decision != "change_confirmed"
+    fresh = _state()
+    cf.handle(_msg("저녁 약속 9시로 미루자", 0).model_copy(update={"author": "동행자A"}), fresh)
+    d = cf.handle(_msg("그래 약속 그때 보자", 1).model_copy(update={"author": "동행자B"}), fresh)
+    assert d.decision == "change_confirmed"  # 뒤에 이어진 말이 제안 일정을 가리키면 동의다

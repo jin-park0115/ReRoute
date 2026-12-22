@@ -4,6 +4,7 @@ from copy import deepcopy
 from datetime import datetime
 from typing import Any, Literal, get_args
 
+from reroute.gates import channel_filter, trip_plan
 from reroute.gates.recheck import source_record
 from reroute.pipeline.state import find_proposal, reject
 from reroute.tools.timeutil import as_utc
@@ -86,6 +87,8 @@ def clear_memory(trip_id: str, *, state: TripState) -> int:
         ]
     state.preferences_log.clear()
     state._channel_changes.clear()
+    trip_plan.bind(state, [])
+    channel_filter.forget_context()  # 루티 안내용 앞 대화도 함께 지운다
     return count
 
 

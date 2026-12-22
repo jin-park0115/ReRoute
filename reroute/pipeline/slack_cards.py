@@ -6,7 +6,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from reroute.gates import channel_filter, resolver
-from reroute.pipeline import slack_evidence, slack_watch
+from reroute.pipeline import slack_evidence, slack_guide, slack_watch
 from reroute.tools import resolve, schedule, weather
 from reroute.tools.timeutil import as_utc, parse_aware
 
@@ -169,7 +169,18 @@ def answer(session, choice_id, now):
         rows = watch.changes if watch else channel_filter.changes(session["state"])
         row = next((r for r in rows if r["event_id"] == event_id and value in r.get("options", ())), None)
         if row is None:
-            return "이미 지난 질문이에요. 최신 알림을 확인해 주세요.", 404
+            # 루티 안내의 고르기(slack_guide): 사용자가 정한 것이므로 바꾸기·취소는 확인 카드로, 그대로 두기는 알림만 접는다
+            row = next((r for r in rows if r["event_id"] == event_id
+                        and value in slack_guide.allowed(r, session["state"])), None)
+            if row is None:
+                return "이미 지난 질문이에요. 최신 알림을 확인해 주세요.", 404
+            if value == slack_guide.KEEP:
+                row["kept"] = True
+                return "알겠어요. 앱 일정은 그대로 둘게요.", 200
+            if value != slack_guide.CANCEL:
+                row["after"] = value
+            row.update(user_pick=True, status="confirmed")
+            return "확인 카드를 띄웠어요. 승인하면 앱에 반영해요. 앱 일정은 아직 그대로예요.", 200
         for name in ("question", "options"):
             row.pop(name, None)
         row.update(after=value, answered=True, status="confirmed" if row.get("confirm") else row["status"])
@@ -177,8 +188,24 @@ def answer(session, choice_id, now):
     return f"{at:%m/%d %H:%M}로 볼게요. 확정된 변경이면 반영 전 확인 카드를 띄워 드릴게요. 앱 일정은 아직 그대로예요.", 200
 
 
+def judged(session, now: datetime):
+    """판정한 알림 전부(합의되지 않은 제안 포함). 화면에는 panel()만 보낸다."""
+    shown = _build(session, now)[0]
+    for n in shown["notices"]:
+        n.pop("_ask", None)
+    return shown
+
+
 def panel(session, now: datetime):
-    return _build(session, now)[0]
+    """화면용: 합의되지 않은 제안은 빼고(침묵) 보여 준다. 계산·승인 검사는 _build 전체로 한다."""
+    shown = _build(session, now)[0]
+    shown["notices"] = [n for n in shown["notices"] if not n.pop("quiet", False)]
+    # 확인 카드가 뜬 변경은 루티 채팅에서 물어본다(api가 GPT로 문장을 쓴다). 판정 값은 화면에 보내지 않는다
+    session["slack_asks"] = {n["card"]["card_id"]: (*n["_ask"], n["title"], n["card"].get("impact", ""))
+                             for n in shown["notices"] if n.get("card") and n.get("_ask")}
+    for n in shown["notices"]:
+        n.pop("_ask", None)
+    return shown
 
 
 def confirm(session, card_id, ok, now):

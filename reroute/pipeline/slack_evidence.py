@@ -5,6 +5,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from reroute.gates import local_slack
+from reroute.pipeline import slack_guide
 
 LABELS = {
     "confirmed": "명시적 합의", "proposed": "제안", "clue": "확인 전 단서",
@@ -91,6 +92,8 @@ def _email(session, item, after):
 
 
 def _phase(row, previous, proof):
+    if row.get("user_pick"):
+        return "confirmed"  # 루티 안내에서 사용자가 직접 고른 변경: 확인 카드를 띄운다(승인해야 반영)
     why = row.get("why") or ""
     if "거둠" in why or "단념" in why:
         return "withdrawn"
@@ -172,17 +175,50 @@ def notices(session, rows, proofs, channel, targets=None):
         latest.pop(key, None)
         notice = {"title": title, "phase": phase, "change": row["change"], "label": label,
                   "summary": summary, "evidence": citation, "place": place}
+        if row.get("kept"):
+            notice["label"] += " · 그대로 두기로 함"
+        elif row.get("user_pick"):
+            notice["label"] += " · 사용자가 고름"
         if row.get("answered"):
             notice["label"] += " · 사용자가 시각을 고름"
         elif row.get("question") and phase in ("clue", "proposed", "inferred"):
             # 결정이 필요한 것은 루티가 사용자에게 묻는다(시각 후보가 있으면 고르기). 고른 값도 확인 카드를 거친다
             notice["question"] = row["question"]
             notice["options"] = [{"value": v, "label": _time(v, zone).strftime("%m/%d %H:%M")} for v in row.get("options", ())]
+        # 합의되지 않은 제안(대답 없음·반대·단서·철회)은 화면에서 침묵한다. 채팅으로 물으면 답할 수 있게 기록은 둔다.
+        # 합의했는데 시각만 고르는 질문(confirm)과 항공편 소식 질문(제안이 아님)은 보인다
+        notice["quiet"] = phase != "confirmed" and not (row.get("question") and (row.get("confirm") or not row.get("options")))
+        if not row.get("kept") and not row.get("answered") and "question" not in notice:
+            _guide(notice, row, proofs, origin, proof, app_text, after, item, prev)
         latest[key] = (notice, row, proofs.get(row.get("settled_by", row["event_id"])))
     if targets is not None:
         # 원문 ID는 서버에서만 사용한다. 표시할 최신 알림과 같은 순서로 검증 대상을 넘긴다.
         targets.extend((row, proof, anchors[key]) for key, (_, row, proof) in reversed(latest.items()))
     return [notice for notice, _, _ in reversed(latest.values())]
+
+
+def _guide(notice, row, proofs, origin, proof, app_text, after, item, prev=None):
+    """루티가 이 알림을 자연스러운 말로 알리고(Gemma, 없으면 틀 문장) 아직 결정되지 않았으면 고를 거리를 붙인다.
+    반대·의견 충돌 줄은 반대한 사람의 줄이라 제안한 사람은 같은 일정의 앞 줄(prev)에서 찾는다."""
+    proposer = row.get("proposal_event_id") or (prev["event_id"] if prev and notice["phase"] == "conflict" else None)
+    first = proofs.get(proposer) or origin
+    later = proof if proof is not first else (origin if origin is not first else None)
+    who, responder = first["alias"], (later or {}).get("alias")
+    if item is not None and item.type in ("rental", "flight", "hotel"):
+        notice["card_kind"] = "vendor"
+    picks = slack_guide.options(row, item, after) if notice["phase"] in slack_guide.OPEN else []
+    # 고를 것이 있을 때만 묻는다: 확정 카드(승인·거절)나 "바꾸기·취소하기" 버튼. "확인했어요"만 있으면 묻지 않는다
+    asks = notice["phase"] == "confirmed" or any(p["value"] != slack_guide.KEEP for p in picks)
+    told = slack_guide.facts(notice, row, who, responder, app_text, after)
+    fallback = slack_guide.template(notice, row, who, responder, after, asks)
+    key = (row["event_id"], row.get("settled_by"), notice["phase"], row.get("after"), row.get("user_pick"))
+    notice["question"] = slack_guide.text(key, told, fallback, row.get("settled_by") or row["event_id"], asks)
+    if notice["phase"] == "confirmed":  # 루티 채팅에서 GPT가 물을 때 쓸 판정 값(원문 없음)
+        notice["_ask"] = (slack_guide.ask_facts(notice, row, app_text, after), slack_guide.ask_template(notice, row, after))
+    notice["guided"] = True
+    notice.pop("card_kind", None)
+    if picks:
+        notice["options"] = picks
 
 
 def answer(text, entries):
@@ -205,7 +241,7 @@ def answer(text, entries):
         lines.append("앞선 제안은 더 이상 유효하지 않아요.")
     elif n["phase"] != "confirmed":
         lines.append("아직 합의가 확인되지 않았어요.")
-    if n.get("question"):
+    if n.get("question") and not n.get("guided"):  # 루티 안내 문장은 화면 알림에만(채팅 답은 근거 한 사람만 인용)
         lines.append(n["question"])
     if "취소" in text and n["phase"] not in ("conflict", "withdrawn"):
         if n["change"] != "cancelled":

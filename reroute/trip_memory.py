@@ -1,6 +1,8 @@
-"""#162. 사용자 토큰으로만 Supabase Auth와 PostgREST를 호출한다."""
+"""#162. 사용자 토큰으로 여행을 관리한다. 감지 작업에는 여행별 기획 쓰기 권한만 준다."""
 
+import hashlib
 import os
+import secrets
 from collections import OrderedDict
 from contextlib import contextmanager
 from copy import deepcopy
@@ -11,12 +13,20 @@ from uuid import UUID
 import httpx
 from fastapi import HTTPException, Request
 from langsmith import tracing_context
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+)
 
 from reroute import personal_gmail
 from reroute import travel_preferences as prefs
 from reroute import trip_history as history
 from reroute.agent import tools_read
+from reroute.gates import trip_plan
 from reroute.pipeline import slack_watch
 from reroute.tools import policy
 from reroute.types import TripState
@@ -108,6 +118,13 @@ class TripRow(BaseModel):
     itinerary: history.Itinerary | None = None
     chat_log: list[history.Message] = []
     finished_at: AwareDatetime | None = None
+    slack_plans: list[trip_plan.SavedPlan] = Field(default_factory=list)
+    slack_plan_writer: str | None = Field(default=None, exclude=True, repr=False)
+
+    @field_validator("slack_plans", mode="before")
+    @classmethod
+    def valid_plans(cls, value):
+        return trip_plan.validated(value)
 
 
 def snapshot(session):
@@ -205,6 +222,26 @@ class Store:
 
     def save(self, row: TripRow, changes) -> TripRow:
         return self._row("PATCH", row.id, row.revision, json={"revision": row.revision + 1, **changes})
+
+    def open_plans(self, row: TripRow):
+        """소유자 인증으로 감지 한 건의 쓰기 권한만 발급한다. JWT와 Store를 작업에 넘기지 않는다."""
+        secret = secrets.token_hex(32)
+        registered = self._row("PATCH", row.id, row.revision,
+                               json={"slack_plan_writer": hashlib.sha256(secret.encode()).hexdigest()})
+        url, key = self.url, self.headers["apikey"]
+        owner, trip = str(self.owner), str(row.id)
+
+        def write(plans):
+            try:
+                result = httpx.request("POST", url + "/rest/v1/rpc/save_slack_plans",
+                                       headers={"apikey": key}, timeout=3, follow_redirects=False,
+                                       json={"p_trip": trip, "p_owner": owner, "p_key": secret,
+                                             "p_plans": [p.model_dump(mode="json") for p in plans]})
+                return result.is_success and result.json() is True
+            except (httpx.HTTPError, ValueError):
+                return False
+
+        return registered.slack_plans, write
 
     def save_onboarding(self, row, memory, changes):
         revision, shared = changes
@@ -314,6 +351,7 @@ def release_custom_watch(store: Store, trip_id: UUID) -> None:
     session = _active.get((store.url, store.owner, trip_id))
     if session and session.get("scenario_id") == "custom":
         slack_watch.release(session)
+        session["slack_plans"] = slack_watch.saved_plans(session)
         session.pop("slack_watch", None)
         session.pop("slack_pending", None)
         session.pop("pending_taxi", None)
@@ -409,8 +447,21 @@ def journey(store: Store, request: Request, reset_id: str | None = None, initial
             if reset_id is not None and raw and row.itinerary:
                 # 재시작과 명시적인 시연 초기화를 구분해 지운 판단이 부활하지 않게 한다.
                 before["itinerary"] = row.itinerary.model_dump(mode="json")
-            yield session
+            if reset_id is None:
+                session["slack_plans"] = row.slack_plans
+            if request.method == "POST" and request.url.path == "/slack/watch":
+                request.state.open_plans = lambda: store.open_plans(row)
+                try:
+                    yield session
+                finally:
+                    del request.state.open_plans
+            else:
+                yield session
             after = snapshot(session) if writing else None
+            if writing and reset_id is not None and raw and (row.slack_plans or row.slack_plan_writer):
+                after.update(slack_plans=[], slack_plan_writer=None)
+            elif writing and session.pop("close_plan_writer", False) and row.slack_plan_writer:
+                after["slack_plan_writer"] = None
             if session.pop("finish", False):
                 # 구버전 여행과 공통 취향도 종료 당시의 상태로 고정한다.
                 row = store.save(row, {**after, "finished_at": datetime.now(UTC).isoformat()})
@@ -425,8 +476,9 @@ def journey(store: Store, request: Request, reset_id: str | None = None, initial
                         row = store.save(row, {"chat_log": []})
                     else:
                         row = store.save(row, after)
-                elif request.method == "GET" and not row.finished_at and row.itinerary and row.itinerary.airport_taxi:
-                    # 여행 조회 중 감지한 운항 변경만 보존한다. 대기 중인 제안이나 메일은 저장하지 않는다.
+                elif (request.method == "GET" and request.url.path != "/slack/watch" and not row.finished_at
+                      and row.itinerary and row.itinerary.airport_taxi):
+                    # Slack 상태 조회에서 부수적으로 일정 버전을 올리지 않는다.
                     arrival = history.capture_arrival(session)
                     if arrival and arrival != row.itinerary.taxi_arrival:
                         itinerary = row.itinerary.model_copy(update={"taxi_arrival": arrival})

@@ -1,8 +1,8 @@
-# 모델 호출 판정서: Gemma · 유료 LLM · 파이썬 규칙 (희주 · 12/21)
+# 모델 호출 판정서: Gemma · 유료 LLM · 파이썬 규칙 (희주 · 12/22)
 
 > 입력 하나(메일·공항·날씨·Slack·챗봇·버튼)가 들어왔을 때 **어느 단계를 지나고, 유료 LLM과 Gemma를 몇 번 부르고, 모델이 실패하면 어떻게 끝나는지**를 LLM이 차트를 따라가며 판정할 수 있게 쓴 문서다.
 > 노드마다 ID와 종류 표시(`[규칙]`·`[Gemma]`·`[유료LLM]`·`[사람]`)가 있고, 갈림 조건은 1절 입력 필드만으로 참/거짓이 정해진다. 끝 노드(`T…`)에는 결과와 예외 시나리오 ID(9절 `X…`)가 적혀 있다.
-> 기준 코드: main(#304 머지 뒤, 12/21). 맨 앞 '한눈에'는 사람용 전체 그림이고, 판정은 0절부터 따른다. 일정 맞추기 판정 자체는 [schedule-sources-llm-rules.md](schedule-sources-llm-rules.md)에 있다.
+> 기준 코드: main(#335·#338·#340 머지 뒤) + #331(12/22). 맨 앞 '한눈에'는 사람용 전체 그림이고, 판정은 0절부터 따른다. 일정 맞추기 판정 자체는 [schedule-sources-llm-rules.md](schedule-sources-llm-rules.md)에 있다.
 
 ## 한눈에: ReRoute Deep Agent (사람용 · 판정에는 쓰지 않음)
 
@@ -15,7 +15,7 @@ flowchart TD
         I2["항공 변경 · 공항 KAC"]
         I3["날씨"]
         I4["Slack 단톡"]
-        I5["챗봇 말"]
+        I5["루티 챗봇 말"]
     end
     subgraph PRE["① 에이전트 앞: 코드 규칙 · 유료 호출 0"]
         P1["관문 gate_in<br/>정리 · 중복 · 영향 없음 거르기"]
@@ -41,7 +41,9 @@ flowchart TD
         V1 --> V2 --> V3
     end
     G["Gemma 로컬 모델<br/>Slack · 메일 읽기 보조<br/>확정은 하지 않음 · 시각은 코드가 계산"]
-    CH["챗봇 해석<br/>규칙 → Gemma → 유료 해석 1회"]
+    CH["루티 Deep Agent · 유료LLM · 한 턴 4회 · 10초<br/>규칙으로 끝나는 말은 먼저 답 · 실패하면 규칙 (6절)"]
+    SA["루티 채팅 확인 질문 · 유료LLM 1회<br/>'이렇게 정해진 게 맞나요?' · 원문·사람은 보내지 않음"]
+    PR["우선 조치 고르기 · 유료LLM · 최대 5회<br/>실제 Gmail의 지연·결항만 (4.4)"]
     H["④ 사람 승인 카드"]
     AP["반영 · 연쇄 재계산<br/>그새 바뀌었으면 적용 안 함"]
     ST[("여행 상태 · 선호 기록 · 거절 이력 · 원문 · 출처")]
@@ -54,7 +56,8 @@ flowchart TD
     A4 --> V1
     V3 --> H
     P2 -- "규칙으로 끝" --> H
-    G -- "일정 제안" --> H
+    G -- "합의된 변경만" --> SA --> H
+    P1 -. "제안 카드가 없을 때 안내만" .-> PR
     CH -- "바꿀 일정" --> H
     H -- 승인 --> AP
     AP --> ST
@@ -70,7 +73,7 @@ flowchart TD
     class P1,P2,P3,V1,V2,V3,AP rule
     class A1,A2,A3,A4 llm
     class G gemma
-    class CH llm
+    class CH,SA,PR llm
     class H human
     classDef store fill:#f3e8ff,stroke:#7e22ce
     class ST store
@@ -84,8 +87,15 @@ flowchart TD
 | ② Deep Agent | `create_deep_agent`로 만든 에이전트가 할 일 목록을 먼저 쓰고, 도구를 골라 부르고, 결과를 보고 다시 판단하다가 정해진 형식으로 결정한다. 호출 12회·입력 6만 토큰을 넘기면 결정 없이 멈춘다. | `agent.build_agent`, `make_tools`, `prompts.SYSTEM_PROMPT` |
 | ③ 에이전트 뒤 | 인용이 원문과 맞는지 검사하고, 위험 여부는 계산 결과로 다시 확인하고, 고른 대안이 통과 후보인지 본다. 초안은 코드가 쓴다. | `check_model_citations`, `_checked`, `build_drafts`, `filter_drafts` |
 | ④ 사람 | 실제 변경은 카드 승인 뒤에만. 그새 일정이 바뀌었으면 적용하지 않는다. | `api` 카드 확인 |
+| 루티 챗봇 | 규칙으로 끝나지 않는 말은 두 번째 Deep Agent가 도구 13개 중에서 골라 부른다. 숫자·카드 문구는 코드가 만들고, 변경은 카드까지만 만든다. | `routie.turn` (6절) |
+| 우선 조치 | 실제 Gmail의 지연·결항에서 먼저 할 일 하나를 고른다. 안내 문장만 바뀌고 카드·일정은 그대로다. | `gmail_priority.run` (4.4) |
+| Slack 확인 질문 | 합의로 판정이 끝난 변경만 루티 채팅에서 한 번 묻는다. 판정은 규칙과 Gemma가 끝낸 뒤다. | `slack_guide.ask_text` (7.6) |
 
-**붙어 있지만 쓰지 않는 내장 도구.** `create_deep_agent`는 파일 도구 7종(`ls`·`read_file`·`write_file`·`edit_file`·`delete`·`glob`·`grep`)과 `execute`, 하위 에이전트 `task`를 기본으로 붙인다. 우리 에이전트에도 붙어 있다. 하지만 `sample-data/cache`에 녹화된 에이전트 응답 8건에서는 한 번도 불리지 않았다(같은 8건에서 `write_todos`와 우리 도구 6개는 모두 불렸다). 도구 설명은 모델을 부를 때마다 입력 토큰에 들어간다. 뺄지, 하위 에이전트로 실제로 쓸지는 아직 정하지 않았다(12/21).
+**유료 모델을 부르는 곳은 여섯 군데다.** ② 이벤트 판정(AG·R9M), 우선 조치(PR), 예약 메일 읽기(G8), 루티 Deep Agent(CA), 챗봇 기존 해석(C11M), Slack 확인 질문(SQ4). 메일 읽기(G4)는 늘 녹화 재생이라 유료 호출이 없다. 예약 메일은 여행을 만들 때의 예약 카드에서도 같은 방식(메일당 1회)으로 읽는다.
+
+로컬 모델(Gemma)은 Slack 말고 두 곳에서 더 쓴다: 챗봇 기존 해석(C10)과, 내 일정 지도에서 문장형 제목("성산일출봉에서 해돋이")의 장소 이름을 뽑을 때(`map_places._extract`, `LOCAL_MODEL`이 있을 때만). 메일 분류 그림자(G4S)는 기록만 한다.
+
+**이벤트 판정 에이전트에 붙어 있지만 쓰지 않는 내장 도구.** `create_deep_agent`는 파일 도구 7종(`ls`·`read_file`·`write_file`·`edit_file`·`delete`·`glob`·`grep`)과 `execute`, 하위 에이전트 `task`를 기본으로 붙인다. 우리 에이전트에도 붙어 있다. 하지만 `sample-data/cache`에 녹화된 에이전트 응답 8건에서는 한 번도 불리지 않았다(같은 8건에서 `write_todos`와 우리 도구 6개는 모두 불렸다). 도구 설명은 모델을 부를 때마다 입력 토큰에 들어간다. 뺄지, 하위 에이전트로 실제로 쓸지는 아직 정하지 않았다(12/21). 루티 챗봇 에이전트는 모델에 보내기 전에 이 도구들을 뺀다(`routie._tool_filter`, `write_todos`만 남김).
 
 ## 0. LLM에 줄 때 (복사해서 시스템 프롬프트로)
 
@@ -98,7 +108,8 @@ flowchart TD
 - 다른 차트로 넘어가는 노드(→ E1, → SR0 등)는 그 차트로 이어서 따라간다. "돌아가기 → X"를 만나면 X로 돌아온다.
 - 차트 R의 ② Deep Agent 구역은 노드 AG 하나로 친다. 그 안의 D… 노드와 모든 점선 화살표는 설명용이라 따라가지도 path에 적지도 않는다.
 - 끝 노드(T…)에 닿으면 멈추고 2절 JSON 하나만 낸다. 설명 문장을 덧붙이지 않는다.
-- 유료 호출 수는 mode가 replay일 때 유료 노드를 지날 때마다 더한다: AG는 outcomes.agent_calls, R9M은 outcomes.retry_calls, 그 밖의 [유료LLM] 노드는 1(없으면 모두 1). cached면 0이다.
+- 차트 C의 노드 CA(루티 Deep Agent)도 노드 하나로 친다. 안에서 부른 도구는 path에 적지 않는다.
+- 유료 호출 수는 mode가 replay일 때 유료 노드를 지날 때마다 더한다: AG는 outcomes.agent_calls, R9M은 outcomes.retry_calls, CA는 outcomes.routie_calls, 그 밖의 [유료LLM] 노드는 1(없으면 모두 1). cached면 0이다.
 ```
 
 ## 1. 입력
@@ -112,6 +123,7 @@ flowchart TD
     "demo_key_ok": false,           // 요청의 시연 암호가 REROUTE_DEMO_KEY와 맞음 (기본 false)
     "REROUTE_GMAIL_LIVE": false,    // (기본 false)
     "REROUTE_CHAT_LIVE": false,     // (기본 false)
+    "REROUTE_CHAT_AGENT": true,     // 루티 Deep Agent (기본 true, "0"이면 꺼짐)
     "models_both_set": true,        // LLM_MODEL_SMALL·LARGE 둘 다 정해짐 (기본 true)
     "LOCAL_MODEL": null,            // 챗봇 로컬 모델 이름 (기본 없음 = 꺼짐)
     "LOCAL_MODEL_URL": "",          // (기본 http://localhost:11434/v1)
@@ -128,7 +140,7 @@ flowchart TD
     //        gate(1.1 관문 결과: pass | hold | silent_no_impact | silent_duplicate), body_has_from_time(bool)
     // mail:  signed(DKIM·DMARC 통과), verified(signed이고 등록 발신자), item(문의한 업체 예약 id|null, verified일 때만), rule_hit(G2 표의 값|none), has_signal, is_booking_mail,
     //        update_notice(bool), accept(bool)
-    // chat:  rule_handled(C4 처리기 이름|null), precheck_handled(bool), direct(bool), booking_card(bool), kind_after(answer|other)
+    // chat:  rule_handled(C4 처리기 이름|null), travel_rule(bool, C4T 이동·숙소 길 안내 규칙이 답함), precheck_handled(bool), direct(bool), booking_card(bool), kind_after(answer|other)
     // slack: 7.0 표의 필드(sensitive, command, emotion, chatter, schedule_words, clue_words, reason_words, recovered, rule,
     //        outside_trip, sit_out, flight_news, mentions_item, unread_mention, fact, open_talk, reply{…}, sg{…})
   },
@@ -148,6 +160,9 @@ flowchart TD
     "booking_tries": 0,
     "local": "ok",                  // 챗봇 로컬 모델: ok | timeout | error | bad_shape | incomplete
     "paid_chat": "ok",              // ok | cache_miss | error | timeout | bad_output
+    "routie": "ok",                 // 루티 Deep Agent: ok | partial | error | time | limit | bad_output | no_reply | validation
+    "routie_calls": 2,              // 루티 Deep Agent 안에서 부른 모델 호출 수(4 이하, 보통 2)
+    "slack_ask": "ok",              // Slack 확인 질문 문장: ok | error | rejected(검사에서 버림)
     "reserve_ok": true,             // 챗봇 유료 한도 잡기 (Supabase 포함)
     "gemma": "ok"                   // Slack Gemma: ok | timeout | error | quote_missing | unknown_item
   }
@@ -471,6 +486,36 @@ flowchart TB
 
 **모델이 낼 수 있는 결정.** 시스템 프롬프트는 모델에게 판단 5종(개입·보류·침묵·재개·정정)을 알려 준다. 코드는 개입만 검증을 거쳐 통과시키고, 항공 대안이 있는데 개입이 아니면 보류로 바꾼다. 그 밖의 결정은 모델이 낸 그대로 기록된다. 모델의 출력 형식(`AgentOutput.decision`)은 재개·정정·승인 반영·거절 기록, Slack용 `ignore_private` 같은 규칙 전용 종류도 받는다(12/21 확인). 모델이 이런 종류를 내도 **막는 코드는 없다**. 제안·초안은 개입일 때만 만들어지므로 일정이 바뀌지는 않지만, 기록과 화면의 결정 이름이 틀릴 수 있다(10절 9번).
 
+### 4.4 차트 PR: 실제 Gmail의 지연·결항에서 먼저 할 일 고르기
+
+R이 끝난 뒤, 또는 탭이 닫혀 있을 때 메일함 감시 작업에서 돈다. **결정(개입·보류)과 카드, 일정은 바꾸지 않고** 결정 이유 뒤에 안내 문장 하나를 붙인다. 문장은 코드가 쓰고 모델은 번호만 고른다.
+
+```mermaid
+flowchart TD
+    PR0{"PR0 [규칙]<br/>개인 Gmail 여행의 항공사 메일이고<br/>지연 또는 결항이며 제안 카드가 없음?"}
+    PR0 -- 아니오 --> TPR_NONE["T_PR_NONE [규칙]<br/>안내 없음 · 유료 0"]
+    PR0 -- 예 --> PR1{"PR1 [규칙]<br/>REROUTE_GMAIL_LIVE and 모드가 replay?"}
+    PR1 -- 아니오 --> TPR_NONE
+    PR1 -- 예 --> PR2{"PR2 [규칙]<br/>도착 전에 이미 시작·마감되는 당일 일정이 있거나<br/>결항이고 당일 일정이 남아 있음?"}
+    PR2 -- 아니오 --> TPR_VER["T_PR_VERIFY [규칙]<br/>확인 방법만 안내 · 유료 0<br/>짐 찾는 시간 · 대체편 확인"]
+    PR2 -- 예 --> PR3{"PR3 [규칙]<br/>오늘 남은 호출이 2회 이상?<br/>최대 5회를 먼저 잡고 남으면 돌려줌"}
+    PR3 -- 아니오 --> TPR_HOLD["T_PR_HOLD [규칙]<br/>'우선 조치를 정하지 못했어요'"]
+    PR3 -- 예 --> PRM["PRM [유료LLM]<br/>Deep Agent · 읽기 도구 3개 · 호출당 8초<br/>근거 구절과 일정 종류·시각만 보냄 · 원문 없음"]
+    PRM --> PR4{"PR4 [규칙]<br/>도구 셋을 모두 읽었고, 근거 구절이 같고,<br/>고른 번호가 가능한 번호?"}
+    PR4 -- "아니오 · 오류 · 0번" --> TPR_HOLD
+    PR4 -- 예 --> TPR_ADV["T_PR_ADVICE [사람]<br/>'도착 전에 이미 마감되는 일정은 …이에요.<br/>렌터카 업체에 먼저 문의하세요'"]
+
+    classDef rule fill:#eeeeee,stroke:#888
+    classDef llm fill:#ffe5cc,stroke:#d9480f
+    classDef human fill:#dbe9ff,stroke:#1c64f2
+    class PR0,PR1,PR2,PR3,PR4,TPR_NONE,TPR_VER,TPR_HOLD rule
+    class PRM llm
+    class TPR_ADV human
+```
+
+- 같은 소식을 탭과 감시 작업이 함께 보면 저장된 결과를 다시 쓴다. 보여 줄 때 일정이 그새 달라졌으면 "이전 판단을 보류했어요"로 바꾼다(`advice`의 지문 비교).
+- 이 차트의 노드는 이벤트 판정의 path에 적지 않는다(안내 문장만 바뀐다). 호출 수는 하루 상한 100에 센다.
+
 ## 5. 차트 G: Gmail 메일
 
 ```mermaid
@@ -527,7 +572,9 @@ flowchart TD
 
 booking_cancelled·rebooked 이벤트는 G6과 G9를 **둘 다** 지난다(일정 맞추기 + 관문 보류). 재예약(rebooked)은 G5가 아니라 재예약 소식 규칙으로 일정 맞추기에도 간다.
 
-## 6. 차트 C: 챗봇
+## 6. 차트 C: 루티 챗봇
+
+루티 챗봇은 **Deep Agent가 도구를 골라 답하는 길(CA)이 기본**이다(#340). 규칙으로 확실히 끝나는 말은 에이전트 앞에서 답하고, 녹화 재생이거나 `REROUTE_CHAT_AGENT=0`이면 기존 해석 길(C6~C12)로 간다. 에이전트가 실패하면 **유료 모델을 다시 부르지 않고** 규칙으로 답한다.
 
 ```mermaid
 flowchart TD
@@ -537,9 +584,19 @@ flowchart TD
     C2 -- 예 --> TC_SL["T_C_SLACK_CMD [규칙]<br/>유료 0"]
     C2 -- 아니오 --> C3{"C3 [규칙]<br/>Slack 근거 질문 and<br/>(session.slack_watch_active 또는 Slack 녹화 재생 중)?"}
     C3 -- 예 --> TC_EV["T_C_EVIDENCE [규칙]<br/>유료 0"]
-    C3 -- 아니오 --> C4{"C4 [규칙]<br/>input.rule_handled?<br/>택시 견적 · 실내 · 근처 · 여행 고르기 · '바꿨어' · 되돌리기·연속"}
+    C3 -- 아니오 --> C4{"C4 [규칙]<br/>input.rule_handled?<br/>택시 견적 · 실내 · 근처 · 직전 후보 번호 · '바꿨어' · 되돌리기·연속"}
     C4 -- 예 --> TC_RULE["T_C_RULE [규칙]<br/>규칙 답 · 유료 0"]
-    C4 -- 아니오 --> C5{"C5 [규칙]<br/>mode == cached and session.owned_trip and<br/>env.REROUTE_CHAT_LIVE and env.models_both_set?"}
+    C4 -- 아니오 --> C4A{"C4A [규칙]<br/>env.REROUTE_CHAT_AGENT and mode ≠ cached?"}
+
+    C4A -- 예 --> CA["CA [유료LLM] 루티 Deep Agent (6.1)<br/>도구 13개 중에서 골라 부르고 결과를 고름<br/>한 턴 4회 · 10초 · 호출당 8초 · 재시도 없음"]
+    CA --> CAX{"CAX outcomes.routie"}
+    CAX -- "ok · partial" --> C13
+    CAX -- "error · time · limit · bad_output · no_reply · validation" --> CF["CF [규칙]<br/>규칙만으로 답 · 유료 재호출 없음 · X37<br/>이동 안내 → 사전 검사 → 규칙 해석"]
+    CF --> C13
+
+    C4A -- 아니오 --> C4T{"C4T [규칙]<br/>input.travel_rule?<br/>이동 수단 · 숙소 가는 길"}
+    C4T -- 예 --> TC_RULE
+    C4T -- 아니오 --> C5{"C5 [규칙]<br/>mode == cached and session.owned_trip and<br/>env.REROUTE_CHAT_LIVE and env.models_both_set?"}
     C5 -- 예 --> C5M["C5M mode = A1~A3 결과(공개 서버 무시)"]
     C5 -- 아니오 --> C6
     C5M --> C6{"C6 [규칙]<br/>input.precheck_handled?<br/>수정 번호 · 수하물·픽업 · 'N분 늦으면?' · 선택지 번호"}
@@ -562,15 +619,15 @@ flowchart TD
     C11X -- ok --> C12["C12 [규칙]<br/>해석 검사 _guard · X32"]
     C13R & C13R1 & C12 --> C13{"C13 [규칙]<br/>답·카드 만들기 · input.kind_after == answer?"}
     C13 -- 예 --> E1C["→ E1 이벤트 차트<br/>(user_answer) · 상한이면 429 · X33"]
-    C13 -- 아니오 --> TC_CARD["T_C_REPLY [사람]<br/>답 또는 확인 카드"]
+    C13 -- 아니오 --> TC_CARD["T_C_REPLY [사람]<br/>답 또는 확인 카드 · 바꾸는 일은 카드 승인 뒤에만"]
 
     classDef rule fill:#eeeeee,stroke:#888
     classDef gemma fill:#d8f3dc,stroke:#2d6a4f
     classDef llm fill:#ffe5cc,stroke:#d9480f
     classDef human fill:#dbe9ff,stroke:#1c64f2
-    class C1,C2,C3,C4,C5,C5M,C6,C7,C8,C9,C10X,C11,C11X,C12,C13,C13R,C13R1,TC_SL,TC_REP,TC_EV,TC_RULE rule
+    class C1,C2,C3,C4,C4A,C4T,CAX,CF,C5,C5M,C6,C7,C8,C9,C10X,C11,C11X,C12,C13,C13R,C13R1,TC_SL,TC_REP,TC_EV,TC_RULE rule
     class C10 gemma
-    class C11M llm
+    class CA,C11M llm
     class TC_CARD human
 ```
 
@@ -579,7 +636,12 @@ flowchart TD
 | C1 | `session.repeat_request` (같은 `request_id`의 답이 이미 있음) | T_C_REPEAT | C2 |
 | C2 | Slack 제어 명령 | T_C_SLACK_CMD | C3 |
 | C3 | Slack 근거 질문 and (`session.slack_watch_active` 또는 Slack 녹화 재생 중) | T_C_EVIDENCE | C4 |
-| C4 | `input.rule_handled`가 있음(택시 견적 → 실내 → 근처 → 여행 고르기 → "바꿨어" → 되돌리기·연속 요청 순서) | T_C_RULE | C5 |
+| C4 | `input.rule_handled`가 있음(택시 견적 → 실내 → 근처 → 직전 카드의 후보 번호 → "바꿨어" → 되돌리기·연속 요청 순서). 연속 요청인데 규칙이 카드 없이 "하나씩 말해 달라"고만 할 문장은, 에이전트가 켜져 있으면 답하지 않고 넘긴다 | T_C_RULE | C4A |
+| C4A | `env.REROUTE_CHAT_AGENT` and `mode != "cached"`. 녹화 재생에는 아직 에이전트 녹화가 없어 기존 해석 녹화를 쓴다 | CA | C4T |
+| CA | 루티 Deep Agent 전체. path에 `CA`를 적고 유료 호출을 `outcomes.routie_calls`(없으면 1)만큼 더한다. 호출마다 하루 상한을 먼저 잡고, 못 잡으면 그 자리에서 멈춘다(`limit`) | CAX | — |
+| CAX | `outcomes.routie`: `partial`은 정리 호출 전에 10초가 다 되어, 이미 부른 도구 결과를 코드가 순서대로 조합한 것 | 차트 화살표 | — |
+| CF | 이동 안내 규칙 → C6·C7·C8과 같은 검사 → 규칙 해석. Gemma도 유료 모델도 부르지 않는다 | C13 | — |
+| C4T | `input.travel_rule` (에이전트가 켜져 있으면 이 일은 도구 `list_transport_options`·`get_lodging_transport`가 한다) | T_C_RULE | C5 |
 | C5 | `mode == "cached"` and `session.owned_trip` and `env.REROUTE_CHAT_LIVE` and `env.models_both_set` | C5M | C6 |
 | C6 | `input.precheck_handled` | T_C_RULE | C7 |
 | C7 | `input.direct` | C13 | C8 |
@@ -590,9 +652,49 @@ flowchart TD
 | C11X | `outcomes.paid_chat` 값으로 갈림 | 차트 화살표 | — |
 | C13 | `input.kind_after == "answer"` | E1 | T_C_REPLY |
 
-## 7. 차트 S: Slack (유료 LLM 없음)
+C5M으로 모드가 replay로 바뀌어도 에이전트는 쓰지 않는다. 에이전트를 쓸지는 바뀌기 전 모드로 정한다.
 
-Slack 메시지는 유료 LLM을 부르지 않는다. 판정은 **규칙이 먼저, Gemma는 읽기만, 새 시각은 코드가 계산, 확정은 사람이 카드로** 한다. Gemma는 메시지 하나에 많아야 한 번 부른다(SG1). 민감한 메시지는 Gemma에 보내지 않는다.
+### 6.1 CA 안쪽: 루티 Deep Agent (설명용 · path에 적지 않음)
+
+```mermaid
+flowchart TD
+    K0["K0 [규칙]<br/>여행 정보 + 지금 시각 + 최근 대화 8줄 + 마지막 말"] --> K1{"K1 [규칙]<br/>시간이 남음? 지난 시간 + 가장 오래 걸린 호출 ≤ 10초<br/>하루 상한을 1회 잡음? · 4회 이하?"}
+    K1 -- "아니오 · 시간 · 부른 도구가 있음" --> K6
+    K1 -- "아니오 · 그 밖" --> KX["실패 → CF 규칙"]
+    K1 -- 예 --> K2["K2 [유료LLM]<br/>도구 고르기 · 복합 요청이면 write_todos로 짧은 계획<br/>서로 독립인 조회는 한 번에"]
+    K2 -- "조회" --> KR["get_trip_status · search_trip_knowledge<br/>get_booking_card · list_transport_options<br/>get_lodging_transport · recommend_places<br/>report_self_delay · pick_from_last_list"]
+    K2 -- "변경 제안 · 카드만" --> KP["propose_edit · propose_add<br/>propose_option · propose_alternative_decision"]
+    K2 -- "루티 질문에 답" --> KA["answer_pending_question"]
+    KR & KP & KA -- "코드가 만든 결과 R1, R2 …" --> K1
+    K2 -- "다 봤다" --> K5["K5 [유료LLM] RoutieReply<br/>보여 줄 결과 번호 · 변경 카드 최대 1개<br/>숫자 없는 첫 문장 · 되물음"]
+    K5 --> K6{"K6 [규칙] 조합과 검사<br/>모델 문장에 숫자·'바꿨어요'가 있으면 버림<br/>변경 카드의 시각·분·금액·방향이 사용자 말에 있나?"}
+    K6 -- "맞음" --> KO["코드가 쓴 문구를 순서대로 이어 답<br/>여러 단계면 '루티가 한 일' 한 줄"]
+    K6 -- "사용자가 말하지 않은 값 · 조회 결과는 있음" --> KQ["카드는 빼고 조회 결과 + 되묻기"]
+    K6 -- "보여 줄 것이 없음" --> KX
+
+    classDef rule fill:#eeeeee,stroke:#888
+    classDef llm fill:#ffe5cc,stroke:#d9480f
+    classDef tool fill:#fff8db,stroke:#b08800
+    class K0,K1,K6,KO,KQ,KX rule
+    class K2,K5 llm
+    class KR,KP,KA tool
+```
+
+| 나눈 일 | 모델 | 코드 |
+|---|---|---|
+| 말 이해·도구 고르기·순서 | ○ | |
+| 금액·시각 계산, 경고 문구, 카드 내용 | | ○ (`chat.respond`, `travel_choices` 등 기존 처리기) |
+| 조건·부정 말("싸면 승인해") 막기 | | ○ (`_guard`, X32) |
+| 지어낸 숫자 막기 | | ○ (`_said_numbers_ok`, `_clean_line`) |
+| 일정 바꾸기 | | 카드까지만. 실행은 `/chat/confirm` |
+
+도구는 세션을 바꾸지 않는다. 결과는 그 턴의 저장소에만 쌓이고, 마지막에 서버가 한 번 반영한다. 파일 도구와 하위 에이전트 `task`는 모델에 보내기 전에 뺀다.
+
+## 7. 차트 S: Slack (판정에는 유료 LLM 없음)
+
+Slack 메시지를 **판정할 때는** 유료 LLM을 부르지 않는다. 판정은 **규칙이 먼저, Gemma는 읽기만, 새 시각은 코드가 계산, 확정은 사람이 카드로** 한다. 민감한 메시지는 Gemma에 보내지 않는다. 유료 LLM(GPT)은 판정이 끝난 뒤 한 곳에서만 쓴다: 합의로 보이는 변경을 루티 채팅에서 확인차 묻는 문장(7.6 SQ). 여기에도 일정 이름과 시각만 보내고 원문·사람은 보내지 않는다.
+
+Gemma가 메시지 하나를 볼 때 부르는 횟수: 메시지 읽기(SG1)는 많아야 한 번이다. "ㅇㅋ" 같은 짧은 대답은 그 대신, 또는 그 앞에 입장 읽기(`stance`)를 하고, 열린 변경 제안과 기획이 둘 다 있으면 입장 읽기가 두 번이 된다. 알림 문장 쓰기(7.6)는 판정이 끝난 뒤 뒤에서 따로 한다.
 
 ### 한눈에: Slack 판정 여섯 단계 (사람용)
 
@@ -600,7 +702,11 @@ Slack 메시지는 유료 LLM을 부르지 않는다. 판정은 **규칙이 먼�
 
 ```mermaid
 flowchart TD
-    M(["Slack 메시지"]) --> P1{"① 민감 정보가 있나?<br/>계좌 · 전화 · 주소 · 돈 · 비밀번호"}
+    M(["Slack 메시지"]) --> P0{"⓪ 여행 기간이 정해졌나?<br/>날짜 있는 일정이 하나라도 있나"}
+    P0 -- 예 --> P1
+    P0 -- "아니오 · 민감·지시·사정·감정 아님" --> P0A["여행 기획 기록 (차트 ST)<br/>날짜·시각·무엇·누가 동의했는지만 · 원문 없음<br/>누가 동의하기 전에는 화면에 안 보임<br/>일정·카드는 그대로 · 기획이 아니면 ①로"]
+    P0A -. "기획 대화가 아님" .-> P1
+    P1{"① 민감 정보가 있나?<br/>계좌 · 전화 · 주소 · 돈 · 비밀번호"}
     P1 -- 예 --> P1A["규칙으로만 본다 · Gemma에 보내지 않음<br/>일정 변화만 인용 없이 남기고 나머지는 버림"]
     P1 -- 아니오 --> P2{"② 방금 나온 제안에 대한<br/>짧은 대답인가?"}
     P2 -- 예 --> P2A["동의면 확정 후보<br/>반대 · 다른 시각 · 어느 제안인지 모르면 단서"]
@@ -611,10 +717,10 @@ flowchart TD
     P3 -- 아니오 --> P4["④ 읽기<br/>규칙이 먼저 읽고 Gemma가 한 번 더 읽음<br/>어느 일정 · 끝난 일·제안·단서 · 근거 구절"]
     P4 --> P5["⑤ 합치기<br/>새 시각은 코드가 원문에서 계산<br/>둘이 엇갈리면 단서로 낮춤 · Gemma 혼자 확정 못 함"]
     P5 --> P6{"⑥ 결과"}
-    P6 -- 확정 --> R1["확인 카드<br/>사용자가 승인해야 반영<br/>승인 직전 Slack 다시 읽기 · 날씨 검사<br/>렌터카·항공·숙소는 업체 문의만"]
-    P6 -- 제안 --> R2["알림만<br/>반대 없이 넘어가면 루티가 사용자에게 확인"]
-    P6 -- 단서 --> R3["알림만 · 일정 그대로"]
-    P6 -- 없음 --> R4["버림 · 원문 저장 안 함"]
+    P6 -- 확정 --> RQ["루티가 채팅에서 한 번 물음 · GPT<br/>'9시로 미루기로 한 것 같아요. 앱 일정도 바꿀까요?'<br/>일정 이름·시각만 보냄 · 공개 서버·키 없음이면 틀 문장"]
+    RQ --> R1["확인 카드<br/>사용자가 승인해야 반영<br/>승인 직전 Slack 다시 읽기 · 날씨 검사<br/>렌터카·항공·숙소는 업체 문의만"]
+    P6 -- "제안 · 단서 · 반대 · 철회" --> R2["침묵 · 화면에 띄우지 않음<br/>기록은 남겨 뒤에 동의가 오면 확정<br/>시각만 못 정한 합의 · 항공편 소식은 물음"]
+    P6 -- 없음 --> R4["버림 · 원문 저장 안 함<br/>'7시에 조식' 같은 새 계획이면 기획 후보로만 (ST)"]
     P2A --> P6
     P1A --> P6
     P3R --> P6
@@ -622,9 +728,11 @@ flowchart TD
     classDef rule fill:#eeeeee,stroke:#888
     classDef gemma fill:#d8f3dc,stroke:#2d6a4f
     classDef human fill:#dbe9ff,stroke:#1c64f2
-    class P1,P1A,P2,P2A,P3,P3B,P3C,P3R,P5,P6,R4 rule
+    classDef llm fill:#ffe5cc,stroke:#d9480f
+    class P0,P1,P1A,P2,P2A,P3,P3B,P3C,P3R,P5,P6,R2,R4 rule
     class P4 gemma
-    class R1,R2,R3 human
+    class RQ llm
+    class P0A,R1 human
 ```
 
 | 어느 길로 가도 지켜지는 것 | 확인하는 테스트 |
@@ -636,21 +744,26 @@ flowchart TD
 | "옮겼어"처럼 옮기는 말인데 어느 일정인지 모르면 새 일정으로 확정하지 않는다 | `test_slack_flowchart::test_move_without_known_item_is_not_a_new_confirmed_plan` |
 | 일정은 확인 카드를 사용자가 승인해야만 바뀌고, 승인 직전에 Slack을 다시 읽는다 | `test_slack_cards::test_unconfirmed_never_gets_a_card`, `test_stale_approval_never_writes`, `test_live_approval_rereads_selected_room_before_poll_interval` |
 | 원문은 저장하지 않고 일정에 관한 짧은 인용만 남긴다 | `test_slack_evidence`, `test_schedule_change`의 `ignored` 검사 |
-| Gemma는 메시지당 많아야 한 번, 8초 안에 답이 없으면 규칙 결과만 쓴다 | `test_slack_flowchart::test_one_gemma_call_per_message`, `test_local_slack::test_warm_loads_the_model_in_the_background_one_at_a_time` |
+| 여행 기간(날짜 있는 일정)이 없으면 일정을 바꾸지 않고 기획 기록만 남긴다. 원문 대신 뽑은 값(날짜·시각·장소·활동·동의한 사람)만 | `test_trip_plan` |
+| 합의되지 않은 제안·단서·반대는 화면과 루티 채팅에 띄우지 않는다. 기획도 누가 동의하기 전에는 보이지 않는다 | `test_slack_recalculate`, `test_trip_memory` |
+| 루티 채팅의 확인 질문은 합의된 변경마다 한 번만, 원문·사람 없이 묻는다 | `test_slack_recalculate::test_agreed_change_is_asked_once_in_routie_chat`, `test_slack_guide` |
+| Gemma의 메시지 읽기(SG1)는 메시지당 많아야 한 번, 8초 안에 답이 없으면 규칙 결과만 쓴다 | `test_slack_flowchart::test_one_gemma_call_per_message`, `test_local_slack::test_warm_loads_the_model_in_the_background_one_at_a_time` |
 
 ### 세부 차트 (LLM 판정·코드 검토용)
 
-차트는 여섯 개다. 메시지 하나는 S1에서 시작해 끝 노드(`T_…`)에서 멈춘다. 중간에 다른 차트로 넘어가는 노드(`→ SR0` 등)를 만나면 그 차트를 따라가고, 거기서 "돌아가기"를 만나면 적힌 노드로 돌아온다.
+차트는 일곱 개다. 메시지 하나는 S0T에서 시작해 끝 노드(`T_…`)에서 멈춘다. 중간에 다른 차트로 넘어가는 노드(`→ SR0` 등)를 만나면 그 차트를 따라가고, 거기서 "돌아가기"를 만나면 적힌 노드로 돌아온다.
 
 | 차트 | 하는 일 | 코드 |
 |---|---|---|
-| S | 메시지 판정 순서 | `channel_filter._handle` |
+| S | 메시지 판정 순서 | `channel_filter.handle`, `channel_filter._handle` |
+| ST | 여행 기간이 없을 때 기획 기록, 기간이 있을 때 새 계획 후보 | `channel_filter._planning`, `channel_filter._new_plan`, `trip_plan.note` |
 | SR | 방금 나온 제안·확정에 대한 짧은 대답 | `channel_filter._reply` |
 | SL | 규칙이 잡담으로 버리려는 말을 Gemma가 한 번 더 봄 | `channel_filter._second_look` |
 | SG | Gemma 읽기와 규칙 결과 합치기 | `local_slack.review` |
 | SD | 감지 기록과 결과 종류 | `channel_filter._schedule` |
 | SN | 다음 메시지가 왔을 때 열린 제안 정리 | `channel_filter._settle` |
 | SP | 알림 패널과 승인 카드(화면을 그릴 때·승인할 때) | `slack_evidence.notices`, `slack_cards` |
+| SQ | 루티 채팅에서 확인차 묻기(감지 상태를 조회할 때) | `api._ask_slack_changes`, `slack_guide.ask_text` |
 
 ### 7.0 Slack 입력 필드 (`input` 안, 없으면 false·none)
 
@@ -665,6 +778,7 @@ flowchart TD
 | `reason_words` | 병원·아파·감기·연애·데이트 같은 사정 | `REASON_WORDS` |
 | `recovered` | 바로 앞 변화가 "아파서" 바뀐 것이고, 그때 아팠던 바로 그 사람이 "다 나았어"라고 함(감정 낱말 없음, 말한 사람을 앎) | `_recovered` |
 | `rule` | 규칙 감지 결과: `confirmed` · `proposed` · `clue` · `none` | `_detect` |
+| `no_trip_period` | 날짜(시각)가 있는 일정 항목이 하나도 없음(`trip_span`이 없음). 이름만 지은 새 여행 등 | `channel_filter.trip_span` |
 | `outside_trip` | 감지가 **새 약속**이고 그 날짜가 여행 기간(첫 일정 전날 ~ 마지막 일정 다음 날) 밖 | `_outside_trip` |
 | `sit_out` | "난 빠질게", "너네끼리 다녀와"처럼 말한 사람만 빠짐 | `schedule_change.sit_out` |
 | `flight_news` | 여행자 항공편의 결항·지연·시각 변경 소식(내 비행기·다른 편명·다른 사람 비행기·지난 일은 아님) | `_flight_clue` |
@@ -681,7 +795,10 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    S0(["S0 Slack 메시지<br/>live 감시 또는 E2에서"]) --> S1{"S1 [규칙]<br/>input.sensitive?"}
+    S0(["S0 Slack 메시지<br/>live 감시 또는 E2에서"]) --> S0T{"S0T [규칙]<br/>no_trip_period and not (sensitive or command<br/>or reason_words or emotion)?"}
+    S0T -- 예 --> S0P["S0P [규칙]<br/>→ ST0 · 기획 대화가 아니면 S1로 돌아옴"]
+    S0P -- "기획 아님" --> S1
+    S0T -- 아니오 --> S1{"S1 [규칙]<br/>input.sensitive?"}
     S1 -- 예 --> S1A{"S1A [규칙]<br/>command or emotion or chatter?"}
     S1A -- 예 --> TS_SEN["T_S_SENSITIVE [규칙]<br/>버림 ignore_sensitive · 원문 저장 안 함<br/>Gemma에 보내지 않음"]
     S1A -- 아니오 --> S1B{"S1B [규칙]<br/>schedule_words and rule ≠ none?"}
@@ -729,12 +846,13 @@ flowchart TD
 
     classDef rule fill:#eeeeee,stroke:#888
     classDef human fill:#dbe9ff,stroke:#1c64f2
-    class S1,S1A,S1B,S1C,S1D,S1E,S2,S2D,S3,S4,S4D,S5,S5A,S5D,S6,S7,S7L,S8,S9,S9L,S10,S11,S11A,S11D,S12,S13,S14,S15,S15D,S16,S17,TS_SEN,TS_SENF,TS_PRIV,TS_CMD rule
+    class S0T,S0P,S1,S1A,S1B,S1C,S1D,S1E,S2,S2D,S3,S4,S4D,S5,S5A,S5D,S6,S7,S7L,S8,S9,S9L,S10,S11,S11A,S11D,S12,S13,S14,S15,S15D,S16,S17,TS_SEN,TS_SENF,TS_PRIV,TS_CMD rule
     class TS_FLIGHT,TS_FLAG,TS_CLUE,TS_PLAN human
 ```
 
 | ID | 조건 | 예 → | 아니오 → |
 |---|---|---|---|
+| S0T | `no_trip_period` and not (`sensitive` or `command` or `reason_words` or `emotion`) | ST0 (기획 대화가 아니면 S1) | S1 |
 | S1 | `sensitive` | S1A | S2 |
 | S1A | `command` or `emotion` or `chatter` | T_S_SENSITIVE | S1B |
 | S1B | `schedule_words` and `rule != none` | S1C | S1E |
@@ -759,7 +877,7 @@ flowchart TD
 | S16 | `clue_words` | S17 | T_S_PRIVATE |
 | S17 | `fact` | T_S_PLAN | T_S_CLUE |
 
-메시지 판정이 끝나면(어느 끝 노드든) **SN**으로 앞서 열린 제안을 정리한다. SN은 이번 메시지의 결과를 바꾸지 않는다.
+메시지 판정이 끝나면(어느 끝 노드든) **SN**으로 앞서 열린 제안을 정리한다. SN은 이번 메시지의 결과를 바꾸지 않는다. 감지 기록이 늘지 않았고 결과가 버림(`ignore_*`)이면 마지막으로 **새 계획 후보인지** 본다(7.7 "기간이 있는 여행"). 이것도 이번 결과를 바꾸지 않는다.
 
 ### 7.2 차트 SR: 방금 나온 제안·확정에 대한 짧은 대답
 
@@ -782,14 +900,28 @@ flowchart TD
     SR5A -- 예 --> TSR_OTHER["T_SR_OTHER_TIME [사람]<br/>단서 · 제안과 다른 시각을 말함"]
     SR5A -- 아니오 --> SRB
     SR5 -- 아니오 --> SR6{"SR6 [규칙]<br/>disagree or (제안 뒤 stay) or 부정된 동의?"}
-    SR6 -- 예 --> SR6T{"SR6T [규칙]<br/>제안 뒤 stay이거나 짧은 반대만 있는 말이거나<br/>시각·그 일정 낱말이 있음?"}
+    SR6 -- 예 --> SR6G{"SR6G [Gemma]<br/>켜져 있으면 입장 읽기(reply.stance)<br/>앞 대화 원문 + 대답하는 줄 번호"}
+    SR6G -- "unrelated 또는 다른 줄에 단 대답 · '아르떼뮤지엄' 뒤 '최악이다'" --> SRB
+    SR6G -- "agree" --> TSR_DIFF["T_SR_DIFF [사람]<br/>단서 · 규칙과 로컬 모델 판단 다름"]
+    SR6G -- "disagree" --> TSR_NO
+    SR6G -- "꺼짐 · 답 없음" --> SR6T{"SR6T [규칙]<br/>제안 뒤 stay이거나 짧은 반대만 있는 말이거나<br/>시각·그 일정 낱말이 있음?"}
     SR6T -- "아니오 · 다른 화제의 부정" --> SRB
     SR6T -- 예 --> TSR_NO["T_SR_OBJECTION [사람]<br/>단서 · 반대 의견(확정 뒤 반대 · 제안한 사람이면 거둠)<br/>일정 그대로 · X35"]
     SR6 -- 아니오 --> SR7{"SR7 [규칙]<br/>agree_word? ㅇㅋ · 좋아 · 콜 · 그러자"}
-    SR7 -- 아니오 --> SRB
+    SR7 -- 아니오 --> SR7G{"SR7G [Gemma]<br/>켜져 있고, 이 제안 줄에 단 대답이라고 짚음?<br/>'너가 돈 다 낼거야?' · '그럼 그걸로'"}
+    SR7G -- "agree(제안일 때)" --> TSR_GAGREE["T_SR_GEMMA_AGREE [사람]<br/>단서 · 로컬 모델이 동의로 읽음<br/>Gemma 혼자서는 확정하지 않는다"]
+    SR7G -- "disagree" --> TSR_NO
+    SR7G -- "아니오 · 꺼짐" --> SRB
     SR7 -- 예 --> SR8{"SR8 [규칙]<br/>열린 것이 확정이거나 same_speaker?"}
     SR8 -- 예 --> SRB
-    SR8 -- 아니오 --> SR8T{"SR8T [규칙]<br/>동의가 제안을 향함?<br/>짧은 동의만 · 동의 낱말로 시작 · 시각·그 일정 낱말이 있음"}
+    SR8 -- 아니오 --> SR8G{"SR8G [Gemma]<br/>켜져 있으면 입장 읽기(reply.stance)<br/>동의 + 대답한 줄이 이 제안(또는 그 제안에 대한 동의)?"}
+    SR8G -- "agree · 제안 줄" --> SR9
+    SR8G -- "unrelated · 다른 줄에 단 동의<br/>'그래 바다앞 가게 찾아보자' · '협재 해변?' 뒤 '좋아'" --> SRB
+    SR8G -- "disagree" --> TSR_DIFF
+    SR8G -- "답 없음 · 줄을 못 짚음" --> SR8M{"SR8M [규칙]<br/>동의가 제안을 향함?(SR8T와 같은 기준)"}
+    SR8M -- 예 --> TSR_MISS["T_SR_GEMMA_MISSING [사람]<br/>단서 · 로컬 모델이 동의를 확인하지 못함<br/>켜져 있는데 답이 없으면 규칙만으로 확정하지 않는다"]
+    SR8M -- 아니오 --> SRB
+    SR8G -- 꺼짐 --> SR8T{"SR8T [규칙]<br/>동의가 제안을 향함?<br/>짧은 동의만 · 동의 낱말로 시작(뒤에 다른 새 제안이 없을 때) · 시각·그 일정 낱말이 있음"}
     SR8T -- "아니오 · '오늘 날씨 좋다'" --> SRB
     SR8T -- 예 --> SR9{"SR9 [규칙]<br/>rival_open and 시각 없이 동의만?"}
     SR9 -- 예 --> TSR_WHICH["T_SR_WHICH [사람]<br/>단서 · 어느 제안에 동의했는지 모름"]
@@ -799,8 +931,10 @@ flowchart TD
 
     classDef rule fill:#eeeeee,stroke:#888
     classDef human fill:#dbe9ff,stroke:#1c64f2
-    class SR0,SR1,SR2,SR2A,SR3,SR4,SR4D,SR5,SR5A,SR6,SR6T,SR7,SR8,SR8T,SR9,SRA,SRB,SRC rule
-    class TSR_GIVE,TSR_OTHER,TSR_NO,TSR_WHICH,TSR_HOLD human
+    classDef gemma fill:#fff4d6,stroke:#c28a00
+    class SR0,SR1,SR2,SR2A,SR3,SR4,SR4D,SR5,SR5A,SR6,SR6T,SR7,SR8,SR8T,SR8M,SR9,SRA,SRB,SRC rule
+    class SR6G,SR7G,SR8G gemma
+    class TSR_GIVE,TSR_OTHER,TSR_NO,TSR_WHICH,TSR_HOLD,TSR_DIFF,TSR_GAGREE,TSR_MISS human
 ```
 
 | ID | 조건 (`reply.*`) | 예 → | 아니오 → |
@@ -852,7 +986,7 @@ Gemma가 꺼져 있으면 SG0에서 결과가 없고 SL3도 거짓이라 늘 T_S
 flowchart TD
     SG0{"SG0 [규칙]<br/>Gemma 켜짐?<br/>REROUTE_LOCAL_SLACK=1 · CI·공개 서버·Render 아님<br/>주소가 https 또는 이 컴퓨터·사설망·Tailscale"}
     SG0 -- "아니오 · X17" --> SGR["결과 = 규칙 그대로"]
-    SG0 -- 예 --> SG1["SG1 [Gemma]<br/>읽기 · 8초 · gemma_calls +1<br/>일정 · 끝난 일·제안·단서·무관 · 근거 구절"]
+    SG0 -- 예 --> SG1["SG1 [Gemma]<br/>읽기 · 8초 · gemma_calls +1<br/>판정할 메시지 + 앞 대화(sg.context)<br/>일정 · 끝난 일·제안·단서·무관 · 근거 구절"]
     SG1 --> SG1X{"SG1X outcomes.gemma"}
     SG1X -- "timeout · X18" --> SGW["결과 = 규칙 그대로<br/>+ 뒤에서 모델 올리기"]
     SG1X -- "error · quote_missing · unknown_item · X19" --> SGR
@@ -939,6 +1073,14 @@ flowchart TD
 - not `revert`
 - 새 시각이 6번(규칙의 단서 시각)에서 오지 않음
 - "~시로"라는 목표 시각 표현이 원문에 많아야 하나
+- 앞 대화가 있으면, Gemma가 고른 일정의 이름이 이 메시지 원문에 있음(앞 대화로만 고른 일정 "거기 8시로 바꿈"은 제안까지)
+
+**앞 대화(`sg.context`, `channel_filter.recent`).** 누가 무엇에 답했는지, 화제가 바뀌었는지는 규칙(낱말 목록)으로 가리지 않고 Gemma가 앞 대화 원문을 보고 읽는다(12/21 테스트방에서 규칙이 "그래 바다앞 가게 찾아보자", "협재 해변?" 뒤의 "좋아"를 숙소 확정으로 읽음).
+- 만드는 법: 같은 대화(같은 스레드, 또는 채널 본문끼리)에서 30분(`REPLY_WINDOW`) 안의 최근 원문, 오래된 것부터 많아야 10줄. 한 줄: `[3] 이상재 (14:37): 내일 저녁 9시 30분에 …`.
+- **원문은 서버 프로세스 메모리에만 둔다**(`channel_filter._recent`). 감지 기록·여행 기록·Supabase에는 넣지 않고, 서버를 다시 켜면 사라진다. 민감한 말·사정("병원 가야 해서")·감정이 담긴 말은 넣지 않는다(`test_raw_lines_stay_in_memory_only`).
+- SG1(메시지 읽기)은 이 줄들을 참고만 하고 판정할 메시지 하나만 판정한다. 근거 구절·시각 구절·끝난 일 구절은 여전히 판정할 메시지 원문에 있어야 하고, 새 시각은 코드가 그 원문에서 계산한다.
+- 차트 SR의 짧은 대답은 Gemma가 따로 읽는다(`local_slack.stance`): 열린 제안에 대해 agree·disagree·unrelated와 **대답하는 줄 번호**. 코드는 그 줄이 그 제안(또는 그 제안에 대한 동의)인지 확인한다. 다른 줄에 단 대답이면 무관, 줄을 못 짚은 동의는 확정하지 않는다(`test_gemma_reads_what_a_reply_answers`).
+- Gemma가 꺼져 있으면(CI·공개 서버·Render) 지금처럼 규칙이 읽는다.
 
 ### 7.5 차트 SD: 감지 기록과 결과 종류
 
@@ -952,21 +1094,23 @@ flowchart TD
     SD3 -- 예 --> TD_DUP
     SD3 -- 아니오 --> SD4["SD4 [규칙]<br/>감지 기록 · 원문 없이 짧은 인용만<br/>tier · 앱 일정 revision · 제안이면 대답 기다림 · 시각 후보 질문"]
     SD4 --> SD5{"SD5 [규칙]<br/>종류"}
-    SD5 -- "빠짐" --> TD_SIT["T_SD_SIT_OUT [사람]<br/>단서 · 모두의 일정 그대로 · 빠지는 사람만 알림"]
-    SD5 -- "규칙이 못 읽음" --> TD_UNREAD["T_SD_UNREAD [사람]<br/>단서 · 알림만"]
+    SD5 -- "빠짐" --> TD_SIT["T_SD_SIT_OUT [규칙]<br/>단서 · 모두의 일정 그대로 · 화면은 침묵"]
+    SD5 -- "규칙이 못 읽음" --> TD_UNREAD["T_SD_UNREAD [규칙]<br/>단서 · 화면은 침묵"]
     SD5 -- confirmed --> TD_CONF["T_SD_CONFIRMED [사람]<br/>change_confirmed · 반영은 SP 확인 카드로만"]
-    SD5 -- proposed --> TD_PROP["T_SD_PROPOSED [사람]<br/>change_proposed · 알림만 · 일정 그대로"]
-    SD5 -- clue --> TD_CLUE["T_SD_CLUE [사람]<br/>clue_only_unverified · 알림만 · 일정 그대로"]
+    SD5 -- proposed --> TD_PROP["T_SD_PROPOSED [규칙]<br/>change_proposed · 화면은 침묵 · 동의를 기다림"]
+    SD5 -- clue --> TD_CLUE["T_SD_CLUE [규칙]<br/>clue_only_unverified · 화면은 침묵 · 일정 그대로"]
 
     classDef rule fill:#eeeeee,stroke:#888
     classDef human fill:#dbe9ff,stroke:#1c64f2
-    class SD1,SD2,SD3,SD4,SD5,TD_DUP rule
-    class TD_SIT,TD_UNREAD,TD_CONF,TD_PROP,TD_CLUE human
+    class SD1,SD2,SD3,SD4,SD5,TD_DUP,TD_SIT,TD_UNREAD,TD_PROP,TD_CLUE rule
+    class TD_CONF human
 ```
+
+차트 S·SR·SL의 "단서" 끝 노드도 화면에 뜨는지는 여기가 아니라 7.6의 SP2에서 정한다. 지금은 대부분 침묵이다.
 
 SD3의 "이만큼 확실했던"은 확정 > 제안 > 단서 순서로, 이번 결과보다 같거나 더 확실했던 감지만 본다. 시각을 못 읽은 단서끼리는 같은지 알 수 없어 합치지 않는다. 8시 → 9시 → 다시 8시(확정)면 새 변화다.
 
-### 7.6 차트 SN·SP: 다음 메시지와 알림·카드
+### 7.6 차트 SN·SP·SQ: 다음 메시지, 알림·카드, 루티 채팅 질문
 
 **SN (메시지마다 판정 뒤).** 대답을 기다리던 제안마다 위에서부터 본다. 이번 메시지의 결과는 바꾸지 않는다.
 
@@ -977,7 +1121,7 @@ SD3의 "이만큼 확실했던"은 확정 > 제안 > 단서 순서로, 이번 �
 | SN2 | 이번 결과가 그 제안의 되풀이 | 다른 사람이면 확정, 제안한 사람 자신이면 확정 없이 닫음 |
 | SN3 | 이번 메시지가 같은 일정에 대한 감지(동의·반대·다른 시각) | 그대로 두고 닫음(대답은 따로 기록됨) |
 | SN4 | 제안한 사람이 혼자 이어 말함 | 계속 기다림 |
-| SN5 | 다른 사람이 반대·망설임·미정·단념 없이 다른 이야기 | 확정하지 않고 "동의 미확인"으로 둠 → 루티가 사용자에게 확인을 물음 |
+| SN5 | 다른 사람이 반대·망설임·미정·단념 없이 다른 이야기 | 확정하지 않고 "동의 미확인"으로 둠(화면은 침묵) |
 | SN6 | 그 밖 | 닫음 |
 
 **SP (알림 패널을 그릴 때와 카드를 승인할 때).** 일정마다 가장 최근 판단 한 건만 보인다.
@@ -990,10 +1134,10 @@ flowchart TD
     SP1 -- "3 동의 미확인(SN5), 또는 '좋아'만 따로 붙은 말" --> PI["동의 미확인"]
     SP1 -- "4 같은 일정의 앞 제안과 다른 사람이 다른 값을 제안" --> PC
     SP1 -- "5 그 밖" --> PS["기록 상태 그대로<br/>명시적 합의 · 제안 · 확인 전 단서"]
-    PW & PC & PI & PS --> SP2{"SP2 [규칙]<br/>단계가 합의(confirmed)?"}
-    SP2 -- 아니오 --> SP2Q{"SP2Q [규칙]<br/>단서·제안·동의 미확인이고 질문이 있나?"}
+    PW & PC & PI & PS --> SP2{"SP2 [규칙]<br/>단계가 합의(confirmed)이거나<br/>사용자가 직접 고른 변경?"}
+    SP2 -- 아니오 --> SP2Q{"SP2Q [규칙]<br/>물어볼 것이 있나?<br/>합의했는데 시각 후보가 둘 이상 · 항공편 소식"}
     SP2Q -- 예 --> TP_ASK["T_SP_ASK [사람]<br/>루티가 묻기 · 시각 후보 고르기<br/>고른 값도 확인 카드를 거침"]
-    SP2Q -- 아니오 --> TP_NOTE["T_SP_NOTICE [사람]<br/>알림만 · 일정 그대로"]
+    SP2Q -- 아니오 --> TP_NOTE["T_SP_SILENT [규칙]<br/>침묵 · 기록은 두고 화면에서 뺌<br/>뒤에 동의가 오면 SP1부터 다시"]
     SP2 -- 예 --> SP3{"SP3 [규칙]<br/>같은 결과를 이미 처리함?"}
     SP3 -- 예 --> TP_DONE["T_SP_DONE [규칙]<br/>처리 결과만 표시"]
     SP3 -- 아니오 --> SP4{"SP4 [규칙]<br/>감지 오류이거나 감지가 꺼짐?"}
@@ -1013,11 +1157,101 @@ flowchart TD
 
     classDef rule fill:#eeeeee,stroke:#888
     classDef human fill:#dbe9ff,stroke:#1c64f2
-    class SP1,SP2,SP2Q,SP3,SP4,SP5,SP6,SP7,SP7A,SP8,SP9,PW,PC,PI,PS,TP_DONE rule
-    class TP_ASK,TP_NOTE,TP_BLK,TP_VEN,TP_CARD human
+    class SP1,SP2,SP2Q,SP3,SP4,SP5,SP6,SP7,SP7A,SP8,SP9,PW,PC,PI,PS,TP_DONE,TP_NOTE rule
+    class TP_ASK,TP_BLK,TP_VEN,TP_CARD human
 ```
 
+**침묵 규칙(SP2Q).** 결정되지 않은 이야기는 사용자에게 알리지 않는다. 판정과 기록은 그대로 하고 화면에 보내는 목록에서만 뺀다(`slack_cards.panel`, 전부 보려면 `slack_cards.judged`). "저녁 몇 시로 정했어?"처럼 사용자가 먼저 물으면 침묵한 것도 근거와 함께 답한다(C3).
+
+**알림 문장.** 화면에 뜨는 알림마다 "누가 무엇을 하자고 했고 누가 동의했는지"를 한두 문장으로 붙인다. 처음 그릴 때는 틀 문장이고, 뒤에서 Gemma가 쓴 문장이 검사를 통과하면 다음 조회부터 바뀐다. 없는 시각·사람·일정 종류, "바꿨어요", 군더더기가 있으면 버리고 틀 문장을 쓴다(`slack_guide.checked`). Gemma는 판정을 바꾸지 못한다.
+
+**지금은 화면에 나오지 않는 고르기.** 코드에는 결정되지 않은 알림에 붙는 "21:00로 바꾸기 · 약속 취소하기 · 그대로 두기" 버튼이 있다(`slack_guide.options`). 하지만 그런 알림은 모두 침묵 대상이라 화면에 오르지 않는다.
+
+**SQ (감지 상태를 조회할 때, `GET /slack/watch`).** 확인 카드가 뜬 변경을 루티 채팅에서 한 번 묻는다. 누가 동의·반대했는지는 말하지 않고, 대화를 보니 정해진 것 같은 일정이 맞는지만 확인한다.
+
+```mermaid
+flowchart TD
+    SQ0(["SQ0 확인 카드가 있는 변경<br/>T_SP_CARD · T_SP_VENDOR"]) --> SQ1{"SQ1 [규칙]<br/>이 카드를 이미 물었나?"}
+    SQ1 -- 예 --> TQ_DONE["T_SQ_DONE [규칙]<br/>다시 묻지 않음"]
+    SQ1 -- 아니오 --> SQ2{"SQ2 [규칙]<br/>쓴 문장이 준비됐나?"}
+    SQ2 -- "아니오 · 처음" --> SQ3{"SQ3 [규칙]<br/>모드가 cached이거나 공개 서버이거나<br/>오늘 호출이 100회에 닿음?"}
+    SQ2 -- "아니오 · 쓰는 중" --> TQ_WAIT["T_SQ_WAIT [규칙]<br/>다음 조회 때 올림"]
+    SQ3 -- 예 --> SQT["SQT [규칙] 틀 문장<br/>'대화를 보니 저녁 약속 일정을 21:00로 바꾸기로 한 것 같아요.<br/>앱 일정도 이렇게 바꿀까요?'"]
+    SQ3 -- 아니오 --> SQ4["SQ4 [유료LLM] GPT 1회 · 10초 · 뒤에서<br/>일정 이름 · 지금 시각 · 바뀔 시각만 보냄"]
+    SQ4 --> SQ5{"SQ5 [규칙]<br/>없는 시각 · 사람·동의·반대 이야기 ·<br/>'바꿨어요' · 질문 두 번이 없나?"}
+    SQ5 -- "아니오 · 오류 · 시간 초과" --> SQT
+    SQ5 -- 예 --> TQ_WAIT
+    SQT --> TQ_WAIT
+    SQ2 -- 예 --> TQ_ASK["T_SQ_ASK [사람]<br/>루티 채팅에 질문 + 카드<br/>앱 일정에 반영 · 그대로 두기"]
+    TQ_ASK -. "누르면" .-> SQ9["SP9와 같은 검사 뒤에만 반영"]
+
+    classDef rule fill:#eeeeee,stroke:#888
+    classDef llm fill:#ffe5cc,stroke:#d9480f
+    classDef human fill:#dbe9ff,stroke:#1c64f2
+    class SQ1,SQ2,SQ3,SQ5,SQT,SQ9,TQ_DONE,TQ_WAIT rule
+    class SQ4 llm
+    class TQ_ASK human
+```
+
+SQ4는 메시지 판정의 path에 적지 않는다. 호출은 하루 상한 100에 센다.
+
 **어디에서도 Gemma가 일정을 바꾸지 않는다.** 확정(T_SD_CONFIRMED)도 SP의 카드를 사용자가 승인해야 반영되고, 승인 직전에 Slack을 다시 읽어 그새 바뀐 것이 없는지 본다.
+
+### 7.7 차트 ST: 기획 기록
+
+이름만 지은 새 여행처럼 날짜 있는 일정이 하나도 없으면, "여행 기간 밖"인지도 어느 일정을 바꾸는지도 정할 수 없다. 그때 동행자의 기획 대화("1월 15일에 제주 가자", "첫날 저녁 7시에 흑돼지 먹자")를 버리지 않고 **여행 기획 기록**으로 모은다. 일정과 확인 카드는 만들지 않는다. 사용자가 나중에 일정을 만들 때 Slack 칸의 목록을 보고 고른다. 일정에 날짜가 하나라도 생기면 S1부터 판정하고, 이 차트는 아래 "기간이 있는 여행"처럼 버려지는 말에만 쓴다.
+
+**기간이 있는 여행.** 판정이 버림으로 끝났고 감지 기록도 없는 말("7시에 조식", "협재 해변 가서 하자")은 이 차트를 한 번 더 지나 **새 계획 후보**가 될 수 있다(`channel_filter._new_plan`). 민감·지시·사정·감정이 있으면 보지 않는다. 메시지의 결과는 버림 그대로이고 일정·카드도 만들지 않는다. 이 후보는 감지하는 동안만 두고 저장하지 않는다(저장 안내가 기간 없는 여행까지만 말하기 때문). T_ST_PLAN에서 ST_BACK으로 가는 경우는 "여기서 끝"으로 읽는다.
+
+**침묵.** 기획도 동행자 중 누가 동의하기 전에는 화면에 보이지 않는다. 저장은 한다.
+
+**저장(#335).** 개인 여행이면 기획이 바뀔 때마다 `trip_memory.slack_plans`에 최근 100건까지 바로 저장한다. 원문·스레드·원글 번호는 저장하지 않는다(`trip_plan.SavedPlan`이 허용한 칸만). 감지 작업에는 로그인 토큰 대신 그 여행의 기획만 쓸 수 있는 임시 키를 넘긴다. 저장에 실패하면 화면에 알리고 다음 감지 때 다시 쓴다. 다시 연결해 같은 글을 읽으면 이미 있던 동의·반대를 지우지 않고 합치고(`trip_plan.validated`), 원글이 지워지면 그 기획도 지운다. 저장된 기획은 보여 주기만 하고 새 감지의 답글을 붙이지는 않는다. 시연을 초기화하면 함께 지운다.
+
+```mermaid
+flowchart TD
+    ST0(["ST0 기간 없는 여행의 Slack 메시지<br/>민감·지시·사정·감정은 이미 S1로 보냄"]) --> ST1{"ST1 [규칙]<br/>동의·반대 낱말만 있는 짧은 대답?<br/>30자 이하 · '좋아' '난 반대'는 예 · '난 걷는거 싫어해'는 아니오"}
+    ST1 -- 예 --> ST2{"ST2 [규칙]<br/>30분 안, 같은 대화(스레드면 그 스레드)에<br/>다른 사람이 낸 기획이 있나?"}
+    ST2 -- 아니오 --> ST_BACK["ST_BACK [규칙]<br/>→ S1 기존 판정"]
+    ST2 -- 예 --> ST3{"ST3 [규칙]<br/>Gemma 켜짐?"}
+    ST3 -- 아니오 --> ST4R["ST4R [규칙]<br/>가장 최근 기획에 붙임"]
+    ST3 -- 예 --> ST4G["ST4G [Gemma]<br/>앞 대화(번호 붙은 원문 줄, 메모리에만)를 보고<br/>동의·반대·무관 + 몇 번 줄에 답했나"]
+    ST4G --> ST5{"ST5 [규칙]<br/>답이 있고 무관이 아니며<br/>짚은 줄이 열린 기획인가?"}
+    ST5 -- 아니오 --> ST_BACK
+    ST5 -- 예 --> ST4C["ST4C [규칙]<br/>짚은 기획에 붙임"]
+    ST4R & ST4C --> T_ST_ANS["T_ST_ANSWER [사람]<br/>그 기획에 동의·반대한 사람 추가<br/>(제안한 사람 자신은 세지 않음)"]
+    ST1 -- 아니오 --> ST6{"ST6 [규칙]<br/>지난 일(어제·갔었·리뷰)이거나<br/>기획하는 말(하자·가자·예정·할까·어때)도<br/>'7시에 조식' 같은 짧은 계획도 아닌가?"}
+    ST6 -- 예 --> ST_BACK
+    ST6 -- 아니오 --> ST7["ST7 [규칙] 뽑기<br/>날짜(1월 15일·내일·23일) · N일차·첫날<br/>시각(저녁 7시 → 19:00) · 무엇(장소 이름·활동 낱말)"]
+    ST7 --> ST8{"ST8 [규칙]<br/>하나라도 뽑혔나?"}
+    ST8 -- 아니오 --> ST_BACK
+    ST8 -- 예 --> ST9{"ST9 [규칙]<br/>같은 계획이 이미 있나?<br/>무엇이 같고, 날짜·시각은 둘 다 말했으면 같음"}
+    ST9 -- 예 --> T_ST_AGAIN["T_ST_AGAIN [규칙]<br/>앞 기록에 빠진 날짜·시각만 채움<br/>다시 말한 사람이 다르면 동의로 셈"]
+    ST9 -- 아니오 --> T_ST_PLAN["T_ST_PLAN [규칙]<br/>여행 기획 기록 한 줄 · 일정·카드 그대로<br/>원문 없이 뽑은 값만 · 동의가 붙으면 화면에"]
+
+    classDef rule fill:#eeeeee,stroke:#888
+    classDef gemma fill:#d8f3dc,stroke:#2d6a4f
+    classDef human fill:#dbe9ff,stroke:#1c64f2
+    class ST1,ST2,ST3,ST4R,ST5,ST4C,ST6,ST7,ST8,ST9,ST_BACK,T_ST_AGAIN,T_ST_PLAN rule
+    class ST4G gemma
+    class T_ST_ANS human
+```
+
+| ID | 조건 | 예 → | 아니오 → |
+|---|---|---|---|
+| ST1 | 30자 이하이고 동의·반대 낱말을 빼면 남는 말이 거의 없음(`trip_plan._bare_answer`) | ST2 | ST6 |
+| ST2 | 30분 안, 같은 대화에 다른 사람이 낸 기획이 있음 | ST3 | ST_BACK |
+| ST3 | Gemma 켜짐(`local_slack.enabled`) | ST4G | ST4R |
+| ST4G | Gemma `stance`: 동의·반대·무관과 답한 줄 번호. 답이 없으면(시간 초과 포함) 규칙으로 붙이지 않음 | ST5 | — |
+| ST5 | 답이 있고 무관이 아니며 짚은 줄이 열린 기획 | ST4C | ST_BACK |
+| ST6 | 지난 일 낱말이 있거나, 기획하는 말도 짧은 계획(시각 + 할 일, `SHORT_PLAN`)도 아님 | ST_BACK | ST7 |
+| ST8 | 날짜·N일차·시각·무엇 중 하나라도 뽑힘. 기획하는 말이 없는 짧은 계획은 "무엇"이 있어야 함 | ST9 | ST_BACK |
+| ST9 | 무엇의 첫 낱말이 같고, 날짜·N일차·시각은 둘 다 말한 것만 비교해 모두 같음(`trip_plan._same_plan`) | T_ST_AGAIN | T_ST_PLAN |
+
+- 날짜는 일정 판정과 같은 해석기(`schedule_change._day_rules`)로 보낸 날 기준으로 읽는다. 이미 지난 달이면 다음 해다("12월 21일에 말한 1월 15일" → 2027-01-15). "2일차"의 "2일"은 날짜로 읽지 않는다.
+- 날짜를 말하지 않았으면 보낸 날로 채우지 않고 **날짜 미정**으로 둔다("저녁 7시에 흑돼지 먹자" → 날짜 미정 19:00 · 저녁 · 흑돼지). "내일"·"23일"처럼 말한 날짜만 보낸 날 기준으로 계산한다.
+- 다시 말한 계획은 원글의 시각과 번호를 그대로 두고, 다시 말한 글에 단 대답(30분 안)도 같은 기록에 붙인다.
+- 감지를 시작하면 작업 메모리를 비우고 시작 범위의 대화를 다시 읽어, 저장된 기획과 합친다. 시연 초기화(`policy.clear_memory`)는 모두 비운다.
+- 실행 기록에는 원문을 남기지 않는다(`channel_filter.ignored`가 참).
 
 ## 8. 추적 예시
 
@@ -1031,14 +1265,14 @@ flowchart TD
 **예 2: 하루 상한에 닿은 뒤 Slack 메시지 (X4c).** mode replay, calls_today 100, event source slack → E2에서 S로. 일정 낱말이 있고, 규칙은 제안을 읽었고, Gemma는 꺼져 있다.
 
 ```json
-{"mode": "replay", "path": ["A1","A2","A3","A4","E1","E2","S1","S2","S3","SR0","S4","S5","S6","S7","S8","S9","S10","SG0","S11","S11A","SD1","SD2","SD3","SD4","SD5","T_SD_PROPOSED"],
- "paid_llm_calls": 0, "gemma_calls": 0, "counted_in_daily_cap": false, "result": "제안 알림 · 일정 그대로", "scenario": "X4c"}
+{"mode": "replay", "path": ["A1","A2","A3","A4","E1","E2","S0T","S1","S2","S3","SR0","S4","S5","S6","S7","S8","S9","S10","SG0","S11","S11A","SD1","SD2","SD3","SD4","SD5","T_SD_PROPOSED"],
+ "paid_llm_calls": 0, "gemma_calls": 0, "counted_in_daily_cap": false, "result": "제안 기록 · 화면은 침묵 · 일정 그대로", "scenario": "X4c"}
 ```
 
-**예 3: 챗봇 로컬 모델 주소가 바깥 http (X23).** `LOCAL_MODEL = gemma`, `LOCAL_MODEL_URL = http://8.8.8.8:11434/v1`, 규칙 처리기·사전 검사·분명한 한 문장 모두 아님, mode replay, 유료 해석 성공.
+**예 3: 챗봇 로컬 모델 주소가 바깥 http (X23).** `REROUTE_CHAT_AGENT = false`, `LOCAL_MODEL = gemma`, `LOCAL_MODEL_URL = http://8.8.8.8:11434/v1`, 규칙 처리기·사전 검사·분명한 한 문장 모두 아님, mode replay, 유료 해석 성공.
 
 ```json
-{"mode": "replay", "path": ["A1","A2","A3","A4","C1","C2","C3","C4","C5","C6","C7","C8","C9","C11","C11M","C11X","C12","C13","T_C_REPLY"],
+{"mode": "replay", "path": ["A1","A2","A3","A4","C1","C2","C3","C4","C4A","C4T","C5","C6","C7","C8","C9","C11","C11M","C11X","C12","C13","T_C_REPLY"],
  "paid_llm_calls": 1, "gemma_calls": 0, "counted_in_daily_cap": true, "result": "답 또는 확인 카드", "scenario": "X23"}
 ```
 
@@ -1047,6 +1281,13 @@ flowchart TD
 ```json
 {"mode": "cached", "path": ["A1","A2","A3","A4","A5","A6","G1","G2","G5","G6","G7","G8","G8X","T_G_RETRY"],
  "paid_llm_calls": 0, "gemma_calls": 0, "counted_in_daily_cap": false, "result": "다음 요청에 다시 읽음", "scenario": "X3e"}
+```
+
+**예 5: 루티에게 두 가지를 한 번에 물음.** "렌터카 언제까지 받아야 해? 그리고 약속 30분 미뤄줘", mode replay, 규칙 처리기 아님, 에이전트 성공, `routie_calls = 2`.
+
+```json
+{"mode": "replay", "path": ["A1","A2","A3","A4","C1","C2","C3","C4","C4A","CA","CAX","C13","T_C_REPLY"],
+ "paid_llm_calls": 2, "gemma_calls": 0, "counted_in_daily_cap": true, "result": "답 또는 확인 카드", "scenario": null}
 ```
 
 ## 9. 예외 시나리오
@@ -1066,9 +1307,9 @@ flowchart TD
 | X3d | 녹화 재생, 그 밖의 이벤트(예제 여행 진행·재설정)에 녹화가 없음 | 보류 | ✅ 12/21 고침: 이 이벤트만 보류("녹화된 모델 응답이 없어 보류해요") · `tests/test_model_failures.py` |
 | X3e | 녹화 재생, 예약 메일 읽기에 녹화가 없음 | 일정은 그대로, 다음에 다시 | ✅ 3번까지 다시, 그 뒤 버림 |
 | X4a | 하루 상한 100 도달, 이벤트 | 처리 미루기 | ✅ 429, Gmail 소식은 남겨 두고 다음 요청 |
-| X4b | 하루 상한 도달, 챗봇 | 규칙으로 답 | ✅ |
-| X4c | 하루 상한 도달, Slack 메시지 | 유료 호출이 없으니 그대로 처리 | ✅ 12/21 고침: 날씨처럼 Slack도 유료 호출 수에서 뺌. 유료 모델을 부를 수 있는 이벤트는 그대로 429 |
-| X4d | 예약 메일 읽기 호출 | 하루 상한 안에서 | ⚠️ 상한에 세지 않음(메일 수가 곧 상한, 코드 주석) |
+| X4b | 하루 상한 도달, 챗봇 | 규칙으로 답 | ✅ 루티 Deep Agent는 호출마다 상한을 먼저 보고 멈춘다(`limit`) |
+| X4c | 하루 상한 도달, Slack 메시지 | 판정에는 유료 호출이 없으니 그대로 처리. 확인 질문은 틀 문장으로 | ✅ 12/21 고침: 날씨처럼 Slack도 유료 호출 수에서 뺌. 유료 모델을 부를 수 있는 이벤트는 그대로 429 |
+| X4d | 예약 메일 읽기 호출 | 하루 상한 안에서 | ⚠️ 로그인 사용자의 예약 카드 읽기(`_booking_ai`)는 센다. 여행 중 예약 메일(G8)과 시연 Gmail 예약 카드는 세지 않음(메일 수가 곧 상한, 코드 주석) |
 | X5 | 이벤트 도중 오류로 끝남 | 쓴 호출도 셈 | ⚠️ 끝까지 간 이벤트만 셈(이벤트당 12회가 막아 줌) |
 | X6 | 서버 재시작 | 오늘 쓴 호출 수 유지 | ⚠️ 메모리라 0으로 돌아감. 챗봇만 Supabase 수를 함께 봄 |
 | X7 | 이벤트 하나가 호출 12회·입력 6만 토큰을 넘김 | 보류 | ✅ `no_decision` |
@@ -1118,8 +1359,13 @@ flowchart TD
 | X31 | 같은 요청 재전송 | 같은 답, 호출 0 | ✅ `request_id` |
 | X32 | "싸면 승인해" 같은 조건·부정 말 | 실행하지 않음 | ✅ `_guard` |
 | X33 | 챗봇 질문 답이 판정을 다시 부르는데 하루 상한 | 답은 저장하고 판정은 미룸 | ⚠️ 429가 챗봇 응답으로 그대로 나감 |
+| X37 | 루티 Deep Agent가 실패(오류·10초 초과·상한·형식·검사) | 유료 재호출 없이 규칙으로 답 | ✅ 부른 도구 결과가 있으면 그것을 조합해 답(`partial`), 없으면 규칙 경로 |
+| X38 | 루티가 사용자가 말하지 않은 시각·금액으로 변경 카드를 만듦 | 카드를 띄우지 않음 | ✅ `_said_numbers_ok`. 조회 결과만 보여 주고 되물음 |
+| X39 | Slack 확인 질문을 GPT가 못 쓰거나 이상하게 씀 | 틀 문장으로 물음 | ✅ `slack_guide.ask_text`. 실제 GPT·실제 Slack으로는 아직 확인하지 않음(12/22) |
+| X40 | 공개 서버의 실제 Slack 합의 | GPT를 부르지 않음 | ✅ 틀 문장 |
 | X34 | 시각 없는 로컬 제안에 "ㅇㅋ" 한 번 | 확정 안 함 | ✅ |
 | X35 | 반대 의견이 남음 | 단서 | ✅ |
+| X41 | 합의되지 않은 제안이 하루 종일 쌓임 | 하루 끝에 정리해 보여 주기 | ⚠️ 아직 없음. 지금은 침묵만 한다 |
 | X36 | Slack에서 업체 예약·항공을 바꾸려 함 | 바꾸지 못함(업체 문의) | ✅ |
 
 ## 10. 빈 곳 정리와 고칠 방법

@@ -94,7 +94,7 @@ it('결정이 필요하면 루티가 묻고 고르기 버튼은 서버 번호만
     question: '카약 투어 시각이 05/25 08:00 · 05/25 20:00 중 언제인가요?',
     options: [{ choice_id: 'SLQ-a', label: '05/25 08:00' }, { choice_id: 'SLQ-b', label: '05/25 20:00' }],
   }] })
-  expect(asked).toContain('루티가 물어봐요')
+  expect(asked).toContain('>루티<')
   expect(asked).toContain('중 언제인가요?')
   expect(asked).toContain('05/25 20:00')
   expect(asked).not.toMatch(/승인|앱 일정 변경/)  // 고르기만, 반영은 확인 카드에서
@@ -196,4 +196,19 @@ it('OAuth 코드는 POST 본문으로 전달하고 그룹 DM 조회와 감지 �
   expect(bodies[1]).toEqual({ state: 'state-value', code: 'one-time-code' })
   expect(bodies[3]).toEqual({ action: 'select', value: 'G123' })
   expect(bodies[4].action).toEqual('disconnect')
+})
+
+it('여행 기간이 없을 때 모은 기획 기록을 원문 없이 보여 준다', () => {
+  const running: SlackStatus = { ...pending, live: true, connected: true, active: true, ticket: null, phase: 'running',
+    received: 3, history_count: 3, tally: { skipped: 0, ignored: 1, found: 0, planned: 2, other: 0 },
+    plans: [{ summary: '1일차 19:00 · 저녁 · 흑돼지', who: '동행자A', at: '2026-12-21T14:00:00+09:00', agreed: ['동행자B'], objected: [] },
+            { summary: '날짜 미정 · 신라호텔 · 숙소', who: '동행자B', at: '2026-12-21T14:01:00+09:00', agreed: [], objected: ['동행자C'] }] }
+  const html = render(running)
+  expect(html).toContain('여행 기획 기록')
+  expect(html).toContain('1일차 19:00 · 저녁 · 흑돼지')
+  expect(html).toContain('동행자A 제안 · 동행자B 동의')
+  expect(html).toContain('동행자B 제안 · 동행자C 반대')
+  expect(html).toContain('여행 기획 기록 2건')
+  expect(html).not.toContain('여행 기간 밖이라 건너뜀')  // 0건이면 보이지 않는다
+  expect(render({ ...running, plans: [] })).not.toContain('여행 기간이 아직 없어')
 })

@@ -395,6 +395,31 @@ describe('ChatLog', () => {
     role: 'assistant', text: '문자를 보낼게요', at: AT,
     card: { card_id: 'CARD-1', text: '문자를 보낼게요', buttons: ['바꾸기', '취소'], action: { type: 'vendor_request' } },
   }
+  it('새로고침 때 마지막 카드의 버튼이 누락돼도 대화는 유지하고 임의로 승인하지 않는다', () => {
+    for (const buttons of [undefined, null, '승인', [null], [' '], []]) {
+      const broken = { ...card, card: { ...card.card, action: { type: 'booking_sync' }, buttons } } as unknown as ChatMessage
+      const html = draw([user, broken])
+      expect(html).toContain(user.text)
+      expect(html).toContain(card.text)
+      expect(html).toContain('확인 버튼을 불러오지 못했어요')
+      expect(html).not.toContain('<button')
+      expect(html).not.toContain('확인 필요')
+      expect(draw([broken, user])).not.toContain('확인 버튼을 불러오지 못했어요')
+    }
+  })
+  it('같은 예약인지 묻는 카드에만 구분 버튼이 보이고 다음 카드에서는 별도로 반영을 묻는다', () => {
+    const ask = { ...card, text: '같은 예약인가요?', card: {
+      ...card.card!, action: { type: 'booking_sync' }, buttons: ['같은 예약이에요', '다른 예약이에요'],
+    } }
+    const add = { ...ask, text: '새 예약을 추가할까요?', card: { ...ask.card, buttons: ['앱 일정에 반영', '취소'] } }
+    const first = draw([user, ask])
+    expect(first).toContain('같은 예약이에요')
+    expect(first).toContain('다른 예약이에요')
+    const next = draw([user, ask, add])
+    expect(next).not.toContain('다른 예약이에요')
+    expect(next).toContain('앱 일정에 반영')
+    expect(next).toContain('취소')
+  })
   it('Slack 감지 설정 안내만 숨기고 사용자 발화와 카드는 유지한다', () => {
     const setup = [
       'Slack 계정이 연결됐어요. 그룹 DM을 선택하고 감지 시작을 눌러 주세요.',
