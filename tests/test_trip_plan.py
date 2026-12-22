@@ -147,6 +147,7 @@ def test_dated_trip_keeps_new_plans_as_candidates(gemma_off):
     assert trip_plan.has(state, "P0") and trip_plan.has(state, "P1")
     [plan] = trip_plan.plans(state)
     assert plan["agreed"] == ["동행자B"] and "협재해변" in trip_plan.summary(plan)
+    assert plan["dated"]  # 저장 안내는 날짜 없는 여행만 다룬다: 감지 중에만 두고 저장하지 않는다
     assert channel_filter.changes(state) == []  # 일정 변경·카드는 없다
 
 

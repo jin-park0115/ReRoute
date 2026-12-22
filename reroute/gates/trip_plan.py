@@ -4,13 +4,16 @@
 "1월 15일에 제주 가자", "첫날 저녁 7시에 흑돼지 먹자" 같은 말을 버리지 않고 기획 기록으로 남긴다.
 남기는 것: 날짜·시각·무엇(장소·활동 낱말)·제안한 사람·동의/반대한 사람. 원문은 남기지 않는다(#119).
 일정은 바꾸지 않는다. 나중에 사용자가 여행 일정을 만들 때 이 기록을 보고 고른다.
-기록은 이 프로세스 메모리에만 둔다(감지 연결과 같은 수명): 서버를 다시 켜면 이전 대화를 다시 읽어 채운다.
+답글 연결에 필요한 정보는 감지 중에만 쓰고, 여행에는 표시용 기획 기록만 저장한다.
 """
 
 import re
-import threading
-from datetime import datetime, timedelta
+from copy import deepcopy
+from datetime import date, datetime, timedelta
+from typing import Annotated
 from zoneinfo import ZoneInfo
+
+from pydantic import AwareDatetime, BaseModel, Field, ValidationError, computed_field
 
 from reroute.gates import local_slack, schedule_change
 from reroute.tools.timeutil import parse_aware
@@ -40,19 +43,67 @@ AGREE = re.compile(r"ㅇㅋ|ㅇㅇ|오키|오케이|(?<![A-Za-z])ok(?![A-Za-z])|
                    r"좋네|굿|그래|그러자|그렇게\s*(?:하자|해)|괜찮아|괜찮음|(?<![가-힣])동의|👍", re.IGNORECASE)
 DISAGREE = re.compile(r"싫어|싫다|별로|반대|안\s*돼|안\s*될|노노|ㄴㄴ|최악|글쎄|지겨워")
 
-_plans: dict[str, list[dict]] = {}
-_lock = threading.Lock()
+Alias = Annotated[str, Field(pattern=r"^동행자(?:-[a-f0-9]{4}|[A-Z])?$")]
+
+
+class SavedPlan(BaseModel):
+    """영구 저장 허용 목록. root·thread·원문은 제외하고 요약은 구조화된 값으로만 만든다."""
+
+    event_id: str = Field(max_length=100, pattern=r"^[a-zA-Z0-9_.-]+$")
+    day: date | None
+    day_label: str | None = Field(pattern=r"^(마지막 날|[0-9]{1,2}일차)$")
+    time: str | None = Field(pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
+    topic: str | None = Field(max_length=80, pattern=r"^[가-힣a-zA-Z]+( · [가-힣a-zA-Z]+){0,2}$")
+    who: Alias | None
+    at: AwareDatetime
+    agreed: list[Alias]
+    objected: list[Alias]
+
+    @computed_field
+    @property
+    def summary(self) -> str:
+        return summary({"day": self.day.isoformat() if self.day else None, "day_label": self.day_label,
+                        "time": self.time, "topic": self.topic})
+
+    def display(self) -> dict:
+        return self.model_dump(mode="json", include={"summary", "who", "at", "agreed", "objected"})
+
+
+def valid_rows(rows):
+    """실시간 판정과 복원에서 잘못된 한 줄만 제외한다."""
+    for row in rows if isinstance(rows, list) else []:
+        try:
+            yield row, SavedPlan.model_validate(row)
+        except ValidationError:
+            continue
+
+
+def validated(rows) -> list[SavedPlan]:
+    """원문과 임의의 요약을 버린다."""
+    valid: dict[str, SavedPlan] = {}
+    for _, plan in valid_rows(rows):
+        old = valid.get(plan.event_id)
+        when = {k: (getattr(old, k), getattr(plan, k)) for k in ("day", "day_label", "time")} if old else {}
+        if old and (old.at, old.who, old.topic) == (plan.at, plan.who, plan.topic) and all(
+                a == b or not (a and b) for a, b in when.values()):
+            # 재연결하면 원글만 먼저 올 수 있다. 답글을 다시 읽은 사람만 입장을 바꾼다.
+            # 뒤에 다시 말하며 채운 날짜·시각도 원글에 없다고 지우지 않는다. 서로 다른 값이면 고친 글로 본다.
+            plan = plan.model_copy(update={
+                **{k: b or a for k, (a, b) in when.items()},
+                "agreed": list(dict.fromkeys([w for w in old.agreed if w not in plan.objected] + plan.agreed)),
+                "objected": list(dict.fromkeys([w for w in old.objected if w not in plan.agreed] + plan.objected)),
+            })
+        valid[plan.event_id] = plan
+    return sorted(valid.values(), key=lambda p: p.at)[-MAX_PLANS:]
+
+
+def bind(state: TripState, rows: list[dict]) -> None:
+    """같은 시나리오 ID를 가진 여행도 따로 둔다. 비공개라 에이전트 입력에 포함되지 않는다."""
+    state._slack_plans = rows
 
 
 def plans(state: TripState) -> list[dict]:
-    """이 여행의 기획 기록(오래된 것부터, 원문 없음)."""
-    with _lock:
-        return [dict(p, agreed=list(p["agreed"]), objected=list(p["objected"])) for p in _plans.get(state.trip_id, [])]
-
-
-def forget(trip_id: str) -> None:
-    with _lock:
-        _plans.pop(trip_id, None)
+    return deepcopy(getattr(state, "_slack_plans", []))
 
 
 def note(event: Event, state: TripState, lines: list[tuple[str, str]] | None = None, *, dated: bool = False) -> Decision | None:
@@ -77,22 +128,24 @@ def note(event: Event, state: TripState, lines: list[tuple[str, str]] | None = N
     record = {"event_id": event.event_id, "at": sent.isoformat(), "who": getattr(event, "author", None),
               "thread": getattr(event, "thread", None), "root": event.source_record_id,
               **fields, "agreed": [], "objected": []}
-    with _lock:
-        rows = _plans.setdefault(state.trip_id, [])
-        if any(r["event_id"] == event.event_id for r in rows):
-            return Decision(decision="silent_duplicate", reason=f"{LABEL} · 이미 읽은 메시지")
-        same = next((r for r in reversed(rows) if fields["topic"] and _same_plan(r, fields)), None)
-        if same is not None:
-            # 같은 계획을 나중에 다시 말하면 새로 만들지 않고 앞 기록을 이어 쓴다: 그 뒤의 동의도 같은 기록에 모인다
-            same.update(at=sent.isoformat(), thread=record["thread"], root=record["root"],
-                        **{k: v for k, v in fields.items() if v})
-            same.setdefault("answers", []).append(event.event_id)
-            del same["answers"][:-20]
-            if record["who"] and record["who"] != same["who"] and record["who"] not in same["agreed"]:
-                same["agreed"].append(record["who"])  # 다른 사람이 같은 계획을 다시 꺼내면 그 사람도 찬성으로 본다
-            return Decision(decision="silent_no_impact", reason=f"{LABEL} · {summary(same)} · 앞 기획을 다시 말함")
-        rows.append(record)
-        del rows[:-MAX_PLANS]
+    rows = getattr(state, "_slack_plans", [])
+    if any(r["event_id"] == event.event_id for r in rows):
+        return Decision(decision="silent_duplicate", reason=f"{LABEL} · 이미 읽은 메시지")
+    same = next((r for r in reversed(rows) if fields["topic"] and _same_plan(r, fields)), None)
+    if same is not None:
+        # 같은 계획을 나중에 다시 말하면 새로 만들지 않고 앞 기록을 이어 쓴다: 그 뒤의 동의도 같은 기록에 모인다.
+        # 원글의 시각·root는 그대로 둔다: 저장된 기록과 맞춰 보고(validated), 원글을 지우면 기록도 지우는 기준이다.
+        same.update({k: fields[k] for k in ("day", "day_label", "time") if fields[k]})
+        same["again"] = {k: record[k] for k in ("event_id", "at", "thread", "root")}
+        same["answers"] = [*same.get("answers", []), event.event_id][-20:]
+        if record["who"] and record["who"] != same["who"] and record["who"] not in same["agreed"]:
+            _stand(same, "agreed", record["who"])  # 다른 사람이 같은 계획을 다시 꺼내면 그 사람도 찬성으로 본다
+        return Decision(decision="silent_no_impact", reason=f"{LABEL} · {summary(same)} · 앞 기획을 다시 말함")
+    if dated:
+        record["dated"] = True  # 날짜가 정해진 여행의 후보는 감지 중에만 둔다(저장 안내 범위 밖, slack_watch._persist)
+    rows.append(record)
+    del rows[:-MAX_PLANS]
+    bind(state, rows)
     tail = "새 계획 후보 · 일정은 그대로" if dated else "여행 기간이 없어 일정은 그대로"
     return Decision(decision="silent_no_impact", reason=f"{LABEL} · {summary(record)} · {tail}")
 
@@ -106,8 +159,23 @@ def _same_plan(row: dict, fields: dict) -> bool:
 
 def has(state: TripState, event_id: str) -> bool:
     """이 메시지가 기획 기록(제안이나 대답)에 들어갔는지. 감지 화면이 "여행 기획 기록"으로 센다."""
-    with _lock:
-        return any(r["event_id"] == event_id or event_id in r.get("answers", ()) for r in _plans.get(state.trip_id, ()))
+    return any(r["event_id"] == event_id or event_id in r.get("answers", ()) for r in getattr(state, "_slack_plans", []))
+
+
+def _stand(row: dict, key: str, who: str) -> None:
+    """한 사람의 입장은 하나만 남긴다."""
+    if who not in row[key]:
+        row[key].append(who)
+    other = row["objected" if key == "agreed" else "agreed"]
+    if who in other:
+        other.remove(who)
+
+
+def _open(row: dict, sent: datetime, thread: str | None) -> bool:
+    """지금 온 대답이 이 기획(원글이나 마지막으로 다시 말한 글)에 대한 말일 수 있는지."""
+    return any(timedelta(0) <= sent - parse_aware(at["at"]) <= REPLY_WINDOW
+               and (thread in (at["thread"], at["root"]) if thread else at["thread"] is None)
+               for at in (row, row.get("again")) if at)
 
 
 def summary(record: dict) -> str:
@@ -159,10 +227,8 @@ def _answer(event: Event, state: TripState, text: str, sent: datetime, lines: li
     """짧은 동의·반대("좋아", "싫어")를 같은 대화의 최근 기획에 붙인다. Gemma가 켜져 있으면 어느 줄에 답했는지 읽는다."""
     who = getattr(event, "author", None)
     thread = getattr(event, "thread", None)
-    with _lock:
-        rows = _plans.get(state.trip_id, [])
-        open_ = [r for r in rows if timedelta(0) <= sent - parse_aware(r["at"]) <= REPLY_WINDOW
-                 and r["who"] != who and (thread in (r["thread"], r["root"]) if thread else r["thread"] is None)]
+    rows = getattr(state, "_slack_plans", [])
+    open_ = [r for r in rows if r["who"] != who and _open(r, sent, thread)]
     if not open_:
         return None
     target, stance = open_[-1], ("agree" if AGREE.search(text) and not DISAGREE.search(text) else "disagree")
@@ -172,19 +238,14 @@ def _answer(event: Event, state: TripState, text: str, sent: datetime, lines: li
         if got is None:
             return None  # Gemma가 답하지 않으면 규칙으로 붙이지 않는다(누구 말에 답했는지 모름)
         stance, answers = got
-        by_id = {r["event_id"]: r for r in open_}
+        by_id = {at["event_id"]: r for r in open_ for at in (r, r.get("again")) if at}
         picked = lines[answers - 1][1] if answers and 0 < answers <= len(lines) else None
         if stance == "unrelated" or picked not in by_id:
             return None
         target = by_id[picked]
     key = "agreed" if stance == "agree" else "objected"
-    with _lock:
-        target.setdefault("answers", []).append(event.event_id)  # 원문 없이 대답한 메시지 ID만(감지 화면이 센다)
-        del target["answers"][:-20]
-        if who and who not in target[key]:
-            target[key].append(who)
-            other = target["objected" if key == "agreed" else "agreed"]
-            if who in other:
-                other.remove(who)
+    target["answers"] = [*target.get("answers", []), event.event_id][-20:]  # 원문 없이 대답한 메시지 ID만(감지 화면이 센다)
+    if who:
+        _stand(target, key, who)
     verb = "동의" if key == "agreed" else "반대"
     return Decision(decision="silent_no_impact", reason=f"{LABEL} · {summary(target)}에 {verb} · 일정은 그대로")

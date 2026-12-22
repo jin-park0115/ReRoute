@@ -87,7 +87,7 @@ def clear_memory(trip_id: str, *, state: TripState) -> int:
         ]
     state.preferences_log.clear()
     state._channel_changes.clear()
-    trip_plan.forget(state.trip_id)
+    trip_plan.bind(state, [])
     channel_filter.forget_context()  # 루티 안내용 앞 대화도 함께 지운다
     return count
 

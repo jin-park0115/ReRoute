@@ -99,6 +99,7 @@ function StartWatch({ status, busy, offline, onAction }: Pick<Props, 'busy' | 'o
       </p>
       {status.live && <div className="mt-3 rounded-xl bg-slate-50 p-3 text-sm">
         <p>동행자에게 먼저 알려 주세요. 루티가 이 방의 일정 이야기를 읽고 짧은 인용을 보여 줘요.</p>
+        <p className="sub mt-1">여행 날짜가 없으면 계획과 동행자별 의견을 가명으로 여행에 저장해요. 감지를 중지해도 기획 기록은 남아요.</p>
         <p className="sub mt-1">지금부터를 골라도 수정·답글 확인을 위해 최근 24시간의 글과 스레드를 조회해요.
           Slack에 안내를 자동으로 보내지 않아요. 감지를 중지하면 연결도 해제돼요.</p>
         <label className="mt-2 flex min-h-11 items-center gap-2">
@@ -128,7 +129,7 @@ function TripPlans({ plans }: { plans: SlackPlan[] }) {
         <b>여행 기획 기록</b>
         <span className="ml-auto shrink-0 text-xs text-primary">{plans.length}건</span>
       </div>
-      <p className="sub mt-1">앱 일정에 없는 새 계획은 일정을 바꾸지 않고 대화에서 나온 대로 모아 둬요.</p>
+      <p className="sub mt-1">앱 일정에 없는 계획을 대화에서 나온 대로 모아 둔 거예요. 일정에는 자동으로 추가되지 않아요.</p>
       <ul className="mt-2 space-y-2">
         {plans.slice(-20).map(p => (
           <li key={p.at + p.summary} className="border-t border-field pt-2 first:border-0 first:pt-0">
