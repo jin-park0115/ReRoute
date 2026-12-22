@@ -50,6 +50,18 @@ def test_not_a_booking():
     assert personal_gmail.read_booking(_mail("항공편 변경 안내", "RR901편 예약이 확정되었습니다.")) is None
 
 
+@pytest.mark.parametrize(("subject", "text"), [
+    ("RR901 추가 지연 안내 · 재발송", "자세한 내용은 앱에서 확인하세요."),
+    ("RR901 flight delay update", "Please check the app."),
+    ("RR901 운항 안내", "2027년 1월 15일 RR901편 제주 도착 예정 시각이 10:50에서 13:10으로 변경되었습니다."),
+    ("RR901 flight information", "Flight RR901 arrival in Jeju on January 15, 2027 has changed from 10:50 to 13:10."),
+    ("RR901 운항 안내", "2027년 1월 15일 RR901편이 결항되었습니다."),
+])
+def test_flight_notice_is_not_a_new_booking(subject, text):
+    """지연·결항 공지는 모델에 묻지 않고 예약에서 뺀다. 제목이 평범하면 본문으로 알아본다."""
+    assert personal_gmail.reading(_mail(subject, text), lambda m: pytest.fail("공지를 예약으로 읽음")) is None
+
+
 def _v(text):
     return bx.Value(value=text, quote=text)
 
