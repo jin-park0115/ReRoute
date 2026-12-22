@@ -1506,7 +1506,7 @@ def test_a_user_change_is_held_rather_than_erasing_notices(unread):
     text = "숙소 예약 확인했어"
     assert c.post("/chat", json={"text": text}).status_code == 412
     told = row["itinerary"]["bookings"]["told"]
-    assert left and len(told) == 1 + 50 - len(left) and row["revision"] == revision and text not in str(row["chat_log"])
+    assert left and len(told) == 1 + 50 - len(left) and row["revision"] == revision and text not in str(row.get("chat_log"))
     flags["race"] = None
     assert c.post("/chat", json={"text": text}).status_code == 200
     assert set(told) <= set(row["itinerary"]["bookings"]["told"]) and str(row["chat_log"]).count(text) == 1
