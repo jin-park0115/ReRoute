@@ -261,10 +261,12 @@ def test_single_question_has_no_did_line(s):
 
 
 def test_invented_change_keeps_lookup_and_asks(s):
+    # 병렬 도구의 결과 번호는 완료 순서로 정해진다. 변경 카드가 하나라 두 결과에서 찾게 한다.
     model = _model(_calls(("get_trip_status", {"item_id": "APT-1"}), ("propose_edit", {"item_id": "APT-1", "minutes": 30})),
-                   _call("RoutieReply", {"result_ids": ["R1", "R2"], "proposal_result_id": "R2"}, "2"))
+                   _call("RoutieReply", {"result_ids": ["R1", "R2"]}, "2"))
     out = _turn(s, "약속 괜찮은지 보고 좀 미뤄줘", model)
     assert out["card"] is None and out["agent"]["fallback"] is None
+    assert "친구와 저녁 약속" in out["reply"]
     assert out["reply"].endswith("변경할 시간을 정확히 말씀해 주시면 다시 준비할게요.")
 
 

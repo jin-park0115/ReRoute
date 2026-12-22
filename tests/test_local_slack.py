@@ -9,6 +9,7 @@ from test_schedule_table import _msg, _run, _state
 
 from reroute.gates import channel_filter, local_slack
 from reroute.gates.local_slack import Label
+from reroute.tools.timeutil import parse_aware
 
 NOW = datetime.fromisoformat("2027-05-24T14:00:00+09:00")
 WARM = local_slack.warm  # _ollama가 바꿔 끼우기 전의 진짜 warm
@@ -20,7 +21,7 @@ def gemma(monkeypatch):
     for key in ("CI", "REROUTE_PUBLIC", "RENDER_EXTERNAL_URL", "RENDER"):
         monkeypatch.delenv(key, raising=False)
     answer = {}
-    monkeypatch.setattr(local_slack, "ask", lambda text, state, now: answer.get("label"))
+    monkeypatch.setattr(local_slack, "ask", lambda text, state, now, context=None: answer.get("label"))
     monkeypatch.setattr(local_slack, "_answers", {})  # 메시지 번호(T0…)가 테스트마다 같다: 앞 테스트의 답이 남지 않게
     monkeypatch.setattr(local_slack, "_asks", {})
     return answer
@@ -531,7 +532,7 @@ def test_chatter_about_our_items_still_gets_a_second_look(monkeypatch, gemma):
     text = "렌트카 반납 그냥 내일로 하면 안됨? 오늘 너무 빡세"  # 규칙은 잡담으로 버리는 말
     asked = []
     label = Label(decision="proposed", item="CAR-1", after=None, quote="반납 그냥 내일로 하면 안됨?")
-    monkeypatch.setattr(local_slack, "ask", lambda t, s, n: (asked.append(t), label)[1])
+    monkeypatch.setattr(local_slack, "ask", lambda t, s, n, context=None: (asked.append(t), label)[1])
     d, _ = _run(text)
     assert asked == [text] and d.decision == "change_proposed"
 
@@ -590,16 +591,76 @@ def test_personal_reasons_are_never_sent_to_the_model(monkeypatch, gemma):
     assert _run("병원 가야 해서 저녁 약속 8시로 바꿨어")[0].decision == "change_confirmed"
 
 
-def test_reading_the_rule_missed_is_marked_local_even_after_agreement(gemma):
+def test_reading_the_rule_missed_is_marked_local_even_after_agreement(gemma, monkeypatch):
     text = "그건 그쪽이랑 얘기해봄 ㅋㅋ 8시 어떰"
     gemma["label"] = Label(decision="proposed", item="APT-1", after="05-24 20:00", quote="8시 어떰")
     d, state = _run(text)
     assert d.decision == "change_proposed" and local_slack.READ_BY_LOCAL in d.reason
     assert (channel_filter.changes(state)[-1]["tier"], channel_filter.changes(state)[-1]["rule_status"]) == ("local", None)
     gemma["label"] = None
+    seen = []
+    monkeypatch.setattr(local_slack, "stance", lambda text, who, proposal, context, now: seen.append(context) or ("agree", 1))
     reply = channel_filter.handle(_msg("ㅇㅋ", 1).model_copy(update={"author": "동행자B"}), state)
     assert reply.decision == "change_confirmed"  # 확정은 사람의 동의로, 항목·시각은 로컬 모델이 읽은 값
     assert channel_filter.changes(state)[-1]["tier"] == "local" and local_slack.READ_BY_LOCAL in reply.reason
+    assert seen == [[f"[1] 동행자A ({parse_aware(_msg('', 0).occurred_at):%H:%M}): {text}"]]  # 앞 대화 원문을 번호와 함께 넘긴다
+
+
+def _proposed(text="저녁 약속 9시로 미루자"):
+    state = _state()
+    channel_filter.handle(_msg(text, 0), state)
+    return state
+
+
+@pytest.mark.parametrize(("answer", "decision", "why"), [
+    (("agree", 1), "change_confirmed", None),                      # 제안 줄([1])에 단 동의 → 확정
+    (("agree", None), "clue_only_unverified", channel_filter.GEMMA_MISSING),  # 무엇에 대한 대답인지 못 짚음 → 확정하지 않음
+    (("agree", 2), None, None),                                    # 다른 줄에 단 "좋아"("협재 해변?") → 이 제안과 무관
+    (("unrelated", 1), None, None),                                # "그래 바다앞 가게 찾아보자"
+    (("disagree", 1), "clue_only_unverified", local_slack.DIFFERENT),  # 낱말은 동의, Gemma는 반대 → 사람이 확인
+    (None, "clue_only_unverified", channel_filter.GEMMA_MISSING),  # Gemma 답 없음 → 규칙만으로 확정하지 않음
+])
+def test_gemma_reads_what_a_reply_answers(gemma, monkeypatch, answer, decision, why):
+    state = _proposed()
+    channel_filter.handle(_msg("협재 해변?", 1).model_copy(update={"author": "동행자C"}), state)
+    monkeypatch.setattr(local_slack, "stance", lambda *a: answer)
+    d = channel_filter.handle(_msg("좋아", 2).model_copy(update={"author": "동행자B"}), state)
+    if decision is None:
+        assert d.schedule_change is None or d.schedule_change.status != "confirmed"
+        assert d.decision != "change_confirmed"
+    else:
+        assert d.decision == decision
+        assert why is None or d.schedule_change.why == why
+
+
+def test_thread_reply_sees_the_root_proposal(gemma, monkeypatch):
+    """스레드 답글("좋아")의 앞 대화에는 스레드 원글(제안)이 [1]로 들어간다. 원글은 대화방에, 답글은 스레드에 따로 쌓인다."""
+    state = _proposed()
+    channel_filter.handle(_msg("협재 해변?", 1).model_copy(update={"author": "동행자C"}), state)  # 대화방의 다른 글은 섞지 않는다
+    seen = []
+    monkeypatch.setattr(local_slack, "stance", lambda text, who, proposal, context, now: seen.append(context) or ("agree", 1))
+    reply = _msg("좋아", 2).model_copy(update={"author": "동행자B", "thread": "C/0"})
+    assert channel_filter.handle(reply, state).decision == "change_confirmed"
+    assert len(seen[0]) == 1 and seen[0][0].startswith("[1] 동행자A") and "미루자" in seen[0][0]
+    more = _msg("나도", 3).model_copy(update={"author": "동행자C", "thread": "C/0"})
+    lines = channel_filter.recent(more, state)
+    assert [line.split(" ", 2)[1] for line in lines] == ["동행자A", "동행자B"]  # 두 번째 답글부터는 원글 + 앞 답글
+
+
+def test_reply_words_are_judged_by_rules_when_gemma_is_off(monkeypatch):
+    monkeypatch.delenv("REROUTE_LOCAL_SLACK", raising=False)
+    monkeypatch.setattr(local_slack, "stance", lambda *a: pytest.fail("꺼져 있으면 부르지 않는다"))
+    state = _proposed()
+    assert channel_filter.handle(_msg("ㅇㅋ", 1).model_copy(update={"author": "동행자B"}), state).decision == "change_confirmed"
+
+
+def test_raw_lines_stay_in_memory_only(gemma, monkeypatch):
+    state = _proposed("병원 가야 해서 저녁 약속 9시로 미루자")
+    channel_filter.handle(_msg("ㅇㅋ", 1).model_copy(update={"author": "동행자B"}), state)
+    stored = json.dumps(channel_filter.changes(state), ensure_ascii=False, default=str)
+    assert "병원 가야 해서 저녁" not in stored and "미루자" not in stored  # 감지 기록(저장되는 것)에는 원문이 없다
+    lines = channel_filter.recent(_msg("다음", 2), state)
+    assert lines and not any("병원" in line for line in lines)  # 사정("병원 가야 해서")이 담긴 말은 앞 대화에도 넣지 않는다
 
 
 def _ollama(monkeypatch, content=None, error=None):
@@ -758,8 +819,9 @@ def test_sensitive_text_never_reaches_the_model_or_the_records(gemma, monkeypatc
 def test_sensitive_scenario_run_records_keep_no_number(gemma, monkeypatch, tmp_path):
     from reroute.pipeline.runner import replay
 
-    def ask(text, state, now):  # 다른 메시지(시각 없는 미루기·결항 소문)는 모델이 봐도 된다
+    def ask(text, state, now, context=None):  # 다른 메시지(시각 없는 미루기·결항 소문)는 모델이 봐도 된다
         assert "5678" not in text, "민감한 문장을 모델에 보냄"
+        assert "5678" not in "\n".join(context or []), "앞 대화에 민감한 번호가 섞임"
 
     monkeypatch.setattr(local_slack, "ask", ask)
     out = replay("E38", runs_dir=tmp_path)

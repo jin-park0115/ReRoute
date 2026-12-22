@@ -28,6 +28,21 @@ afterEach(() => {
 })
 
 describe('개인 여행 세션', () => {
+  it('Slack 조회는 일정 승인 버전을 확인하거나 덮어쓰지 않는다', async () => {
+    const trip = { instance_id: 'mine', scenario_id: 'S1' }
+    const network = vi.fn().mockResolvedValueOnce(result(identity('A')))
+      .mockResolvedValueOnce(new Response(JSON.stringify(trip), { headers: { 'X-Trip-Revision': '2' } }))
+      .mockResolvedValueOnce(new Response('{"plans":[]}', { headers: { 'X-Trip-Revision': '3' } }))
+      .mockResolvedValueOnce(result(trip))
+    vi.stubGlobal('fetch', network)
+    const api = await import('./api')
+    await api.getTrip()
+    await api.getSlackWatch()
+    await api.saveOptions({ buffer_min: 15 })
+    expect(network.mock.calls[2][1].headers['X-Trip-Revision']).toBeUndefined()
+    expect(network.mock.calls[3][1].headers['X-Trip-Revision']).toBe('2')
+  })
+
   it('온보딩에서 직접 고른 두 화면의 값을 한 요청으로 보내고 여행 변경은 분리한다', async () => {
     const trip = { instance_id: 'mine', scenario_id: 'S1', shared_revision: 3 }
     const network = vi.fn().mockResolvedValueOnce(result(identity('A')))

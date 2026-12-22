@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
-import { Check, ChevronDown, Hash, MessageCircle, Square, ShieldCheck } from 'lucide-react'
-import { getSlackWatch, type SlackStatus, type SlackAction, type SlackNotice } from '../../services/api'
+import { Check, ChevronDown, ClipboardList, Hash, MessageCircle, Square, ShieldCheck } from 'lucide-react'
+import { getSlackWatch, type SlackStatus, type SlackAction, type SlackNotice, type SlackPlan } from '../../services/api'
 import { SlackAccount } from './SlackAccount'
 import { createPortal } from 'react-dom'
 
@@ -98,6 +98,7 @@ function StartWatch({ status, busy, offline, onAction }: Pick<Props, 'busy' | 'o
       </p>
       {status.live && <div className="mt-3 rounded-xl bg-slate-50 p-3 text-sm">
         <p>동행자에게 먼저 알려 주세요. 루티가 이 방의 일정 이야기를 읽고 짧은 인용을 보여 줘요.</p>
+        <p className="sub mt-1">여행 날짜가 없으면 계획과 동행자별 의견을 가명으로 여행에 저장해요. 감지를 중지해도 기획 기록은 남아요.</p>
         <p className="sub mt-1">지금부터를 골라도 수정·답글 확인을 위해 최근 24시간의 글과 스레드를 조회해요.
           Slack에 안내를 자동으로 보내지 않아요. 감지를 중지하면 연결도 해제돼요.</p>
         <label className="mt-2 flex min-h-11 items-center gap-2">
@@ -115,6 +116,32 @@ function StartWatch({ status, busy, offline, onAction }: Pick<Props, 'busy' | 'o
         </button>
       </div>
     </form>
+  )
+}
+
+/** 여행 기간(날짜 있는 일정)이 아직 없을 때 Slack 대화에서 나온 계획. 일정은 바꾸지 않고 모아 보여 준다 */
+function TripPlans({ plans }: { plans: SlackPlan[] }) {
+  return (
+    <section className="my-2 rounded-xl bg-slate-50 p-3 text-sm" aria-label="여행 기획 기록">
+      <div className="flex items-center gap-1.5">
+        <ClipboardList size={15} aria-hidden className="shrink-0 text-primary" />
+        <b>여행 기획 기록</b>
+        <span className="ml-auto shrink-0 text-xs text-primary">{plans.length}건</span>
+      </div>
+      <p className="sub mt-1">일정을 정하기 전에 나눈 계획이에요. 일정에는 자동으로 추가되지 않아요.</p>
+      <ul className="mt-2 space-y-2">
+        {plans.slice(-20).map(p => (
+          <li key={p.at + p.summary} className="border-t border-field pt-2 first:border-0 first:pt-0">
+            <p className="font-medium tabular-nums break-words">{p.summary}</p>
+            <p className="sub mt-0.5 break-words">
+              {p.who ?? '누군가'} 제안
+              {p.agreed.length > 0 && ` · ${p.agreed.join(', ')} 동의`}
+              {p.objected.length > 0 && ` · ${p.objected.join(', ')} 반대`}
+            </p>
+          </li>
+        ))}
+      </ul>
+    </section>
   )
 }
 
@@ -197,10 +224,18 @@ export function SlackPanel({ initial, busy, onAction, onConfirm }: Props) {
           </NoticeArticle>
         ))}
       </div>
+      {!!status?.plans?.length && <TripPlans plans={status.plans} />}
       {offline && <p role="alert" className="sub pb-2">상태 확인이 지연되고 있어요. 잠시 후 다시 확인할게요.</p>}
       {status?.error && <p role="alert" className="pb-2 text-sm text-red-700">{status.error}</p>}
       {expanded && status && (
         <div className="pb-3">
+          {status.active && status.tally && status.received > 0 && <p className="sub" role="status">
+            {status.tally.found ? `찾은 일정 변경 ${status.tally.found}건` : '찾은 일정 변경은 아직 없어요'}
+            {!!status.tally.planned && ` · 여행 기획 기록 ${status.tally.planned}건`}
+            {status.tally.skipped > 0 && ` · 여행 기간 밖이라 건너뜀 ${status.tally.skipped}건`}
+            {' · '}일정 이야기 아님 {status.tally.ignored}건
+            {status.tally.other > 0 && ` · 따르지 않는 지시 등 ${status.tally.other}건`}
+          </p>}
           {status.live && <SlackAccount connected={!!status.connected} busy={busy || offline}
             selecting={!pending && !status.active} onAction={onAction} />}
           {pending ? (

@@ -328,9 +328,13 @@ export interface SlackStatus {
   received: number
   history_count?: number
   range_label?: string | null
+  tally?: { skipped: number; ignored: number; found: number; planned?: number; other: number }
+  /** 여행 기간이 없는 여행에서 Slack 대화로 모은 기획 기록(원문 없음) */
+  plans?: SlackPlan[]
   today?: string
   timezone?: string
 }
+export type SlackPlan = { summary: string; who: string | null; at: string; agreed: string[]; objected: string[] }
 export type SlackAction = 'select' | 'start' | 'stop' | 'status' | 'disconnect' | 'answer'
 export type SlackGroup = { id: string; name: string }
 export const beginSlack = () => call<{ url: string }>('/slack/oauth/start', postBody({}))

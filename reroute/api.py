@@ -805,7 +805,7 @@ def _trip(s: dict) -> dict:
             extra["has_place_taxi"] = True
     if "delay_impact" in s:
         extra["delay_impact"] = s["delay_impact"]
-    if "slack_watch" in s or "slack_replay" in s:
+    if "slack_watch" in s or "slack_replay" in s or s.get("slack_plans"):
         extra["slack"] = slack_cards.panel(s, _now(s))
     return {"scenario_id": s["scenario_id"], "mode": s["mode"], "trip_id": state.trip_id, "tz": state.tz,
             "onboarded": s["onboarded"], "traveler": state.traveler,
@@ -1396,7 +1396,7 @@ def slack_groups(request: Request):
 def _slack(request: Request, s: dict, action: str, value: str, lookback: str = "now", *, request_id=None) -> JSONResponse:
     _check_slack_access(request)
     try:
-        reply = slack_watch.control(s, action, value, _now(s), lookback)
+        reply = slack_watch.control(s, action, value, _now(s), lookback, getattr(request.state, "open_plans", None))
     except slack_source.ReadError as exc:
         raise HTTPException(412, str(exc)) from None
     if action == "ask" and (question := slack_evidence.display_question(value)):
