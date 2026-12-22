@@ -25,7 +25,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from reroute.gates import local_slack, schedule_change, trip_plan, utterance
-from reroute.tools import calc
+from reroute.tools import calc, clock
 from reroute.tools.loader import DATA
 from reroute.tools.timeutil import parse_aware
 from reroute.types import (
@@ -463,7 +463,7 @@ def _our_flight(text: str, flight, state: TripState) -> bool:
     at = _time(arrive, state)
     hour12 = at.hour % 12 or 12
     exact = "" if at.minute else r"(?!\s*\d)"  # "6시 도착"은 맞고 "6시 30분 도착"은 다른 시각
-    clock = rf"(?<!\d)(?:{at:%H:%M}|{hour12}시(?:\s*{at.minute}분)?{exact})"
+    clock = rf"(?<!\d)(?:{at:%H:%M}|(?:{hour12}|{at.hour})시(?:\s*{at.minute}분)?{exact})"
     return bool(re.search(clock + r"\s*(?:에\s*)?(?:도착|착륙|내리는)", text))
 
 
@@ -665,7 +665,7 @@ def _iso(t: datetime | None) -> str | None:
     return t.isoformat() if t else None
 
 
-_CLOCK = re.compile(r"(?<!\d)(\d{1,2})\s*(?:시(?:\s*(반|\d{1,2}\s*분))?|:\s*(\d{2})(?!\d))")
+_CLOCK = re.compile(r"(?<!\d)\d{1,2}\s*(?:시(?:\s*(?:반|\d{1,2}\s*분))?|:\s*\d{2}(?!\d))|(?<![가-힣])(?:정오|자정)")  # 시각을 말했는지만 본다
 _DAY_WORDS = {"오늘": 0, "내일": 1, "모레": 2, "글피": 3}
 _DAY = re.compile(r"오늘|내일|모레|글피|(?<!\d)(\d{1,2})\s*일(?!\s*(?:찍|정|단|부|반|행|동안|간))")
 
@@ -673,25 +673,21 @@ _DAY = re.compile(r"오늘|내일|모레|글피|(?<!\d)(\d{1,2})\s*일(?!\s*(?:�
 def _same_clock(text: str, at: datetime | None, now: datetime | None = None) -> bool:
     """대답에 시각·날짜가 있으면 제안한 것과 같아야 한다("8시 좋아"). 없으면 그대로 받는다("ㅇㅋ").
     "21:00 좋아"·"내일 8시 좋아"처럼 다른 시각·날짜를 말하면 그 제안에 대한 동의가 아니다(#141 리뷰)."""
-    digits = schedule_change._digits(text)
-    clocks = list(_CLOCK.finditer(digits))
-    days = list(_DAY.finditer(digits))
+    said = re.sub(r"(아침|점심)\s*(?=(\d{1,2})\s*시(?!간))",
+                  lambda m: "오전 " if m[1] == "아침" or m[2] in ("10", "11") else "오후 ", clock.plain(text))
+    clocks = list(re.finditer(rf"(?<!\d){clock.CLOCK}", said))
+    days = list(_DAY.finditer(said))
+    if not clocks and re.search(r"\d\s*시간", said):
+        return False  # "3시간 뒤 좋아"
     if not clocks and not days:
         return True
     if at is None:
         return False
     if clocks:
-        last = clocks[-1]
-        hour, extra = int(last.group(1)), last.group(2)
-        minute = (int(last.group(3)) if last.group(3) else 30 if extra == "반"
-                  else int(re.sub(r"\D", "", extra)) if extra else 0)
-        # "21:00"·"09:00"처럼 24시간으로 쓰면 그대로, "9시"처럼 쓰면 오전·오후를 가리지 않는다
-        lead = re.search(r"(오전|아침|새벽|오후|낮|저녁|밤)\s*$", digits[:last.start()])
-        if lead and (at.hour >= 12 if lead[1] in ("오전", "아침", "새벽") else 6 <= at.hour < 18 if lead[1] == "밤" else 1 <= at.hour < 12):
-            return False  # "오전 9시 좋아"는 21시 제안에 대한 동의가 아니다
-        exact = last.group(1)[0] == "0" or (last.group(3) and hour > 12)
-        if (hour != at.hour if exact else hour % 12 != at.hour % 12) or minute != at.minute:
+        if not clock.fits(clocks[-1], at):  # "오전 9시 좋아"·"21시 좋아"는 다른 쪽 9시 제안에 대한 동의가 아니다
             return False
+        hour, minute = clock.hour24(clocks[-1])
+        at -= timedelta(days=hour // 24, minutes=min(minute, 0))  # "오늘 밤 12시"·"내일 0시 10분 전"이 말한 날짜로
     if days and now is not None:
         word = days[-1]
         if word.group(1):

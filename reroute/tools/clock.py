@@ -7,10 +7,10 @@
 """
 
 import re
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from itertools import pairwise
 
-CLOCK = r"(오전|오후|저녁|밤|새벽)?\s*(\d{1,2})\s*시(?!간)\s*(반|(\d{1,2})\s*분)?"  # '1시간'은 시각이 아니다
+CLOCK = r"(오전|오후|저녁|밤|새벽)?\s*(\d{1,2})\s*시(?!간)\s*(반|(-?\d{1,2})\s*분)?"  # '1시간'은 시각이 아니다. '0시 -10분'은 plain이 쓴 "0시 10분 전"
 
 # 한글 숫자: "여덟 시", "한 시간", "삼십 분" → 숫자로 바꿔 같은 규칙으로 읽는다
 KOR_HOURS = {"열두": 12, "열한": 11, "열": 10, "아홉": 9, "여덟": 8, "일곱": 7, "여섯": 6, "다섯": 5,
@@ -46,13 +46,16 @@ def digits(text: str) -> str:
 
 
 def _before(m: re.Match) -> str:
-    """"7시 10분 전" → "6시 50분". 12시 앞은 오전·오후가 바뀐다."""
+    """"7시 10분 전" → "6시 50분". 12시 앞은 오전·오후가 바뀐다.
+    0시 앞은 날짜까지 바뀌므로 "0시 -10분"으로 남긴다: 날짜를 정한 뒤에 on이 뺀다("내일 0시 10분 전"은 오늘 23:50)."""
     word, hour, minute = m[1], int(m[2]), int(m[3])
     if not 1 <= minute <= 59:
         return m[0]
+    if hour == 0 or hour == 12 and word in ("오전", "새벽"):
+        return f"{word} " * bool(word) + f"{m[2]}시 -{minute}분"
     if hour == 12 and word in ("오전", "오후"):
         word = "오전" if word == "오후" else "오후"
-    early = {0: 23, 1: 12}.get(hour, hour - 1)
+    early = 12 if hour == 1 else hour - 1
     return f"{word} " * bool(word) + f"{early:0{len(m[2]) if m[2][0] == '0' else 1}d}시 {60 - minute}분"
 
 
@@ -72,8 +75,8 @@ def hhmm(text: str) -> str:
         part, hour, minute = m[1], int(m[2]), 30 if m[4] == "반" else int(m[3] or m[5] or 0)
         if minute > 59 or hour > 24 or not part and (m[3] or hour < 13):
             return m[0]
-        if part == "밤" and hour in (12, 1, 2, 3, 4):
-            hour = hour % 12 if minute or hour < 12 else 24
+        if part == "밤" and hour in (12, 0, 1, 2, 3, 4):
+            hour = hour % 12 or (0 if minute else 24)
         elif part and hour <= 12 and not (part in ("낮", "점심") and hour in (10, 11)):
             hour = hour % 12 + (0 if part in ("오전", "새벽", "아침") else 12)
         return f"{hour:02d}:{minute:02d}"
@@ -109,7 +112,7 @@ def hour24(m: re.Match) -> tuple[int, int] | None:
     if m[1]:
         if hour > 12:
             return None
-        if m[1] == "밤" and hour in (12, 1, 2, 3, 4):
+        if m[1] == "밤" and hour in (12, 0, 1, 2, 3, 4):
             hour = 24 + hour % 12
         else:
             hour = hour % 12 + (12 if m[1] in ("오후", "저녁", "밤") else 0)
@@ -124,4 +127,27 @@ def on(day: datetime, said: tuple[int, int], named: bool = True) -> datetime:
         hour = 24
     if hour > 24 and day.hour < 5:
         hour -= 24  # 새벽에 말한 "밤 1시"는 지금 이 밤이다
-    return day.replace(hour=hour % 24, minute=minute, second=0, microsecond=0) + timedelta(days=hour // 24)
+    return day.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(hours=hour, minutes=minute)
+
+
+def fits(m: re.Match, at: datetime) -> bool:
+    """말한 시각이 at을 가리킬 수 있는지. 오전·오후 없는 "9시"는 09:00과 21:00 어느 쪽이든 되고,
+    "21시"·"0시"·"09시"처럼 24시간으로 쓴 말은 표기와 관계없이 그 시각만 된다."""
+    said = hour24(m)
+    if said is None:
+        return False
+    minutes, clock = said[0] * 60 + said[1], at.hour * 60 + at.minute
+    either = not m[1] and m[2][0] != "0" and int(m[2]) <= 12
+    return minutes % 1440 == clock or either and minutes % 720 == clock % 720
+
+
+def in_clock(text: str, start: int, at: datetime | None, day: date | None = None) -> bool:
+    """"21시 30분 미뤄줘"의 "30분"(start)이 옮길 양이 아니라 새 시각의 분인지. at: 그 일정의 지금 시각, day: 말한 날짜.
+    원래 21:00인 일정이면 "21시 일정을 30분"이라는 말이다. 채팅과 동행 채널이 같이 쓴다."""
+    head = re.search(r"(?:(오전|오후|저녁|밤|새벽|아침)\s*)?(\d{1,2})\s*시\s*(-)?$", text[:start])
+    if not head:
+        return False
+    if head[3] or at is None or day is not None and day != at.date():
+        return True
+    said = re.fullmatch(CLOCK, f"{'오전' if head[1] == '아침' else head[1] or ''} {head[2]}시".strip())
+    return at.minute != 0 or not fits(said, at)

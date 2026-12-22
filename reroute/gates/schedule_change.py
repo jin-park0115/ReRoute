@@ -137,6 +137,7 @@ SHIFT = re.compile(r"(?:(\d+)\s*시간\s*(?:(반)|(\d+)\s*분)?|(\d+)\s*분"
                    r"|(?<![가-힣\d])(?<!월\s)(?:(\d+)\s*(일|주일|주)|(하루|이틀|사흘|나흘|닷새|일주일)))"
                    r"\s*(?:(?:정도|쯤|더|만|좀)\s*)*(?:(뒤|앞)\s*(?:으)?로\s*)?"
                    r"(늦게|늦추|늦춰|미루|미뤄|미룰|연기|일찍|먼저|당겨|당기|당길|앞당|땡기|땡겨|(?<=로\s)|(?<=로))")
+BEFORE = re.compile(r"\s*(\d{1,2})\s*분" + MINUTES_BEFORE.pattern)
 DAY_UNITS = {"하루": 1, "이틀": 2, "사흘": 3, "나흘": 4, "닷새": 5, "일주일": 7}
 MAX_SHIFT_MIN = 24 * 60  # 시간·분 이동이 하루보다 크면 잘못 읽은 것으로 보고 단서로만
 MAX_SHIFT_DAYS = 7  # 날짜 이동은 일주일까지
@@ -446,6 +447,8 @@ def _one(event: Event, original: str, state: TripState, agreed: dict[str, dateti
         day, status = None, "clue"  # "99주 뒤" 같은 먼 날짜는 잘못 읽었을 수 있다
     target, unclear = _target(text, state, sent, _day(instead.group(1), sent) if instead else day, last)
     target = _aspect(target, text)
+    if shift and _shift_in_clock(shift, target and _at(target, zone), day):
+        shift = None  # "21시 30분 미루자"는 30분이 아니라 21:30으로
     if unclear:  # 같은 날 약속이 여러 개이거나 항목 여러 개를 한 번에 말함 → 단서로만, 아무것도 바꾸지 않는다
         return ScheduleChange(change="changed", status="clue", item=unclear, who=who, quote=quote)
     if (status == "confirmed" and target is not None and not _explicit(text, target)
@@ -729,11 +732,23 @@ def _about_other_booking(text: str, pos: int) -> bool:
     return other > ours
 
 
+def _minutes_before(m: re.Match, after: str) -> int:
+    """"7시 10분 전"·"자정 10분 전"의 10. 그런 말이 없으면 0. after: 시각 바로 뒤의 글."""
+    if m.group(4):
+        return int(m.group(4)) if MINUTES_BEFORE.match(after) else 0
+    said = BEFORE.match(after)
+    return int(said[1]) if said else 0
+
+
 def _fixed(m: re.Match, day, zone, part: str | None, sent: datetime) -> datetime | None:
     """오전·오후를 짐작할 것이 없는 시각은 채팅과 같은 규칙(tools/clock)으로 읽는다: 밤 12시·24시·0시·밤 1시·"09:30". 아니면 None."""
-    if m.group(4) and MINUTES_BEFORE.match(m.string, m.end()):
-        return None  # "7시 10분 전"
-    text = clock.plain(m.group(0)).strip()
+    minutes = _minutes_before(m, m.string[m.end():])
+    if minutes > 59:
+        return None
+    minus = timedelta(minutes=minutes)  # "7시 10분 전": 7시를 정한 뒤에 뺀다(날짜가 넘어가도 맞게)
+    if m.group(7) == "정오":
+        return datetime(day.year, day.month, day.day, 12, tzinfo=zone) - minus
+    text = clock.plain(m.group(0)[:m.start(4) - m.start()] if m.group(4) and minutes else m.group(0)).strip()
     if m.group(1) is None and part == "밤":
         text = f"밤 {text}"
     said = re.fullmatch(clock.CLOCK, text)
@@ -742,9 +757,9 @@ def _fixed(m: re.Match, day, zone, part: str | None, sent: datetime) -> datetime
     at = datetime(day.year, day.month, day.day, sent.hour if day == sent.date() else 12, tzinfo=zone)
     named = (word := _day(m.string, sent)) is not None and word > sent.date()
     if read[0] >= 24 or read[0] == 0:
-        return clock.on(at, read, named)
+        return clock.on(at, read, named) - minus
     if said[2][0] == "0" and m.group(1) is None and part not in (*PM, "점심"):
-        when = clock.on(at, read)
+        when = clock.on(at, read) - minus
         return when if when > sent else None  # 이미 지난 "09:30"은 저녁을 뜻했을 수 있다
     return None
 
@@ -752,19 +767,16 @@ def _fixed(m: re.Match, day, zone, part: str | None, sent: datetime) -> datetime
 def _clock_rules(m: re.Match, day, zone, reference: datetime | None, part: str | None, sent: datetime) -> datetime | None:
     if (fixed := _fixed(m, day, zone, part, sent)) is not None:
         return fixed
-    if m.group(7):  # 정오 12:00, 자정은 그날 밤이 지난 00:00
-        hour, minute, part = (12, 0, "오후") if m.group(7) == "정오" else (24, 0, None)
-    elif m.group(5):  # "7:30"
+    minus = timedelta(0)  # 정오·자정은 위(_fixed)에서 읽었다
+    if m.group(5):  # "7:30"
         hour, minute = int(m.group(5)), int(m.group(6))
     else:
         hour = int(m.group(2))
         minute = 30 if m.group(3) == "반" else int(m.group(4) or 0)
         if minute > 59:
             return None  # "8시 70분 전": 읽을 수 없는 시각 → 단서로만
-        if m.group(4) and MINUTES_BEFORE.match(m.string, m.end()):  # "7시 10분 전" → 6시 50분
-            hour, minute = hour - 1, 60 - minute
-            if hour < 0:
-                hour = 23
+        if _minutes_before(m, m.string[m.end():]):  # "7시 10분 전": 7시를 정한 뒤에 뺀다
+            minus, minute = timedelta(minutes=minute), 0
     part = m.group(1) or part
     if hour > 24 or minute > 59:
         return None
@@ -782,18 +794,23 @@ def _clock_rules(m: re.Match, day, zone, reference: datetime | None, part: str |
     elif part is None and hour < 12 and reference is not None:
         # "8시"처럼 오전·오후가 없으면 기존 일정의 시각(하루 중 시각)에 가까운 쪽 (19:00 저녁 약속 → 20:00)
         ref = datetime(day.year, day.month, day.day, reference.hour, reference.minute, tzinfo=zone)
-        am = datetime(day.year, day.month, day.day, hour, minute, tzinfo=zone)
+        am = datetime(day.year, day.month, day.day, hour, minute, tzinfo=zone) - minus
         return min((am, am + timedelta(hours=12)), key=lambda t: abs(t - ref))
     elif part is None and day == sent.date() and hour < 12:
         # 기준 일정 없이 오늘 "8시에 보자"(오후 2시에 보냄) → 앞으로 올 가장 가까운 8시(20:00). korean-datetime의 방식
-        am = datetime(day.year, day.month, day.day, hour, minute, tzinfo=zone)
+        am = datetime(day.year, day.month, day.day, hour, minute, tzinfo=zone) - minus
         return am if am > sent else am + timedelta(hours=12) if am + timedelta(hours=12) > sent else am
     elif part is None and 1 <= hour <= 7:
         hour += 12  # 다른 날 "7시에 보자"는 새벽보다 저녁으로 읽는다
-    when = datetime(day.year, day.month, day.day, hour % 24, minute, tzinfo=zone)
+    when = datetime(day.year, day.month, day.day, hour % 24, minute, tzinfo=zone) - minus
     if small_hours and when <= sent:
         when += timedelta(days=1)
     return when
+
+
+def _shift_in_clock(m: re.Match, at: datetime | None, day, before: str = "") -> bool:
+    """이동량으로 읽은 "30분"이 "21시 30분"의 분인지. before: m의 글 앞에 있던 말."""
+    return bool(m.group(4)) and clock.in_clock(before + m.string, len(before) + m.start(4), at, day)
 
 
 def _shift_minutes(m: re.Match) -> int:
@@ -901,6 +918,9 @@ def _day(text: str, sent: datetime, *, single: bool = False):
         if Ambiguity.DAY_ATTRIBUTION in r.ambiguities and r.start.hour < 6:
             # "오늘 자정"·"오늘 밤 1시": 라이브러리는 이미 다음 날로 옮긴다. 날짜는 말한 날, 넘기는 건 시각 계산이 한다
             return (r.start - timedelta(days=1)).date()
+        if back := re.search(r"시 -(\d+)분", clock.plain(r.text)):
+            # "모레 0시 10분 전": 라이브러리는 이미 전날로 옮긴다. 날짜는 말한 날, 빼는 건 시각 계산이 한다
+            return (r.start + timedelta(minutes=int(back[1]))).date()
         return r.start.date()
     # 라이브러리가 문장을 통째로 못 읽은 드문 경우("내일 두시 반에 거기서 봐")만, 독립된 날짜 낱말일 때 우리 규칙.
     # "내일정 확인해줘"·"오늘의집"·"3일 연속"은 날짜가 아니다
@@ -915,7 +935,7 @@ def _clock_time(m: re.Match, day, zone, reference: datetime | None, part: str | 
                 if r.kind in (Kind.TIME, Kind.DATETIME) and r.span[0] <= m.start(2) < r.span[1]), None) \
         if m.group(2) else None
     guessed = {Ambiguity.MERIDIEM, Ambiguity.NOON_OR_MIDNIGHT}
-    if hit is None or hit.is_range or (m.group(1) is None and part is not None) or guessed & set(hit.ambiguities):
+    if hit is None or hit.is_range or _minutes_before(m, m.string[m.end():]) or (m.group(1) is None and part is not None) or guessed & set(hit.ambiguities):
         return _clock_rules(m, day, zone, reference, part, sent)  # 오전·오후·정오/자정 추측은 우리 규칙으로
     start = hit.start  # 범위("3시부터 5시까지")면 시작
     when = datetime(day.year, day.month, day.day, start.hour, start.minute, tzinfo=zone)

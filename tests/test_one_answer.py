@@ -44,6 +44,9 @@ WORDS = {
     "정오": "12:00", "자정": "00:00 다음 날", "밤 12시": "00:00 다음 날", "24시": "00:00 다음 날", "밤 1시": "01:00 다음 날", "오후 아홉 시": "21:00", "오후 아홉시 반": "21:30", "저녁 일곱시": "19:00",
     "PM 9시": "21:00", "9:30 PM": "21:30", "9:30 pm": "21:30", "PM 9:30": "21:30", "9pm": "21:00", "am 9시": "09:00", "09시 30분": "09:30", "오후 9시 정각": "21:00",
     "오후 7시 10분 전": "18:50", "저녁 일곱시 십분 전": "18:50", "오후 1시 10분 전": "12:50", "오후 12시 10분 전": "11:50",
+    "0시 10분 전": "23:50 전날", "00시 10분 전": "23:50 전날", "오전 12시 10분 전": "23:50 전날", "새벽 12시 10분 전": "23:50 전날",
+    "밤 12시 10분 전": "23:50", "자정 10분 전": "23:50", "24시 10분 전": "23:50", "정오 10분 전": "11:50", "낮 12시 10분 전": "11:50",
+    "새벽 1시 10분 전": "00:50", "밤 1시 10분 전": "00:50 다음 날", "밤 0시": "00:00 다음 날",
     "9시": ASK, "9:30": ASK, "아홉 시": ASK, "9시 반": ASK,
 }
 
@@ -52,9 +55,8 @@ def _to(word: str) -> str:
 
 
 def _hm(at: str, day: int = 25) -> str:
-    """시각. 말한 날(내일 25일)의 다음 날이면 그렇게 적는다."""
-    assert int(at[8:10]) in (day, day + 1), at
-    return at[11:16] + (" 다음 날" if int(at[8:10]) == day + 1 else "")
+    """시각. 말한 날(내일 25일)의 다음 날이나 전날이면 그렇게 적는다."""
+    return at[11:16] + {day: "", day + 1: " 다음 날", day - 1: " 전날"}[int(at[8:10])]
 
 
 def _msg(text: str, n: int = 0, at: str | None = None) -> Event:
@@ -127,6 +129,10 @@ def test_every_reader_reads_the_same_clock(word):
     want = dict.fromkeys(read, WORDS[word])
     if word in ("0시", "오전 12시"):  # "바꿨어" 문장에는 "내일"이 없다: 지나간 0시가 아니라 다가올 0시
         want["_said_claim"] = "00:00 다음 날"
+    if WORDS[word] == "23:50 전날":
+        want["_said_claim"] = "23:50"
+    if word == "새벽 1시 10분 전":
+        want["_said_claim"] = "00:50 다음 날"
     assert read == want
 
 
@@ -161,6 +167,89 @@ def test_agreement_must_name_the_proposed_half_of_the_day(answer, agreed):
     assert channel_filter.handle(_msg("저녁 약속 9시로 미룰까?", 0), state).decision == "change_proposed"
     decision = channel_filter.handle(_msg(answer, 1), state).decision
     assert (decision == "change_confirmed") == agreed, decision
+
+
+@pytest.mark.parametrize("day,date", [("내일", 25), ("모레", 26), ("5월 27일", 27)])
+@pytest.mark.parametrize("word,back", [("0시 10분 전", 1), ("오전 12시 10분 전", 1), ("새벽 12시 10분 전", 1), ("밤 12시 10분 전", 0), ("밤 0시 10분 전", 0), ("자정 10분 전", 0)])
+def test_minutes_before_midnight_moves_the_day_once(day, date, word, back):
+    """상재 #364 리뷰: "내일 0시 10분 전"이 하루 뒤로 잡혔다. 두 번 당겨도 안 된다."""
+    want = f"{date - back}T23:50"
+    if day != "5월 27일":  # 채팅은 오늘·내일·모레만 읽는다
+        assert chat.reply(f"{day} {word} 카페 추가해줘", _state(), None, NOW)["card"]["action"]["item"]["at"][8:16] == want
+    assert schedule_change.detect(_msg(f"{day} {word}에 카페에서 보자"), _state()).after.isoformat()[8:16] == want
+    dinner = next(i for i in _state().items if i.id == "APT-1")
+    assert local_slack.from_phrase(dinner, f"{day} {word}으로", NOW, SEOUL).isoformat()[8:16] == want
+
+
+def _agreed(proposal, answer):
+    state = _state()
+    assert channel_filter.handle(_msg(f"약속 {proposal} 옮기자", 0), state).decision == "change_proposed"
+    return channel_filter.handle(_msg(f"{answer} 좋아", 1), state).decision == "change_confirmed"
+
+
+@pytest.mark.parametrize("hour", range(13, 24))
+def test_24_hour_clock_agrees_only_with_that_hour(hour):
+    """상재 #364 리뷰: "21시 좋아"가 오전 9시 제안의 동의로 잡혔다. 표기를 바꾸고 제안·대답을 바꿔도 같아야 한다."""
+    ways = [f"{hour}시", f"{hour}:00", f"오후 {hour - 12}시"]
+    for way in ways:
+        assert _agreed(f"내일 {hour}시로", way) and _agreed(f"내일 오후 {hour - 12}시로", way), way
+        assert not _agreed(f"내일 오전 {hour - 12}시로", way), way
+    for way in (f"오전 {hour - 12}시", *([f"{hour - 12:02d}:00"] if hour < 22 else [])):  # "10:00"은 밤에도 쓴다
+        assert _agreed(f"내일 오전 {hour - 12}시로", way) and not _agreed(f"내일 {hour}시로", way), way
+    assert _agreed(f"내일 오전 {hour - 12}시로", f"{hour - 12}시") and _agreed(f"내일 {hour}시로", f"{hour - 12}시")
+
+
+@pytest.mark.parametrize("proposal,answer,agreed", [
+    ("내일 정오로", "정오", True), ("내일 정오로", "12시", True), ("내일 정오로", "자정", False), ("내일 오전 9시로", "정오", False),
+    ("오늘 밤 12시로", "자정", True), ("오늘 밤 12시로", "오늘 밤 12시", True), ("오늘 밤 12시로", "정오", False),
+    ("오늘 밤 12시로", "내일 0시", True), ("오늘 밤 12시로", "내일 밤 12시", False),
+    ("내일 21시 30분으로", "21시 30분", True), ("내일 21시 30분으로", "21시", False), ("내일 오전 9시 30분으로", "21시 반", False),
+    ("내일 오후 6시 50분으로", "7시 10분 전", True), ("내일 오후 7시 10분으로", "7시 10분 전", False),
+    ("내일 오후 1시로", "점심 1시", True), ("내일 21시로", "아침 9시", False), ("내일 오후 3시로", "3시간 뒤", False),
+])
+def test_agreement_reads_the_same_clock(proposal, answer, agreed):
+    assert _agreed(proposal, answer) == agreed
+
+
+@pytest.mark.parametrize("at,text,chat_at,channel", [
+    # 상재 #364 리뷰: 시각의 분을 옮길 양으로 읽었다
+    ("24T20:45", "내일 21:30 미", "25T21:30", "25T21:30"), ("24T20:45", "내일 21:30으로 미", "25T21:30", "25T21:30"),
+    ("24T20:45", "내일 21시 30분 미", "25T21:30", "25T21:30"), ("24T20:45", "21시 30분 미", "24T21:30", "24T21:30"),
+    ("24T20:45", "오후 9시 30분 미", "24T21:30", "24T21:30"), ("24T20:45", "내일 0시 10분 전 미", "24T23:50", "24T23:50"),
+    ("24T20:45", "30분 미", "24T21:15", "24T21:15"), ("24T20:45", "30분 당", "24T20:15", "24T20:15"),
+    ("24T20:45", "1시간 30분 미", "24T22:15", "24T22:15"),
+    # 원래가 21:00이면 "21시 약속을 30분"이라는 말이다
+    ("24T21:00", "21시 30분 미", "24T21:30", "24T21:30"), ("24T21:00", "21시 30분 당", "24T20:30", "24T20:30"),
+    ("24T21:00", "9시 30분 당", "24T20:30", "24T20:30"), ("24T21:00", "내일 21시 30분 미", "25T21:30", "25T21:30"),
+    ("25T21:00", "내일 21시 30분 당", "25T20:30", "25T20:30"), ("25T21:00", "내일 오전 9시 30분 미", None, "25T09:30"),
+    # 당기자면서 더 늦은 시각을 말했다: 채팅은 다시 묻고 채널은 확정하지 않는다
+    ("24T20:45", "21시 30분 당", None, "24T21:30"), ("24T20:45", "9시 30분 당", None, "24T21:30"), ("24T21:00", "21:30 당", None, "24T21:30"),
+])
+def test_minutes_of_a_clock_are_not_an_amount_to_move(at, text, chat_at, channel):
+    state = _state()
+    next(i for i in state.items if i.id == "APT-1").at = f"2027-05-{at}:00+09:00"
+    head, verb = text[:-1], text[-1]
+    out = chat.reply(f"약속 {head}{'미뤄줘' if verb == '미' else '당겨줘'}", state, None, NOW)
+    assert (out["card"] and out["card"]["action"]["changes"]["at"][8:16]) == chat_at, out["reply"]
+    if chat_at is None:
+        assert "시각을 알려 주세요" in out["reply"]
+    said = f"저녁 약속 {head}{'미루자' if verb == '미' else '당기자'}"
+    found = schedule_change.detect(_msg(said), state)
+    assert found.after.isoformat()[8:16] == channel
+    if chat_at is None:
+        assert found.status == "clue"
+    dinner = next(i for i in state.items if i.id == "APT-1")
+    for phrase, whole in ((said, ""), (said[said.index(head):], said)):
+        assert local_slack.from_phrase(dinner, phrase, NOW, SEOUL, whole).isoformat()[8:16] == channel
+
+
+def test_what_if_reads_the_clock_too():
+    def ask(text):
+        return chat.reply(text, _state(), None, NOW)["reply"]
+
+    assert "→ 21:30" in ask("약속 21시 30분 미루면 어때?") and "→ 21:30" in ask("약속 21:30 미루면 어때?")
+    assert "→ 21:15" in ask("약속 30분 미루면 어때?")
+    assert "오전·오후와 함께" in ask("약속 내일 9시 30분 미루면 어때?")
 
 
 @pytest.mark.parametrize("word", WORDS)

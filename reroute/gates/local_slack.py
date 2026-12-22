@@ -504,7 +504,8 @@ def from_phrase(item, phrase: str, now: datetime, zone: ZoneInfo, text: str = ""
     """Gemma가 옮긴 시각 구절 → 새 시각(코드로 계산). 옮기는 말("한 시간 뒤로", "모레 같은 시간") 또는 시각("새벽 1시까지").
     오전·오후를 말하지 않으면 지금 이후이면서 원래 시각에 가까운 쪽. 자정·새벽은 다음 날로 넘어갈 수 있다.
     하나로 정할 수 없으면 None이고, choices를 주면 거기에 후보 시각을 넣는다(루티가 사용자에게 묻는다). on은 날짜를 정해 계산한다."""
-    if (moved := shifted(item, phrase, zone)) is not None:
+    lead = text[:text.find(phrase)] if phrase in text else ""
+    if (moved := shifted(item, phrase, zone, schedule_change._day(phrase, now.astimezone(zone)), lead)) is not None:
         return moved
     digits = schedule_change._digits(phrase)
     m = schedule_change.CLOCK.search(digits)
@@ -526,15 +527,18 @@ def from_phrase(item, phrase: str, now: datetime, zone: ZoneInfo, text: str = ""
     # 날짜를 말하지 않았으면 원래 날과 그 전날을 다 본다: 자정 마감(05-25 00:00)의 "밤 11시"는 05-24 23:00이다
     days = [said] if said else ([at.date() - timedelta(days=1), at.date()] if at else [now.date(), now.date() + timedelta(days=1)])
     told = PART_OF_DAY.findall(before) + PART_OF_DAY.findall(schedule_change._digits(phrase)[:m.start()])
+    after = (digits + text[text.find(phrase) + len(phrase):] if phrase in text else digits)[m.end():]
     if m.group(7):
-        hours, minute = [12 if m.group(7) == "정오" else 24], 0
+        hours, minute = [12 if m.group(7) == "정오" else 24], -schedule_change._minutes_before(m, after)
     else:
         h, minute = ((int(m.group(2)), 30 if m.group(3) == "반" else int(m.group(4) or 0)) if m.group(2)
                      else (int(m.group(5)), int(m.group(6))))
-        if m.group(4) and minute < 60 and schedule_change.MINUTES_BEFORE.match(digits + text[text.find(phrase) + len(phrase):] if phrase in text else digits, m.end()):
+        if minute < 60 and schedule_change._minutes_before(m, after):
             minute = -minute  # "7시 10분 전"은 7:10이 아니라 6:50
         part = m.group(1) or (told[-1] if told else None)
-        if h > 12 or h == 0 or h > 23:
+        if part == "밤" and h == 0:
+            hours = [24]  # 밤 0시 = 밤 12시
+        elif h > 12 or h == 0:
             hours = [h]
         elif part in MORNING:
             hours = [h % 12]
@@ -588,11 +592,14 @@ def returning(item, text: str) -> bool:
     return item.type == "rental" and "반납" in text and "픽업" not in text
 
 
-def shifted(item, text: str, zone: ZoneInfo) -> datetime | None:
-    """"30분 늦춰", "1시간 당겼어", "하루 미루자"처럼 원래 시각에서 옮기는 말 → 새 시각(코드로 계산)."""
+def shifted(item, text: str, zone: ZoneInfo, day=None, before: str = "") -> datetime | None:
+    """"30분 늦춰", "1시간 당겼어", "하루 미루자"처럼 원래 시각에서 옮기는 말 → 새 시각(코드로 계산).
+    day: 말한 날짜, before: 구절 앞의 말. "21시 30분 미뤄"의 30분은 옮기는 양이 아니라 시각이다."""
     at = schedule_change._at(item, zone)
     m = SHIFT.search(schedule_change._digits(text))
     if at is None or m is None or ((m.group(5) or m.group(7)) and EXTEND.search(text)) or returning(item, text):
+        return None
+    if schedule_change._shift_in_clock(m, at, day, schedule_change._digits(before)):
         return None
     if m.group(1):
         minutes = int(m.group(1)) * 60 + (30 if m.group(2) else int(m.group(3) or 0))

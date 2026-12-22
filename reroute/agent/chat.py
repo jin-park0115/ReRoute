@@ -173,11 +173,21 @@ def _today(state: TripState, now: datetime | None) -> datetime:
     return (now or datetime.now(UTC)).astimezone(ZoneInfo(state.tz))
 
 
-def _when_base(item_id: str | None, state: TripState, now: datetime | None) -> datetime:
-    """'21시로'처럼 날짜 없는 시각은 그 일정의 날짜, '내일'이 붙으면 오늘(now) 기준."""
+def _item_at(item_id: str | None, state: TripState) -> datetime | None:
     item = next((i for i in state.items if i.id == item_id), None)
     at = getattr(item, "at", None) or getattr(item, "pickup_at", None)
-    return parse_aware(at).astimezone(ZoneInfo(state.tz)) if at else _today(state, now)
+    return parse_aware(at).astimezone(ZoneInfo(state.tz)) if at else None
+
+
+def _when_base(item_id: str | None, state: TripState, now: datetime | None) -> datetime:
+    """'21시로'처럼 날짜 없는 시각은 그 일정의 날짜, '내일'이 붙으면 오늘(now) 기준."""
+    return _item_at(item_id, state) or _today(state, now)
+
+
+def _minutes_in_clock(raw: str, t: str, start: int, item_id: str | None, state: TripState, now: datetime | None) -> bool:
+    """'내일 21:30 미뤄줘'의 30분이 옮길 양이 아니라 새 시각의 분인지. raw: 사용자가 쓴 그대로('21:30'은 늘 시각이다)."""
+    day = next((_today(state, now).date() + timedelta(days=d) for w, d in DAYS.items() if w in t), None)
+    return bool(re.search(r"\d:\d\d\s*(?:미|늦|당)", raw)) or clock.in_clock(t, start, _item_at(item_id, state), day)
 
 
 SELF_DELAY = r"늦잠|지각|늦어|늦을\s*(것|거)\s*같|늦겠|늦을\s*듯|놓쳤"
@@ -289,12 +299,20 @@ def by_rules(text: str, state: TripState, now: datetime | None = None) -> Intent
         item = _item_by_words(t, state)
         # '1시간 30분 늦춰'는 시간과 분을 합친다
         m = re.search(r"(?:(\d+|한|두|세|네)\s*시간)?\s*(?:(\d+)\s*분)?\s*(늦춰|미뤄|당겨)", t)
-        if m and (m[1] or m[2]):
+        moved = bool(m and m[2] and not m[1] and _minutes_in_clock(text, t, m.start(2), item, state, now))
+        if m and (m[1] or m[2]) and not moved:
             minutes = (delay_minutes(m[0]) or 0) * (-1 if m[3] == "당겨" else 1)
             return Intent(kind="edit", item_id=item, minutes=minutes)
         base = _today(state, now) if any(w in t for w in DAYS) else _when_base(item, state, now)
         new = clock.target(t)
-        return Intent(kind="edit", item_id=item, at=_clock_at(t, base, new) if new else None)
+        at = _clock_at(t, base, new) if new else None
+        if moved and at and (old := _item_at(item, state)):
+            # '21시 30분 당겨줘'인데 원래가 20:45면 어느 쪽인지 모른다: 시각을 다시 묻는다
+            both = [parse_aware(at)] + [parse_aware(at) + timedelta(hours=12)] * (not new[1] and int(new[2]) < 12)
+            both = [x for x in both if as_utc(x) > as_utc(_today(state, now))] or both  # 이미 지난 쪽은 뜻했을 리 없다
+            if all(x >= old if m[3] == "당겨" else x <= old for x in both):
+                at = None
+        return Intent(kind="edit", item_id=item, at=at)
     # '늦잠 자서 1시간 늦어': 일정 수정(늦춰줘)·상태 질문 뒤에 본다. 주어가 일정이면('비행기 놓쳤어', '반납 늦어도 돼?') 신고가 아니다(희주 #178 리뷰)
     if re.search(SELF_DELAY, t) and not re.search(rf"({FLIGHT}|항공|렌터카|반납).*({SELF_DELAY})", t):
         return Intent(kind="self_delay", minutes=delay_minutes(t))
@@ -1152,15 +1170,23 @@ def reply(text: str, state: TripState, mode: str | None, now: datetime | None = 
         return {"_preview": {"pickup": True}, "reply": estimate, "card": None, "action": None, "intent": {"kind": "ask", "query": text},
                 "by": "rules", "llm_calls": 0}
     # 가정 질문은 승인 후보나 직전 선택지를 실행하는 명령으로 해석하지 않는다.
-    preview = re.fullmatch(r"(.+?)\s*(\d+)\s*분(?:만)?\s*(?P<verb>미루면|늦추면|당기면)(?P<question>.*(?:[?？]|괜찮아|될까|어때))", text.strip())
+    preview = re.fullmatch(r"(.+?)\s*(\d+)\s*분(?:만)?\s*(?P<verb>미루면|늦추면|당기면)(?P<question>.*(?:[?？]|괜찮아|될까|어때))", asked := clock.plain(text.strip()))
     if preview or re.search(r"(?:타는|가는|이용하는)\s*(?:게|편이)\s*(?:더\s*)?나을까", text):
         message = "이동 수단은 바꾸지 않았어요. 비용과 도착 시간 중 어떤 게 더 중요한가요?"
         context = {}
         if preview:
             item = _item_by_words(preview[1], state)
             message = "어떤 일정을 옮겼을 때가 궁금하세요? 일정은 변경하지 않았어요."
-            if item and int(preview[2]) in range(1, 1441):
-                shift = int(preview[2]) * (-1 if preview["verb"] == "당기면" else 1)
+            shift = int(preview[2]) * (-1 if preview["verb"] == "당기면" else 1)
+            if item and _minutes_in_clock(text, asked, preview.start(2), item, state, now):  # '21시 30분 미루면': 30분이 아니라 21:30으로
+                said = clock.target(asked)
+                base = _today(state, now) if any(w in asked for w in DAYS) else _when_base(item, state, now)
+                at = _clock_at(asked, base, said) if said else None
+                both = halves(asked, at, state, next(i for i in state.items if i.id == item), now) if at else []
+                new, old = both[0] if both else at and parse_aware(at), _item_at(item, state)
+                shift = int((new - old).total_seconds() // 60) if new and old and len(both) < 2 else 0
+                message = "몇 시로 옮길지 오전·오후와 함께 다시 알려 주세요. 일정은 변경하지 않았어요."
+            if item and 1 <= abs(shift) <= 1440:
                 result = schedule.edit_item(state, item, {"shift_min": shift}, now or datetime.now(UTC))
                 message = f"일정 변경 없이 계산한 결과예요. {result.message}"
                 if result.ok:
