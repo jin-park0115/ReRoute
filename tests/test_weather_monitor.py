@@ -293,8 +293,7 @@ def test_watch_api_with_real_clock_trip(monkeypatch, live):
     state = api._S["state"]
     item = state.items[0]
     assert "30%" in option_note(state, item, NOW + timedelta(hours=4), NOW)
-    stopped = client.post("/weather/watch", json={"action": "stop", "item_id": target}).json()
-    assert stopped["watches"] == []
+    wm.stop(api._S, target)
     assert not option_note(state, item, NOW + timedelta(hours=4), NOW)
 
 

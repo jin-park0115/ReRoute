@@ -2136,11 +2136,7 @@ def test_authenticated_trip_weather_panel_follows_watch_and_correction(db, monke
     api._weather.tick()
     assert trip(a)["weather"]["watches"][0]["peak_pct"] == 10
     assert not travel_blocked()
-    assert a.post("/weather/watch", json={**watch, "action": "stop"}).is_success
-    assert not trip(a)["weather"]["watches"] and len(trip(a)["weather"]["history"]) == 1
-    trip_memory._active.clear()
-    assert not trip(a)["weather"]["watches"]
-    assert a.post("/weather/watch", json=watch).is_success
+    assert len(trip(a)["weather"]["history"]) == 1
     assert a.post("/trip/finish").is_success
     assert "weather_area" not in str(rows[watch["trip_key"]]["itinerary"])
     trip_memory._active.clear()

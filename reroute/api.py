@@ -388,7 +388,8 @@ def _process(s: dict, event: Event, *, personal=False, saved_plan=None) -> Decis
                             "decision": d.decision, "reason": d.reason, "tool_calls": d.tool_calls,
                             "llm_calls": d.llm_calls, "body": event.body, "shown": shown(state, event, d)})
             del history[:-24]
-        if (d.decision == "intervene" and d.weather and "chat" in s and not s.get("restoring")
+        # 실시간 예보는 추천 카드가 대신한다. 같은 내용을 대화 글로 또 남기지 않는다
+        if (d.decision == "intervene" and d.weather and "chat" in s and not s.get("restoring") and not getattr(event, "weather_item", None)
                 and not (s["chat"] and s["chat"][-1].get("card"))):
             items = {i.id: i for i in state.items}
             open_names = [a.name for a in d.weather if a.item_id in items
@@ -873,14 +874,14 @@ def _user_event(s: dict, type_: str, **fields) -> Decision:
 
 
 def _weather_panel(s: dict) -> dict:
-    """감시 상태에 일정별 추천을 붙인다. 분명한 야외 일정은 여기서 자동으로 감시에 넣는다."""
+    """감시 상태에 일정별 추천을 붙인다. 감시할 일정은 여기서 자동으로 넣는다."""
     if weather_monitor.auto(s) and _weather is not None:
         _weather.wake.set()
     data, picks = weather_monitor.panel(s), s.setdefault("weather_picks", {})
     items = {i.id: i for i in s["state"].items}
     for row in data["watches"]:
         item, advice = items[row["item_id"]], row["advice"]
-        if row["status"] != "ok" or not advice:
+        if row["status"] != "ok" or not advice or row["unclear"]:  # 야외인지 답하기 전에는 추천하지 않는다
             row["recommend"] = {"key": "", "status": "none", "card": None}
             continue
         # 예보 숫자만 조금 바뀌면 닫은 추천을 다시 띄우지 않는다. 위험 종류·이동 보류·대안 시각이 달라지면 새 추천이다
@@ -1208,7 +1209,7 @@ def demo_reply(request: Request, body: DemoReplyIn) -> JSONResponse:
 
 
 class WeatherIn(BaseModel, extra="forbid"):
-    action: Literal["start", "stop"]
+    action: Literal["start", "outdoor", "indoor"]  # 루티의 질문에 대한 답: 지역(start), 야외인지 실내인지. 끄기는 없다
     item_id: str
     area: str = ""
     trip_key: str | None = None
@@ -1230,24 +1231,16 @@ def post_weather_watch(request: Request, body: WeatherIn):
     with _session(request, None, require_open=True) as s:
         if body.trip_key and body.trip_key != (s.get("instance_id") or s["state"].trip_id):
             raise HTTPException(412, "여행이 바뀌었어요. 현재 여행의 일정을 다시 확인해 주세요.")
-        if body.action == "stop":
-            weather_monitor.stop(s, body.item_id)
-            _weather_off(s, body.item_id, True)
-        else:
-            try:
+        try:
+            if body.action == "start":
                 weather_monitor.start(s, body.item_id, body.area, weather_monitor.clock())
-            except ValueError as exc:
-                raise HTTPException(422, str(exc)) from None
-            _weather_off(s, body.item_id, False)
+            else:
+                weather_monitor.answer(s, body.item_id, body.action == "outdoor")
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
         result = _weather_panel(s)
     monitor.wake.set()
     return result
-
-
-def _weather_off(s: dict, item_id: str, off: bool) -> None:
-    for item in s["state"].items:
-        if item.id == item_id and (off or hasattr(item, "weather_off")):
-            item.weather_off = off
 
 
 class RecommendIn(BaseModel, extra="forbid"):

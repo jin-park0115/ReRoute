@@ -243,8 +243,10 @@ export interface WeatherPanelStatus {
     next_check: string | null
     peak_pct: number | null
     advice: WeatherAdvice | null
+    unclear?: boolean // 야외인지 몰라 루티가 물을 일정
     recommend?: WeatherRecommend // 구버전 서버에는 없다
   }[]
+  asks?: string[] // 야외인데 지역을 몰라 루티가 물을 일정. 구버전 서버에는 없다
   history: { event_id: string; at: string; reason: string; body: string }[]
 }
 export interface TaxiEstimate {
