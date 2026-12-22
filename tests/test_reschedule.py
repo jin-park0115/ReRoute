@@ -88,6 +88,7 @@ def test_checkin_deadline_is_not_broken(rides):  # noqa: F811
     s = delayed("21:30", until="23:00")
     assert card_of(s) is None and "체크인 마감(23:00)" in s["chat"][-1]["text"]
     assert "‘저녁 약속 22시 10분으로 바꿔줘’" in s["chat"][-1]["text"]
+    assert "‘저녁 약속 22시로 바꿔줘’" in delayed("21:23", until="22:50")["chat"][-1]["text"]
 
 
 def test_later_appointment_without_room_stays_and_first_reports_why(rides):  # noqa: F811
@@ -103,7 +104,8 @@ def test_no_offer_when_appointment_is_reachable(rides):  # noqa: F811
 
 def test_unknown_ride_is_said_not_invented(rides):  # noqa: F811
     s = delayed("20:30", located=False)
-    assert moved(s) == [("A", "20:50")] and "이동 시간을 몰라 넣지 못했어요" in s["chat"][-1]["text"]
+    text = s["chat"][-1]["text"]
+    assert card_of(s) is None and "걸리는 시간을 몰라요. 빨라도 20:50 이후예요" in text and "몇 시로 옮길지 말씀해" in text
 
 
 def test_correction_replaces_the_old_offer(rides):  # noqa: F811

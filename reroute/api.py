@@ -478,7 +478,8 @@ def _process(s: dict, event: Event, *, personal=False, saved_plan=None) -> Decis
            if s.get("gmail") and event.source != "user" else {}),
     })
     alerts.update(s.setdefault("alerts", []), state, event, d)
-    if (s.get("gmail") and "chat" in s and event.type == "flight_arrival_changed" and d.decision != "silent_duplicate"
+    if (s.get("gmail") and "chat" in s and event.type == "flight_arrival_changed" and event.sender_verified
+            and d.decision != "silent_duplicate"
             and (moves := reschedule.announce(s, _now(s)))):
         # 지킬 수 없게 된 약속은 묻기 전에 새 시각을 먼저 제안한다. 일정은 카드를 승인할 때만 바뀐다
         _save_chat_card(s, moves["card"], None)

@@ -27,6 +27,7 @@ class Plan:
     moves: list[tuple[Item, datetime, bool]] = field(default_factory=list)  # 일정, 새 시각, 이동 시간을 아는지
     stuck: list[tuple[Item, str, datetime | None]] = field(default_factory=list)  # 일정, 이유, 그래도 가능한 가장 이른 시각
     late: set[str] = field(default_factory=set)
+    unknown: bool = False  # 공항에서 약속 장소까지 걸리는 시간을 모르는 약속이 있다
 
 
 def _round_up(at: datetime) -> datetime:
@@ -74,7 +75,11 @@ def _arrange(state, flight, leave, chain, late, lookup) -> Plan:
     hotel = next((h for h in state.items if h.type == "hotel" and h.status != "cancelled" and getattr(h, "checkin_until", None)
                   and timedelta() < as_utc(h.checkin_until) - as_utc(leave) <= timedelta(days=1)), None)
     deadline = _local(hotel.checkin_until, state) if hotel else None
-    if hotel and as_utc(add_minutes(leave, _minutes(state, start, hotel, leave, lookup) or 0)) > as_utc(deadline):
+    if hotel:  # 지연 추천이 이미 조회한 숙소행 택시 시간을 다시 쓴다
+        direct = next((a["travel_min"] for a in state.alternatives
+                       if a.get("flight_id") == flight.id and a.get("mode") == "taxi"), None)
+        direct = _minutes(state, start, hotel, leave, lookup) if direct is None else direct
+    if hotel and as_utc(add_minutes(leave, direct or 0)) > as_utc(deadline):
         deadline = None  # 바로 가도 마감을 넘긴다: 약속 때문에 늦는 것이 아니다
 
     while True:
@@ -102,6 +107,9 @@ def _arrange(state, flight, leave, chain, late, lookup) -> Plan:
             opens, closes = getattr(item, "opens", None), getattr(item, "closes", None)
             if new.date() != begin.date():
                 why = "그날 안에는 갈 수 있는 시각이 없어요"
+            elif ride is None and origin is start:
+                # 공항에서 나오는 시각을 그대로 권하면 실제로는 갈 수 없다
+                why, plan.unknown = f"공항에서 약속 장소까지 걸리는 시간을 몰라요. 빨라도 {new:%H:%M} 이후예요", True
             elif opens and closes and not (local_time(new.date(), opens, state.tz) <= new
                                            and done <= local_time(new.date(), closes, state.tz)):
                 why = f"영업시간({opens}~{closes})에 맞는 시각이 없어요"
@@ -113,7 +121,7 @@ def _arrange(state, flight, leave, chain, late, lookup) -> Plan:
                 plan.moves.append((item, new, ride is not None))
                 cursor, origin = done, (item.id, routes.point(item))
             elif item.id in late:
-                plan.stuck.append((item, why, new if new.date() == begin.date() else None))
+                plan.stuck.append((item, why, new if ride is not None and new.date() == begin.date() else None))
             else:
                 # 갈 수 있던 뒤 약속을 옮길 자리가 없으면, 그 약속은 제자리에 두고 앞 약속을 다시 맞춘다
                 fixed.add(item.id)
@@ -143,10 +151,11 @@ def offer(state: TripState, now: datetime, lookup: bool = False, named: str | No
         lines.append("이렇게 바꿀까요?")
         card = {"text": "\n".join(lines), "action": {"type": ACTION, "moves": moves}, "buttons": ["앱 일정에 반영", "취소"]}
     else:
-        lines.append("다른 날로 옮기거나 취소할지 정해 주세요.")
+        lines.append("약속 장소까지 걸리는 시간을 더해 몇 시로 옮길지 말씀해 주세요." if plan.unknown
+                     else "다른 날로 옮기거나 취소할지 정해 주세요.")
         if early := next(((i, at) for i, _, at in plan.stuck if at), None):
             lines.append(f"그래도 그날 옮기려면 ‘{early[0].display_name} {early[1].hour}시"
-                         f"{f' {early[1].minute}분' if early[1].minute else ''}으로 바꿔줘’라고 말씀해 주세요.")
+                         f"{f' {early[1].minute}분으' if early[1].minute else ''}로 바꿔줘’라고 말씀해 주세요.")
     return {"reply": "\n".join(lines), "card": card, "action": None}
 
 
