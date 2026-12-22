@@ -9,7 +9,7 @@ from reroute.gates.prefilter import gate_in
 from reroute.pipeline import booking_sync as bs
 from reroute.pipeline.booking_sync import Notice
 from reroute.tools import alternatives, calc, knock_on, schedule
-from reroute.tools.loader import load_trip_state
+from reroute.tools.loader import load_scenario_inputs, load_trip_state
 from reroute.types import Event, Item
 
 NOW = datetime.fromisoformat("2027-05-24T12:00:00+09:00")
@@ -132,6 +132,26 @@ def test_hotel_visited_before_a_later_outing_is_compared_at_that_point():
     state.items.append(Item(id="APT-2", type="appointment", name="야시장", at=t("22:30").isoformat(), duration_min=60))
     state.plan = ["FLT-1", "CAR-1", "APT-1", "HTL-1", "APT-2"]
     assert found(state, moved(state, "APT-1", "at", t("20:50")), "APT-1") == {}
+
+
+@pytest.mark.parametrize("at", ["22:40", "22:20", "22:55"])
+def test_dinner_after_checkin_does_not_warn_about_that_checkin(at):
+    """S34: 숙소에 22:18 도착해 체크인하고 저녁을 먹는다. 저녁 시각을 바꿔도 그 뒤에 체크인하는 것으로 보지 않는다."""
+    state = moved(load_scenario_inputs("S34")[0], "FLT-1", "arrive", t("20:30"))
+    assert state.plan.index("HTL-1") < state.plan.index("APT-1")
+    first = moved(state, "APT-1", "at", t(at))
+    assert "HTL-1" not in found(state, first, "APT-1")
+    assert "HTL-1" not in found(first, moved(first, "APT-1", "at", t("22:30")), "APT-1")  # 다시 당겨도 같다
+
+
+def test_dinner_before_checkin_still_warns():
+    """S1: 저녁을 먹고 숙소로 간다. 숙소 앞 일정보다 이르게 옮긴 일정도 숙소 뒤로 보지 않는다."""
+    state = load_trip_state()
+    assert state.plan.index("APT-1") < state.plan.index("HTL-1")
+    assert found(state, moved(state, "APT-1", "at", t("22:40")), "APT-1")["HTL-1"] == 40
+    other = load_scenario_inputs("S34")[0]
+    order = knock_on._ordered(moved(other, "APT-1", "at", t("18:30")), other, {"APT-1"})
+    assert [i.id for i in order].index("APT-1") < [i.id for i in order].index("HTL-1")
 
 
 def test_problem_upstream_is_repeated_only_when_it_gets_worse():

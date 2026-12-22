@@ -54,8 +54,11 @@ def _ordered(state: TripState, before: TripState, edited: Collection[str]) -> li
             keys[old.id] = (as_utc(at), 0)
     base = dict(keys)
     for hotel in (i for i in state.items if i.type == "hotel" and i.id in keys and i.id in state.plan):
-        # 체크인한 뒤 다시 나가는 일정이면 숙소가 먼저다
-        later = [base[p] for p in state.plan[state.plan.index(hotel.id) + 1:] if p in base and p not in edited]
+        # 체크인한 뒤 다시 나가는 일정이면 숙소가 먼저다. 방금 옮긴 일정도 숙소 앞 일정보다 일러지지 않았으면 그대로다
+        at = state.plan.index(hotel.id)
+        start = max((base[p] for p in state.plan[:at] if p in base and p not in edited), default=None)
+        later = [base[p] for p in state.plan[at + 1:]
+                 if p in base and (p not in edited or start is None or base[p] >= start)]
         keys[hotel.id] = min([keys[hotel.id], *((at, -1) for at, _ in later)])
     return sorted((i for i in state.items if i.id in keys), key=lambda i: keys[i.id])
 
