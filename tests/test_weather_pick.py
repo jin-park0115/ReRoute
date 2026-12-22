@@ -258,6 +258,14 @@ def test_agent_choice_and_reasons_are_used(trip):
     assert view["reasons"] == ["오가는 택시 비용은 약 8,600원이에요.", "택시로 가는 데 5분, 돌아오는 데 6분 걸려요."]
 
 
+def test_evidence_can_only_be_an_id():
+    options = [{"facts": {"fare": "약 8,600원"}}, {"facts": {"avoid": "피할 수 있어요."}}]
+    schema = weather_pick.answer_schema(options)
+    assert schema.model_json_schema()["properties"]["evidence"]["items"]["enum"] == ["fare", "avoid"]
+    with pytest.raises(ValueError):
+        schema(choice=1, evidence=["약 8,600원"])  # 실제 모델이 id 대신 문장을 적던 답
+
+
 @pytest.mark.parametrize("calls", [
     [_call("read_situation"), _call("compare_options", i="2"), _call("WeatherChoice", {"choice": 9, "evidence": ["fare"]}, "3")],
     [_call("read_situation"), _call("compare_options", i="2"), _call("WeatherChoice", {"choice": 1, "evidence": ["ocean_view"]}, "3")],
