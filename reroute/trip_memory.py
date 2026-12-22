@@ -231,18 +231,19 @@ class Store:
 
     def save(self, row: TripRow, changes) -> TripRow:
         """일정을 쓸 때는 읽은 뒤 다른 서버가 남긴 '알린 메일' 기록을 지우지 않는다. 그 기록은 버전을 올리지 않아(save_told)
-        저장 시각으로 알아본다. 버전이 바뀌었으면 지금처럼 거절하고, 버전이 같으면 기록만 합쳐 다시 저장한다."""
+        저장 시각으로 알아본다. 버전이 바뀌었으면 지금처럼 거절하고, 버전이 같으면 기록만 합쳐 다시 저장한다.
+        다섯 번 모두 겹치면 남의 기록을 덮지 않고 거절한다(412: 다시 열면 이어서 할 수 있다)."""
+        if not changes.get("itinerary") or "finished_at" in changes:  # 일정을 쓰지 않거나, 종료해서 기록을 남기지 않는다
+            return self._row("PATCH", row.id, row.revision, json={"revision": row.revision + 1, **changes})
         latest = row
-        for _ in range(2 if changes.get("itinerary") and "finished_at" not in changes else 0):  # 종료하면 기록을 남기지 않는다
+        for left in reversed(range(5)):
             try:
                 return self._row("PATCH", row.id, row.revision, latest.updated_at,
                                  json={"revision": row.revision + 1, **changes})
             except HTTPException as error:
-                if error.status_code != 412 or (latest := self.load(row.id)).revision != row.revision:
+                if error.status_code != 412 or not left or (latest := self.load(row.id)).revision != row.revision:
                     raise
             changes = {**changes, "itinerary": history.keep_told(changes["itinerary"], latest.itinerary)}
-        # 기록 때문에 사용자의 변경을 막지 않는다: 마지막에는 버전만 본다
-        return self._row("PATCH", row.id, row.revision, json={"revision": row.revision + 1, **changes})
 
     def save_told(self, row: TripRow, session) -> TripRow:
         """조회에서 띄운 '메일을 못 읽었어요' 안내의 기록만 저장된 일정에 더한다(재시작 뒤 같은 안내를 되풀이하지 않게).

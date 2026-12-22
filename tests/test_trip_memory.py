@@ -1301,6 +1301,55 @@ def test_a_user_change_keeps_what_another_server_told(unread, when):
     assert not poll()
 
 
+def _servers_keep_telling(flags, times, last="OTHER"):
+    """저장을 시도할 때마다 같은 버전에서 다른 서버가 안내 기록을 하나씩 먼저 남긴다. 마지막 것은 last."""
+    left = [*(f"OTHER{n}" for n in range(1, times)), last]
+
+    def other(row):
+        if not left:
+            return
+        bookings = row["itinerary"].get("bookings") or {"sources": {}, "declined": []}
+        row["itinerary"] = {**row["itinerary"], "bookings": {**bookings, "told": [*bookings.get("told", []), left.pop(0)]}}
+        row["updated_at"] = f"2026-12-22T00:00:01.{len(left):06d}+00:00"
+    flags["race"] = other
+    return left
+
+
+@pytest.mark.parametrize("times", [1, 2, 3, 4])
+def test_a_user_change_keeps_every_notice_when_saves_keep_colliding(unread, times):
+    """상재 #348 리뷰: 세 번 연속 겹치면 마지막 저장이 버전만 비교해 다른 서버의 기록을 지웠다."""
+    row, flags, poll = unread
+    before = deepcopy(row["itinerary"])
+    assert len(poll()) == 1
+    mail = row["itinerary"]["bookings"]["told"][0]  # 다른 서버가 이 메일을 먼저 알린 상황으로 되돌린다
+    row["itinerary"], revision = before, row["revision"]
+    for s in trip_memory._active.values():
+        s.pop("booking_told", None)
+    left = _servers_keep_telling(flags, times, last=mail)
+    c = TestClient(api.app, base_url="https://testserver", headers={"Authorization": "Bearer A", "X-Trip-Id": row["id"]})
+    text = "숙소 예약 확인했어"
+    assert c.post("/chat", json={"text": text}).status_code == 200
+    assert not left and row["revision"] == revision + 1 and text in str(row["chat_log"])
+    assert {*(f"OTHER{n}" for n in range(1, times)), mail} <= set(row["itinerary"]["bookings"]["told"])
+    trip_memory._active.clear()  # 재시작 뒤 첫 조회는 메일을 읽기만 하고, 안내는 두 번째에 뜰 수 있다
+    assert not poll() and not poll()
+
+
+def test_a_user_change_is_held_rather_than_erasing_notices(unread):
+    """계속 겹치면 다른 서버의 기록을 덮지 않고 다시 열어 달라고 한다. 다시 보내면 저장된다."""
+    row, flags, poll = unread
+    assert len(poll()) == 1
+    left, revision = _servers_keep_telling(flags, 50), row["revision"]
+    c = TestClient(api.app, base_url="https://testserver", headers={"Authorization": "Bearer A", "X-Trip-Id": row["id"]})
+    text = "숙소 예약 확인했어"
+    assert c.post("/chat", json={"text": text}).status_code == 412
+    told = row["itinerary"]["bookings"]["told"]
+    assert left and len(told) == 1 + 50 - len(left) and row["revision"] == revision and text not in str(row["chat_log"])
+    flags["race"] = None
+    assert c.post("/chat", json={"text": text}).status_code == 200
+    assert set(told) <= set(row["itinerary"]["bookings"]["told"]) and str(row["chat_log"]).count(text) == 1
+
+
 def test_another_servers_notice_is_not_repeated_here(unread):
     """같은 버전의 다른 서버가 이미 알린 메일이면, 이 서버는 다시 읽어도 알리지 않는다."""
     row, _, poll = unread
