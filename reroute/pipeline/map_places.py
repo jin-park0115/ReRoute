@@ -11,6 +11,7 @@ from reroute.agent import agent
 from reroute.pipeline import routes
 from reroute.pipeline.indoor_routes import _km
 from reroute.tools.indoor import place_coords
+from reroute.tools.place_recommendations import unresolved
 
 # 위치 후보를 검증할 때만 쓴다. 도시 중심을 일정 좌표로 대체하지 않는다.
 _CENTERS = {"제주": (33.39, 126.55, 55), "제주시": (33.5, 126.53, 50), "서울": (37.57, 126.98, 35), "부산": (35.18, 129.08, 40),
@@ -38,7 +39,7 @@ def _district(text):
 
 
 def target(session, item):
-    if (item.status == "cancelled" or item.type == "flight"
+    if (item.status == "cancelled" or item.type == "flight" or unresolved(item)
             or place_coords(getattr(item, "place_coords", None)) or routes.point(item)):
         return None
     if "가상" in str(getattr(item, "name", "")):

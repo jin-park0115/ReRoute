@@ -68,6 +68,7 @@ from reroute.pipeline import (
     ground_rides,
     map_places,
     notice_chain,
+    place_search,
     routes,
     slack_cards,
     slack_events,
@@ -83,7 +84,15 @@ from reroute.pipeline.gmail_flow import _unrecorded, decide
 from reroute.pipeline.gmail_flow import agent_lock as _LOCK
 from reroute.pipeline.runner import snapshot
 from reroute.pipeline.state import find_proposal, move, withdraw
-from reroute.tools import calc, first_pick, followup, policy, schedule, weather
+from reroute.tools import (
+    calc,
+    first_pick,
+    followup,
+    place_recommendations,
+    policy,
+    schedule,
+    weather,
+)
 from reroute.tools.alternatives import find_alternatives, no_meeting_route
 from reroute.tools.booking_trip import build_trip
 from reroute.tools.flight_match import resolve_flight
@@ -1194,6 +1203,9 @@ def review_changes(request: Request, body: ReviewIn, demo_key: str | None = Demo
 @app.get("/trip")
 def get_trip(request: Request, demo_key: str | None = DemoKey) -> dict:
     with _session(request, demo_key) as s:
+        if place_search.enabled() and not s.get("finished_at") and not s.get("places_relived"):
+            s["places_relived"] = True  # 여행을 다시 열 때 한 번만 묻는다
+            place_search.relive(s["state"])
         data = _trip(s)
         if "gmail_monitor" in data:
             error = getattr(request.state, "gmail_error", None)
@@ -1548,7 +1560,7 @@ def new_trip(request: Request, body: NewTrip):
         state.trip_id = f"TRIP-{uuid.uuid4().hex}"
         now = datetime.now(ZoneInfo(state.tz))
         s = {"scenario_id": "custom", "mode": "cached", "state": state, "steps": [], "seq": 0, "events": {},
-             "onboarded": store.onboarded(), "chat": [], "cards": {}, "chat_options": [], "bookings": {},
+             "onboarded": False, "chat": [], "cards": {}, "chat_options": [], "bookings": {},
              "clock": "live", "scenario_time": now, "started": monotonic(), "label": f"{trip_history.clean(body.title)} · {now:%Y.%m.%d}", "named": True}
         trip_memory.start_custom(store, s, None, None)
         request.state.trip_revision = 0
@@ -2172,6 +2184,8 @@ def _chat_option(s, name, value):
 class ItemIn(BaseModel):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)]
     at: datetime  # 시간대가 없으면 여행지 시각으로 본다
+    place_id: str | None = None  # 추천(#297)에서 고른 장소. 이름 대신 후보의 이름·위치·머무는 시간을 쓴다
+    near: Annotated[str, StringConstraints(strip_whitespace=True, max_length=40)] | None = None  # 추천받을 때 쓴 지역
 
 
 @app.post("/items")
@@ -2179,7 +2193,33 @@ def post_items(request: Request, body: ItemIn, demo_key: str | None = DemoKey) -
     """사용자가 정한 일정을 직접 추가한다(#167). 겹침·지난 시각 검사는 챗봇과 같은 add_item. 모델 호출 0회."""
     with _session(request, demo_key) as s:
         at = body.at if body.at.tzinfo else body.at.replace(tzinfo=ZoneInfo(s["state"].tz))
-        r = schedule.add_item(s["state"], {"name": body.name, "at": at.isoformat()}, _now(s))
+        fields = {"name": body.name, "at": at.isoformat()}
+        if body.place_id:
+            live = body.place_id.startswith("KAKAO-")
+            place = (place_search.find(body.place_id) if live
+                     else None if s["scenario_id"] == "custom"  # 실제 여행에 가상 가게를 넣지 않는다
+                     else place_recommendations.find_place(place_recommendations.load_candidates(), body.place_id))
+            if place is None:
+                return JSONResponse({"error": "장소 정보를 다시 확인해야 해요. 추천을 다시 받아 주세요." if live else "알 수 없는 장소예요."},
+                                    status_code=400)
+            if place["id"] in place_recommendations.taken(s["state"]):
+                return JSONResponse({"error": f"{place['name']}은 이미 일정에 있어요."}, status_code=400)
+            stay = place_recommendations.stay_minutes(s["state"].traveler.get("pace"))
+            # 추천을 고른 뒤 시각을 바꿨을 수 있어 추천과 같은 검사를 다시 한다
+            local = at.astimezone(ZoneInfo(s["state"].tz))
+            if live:
+                error, _, place = place_search.verify(s["state"], place, local, stay, _now(s), fresh=True)
+            else:
+                error, _ = place_recommendations.check_place(s["state"], place, local, stay, _now(s))
+            if error:
+                return JSONResponse({"error": error}, status_code=400)
+            fields.update(name=place["name"], location=place["location"], place_id=place["id"], duration_min=stay,
+                          coords=place.get("coords"), place_coords=place.get("coords"),
+                          **{k: place[k] for k in ("opens", "closes") if place.get(k)})
+            if live:  # 이름·주소·좌표는 서버 메모리에만 둔다. 여행 기록에는 ID와 검색 조건만 남는다(trip_history)
+                fields.update(place_category=place["category"], place_near=body.near and trip_history.clean(body.near),
+                              kakao={"name": place["name"], "location": place["location"]})
+        r = schedule.add_item(s["state"], fields, _now(s))
         if not r.ok:
             if (dup := booking_sync.duplicate(body.name, at, s["state"])) and dup[0] == "same":
                 # 같은 일정을 또 넣음(H11): 하나만 두고, 사용자도 넣었다는 것을 출처에 남긴다
@@ -2189,6 +2229,26 @@ def post_items(request: Request, body: ItemIn, demo_key: str | None = DemoKey) -
         before, s["state"] = s["state"], r.state
         _touch(s, before)
         return JSONResponse({"message": r.message, "trip": _trip(s)})
+
+
+@app.get("/places/recommendations")
+def get_place_recommendations(request: Request, at: datetime,
+                              category: Literal["history", "art", "cafe", "food", "activity", "shopping", "sea", "nature"] | None = None,
+                              near: Annotated[str, StringConstraints(strip_whitespace=True, max_length=40)] | None = None,
+                              demo_key: str | None = DemoKey) -> dict:
+    """취향에 맞는 장소 최대 3곳(#297). 지도 키가 있으면 실제로 검색하고, 없으면 예제 여행만 시연 목록을 쓴다. 모델 호출은 없다."""
+    with _session(request, demo_key) as s:
+        at = at if at.tzinfo else at.replace(tzinfo=ZoneInfo(s["state"].tz))
+        now, live = _now(s), place_search.enabled()
+        if not live:
+            if s["scenario_id"] == "custom":  # 실제 여행에 가상 가게를 권하지 않는다
+                raise HTTPException(503, "지금은 장소를 찾을 수 없어요.")
+            return place_recommendations.recommend_places(s["state"], at, now, place_recommendations.load_candidates(), category)
+        state = s["state"].model_copy(deep=True)
+    try:  # 지도 조회는 잠금을 풀고 한다
+        return place_search.recommend(state, at, now, category, near or None)
+    except place_search.Unavailable:
+        raise HTTPException(503, "지금은 장소를 찾을 수 없어요.") from None
 
 
 @app.delete("/items/{item_id}")
@@ -2391,27 +2451,31 @@ def _recalculate(s: dict, affected: set[str] | None = None) -> None:
 
 class OnboardingIn(BaseModel, extra="forbid"):
     options: dict = {}
-    shared_revision: int = Field(default=-1, ge=-1)
+    shared_revision: int = -1  # 예전 화면이 보내던 값. 온보딩이 공통 취향을 바꾸지 않아 쓰지 않는다
 
 
 def _apply_onboarding(s, body: OnboardingIn):
-    """선택한 카드만 반영한다. 기존 여행의 명시적인 지정값은 공통값보다 우선한다."""
+    """고른 카드만 이 여행에 저장한다. 계정 공통 취향은 바꾸지 않는다."""
     if "instance_id" not in s:
         raise HTTPException(422, "온보딩에서 선택할 수 없는 항목이에요.")
-    common = body.options
-    prefs.check_preferences(common)
-    if body.shared_revision != s["shared_revision"]:
-        raise HTTPException(412, "다른 화면에서 공통 취향이 바뀌었어요. 다시 열어 주세요.")
-    s["onboarding_changes"] = (s["shared_revision"], common)
-    s["shared"].update(common)
-    s["shared_revision"] += 1
-    _refresh_preferences(s)
+    options = dict(body.options)
+    if "place_interests" in options and (
+            error := policy._check_option(s["state"], "place_interests", options["place_interests"])):
+        raise HTTPException(422, error)
+    prefs.check_preferences({k: v for k, v in options.items() if k != "place_interests"})
+    s["overrides"].update(prefs.SHARED.intersection(options))
+    traveler = s["state"].traveler
+    changed = any(traveler.get(k) != v for k, v in options.items())
+    traveler.update(options)
+    if changed:
+        s["cards"].clear()
+        _recalculate(s)
 
 
 @app.post("/onboarding/done")
 def post_onboarding_done(request: Request, body: OnboardingIn | None = None,
                          demo_key: str | None = DemoKey) -> dict:
-    """개인 여행은 계정 단위로, 로컬 시연은 현재 세션에만 완료를 표시한다."""
+    """완료 표시는 여행마다 따로 남긴다(로컬 시연은 현재 세션에만)."""
     with _session(request, demo_key) as s:
         if body and body.options:
             _apply_onboarding(s, body)
@@ -2522,6 +2586,11 @@ class CreateTripIn(BaseModel):
     end: date | None = None
 
 
+def _preparing(s) -> bool:
+    """예약을 넣기 전의 여행(처음 열리는 예제·빈 여행). 여기서 한 온보딩은 곧 만들 여행의 답으로 이어 쓴다."""
+    return s["scenario_id"] != "custom" or not s["state"].items
+
+
 @app.post("/trip")
 def create_trip(request: Request, body: CreateTripIn, demo_key: str | None = DemoKey) -> dict:
     """고른 예약 카드로 새 여행을 연다(#166). 실제 예약은 바꾸지 않고, 모델 호출 0회."""
@@ -2533,28 +2602,29 @@ def create_trip(request: Request, body: CreateTripIn, demo_key: str | None = Dem
     with _LOCK:
         template = load_trip_state()
         current = None
-        onboarded = False
+        onboarded, taste = False, {}
         previous = None
         if store and "X-Trip-Id" in request.headers:
             target = trip_memory.requested_trip(request)
             try:
                 with trip_memory.journey(store, request) as current:
-                    onboarded = current["onboarded"]
                     previous = current["instance_id"]
+                    if _preparing(current):
+                        onboarded, taste = current["onboarded"], prefs.trip_taste(current)
             except HTTPException as exc:
                 if exc.status_code != 410:
                     raise
                 # 소유권 확인을 마친 구버전 예약 여행이다. 기존 행을 덮어쓰지 않는다.
-                onboarded = store.onboarded()
             choices = store.booking_choices(target)
             if any(c["id"] in body.selected and choices.get(_review_key(c)) is False for c in cards):
                 raise HTTPException(412, "이미 제외한 예약이 있어요. 예약 목록을 다시 열어 주세요.")
-        elif store:
-            onboarded = store.onboarded()
+            if choices:  # 이 여행의 온보딩 답은 이미 다른 예약 여행에 썼다. 새 여행은 다시 묻는다
+                onboarded, taste = False, {}
         elif not store and _S:
             _check_local_owner(request)
-            template.traveler = dict(_S["state"].traveler)
-            onboarded = _S["onboarded"]
+            if _preparing(_S):
+                template.traveler = dict(_S["state"].traveler)
+                onboarded = _S["onboarded"]
         if store:
             template.traveler["must_keep"] = []
             template.traveler.pop("food_taste", None)
@@ -2581,7 +2651,7 @@ def create_trip(request: Request, body: CreateTripIn, demo_key: str | None = Dem
                     continue
                 source, record_id = _review_key(card)
                 reviews.append({"source": source, "source_record_id": record_id, "picked": card["id"] in body.selected})
-            trip_memory.start_custom(store, s, previous, reviews)
+            trip_memory.start_custom(store, s, previous, reviews, taste)
             slack_watch.release(current)
         else:
             tools_read._RECORDS.clear()
