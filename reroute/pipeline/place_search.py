@@ -298,13 +298,15 @@ def relive(state) -> None:
     """다시 연 여행의 카카오 장소를 실시간으로 다시 찾는다. 저장된 것은 ID와 우리 검색 조건(종류·지역)뿐이다.
     shortcut: 카카오에는 ID 조회가 없어 같은 조건으로 검색해 ID를 맞춘다. 검색에 안 나오면 저장용 이름으로 남는다."""
     for item in state.items:
-        if item.status == "cancelled" or not rules.unresolved(item):
+        if item.status == "cancelled" or getattr(item, "relocated", False) or not rules.unresolved(item):
             continue
         place, category = find(item.place_id), getattr(item, "place_category", None)
         if place is None and category in SEARCH:
             center = _center(state, schedule._local(item.at, state), item.duration_min, getattr(item, "place_near", None))
             place = next((p for p in center and _candidates(category, center[1]) or [] if p["id"] == item.place_id), None)
         if place:
-            item.name, item.location = place["name"], place["location"]
+            if rules.kakao_named(item):  # 예약 메일이 바꾼 이름은 그대로 둔다
+                item.name = place["name"]
+            item.location = place["location"]
             item.coords = item.place_coords = place["coords"]
             item.kakao = {"name": place["name"], "location": place["location"]}

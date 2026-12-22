@@ -6,9 +6,9 @@ import pytest
 from test_place_search import google, maps  # noqa: F401
 from test_trip_memory import db, start, trip  # noqa: F401
 
-from reroute import trip_history, trip_memory
+from reroute import api, trip_history, trip_memory
 from reroute.agent import chat_undo, place_taxi
-from reroute.pipeline import map_places
+from reroute.pipeline import booking_sync, map_places
 from reroute.pipeline import place_search as ps
 from reroute.tools import schedule
 from reroute.tools.place_recommendations import unresolved
@@ -102,3 +102,93 @@ def test_unresolved_label_is_never_used_as_a_search_word(saved, monkeypatch):
     item = session["state"].items[-1]
     assert unresolved(item) and map_places.target(session, item) is None
     assert place_taxi._stop(item)["query"] == "장소 미정"
+
+
+def move(c, item_id, place, minute=0):
+    """예약 메일로 장소가 바뀌었다는 소식을 받고 카드를 승인한다."""
+    session = next(iter(trip_memory._active.values()))
+    notice = booking_sync.update_notice(f"장소가 '{place}'로 변경되었습니다", session["state"], session.setdefault("provenance", {}),
+                                        parse_aware(f"2027-05-24T09:{minute:02}:00+09:00"), f"MOVE-{minute}", item_id)
+    api._booking_sync(session, [notice])
+    r = c.post("/chat/confirm", json={"card_id": next(reversed(session["cards"]))})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+@pytest.mark.parametrize("place", ["서울 종로", "가 미술관 별관"])
+def test_relocated_place_stays_moved_after_reopen(saved, place):
+    c, row, _ = saved
+    item_id = row["itinerary"]["items"][-1]["id"]
+    move(c, item_id, place)
+    stored = next(i for i in row["itinerary"]["items"] if i["id"] == item_id)
+    assert (stored["name"], stored["location"], stored["relocated"]) == ("미술·전시", place, True)
+    assert not {"place_id", "place_near", "opens", "closes"} & set(stored) and not stored.get("place_coords")
+    assert "비밀로" not in json.dumps(row, ensure_ascii=False) and "35.16" not in json.dumps(row)
+    before = next(i for i in trip(c)["items"] if i["id"] == item_id)
+    restart()
+    after = next(i for i in trip(c)["items"] if i["id"] == item_id)
+    for shown in (before, after):
+        assert (shown["name"], shown["location"], shown.get("place_coords")) == ("미술·전시", place, None)
+
+
+def test_old_chat_about_a_relocated_place_is_still_masked(saved):
+    c, row, _ = saved
+    session = next(iter(trip_memory._active.values()))
+    session["chat"].append(trip_history.message("assistant", "가 미술관(부산 중구 비밀로 7)을 추가했어요."))
+    move(c, row["itinerary"]["items"][-1]["id"], "서울 종로")
+    assert not leaked(row)
+
+
+def test_relocated_place_can_be_recommended_again(saved):
+    c, row, _ = saved
+    move(c, row["itinerary"]["items"][-1]["id"], "서울 종로")
+    picks = c.get("/places/recommendations", params={"at": "2027-05-26T10:00", "category": "art", "near": "부산"}).json()["places"]
+    assert "KAKAO-1" in [p["id"] for p in picks]
+
+
+def test_trip_saved_before_the_fix_is_not_moved_back(saved):
+    c, row, _ = saved
+    stored = row["itinerary"]["items"][-1]
+    stored.update(location="서울 종로", relocated=True)
+    restart()
+    assert next(i for i in trip(c)["items"] if i["id"] == stored["id"])["location"] == "서울 종로"
+
+
+def test_handwritten_item_with_the_same_words_is_kept(saved):
+    c, row, _ = saved
+    for name, at in (("가 미술관 앞에서 만나기", "2027-05-26T10:00"), ("가 미술관", "2027-05-26T14:00")):
+        assert c.post("/items", json={"name": name, "at": at}).status_code == 200
+    names = ["가 미술관 앞에서 만나기", "가 미술관"]
+    assert [i["name"] for i in row["itinerary"]["items"][-2:]] == names
+    assert row["itinerary"]["items"][-3]["name"] == LABEL
+    restart()
+    assert [i["name"] for i in trip(c)["items"][-3:]] == ["가 미술관", *names]
+
+
+@pytest.mark.parametrize("title", ["가 미술관 특별전 예매", "가 미술관"])  # 카카오 이름과 똑같아도 메일이 붙인 이름이다
+def test_name_from_a_booking_mail_is_kept_with_the_place(saved, title):
+    c, row, _ = saved
+    session = next(iter(trip_memory._active.values()))
+    item = session["state"].items[-1]
+    api._booking_sync(session, [booking_sync.Notice(
+        "booking", "ticket", title, parse_aware("2027-05-24T09:00:00+09:00"), "BOOK-1", parse_aware(item.at))])
+    assert c.post("/chat/confirm", json={"card_id": next(reversed(session["cards"]))}).status_code == 200
+    stored = row["itinerary"]["items"][-1]
+    assert (stored["name"], stored["place_id"], stored.get("location")) == (title, "KAKAO-1", None)
+    restart()
+    shown = trip(c)["items"][-1]
+    assert (shown["name"], shown["location"]) == (title, "부산 중구 비밀로 7") and shown["place_coords"]
+    move(c, stored["id"], "서울 종로", 30)  # 그 뒤 장소가 바뀌어도 메일이 붙인 이름은 남는다
+    restart()
+    shown = trip(c)["items"][-1]
+    assert (shown["name"], shown["location"], shown.get("place_id")) == (title, "서울 종로", None)
+
+
+def test_change_log_masks_only_the_kakao_name(saved):
+    assert saved
+    session = next(iter(trip_memory._active.values()))
+    item = session["state"].items[-1]
+    for name, stored in (("가 미술관", LABEL), ("가 미술관 특별전 예매", "가 미술관 특별전 예매")):
+        session["state"].schedule_log = [{"item_id": item.id, "before": item.at, "after": item.at,
+                                          "before_name": name, "after_name": "다른 실내"}]
+        assert trip_memory.snapshot(session)["itinerary"]["schedule_log"][-1]["before_name"] == stored

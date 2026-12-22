@@ -157,9 +157,14 @@ def is_kakao(item) -> bool:
     return str(getattr(item, "place_id", None) or "").startswith("KAKAO-")
 
 
+def kakao_named(item) -> bool:
+    """이름도 카카오가 준 것인가. 예약 메일이 이름을 바꾼 일정은 글자가 같아도 메일의 이름이다."""
+    return is_kakao(item) and getattr(item, "added_by", None) != "booking_mail"
+
+
 def unresolved(item) -> bool:
     """다시 연 여행에서 아직 카카오에 다시 물어보지 못한 장소. 저장용 이름으로 위치를 찾으면 엉뚱한 곳이 나온다."""
-    return is_kakao(item) and item.name == saved_label(getattr(item, "place_category", None))
+    return is_kakao(item) and not getattr(item, "kakao", None)
 
 
 def find_place(data: dict[str, Any], place_id: str) -> dict | None:

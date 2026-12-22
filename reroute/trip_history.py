@@ -20,7 +20,7 @@ from reroute.pipeline.normalize import ChangeKey, normalize
 from reroute.pipeline.vendor_replies import Link
 from reroute.tools.flight_match import resolve_flight
 from reroute.tools.indoor import place_coords as checked_place_coords
-from reroute.tools.place_recommendations import is_kakao, saved_label
+from reroute.tools.place_recommendations import is_kakao, kakao_named, saved_label
 from reroute.tools.timeutil import parse_aware
 from reroute.types import Event, Item, Proposal, TripState
 
@@ -294,9 +294,11 @@ class Itinerary(BaseModel, extra="forbid"):
             if is_kakao(item):
                 for key in ("place_coords", "opens", "closes"):
                     row.pop(key, None)
-            for key in ("name", "location", "weather_area"):
-                if isinstance(row.get(key), str):
-                    row[key] = _without_kakao(row[key], state.items)
+                # 카카오가 준 값만 뺀다. 같은 말이 들어 있어도 사용자나 메일이 쓴 글자는 둔다
+                if kakao_named(item):
+                    row["name"] = saved_label(getattr(item, "place_category", None))
+                if (live := getattr(item, "kakao", None)) and row.get("location") == live["location"]:
+                    row["location"] = None
             for key in ("name", "location"):
                 if isinstance(row.get(key), str):
                     row[key] = clean(row[key])
@@ -315,7 +317,10 @@ class Itinerary(BaseModel, extra="forbid"):
         changes = []
         log = getattr(state, "schedule_log", [])
         for entry in log:
-            row = {k: clean(_without_kakao(v, state.items) or "") if k in ("before_name", "after_name") and v else v
+            own = next((i for i in state.items if i.id == entry.get("item_id")), None)
+            live = getattr(own, "kakao", None) or {}
+            row = {k: clean(saved_label(getattr(own, "place_category", None)) if v == live.get("name") else v)
+                   if k in ("before_name", "after_name") and v else v
                    for k, v in entry.items() if k != "before_place"}
             # 마지막 변경만 복원 가능하다. 종료한 여행에는 이전 위치를 남기지 않는다.
             if (entry is log[-1] and entry.get("before_place")
