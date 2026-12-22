@@ -48,6 +48,28 @@ def test_missing_fare_is_unknown_not_zero(keys, monkeypatch):
         "mode": "대중교통", "minutes": 2, "fare": None, "basis": "출발 시각 예측", "provider": "Google Routes"}
 
 
+@pytest.mark.parametrize("answer, reason", [
+    (httpx.ReadTimeout("slow https://example.test?start_x=126.5"), "ReadTimeout"),
+    (httpx.Response(500, text="down"), "HTTP 500"),
+    (httpx.Response(400, json={"code": -10, "msg": "API limit has been exceeded."}), "HTTP 400, 코드 -10"),
+    (httpx.Response(200, json={"status": "NO_RESULT"}), "status NO_RESULT"),
+    (httpx.Response(200, json={}), "KeyError"),
+])
+def test_kakao_transit_failure_is_logged_without_coordinates(keys, monkeypatch, caplog, answer, reason):
+    def get(url, **kwargs):
+        if isinstance(answer, Exception):
+            raise answer
+        answer.request = httpx.Request("GET", url, params=kwargs["params"])
+        return answer
+
+    monkeypatch.setattr(httpx, "get", get)
+    monkeypatch.setattr(httpx, "post", lambda url, **kw: httpx.Response(
+        200, request=httpx.Request("POST", url), json={"routes": [{"duration": "120s"}]}))
+    assert routes.transit(A, B, NOW)["provider"] == "Google Routes"
+    assert [r.getMessage() for r in caplog.records if r.name == routes.__name__] == [
+        f"카카오맵 대중교통 실패, Google Routes로 조회 ({reason})"]
+
+
 def test_failure_and_blocked_return_none(keys, monkeypatch):
     def down(url, **kwargs):
         raise httpx.ConnectError("down")

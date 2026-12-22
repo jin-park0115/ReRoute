@@ -954,6 +954,29 @@ it('내 일정은 늦어진 비행기 도착을 먼저 보이고, 도착 전에 
   expect(fixed).not.toContain('변경 필요')
 })
 
+it('업체까지 걸리는 시간을 몰라 계산하지 못한 렌터카는 홈에서 확인이 필요하다고 표시한다', () => {
+  const day = (t: string) => `2027-01-15T${t}:00+09:00`
+  const s1 = load('S1')
+  const [step] = s1.record.steps
+  const home = (after: string, extra: Record<string, string> = {}, car: Partial<Item> = {}) => {
+    const items = [
+      { id: 'FLT-1', type: 'flight', status: 'booked', flight: 'RR901', location: 'CJU', arrive: day('10:40') },
+      { id: 'CAR-1', type: 'rental', status: 'booked', name: '한라렌터카 노형점', pickup_at: day('14:30'), closes: '21:00', ...car },
+    ] as Item[]
+    const run = { ...s1, record: { ...s1.record, steps: [{ ...step, items, proposals: [],
+      shown: { impact: { at_risk: [], calc_steps: ['렌터카 셔틀 소요 시간 확인 필요'], new_times: { 'FLT-1': after, ...extra } }, alternatives: [], drafts: [] },
+      event: { ...step.event, flight: 'RR901', before: day('10:40'), after, occurred_at: day('08:00') } }] },
+      log: [{ ...s1.log[0], decision: 'hold', reason: '확인 필요' }] } as unknown as Run
+    const r = { view: deriveView(run, 1, index.trip), run, pos: 1, actions: [], weather: { linked: false } } as unknown as Replay
+    return renderToStaticMarkup(<HomePage r={r} go={() => {}} trip={index.trip} demo />)
+  }
+  const text = '비행기 도착 20:40 · 21:00 마감 전에 갈 수 있는지 업체에 확인해 주세요'
+  expect(home(day('20:40'))).toContain(text)
+  expect(home(day('12:40'))).not.toContain('갈 수 있는지') // 도착이 픽업보다 이르면 그대로
+  expect(home(day('20:40'), { rental_counter: day('20:55') })).not.toContain('갈 수 있는지') // 계산했으면 그 결과를 따른다
+  expect(home(day('20:40'), {}, { vendor_status: 'waiting' })).not.toContain('갈 수 있는지') // 이미 업체에 물어봤다
+})
+
 it('왕복이면 늦어진 편에만 새 도착 시각을 쓴다', () => {
   const day = (d: number, t: string) => `2027-05-${d}T${t}:00+09:00`
   const s1 = load('S1')

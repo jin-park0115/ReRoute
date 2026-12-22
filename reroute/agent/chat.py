@@ -566,6 +566,9 @@ def status_text(state: TripState, item_id: str | None, news: dict | None = None)
     fmt ="%H:%M" if _hm(news["before"], state, "%d") == _hm(news["after"], state, "%d") else "%m/%d %H:%M"  # 날을 넘기면 날짜도
     before, after = (_hm(news[k], state, fmt) for k in ("before", "after"))
     head = f"{news['flight']} 도착이 {before}에서 {after}(으)로 바뀌었어요."
+    if item is not None and (item.id == news["flight_id"] if news.get("flight_id")
+                             else getattr(item, "flight", None) == news["flight"]):
+        base = f"{news['flight']} 예약은 취소되지 않았어요."  # '바뀌었어요' 뒤에 '예약대로'가 붙으면 서로 어긋나 보인다
     if news["before"] == news["after"]:
         head = f"{news['flight']} 도착이 예약 시각 {after}(으)로 돌아왔어요."
     if news.get("unknown") and item and item.status == "booked" and item.type in ("appointment", "ticket", "hotel"):
@@ -594,7 +597,7 @@ def status_text(state: TripState, item_id: str | None, news: dict | None = None)
     if not risk:  # 위험했던 일정은 이미 바꾸거나 취소했다
         return f"{head}\n{base}"
     pending = any(p.status == "pending_approval" for p in state.proposals)
-    if not pickup and item in risk and not pending and getattr(item, "vendor_status", "not_requested") == "not_requested":
+    if not pickup and item in risk and (item.type != "rental" or not pending) and getattr(item, "vendor_status", "not_requested") == "not_requested":
         base = f"{item.display_name}: 예약은 그대로지만 바뀐 도착 시각으로는 지키기 어려워요."
     tail = "" if pending else " 추천할 이동편은 아직 정하지 못했어요. 이동 대안을 물어봐 주세요."
     return f"{head} 영향 있는 일정: {', '.join(i.display_name for i in risk)}.{tail}\n{base}"

@@ -1,6 +1,6 @@
 """#7 결과물 초안: S1 첫 이벤트로 3종 생성, 인용은 원문 부분 문자열 그대로."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -86,3 +86,14 @@ def test_hotel_notice_only_when_checkin_deadline_at_risk():
 def test_same_input_same_output():
     args = _inputs()
     assert build_drafts(AIRLINE, *args) == build_drafts(AIRLINE, *args)
+
+
+def test_notice_received_days_before_uses_dates_not_today():
+    """여행 며칠 전에 받은 지연 소식의 초안에 '오늘'이라고 쓰지 않는다."""
+    state, impact, alt, sources = _inputs()
+    early = AIRLINE.model_copy(update={"occurred_at": AIRLINE.occurred_at - timedelta(days=5)})
+    texts = [d.text for d in build_drafts(early, state, impact, alt, sources)]
+    assert not any("오늘" in t or "내일" in t for t in texts)
+    assert "05/24 20:30으로 늦어져서" in texts[2] and "05/25 09:00" in texts[1]
+    del impact.new_times["CAR-1"]
+    assert "05/25 영업 시작" in build_drafts(early, state, impact, alt, sources)[1].text

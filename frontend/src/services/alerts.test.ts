@@ -19,9 +19,15 @@ const brief = (id: string, pos = runs[id].record.steps.length) =>
 it('변경 소식이 오면 알림을 열고 대안을 고르면 닫는다', () => {
   expect(brief('S1', 0)).toEqual([])
   const [open] = deriveAlerts(runs.S1, 1, index.trip.tz)
-  expect([open.title, open.detail, open.cta]).toEqual(['일정 2건을 조정해야 해요', 'KE1207 150분 지연 · 도착 18:00 → 20:30', 'alternatives'])
+  expect([open.title, open.detail, open.cta]).toEqual(['일정 2건을 조정해야 해요', 'KE1207 2시간 30분 지연 · 도착 18:00 → 20:30', 'alternatives'])
   expect(brief('S1')).toEqual([['risk', 'cleared', 'approved']])
   expect(brief('S5')).toEqual([['risk', 'cleared', 'rejected']])
+})
+
+it('지연이 줄어든 소식도 예약한 도착과 비교해 알린다', () => {
+  const run = structuredClone(runs.S1)
+  run.record.steps[0].event.before = '2027-05-24T22:30:00+09:00'
+  expect(deriveAlerts(run, 1, index.trip.tz)[0].detail).toBe('KE1207 2시간 30분 지연 · 도착 18:00 → 20:30')
 })
 
 it('정정·질문·업체 거절도 서버와 같은 규칙으로 열고 닫는다', () => {

@@ -4,10 +4,11 @@
 화면(frontend/src/services/alerts.ts)은 같은 규칙으로 기록에서 알림을 만든다. 규칙을 바꾸면 둘 다 고친다.
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
+from reroute.tools.first_pick import _span
 from reroute.tools.timeutil import parse_aware
 from reroute.types import Decision, Event, TripState
 
@@ -24,8 +25,12 @@ def _detail(event: Event, state: TripState) -> str:
     if event.type == "flight_arrival_changed" and event.before and event.after:
         tz = ZoneInfo(state.tz)
         before, after = (parse_aware(t).astimezone(tz) for t in (event.before, event.after))
+        # 바로 앞 소식이 아니라 예약한 도착과 비교한다: 22:30 지연이 20:40으로 줄어도 10:40 예약보다는 늦은 것이다
+        booked = next((at for i in state.items if i.type == "flight" and i.flight == event.flight and i.arrive
+                       and abs((at := parse_aware(i.arrive).astimezone(tz)) - before) < timedelta(days=1)), before)
+        before = booked if booked != after else before
         minutes = round((after - before).total_seconds() / 60)
-        change = f"{minutes}분 지연" if minutes > 0 else f"{-minutes}분 당겨짐" if minutes < 0 else "시각 변경"
+        change = f"{_span(abs(minutes))} {'지연' if minutes > 0 else '당겨짐'}" if minutes else "시각 변경"
         return f"{event.flight or '항공편'} {change} · 도착 {before:%H:%M} → {after:%H:%M}"
     return ""
 
