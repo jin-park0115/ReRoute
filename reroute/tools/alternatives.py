@@ -22,7 +22,9 @@ def _schedule(state: TripState, impact: Impact) -> tuple[list[str], list[str], l
     for item in state.items:
         if item.type == "flight" or item.status == "cancelled" or item.id in risks:
             continue
-        if item.type == "rental":
+        if item.id in impact.unconfirmed:
+            known = False  # 앞 일정에 머무는 시간에 따라 늦을 수 있다
+        elif item.type == "rental":
             known = pickup_done(impact, item.id) is not None and (getattr(item, "open_24h", False) or item.closes)
         elif item.type == "hotel":
             known = "taxi_hotel_arrival" in times

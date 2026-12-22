@@ -21,12 +21,12 @@ it('Gmail은 Gmail 여행이고 탭 권한이 살아 있을 때만, Slack은 내
   expect(connectionStatus(null)).toEqual({ Gmail: false, Slack: false })
 })
 
-it('토글 상태와 안내 문구가 연동 여부를 따른다', () => {
+it('연결 상태 표시가 연동 여부를 따른다', () => {
   const html = renderToStaticMarkup(<Connections status={{ Gmail: true, Slack: false }} />)
-  expect(html).toContain('Gmail 연동됨')
-  expect(html).toContain('Gmail이 연동돼 있어요')
-  expect(html).toContain('Slack 연동 안 됨')
-  expect(html).toContain('Slack이 연동돼 있지 않아요')
+  const [gmail, slackPart] = html.split('aria-label="Slack"')
+  expect(gmail).toContain('연결됨')
+  expect(gmail).not.toContain('연결 안 됨')
+  expect(slackPart).toContain('연결 안 됨')
 })
 
 it('감지를 쓸 수 있는 여행에서는 Gmail 토글이 자동 감지를 켜고 끈다', () => {
@@ -35,15 +35,15 @@ it('감지를 쓸 수 있는 여행에서는 Gmail 토글이 자동 감지를 �
   const off = render('off')
   expect(off).toContain('role="switch"')
   expect(off).toContain('aria-checked="false"')
-  expect(off).toContain('동의하고 Google에서 연결')
-  expect(off).not.toContain('감지 중지')
+  expect(off).toContain('동의하고 Google에서 켜기')
+  expect(off).not.toContain('끄면 저장한 권한도 지워요')
   const on = render('active')
   expect(on).toContain('aria-checked="true"')
-  expect(on).toContain('감지 중지 및 저장 권한 삭제')
-  expect(on).not.toContain('동의하고 Google에서 연결')
+  expect(on).toContain('끄면 저장한 권한도 지워요')
+  expect(on).not.toContain('동의하고 Google에서 켜기')
   expect(render('reconnect')).toContain('권한이 만료됐어요')
   // 감지 설정이 없는 여행은 지금처럼 연결 상태만 보여 준다
   const plain = render()
   expect(plain).not.toContain('role="switch"')
-  expect(plain).toContain('Gmail 연동됨')
+  expect(plain).toContain('연결됨')
 })

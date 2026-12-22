@@ -1,7 +1,8 @@
-import { ArrowLeft, Circle, CircleCheck } from 'lucide-react'
+import { plainAlternative } from '../services/plainText'
+import { Circle, CircleCheck } from 'lucide-react'
 import { useState } from 'react'
 import { airport, rejectionSummary } from '../components/common/labels'
-import { Badge, BottomBar, Evidence, type PageProps } from '../components/common/ui'
+import { BackLink, Badge, BottomBar, Evidence, type PageProps } from '../components/common/ui'
 import { FlightBooking } from '../components/flight/FlightBooking'
 import { FlightChoice } from '../components/flight/FlightChoice'
 import { BudgetCompare } from '../components/alternatives/BudgetCompare'
@@ -43,46 +44,44 @@ export function AlternativesPage({ r, trip, go, demo }: PageProps) {
   const rejecting = action?.event.type === 'user_rejected'
   const rejected = offer?.proposal?.status === 'rejected'
   const cta = !pending
-    ? <button type="button" className="primary" onClick={() => go('itinerary')}>{offer?.proposal?.status === 'approved' ? '변경한 일정 보기' : '내 일정 보기'}　→</button>
+    ? <button type="button" className="primary" onClick={() => go('itinerary')}>{offer?.proposal?.status === 'approved' ? '바뀐 일정 보기' : '내 일정 보기'}</button>
     : <button type="button" className="primary" disabled={!action || !!r.busy} onClick={() => action && r.act(action)}>
-      {!action ? (demo ? '시연 기록에 없는 선택이에요' : '지금은 선택할 수 없어요')
-        : rejecting && rejectingFlight ? `${name} 선호 기록 · 초안 만들기　→`
-        : rejecting ? `${name} 선호 기록하기　→`
-        : flightPick ? `${name}편 일정에 반영하기　→`
-          : `${ro(name)} 일정에 반영하기　→`}
+      {!action ? '지금은 고를 수 없어요'
+        : rejecting && rejectingFlight ? `비행기는 그대로, ${ro(name)} 갈래요`
+        : rejecting ? `추천 대신 ${ro(name)} 갈래요`
+        : flightPick ? `${name}편으로 일정 바꾸기`
+          : `${ro(name)} 일정에 넣기`}
     </button>
 
   return (
     <>
       <div className="fade-in">
-        <button type="button" className="link flex items-center gap-1" onClick={() => go('home')}>
-          <ArrowLeft size={16} aria-hidden /> 홈으로 돌아가기
-        </button>
+        <BackLink onClick={() => go('home')}>홈</BackLink>
         <h1>{hasFlight ? '항공편을 바꿀까요?' : hotel ? '숙소까지 어떻게 갈까요?' : '이동 방법 비교'}</h1>
         {demo && pending && hasFlight && !r.actions.some((a) => a.event.type === 'user_approved') && (
-          <p className="box">이번 기록에서는 항공편 변경을 거절해요. 아래에서 기존 항공편을 유지하고 이동 방법을 선택해 주세요.</p>
+          <p className="box">이 체험에서는 항공편을 바꿀 수 없어요. 아래에서 이동 방법을 골라 주세요.</p>
         )}
         <p className="sub">
-          {exit && hasFlight && pending && '기존 항공편 기준 '}
+          {exit && hasFlight && pending && '지금 항공편이면 '}
           {exit && (!hasFlight || pending) && `${hhmm(exit, v.tz)} ${airport(v.flight?.location)}공항 출발 · `}
           {v.budget != null && `추가 예산 ${won(v.budget)} · `}환승 {v.maxTransfers}회까지
         </p>
 
         {why && <div className="box"><b>{why.title}</b><p className="sub">{why.detail}</p></div>}
-        {!offer && <div className="box"><b>지금은 비교할 이동 방법이 없어요</b><p className="sub">일정에 변경이 생기면 대안을 찾아 드릴게요.</p></div>}
+        {!offer && <div className="py-16 text-center"><b className="text-lg">지금은 비교할 이동 방법이 없어요</b><p className="sub">일정이 바뀌면 갈 수 있는 방법을 찾아 드려요.</p></div>}
         {offer && !passed.length && (
           <div className="box">
             <b>조건에 맞는 이동 방법이 없어요</b>
             <p className="sub">{allMissCheckin(offer)
-              ? '모든 이동편이 체크인 마감을 넘겨요. 숙소에 늦은 체크인을 문의해 주세요.'
-              : '이동편별로 어떤 조건을 충족하지 못했는지 확인해 주세요.'}</p>
+              ? '어떻게 가도 체크인 마감을 넘겨요. 숙소에 늦은 체크인을 문의해 주세요.'
+              : '왜 어려운지 아래에서 확인해 주세요.'}</p>
           </div>
         )}
 
         {hasFlight && (
           <section>
             <h2>다른 항공편</h2>
-            {!flights.length && <p className="sub">조건을 통과한 항공편이 없어요. 아래에서 제외 이유를 확인해 주세요.</p>}
+            {!flights.length && <p className="sub">조건에 맞는 항공편이 없어요. 이유는 아래에서 볼 수 있어요.</p>}
             {flights.filter(visible).map((a) => (
               <FlightChoice key={a.id} option={a} items={v.items} tz={v.tz}
                 required={r.run?.entry.options?.must_keep ?? []}
@@ -94,14 +93,14 @@ export function AlternativesPage({ r, trip, go, demo }: PageProps) {
             )}
           </section>
         )}
-        {hasFlight && ground.some(visible) && <h2>기존 항공편 유지 후 이동</h2>}
+        {hasFlight && ground.some(visible) && <h2>비행기는 그대로 두고 이동</h2>}
         {ground.filter(visible).map((a) => {
           const on = a.id === selected
           const min = altTravelMin(trip, a)
           return (
             <button key={a.id} type="button" aria-pressed={on} disabled={!pending && !on}
               onClick={() => pending && setSelected(a.id)}
-              className={`mt-3 w-full rounded-[18px] border-2 p-4 text-left transition-colors duration-200 ${on ? 'border-chosen bg-chosen-bg' : 'border-choice'} disabled:opacity-55`}>
+              className={`mt-3 w-full rounded-[18px] border-2 p-4 text-left transition-colors duration-200 ${on ? 'border-chosen bg-chosen-bg' : 'border-choice'} disabled:opacity-60`}>
               <div className="flex items-center justify-between gap-2.5">
                 <span className="flex items-center gap-2">
                   {on ? <CircleCheck size={20} className="text-chosen" aria-hidden /> : <Circle size={20} className="text-mute" aria-hidden />}
@@ -124,45 +123,45 @@ export function AlternativesPage({ r, trip, go, demo }: PageProps) {
 
         {onlyBest && <button type="button" className="link" onClick={() => setAll(true)}>다른 방법 {passed.length - 1}개도 보기</button>}
 
-        {pick && !why && (
+        {pick && !why && (hotel?.checkin_until || plainAlternative(pick.reason)) && (
           <div className="box">
             {hotel?.checkin_until && <b>체크인까지 {minutesBetween(pick.arrive, hotel.checkin_until)}분 여유가 있어요</b>}
-            <p className="sub">{pick.reason}</p>
+            <p className="sub empty:hidden">{plainAlternative(pick.reason)}</p>
           </div>
         )}
 
         {excluded.length > 0 && (
-          <details className="box" open={!passed.length}>
-            <summary>제외한 이동 방법 {excluded.length}개</summary>
+          <details className="fold" open={!passed.length}>
+            <summary>어려운 방법 {excluded.length}개</summary>
             <ul className="mt-2 space-y-2">
               {excluded.map((a) => (
                 <li key={a.id} className="text-sm">
                   <b>{altName(trip, a)}</b> · {altCost(a)}
-                  <small className="block text-[13px] text-sub">{a.reason}</small>
+                  {a.reason !== altCost(a) && <small className="block text-[13px] text-sub">{plainAlternative(a.reason)}</small>}
                 </li>
               ))}
             </ul>
           </details>
         )}
-        <Evidence summary="추천 이유와 근거" steps={v.impact?.calc_steps} quotes={offer?.citations} sources={v.sources} />
+        <Evidence summary={passed.length ? '왜 추천하나요?' : '어떻게 계산했나요?'} steps={v.impact?.calc_steps} quotes={offer?.citations} sources={v.sources} />
         <BudgetCompare r={r} trip={trip} />
         {passed.length > 0 && <p className="sub mt-4">
-          {rejected ? `추천을 거절했어요. ${rejectionSummary(v)}`
-            : rejecting && rejectingFlight ? `기존 항공편을 유지하고 ${name} 선호를 기록해요. 이 이동 방법에 맞춰 연락 초안을 만들어요. 자동으로 보내지 않아요.`
-            : rejecting ? '추천을 거절하고 선호만 기록해요. 일정과 예약은 바뀌지 않아요.'
-            : pending && !action ? '선택할 수 있는 이동 방법을 확인해 주세요.'
-            : flightPick ? '항공사에 보낼 변경 문의는 연락 초안에서 확인할 수 있어요.'
-            : pending ? `반영하면 앱 일정이 바뀌${rental ? '고 렌터카 업체 회신을 기다려요' : '어요'}. 예약 변경과 메시지 발송은 직접 해 주세요.`
-            : `이동 계획이 정해졌어요. ${rental ? '렌터카와 ' : ''}약속은 연락 초안에서 확인해 주세요.`}
+          {rejected ? `추천 대신 다른 방법을 골랐어요. ${rejectionSummary(v)}`
+            : rejecting && rejectingFlight ? `비행기는 그대로 두고 ${name}에 맞춰 보낼 문구를 준비해요. 앱이 대신 보내지는 않아요.`
+            : rejecting ? '이 방법을 더 좋아한다고 기억할게요. 일정과 예약은 바뀌지 않아요.'
+            : pending && !action ? '다른 이동 방법을 골라 주세요.'
+            : flightPick ? '항공사에 보낼 문의는 ‘보낼 문구’에 있어요.'
+            : pending ? `내 일정만 바뀌어요. 예약 변경과 연락은 직접 해 주세요.`
+            : `이동 계획이 정해졌어요. ${rental ? '렌터카 업체와 ' : ''}약속 상대에게 보낼 문구를 확인해 주세요.`}
         </p>}
       </div>
-      <BottomBar page="alternatives" go={go} cta={offer && passed.length ? (
+      <BottomBar page="home" go={go} cta={offer && passed.length ? (
         <>
           {cta}
-          {pending && flightPick && action && !rejecting && <p className="mt-1 text-center text-xs text-sub">앱 일정만 바뀌어요. 항공권 변경은 항공사에 직접 해 주세요.</p>}
+          {pending && flightPick && action && !rejecting && <p className="mt-2 text-center text-[13px] text-sub">내 일정만 바뀌어요. 항공권은 항공사에서 직접 바꿔 주세요.</p>}
         </>
       ) : offer?.drafts.some((d) => d.kind === 'vendor_request') ? (
-        <button type="button" className="primary" onClick={() => go('messages')}>렌터카 문의 초안 확인하기　→</button>
+        <button type="button" className="primary" onClick={() => go('messages')}>렌터카 업체에 보낼 문구 보기</button>
       ) : undefined} />
     </>
   )

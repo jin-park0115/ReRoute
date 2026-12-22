@@ -356,6 +356,39 @@ def test_appointment_draft_without_event_step_stays_in_chat():
     assert api._attach_appointment_draft(s, "APT-1", "문구") is False and s["steps"][0]["shown"]["drafts"] == []
 
 
+def test_agent_asks_am_or_pm_and_the_answer_skips_the_model(monkeypatch):
+    c = _server(monkeypatch, "replay", _call("propose_add", {"title": "카페", "at": "2027-05-25T10:00:00+09:00"}),
+                _call("RoutieReply", {"result_ids": ["R1"], "proposal_result_id": "R1"}, "2"))
+    asked = c.post("/chat", json={"text": "내일 10시 카페 추가해줘"}).json()
+    assert asked["by"] == "agent" and asked["card"] is None
+    assert "오전 10시인가요, 오후 10시인가요?" in asked["reply"]
+    used = api._used_today()
+    out = c.post("/chat", json={"text": "오후"}).json()
+    assert out["card"]["action"]["item"]["at"] == "2027-05-25T22:00:00+09:00"
+    assert api._used_today() == used  # 답은 모델 없이 처리한다
+
+
+def test_two_requests_with_an_unclear_hour_are_asked_with_the_agent_on(monkeypatch):
+    c = _server(monkeypatch, "replay")  # 모델은 부르지 않는다
+    asked = c.post("/chat", json={"text": "저녁 약속 30분 늦추고 내일 8시 카페 추가해줘"}).json()
+    assert asked["card"] is None and "오전 8시인가요, 오후 8시인가요?" in asked["reply"]
+    assert c.post("/chat", json={"text": "오전이요"}).json()["card"]["action"]["type"] == "edit_item"
+
+
+@pytest.mark.parametrize("second", ["2027-05-25T17:00:00+09:00", "2027-05-25T05:00:00+09:00"])
+def test_agent_with_two_additions_asks_one_half_and_keeps_the_answer(monkeypatch, second):
+    """모델이 두 일정을 한꺼번에 만들어도 먼저 말한 시각부터 묻고, 답은 그 일정에 쓴다."""
+    c = _server(monkeypatch, "replay",
+                _call("propose_add", {"title": "카페", "at": "2027-05-25T10:00:00+09:00"}),
+                _call("propose_add", {"title": "산책", "at": second}, "2"),
+                _call("RoutieReply", {"result_ids": ["R1", "R2"], "proposal_result_id": "R2"}, "3"))
+    asked = c.post("/chat", json={"text": "내일 10시에는 카페, 5시에는 산책 넣어줘"}).json()
+    assert asked["card"] is None and "카페, 05/25 오전 10시인가요, 오후 10시인가요?" in asked["reply"]
+    assert "산책" not in asked["reply"] and "다른 변경은" in asked["reply"]
+    card = c.post("/chat", json={"text": "오전"}).json()["card"]
+    assert card["action"]["item"] == {"name": "카페", "at": "2027-05-25T10:00:00+09:00"}
+
+
 @pytest.mark.parametrize("said, choice, status", [
     ("18:00에서 20:30", 1, "chosen"),
     ("항공사 변경 근거: 18:00에서 20:30. " + "어느 하나를 먼저 고를 근거가 부족해 보류합니다. " * 3, 0, "hold"),  # 실측한 실패 모양

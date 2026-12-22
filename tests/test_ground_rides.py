@@ -109,9 +109,14 @@ def test_cheaper_subway_fits_a_small_budget(rides):
         ("지하철", 4750, 1, True), ("버스", 18000, 0, False), ("택시", 53000, 0, False)]
 
 
-def test_failed_lookup_keeps_the_trip_on_hold(rides):
+def test_failed_lookup_recommends_nothing_but_still_tells_the_certain_delay(rides):
     rides[0].update(taxi=None, transit=None)
     s = session(trip())
+    d = api._process(s, delay())
+    # 이동편은 고르지 못해도, 20:30에 내려 19:00 약속에 늦는 것은 확실하다
+    assert (d.decision, d.at_risk) == ("intervene", ["A"]) and not d.proposal and not s["state"].alternatives
+    s = session(trip())
+    s["state"].items = [i for i in s["state"].items if i.id != "A"]
     d = api._process(s, delay())
     assert d.decision == "hold" and not d.proposal and not s["state"].alternatives
     assert not hasattr(s["state"].items[0], "baggage_min_checked")

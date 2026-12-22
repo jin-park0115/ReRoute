@@ -374,6 +374,28 @@ def test_new_appointment_is_linked_and_not_repeated(room):
     assert len([i for i in r.json()["trip"]["items"] if i.get("name") == "공항 카페"]) == 1
 
 
+@pytest.mark.parametrize("quote,after,asked", [
+    ("내일 10시에 카페 가자", "2027-05-25T10:00:00+09:00", "오전 10시인가요, 오후 10시인가요?"),
+    ("내일 7시에 카페 가자", "2027-05-25T19:00:00+09:00", "오후 7시인가요, 오전 7시인가요?"),
+    ("내일 오전 10시에 카페 가자", "2027-05-25T10:00:00+09:00", None),
+    ("내일 저녁 7시에 카페 가자", "2027-05-25T19:00:00+09:00", None),
+    ("내일 19시에 카페 가자", "2027-05-25T19:00:00+09:00", None),
+    ("5시에 카페 가자", "2027-05-24T17:00:00+09:00", None),  # 오전 5시는 이미 지났다
+])
+def test_guessed_half_of_the_day_is_asked_on_the_card(room, quote, after, asked):
+    c, w = room
+    change(w, item_id=None, item="카페", change="new", after=after)
+    w.proofs["a"]["quote"] = quote
+    impact = notice(c)["card"]["impact"]
+    assert asked in impact if asked else "인가요" not in impact
+
+
+def test_move_near_the_old_time_is_not_asked(room):
+    c, w = room  # 20:45 약속을 "8시로 하자"
+    change(w)
+    assert "인가요" not in notice(c)["card"]["impact"]
+
+
 def test_overlap_and_late_risk(room):
     c, w = room
     ticket = next(i for i in api._S["state"].items if i.type == "ticket")

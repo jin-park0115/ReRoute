@@ -50,8 +50,8 @@ it('종류 버튼은 관심사 8개와 추천 없는 약속', () => {
   expect(KINDS.filter((k) => !k.category).map((k) => k.label)).toEqual(['약속'])
 })
 
-it('빈 결과는 자료 없음, 실패는 불러오지 못했다고 하고 안 불렀으면 아무것도 없다', () => {
-  expect(html([])).toContain('자료 없음 · 직접 입력해서 넣을 수 있어요')
+it('빈 결과는 찾지 못했다고, 실패는 불러오지 못했다고 하고 안 불렀으면 아무것도 없다', () => {
+  expect(html([])).toContain('조건에 맞는 장소를 찾지 못했어요 · 직접 입력해서 넣을 수 있어요')
   expect(html('failed')).toContain('추천을 불러오지 못했어요')
   expect(html(null)).toBe('')
 })

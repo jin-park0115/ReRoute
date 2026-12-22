@@ -130,7 +130,7 @@ def _confirm(client, out, ok=True):
 
 @pytest.mark.parametrize("text,undo", [
     ("약속 30분 늦춰줘", "방금 바꾼 일정 원래대로 돌려줘"),
-    ("내일 10시 카페 추가해줘", "방금 추가한 일정 취소해줘"),
+    ("내일 오전 10시 카페 추가해줘", "방금 추가한 일정 취소해줘"),
 ])
 def test_chat_undo_cancel_and_confirm(client, text, undo):
     first = _ask(client, text)
@@ -152,7 +152,7 @@ def test_chat_undo_cancel_and_confirm(client, text, undo):
 def test_chat_undo_after_another_change(client):
     assert _confirm(client, _ask(client, "약속 30분 늦춰줘")).is_success
     preview = _ask(client, "되돌려줘")
-    added = _confirm(client, _ask(client, "내일 10시 카페 추가해줘"))
+    added = _confirm(client, _ask(client, "내일 오전 10시 카페 추가해줘"))
     assert added.is_success
     stale = _confirm(client, preview)
     assert stale.status_code == 409

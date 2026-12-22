@@ -29,10 +29,10 @@ export function FlightBooking({ card: c, tz }: { card: FlightBookingCard; tz: st
   }
   const search = c.search?.url === 'https://www.koreanair.com/contents/booking/book-and-manage' ? c.search : null
   return (
-    <section aria-label="예약 준비 카드" className="mt-4 overflow-hidden rounded-[18px] border border-field bg-white">
+    <section aria-label="예약할 때 필요한 정보" className="mt-4 overflow-hidden rounded-[20px] bg-white ring-1 ring-field">
       <div className="flex items-center justify-between bg-surface px-4 py-3">
-        <h2 className="m-0 text-base">예약 준비 카드</h2>
-        {c.demo && <Badge tone="neutral">예시 항공편</Badge>}
+        <h2 className="m-0 text-base">예약할 때 필요한 정보</h2>
+        {c.demo && <Badge tone="neutral">예시</Badge>}
       </div>
       <div className="px-4 pt-4 pb-3">
         <div className="flex flex-wrap justify-between gap-x-2 text-sm text-sub tabular-nums">
@@ -53,20 +53,20 @@ export function FlightBooking({ card: c, tz }: { card: FlightBookingCard; tz: st
           <dt>탑승 인원</dt><dd>{c.passengers}명 · 잔여 {c.seats_left}석</dd>
           <dt>위탁 수하물</dt><dd>{bag}</dd>
           <dt>희망 좌석</dt><dd className="break-all">{seat}</dd>
-          <dt>예상 변경 비용</dt><dd className="text-primary">{won(c.extra_cost)} · 이동비 별도</dd>
+          <dt>예상 변경 비용</dt><dd>{won(c.extra_cost)} · 이동비 별도</dd>
         </dl>
         <p className="sub mt-3">좌석 배정과 수하물 허용량은 항공사에서 확인해 주세요.
-          {c.demo && ' 예시 편명은 실제 예약과 연결되지 않아요.'}</p>
+          {c.demo && ' 예시 항공편이라 실제로 예약할 수는 없어요.'}</p>
         <div className="mt-3 flex flex-wrap gap-2 text-sm">
-          <button type="button" onClick={copy} className="flex min-h-11 grow items-center justify-center gap-1.5 rounded-xl bg-chip px-3 text-icon">
+          <button type="button" onClick={copy} className="btn grow">
             {copied === 'done' ? <Check size={16} aria-hidden /> : <Copy size={16} aria-hidden />}
-            <span aria-live="polite">{copied === 'done' ? '복사 완료' : '조건 복사'}</span>
+            <span aria-live="polite">{copied === 'done' ? '복사했어요' : '내용 복사'}</span>
           </button>
-          {search && <a href={search.url} target="_blank" rel="noopener noreferrer" className="flex min-h-11 grow items-center justify-center gap-1.5 rounded-xl bg-primary px-3 font-bold text-white">
+          {search && <a href={search.url} target="_blank" rel="noopener noreferrer" className="btn-main grow">
             {search.name}에서 검색 <ExternalLink size={15} aria-hidden />
           </a>}
         </div>
-        {copied === 'failed' && <label className="sub block">아래 조건을 직접 복사해 주세요.
+        {copied === 'failed' && <label className="sub block">아래 내용을 직접 복사해 주세요.
           <textarea readOnly value={details} className="mt-1 w-full rounded-lg border border-field p-2" rows={6} onFocus={e => e.currentTarget.select()} />
         </label>}
       </div>

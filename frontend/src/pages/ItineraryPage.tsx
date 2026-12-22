@@ -1,10 +1,10 @@
-import { MapPin, Plus, Trash2 } from 'lucide-react'
+import { CalendarPlus, MapPin, Plus, Trash2 } from 'lucide-react'
+import { plainWarning } from '../services/plainText'
 import { useEffect, useRef, useState } from 'react'
 import { FlightBooking } from '../components/flight/FlightBooking'
 import { flightNotices, flightStatus } from '../components/bookings/GmailNotice'
 import { airport, itemKind, VENDOR, rejectionSummary } from '../components/common/labels'
 import { BottomBar, type LineProps, type PageProps } from '../components/common/ui'
-import { ChevronDown } from 'lucide-react'
 import { DayMap, MAP_MAX, type MapProps, type Pin } from '../components/itinerary/DayMap'
 import { continuousRoads, roadGroups } from '../components/itinerary/continuousRoads'
 import { groundRoute } from '../components/itinerary/groundRoute'
@@ -12,7 +12,7 @@ import { MapLocations, useMapLocations } from '../components/itinerary/MapLocati
 import { RouteMap } from '../components/itinerary/RouteMap'
 import { TimeGrid } from '../components/itinerary/TimeGrid'
 import { AIRPORTS, placePoint } from '../services/places'
-import { Timeline, type TimelineDay, type TimelineRow } from '../components/itinerary/Timeline'
+import { Timeline, dayNo, type TimelineDay, type TimelineRow } from '../components/itinerary/Timeline'
 import { missedItems, needsNewTime } from '../services/alerts'
 import { API_URL, ApiError, deleteItem, roadPaths, type RoadLeg } from '../services/api'
 import { allMissCheckin, altCost, altName, altTravelMin, dayKey, dayLabel, delayWarning, hhmm, minutesBetween, won } from '../services/tripView'
@@ -182,12 +182,12 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
     const at = i.at ?? i.pickup_at ?? i.checkin_until
     const deleteAction = canDelete && i.type === 'appointment' && (
       <button type="button" aria-label={i.name + ' 지우기'} onClick={() => setAsking(i.id)}
-        className="-mr-2.5 grid size-11 flex-none place-items-center rounded-full text-mute"><Trash2 size={18} aria-hidden /></button>
+        className="-mr-2.5 grid size-11 flex-none place-items-center rounded-full text-mute" title="지우기"><Trash2 size={18} aria-hidden /></button>
     )
     if ((warning || mailWarning) && at) {
       rows.push({
         key: i.id, at, icon, time: late ? old(at) : hhmm(at, tz), title: i.type === 'hotel' ? i.name + ' 체크인 마감' : i.name,
-        detail: mailWarning ?? (warning === '이동 시간 확인 필요' ? i.location : '루티에서 다음 조치를 확인해 주세요.'),
+        detail: (mailWarning && plainWarning(mailWarning)) ?? (warning === '이동 시간 확인 필요' ? i.location : '어떻게 할지 루티에게 물어보세요'),
         badge: { text: warning ?? '확인 필요', tone: 'warn' },
         action: deleteAction,
       })
@@ -206,9 +206,9 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
       const exit = (i.id in t || (ride && i.id === v.flight?.id)) && t.airport_exit // 이동 계산은 늦어진 편 것이다
       rows.push({
         key: i.id, at: now, delayed: now !== i.arrive, icon, title: `${airport(i.location)}공항 도착`,
-        badge: flightInfo ? { text: '확인 필요', tone: 'warn' } : undefined,
+        badge: !flightInfo ? undefined : monitor?.checking && !matching ? { text: '확인 중', tone: 'neutral' } : { text: '확인 필요', tone: 'warn' },
         time: now !== i.arrive ? <>{old(i.arrive)} {hhmm(now, tz)}</> : hhmm(now, tz),
-        detail: flightInfo ? `${flightInfo} · 예약 기준 시각` : exit ? `수하물 찾고 ${hhmm(exit, tz)} 공항 출발` : `${i.flight}`,
+        detail: flightInfo ? `${flightInfo} · 예약한 시각 기준` : exit ? `수하물 찾고 ${hhmm(exit, tz)} 공항 출발` : `${i.flight}`,
       })
     } else if (i.type === 'rental' && i.pickup_at) {
       const moved = t[i.id] && (risk || i.vendor_status) && i.status !== 'rescheduled'
@@ -247,7 +247,7 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
           badge: margin < 0 ? { text: '마감 초과', tone: 'warn' } : { text: `마감까지 ${margin}분`, tone: 'ok' } })
       } else {
         rows.push({ key: i.id, at: i.checkin_until, icon, time: hhmm(i.checkin_until, tz), title: `${i.name} 체크인 마감`,
-          detail: missedCheckin ? '마감 전에 도착할 이동 방법이 없어요' : over ? '체크인 시간을 확인해 주세요' : '도착 시각 미정',
+          detail: missedCheckin ? '마감 전에 도착할 이동 방법이 없어요' : over ? '체크인 시간을 확인해 주세요' : `${hhmm(i.checkin_until, tz)}까지 들어가야 해요`,
           badge: over ? { text: '마감 초과 위험', tone: 'warn' } : undefined })
       }
     } else if (i.at) {
@@ -289,12 +289,12 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
     const dayRows = timeline.filter((x) => dayKey(x.at, tz) === d)
     const [md, weekday] = dayLabel(dayRows[0].at, tz).split(' · ')
     const [month, day] = md.match(/\d+/g) ?? []
-    return { key: d, date: `${month}.${day}/${weekday?.[0] ?? ''}`, // 5.24/월
+    return { key: d, date: `${month}.${day} ${weekday?.[0] ?? ''}`, // 5.24 월
       label: d === today ? '오늘' : d === tomorrow ? '내일' : '', rows: dayRows }
   })
   const picked = selectDay(days, selectedKey)
   if (selectedKey !== (picked?.key ?? null)) setSelectedKey(picked?.key ?? null)
-  const dayNumber = picked ? days.indexOf(picked) + 1 : 0
+  const dayNumber = picked ? dayNo(days, picked) : 0
   // 둘째 날은 전날 묵은 숙소에서 나선다. 출발 시각은 아래에서 도로 시간을 알 때만 적는다
   const stay = picked && morningHotel(v.items, picked, tz)
   const day: TimelineDay | undefined = picked && stay ? { ...picked, rows: [{
@@ -346,11 +346,11 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
     const place = lookup.picked[row.key]?.label ?? lookup.results[row.key]?.maps_query
     return place && row.detail === '장소 미정' ? { ...row, detail: place === row.title ? undefined : place } : row
   }) }
-  const plan = status === 'approved' ? '변경한 이동 계획' : status === 'pending_approval' ? '이동편 승인 전' : '내 일정'
+  const plan = status === 'approved' ? '바꾼 이동 계획' : status === 'pending_approval' ? '이동 방법을 아직 정하지 않았어요' : ''
   const route = day && !grid ? groundRoute({ ...v, items: mapItems }, day, trip) : undefined
   const showMap = !grid && (pins.length > 0 || !!(route?.origin.point || route?.pickup?.point || route?.destination.point))
   const map = {
-    pins, title: `day ${dayNumber} 일정 지도`, still: dragging, height: 260 - lift,
+    pins, title: `${dayNumber}일차 일정 지도`, still: dragging, height: 260 - lift,
     onPin: (p: Pin) => { if (lift < 0) setLift(0); goRow(p.key, lift < 0 ? 340 : 0) },
     focus, onClearFocus: () => setFocus(null), paths: road?.key === pathKey ? road.paths : undefined,
   }
@@ -360,9 +360,20 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
   return (
     <>
       <div className="fade-in max-[370px]:-mx-3.5 max-[370px]:overflow-x-clip max-[370px]:px-3.5">
-        <h1>{tripTitle(r.personalTrip?.scenario_id === 'custom' ? r.personalTrip.label : null, v.flight?.flight, airport(v.flight?.location))}</h1>
-        <p className="sub">{rows.length ? tripDates(rows[0].at, rows.at(-1)!.at, tz) + ' · ' : ''}{plan}</p>
-        {!days.length && <p className="box">아직 일정이 없어요. 루티에게 “내일 오후 3시 카페 약속 추가해 줘”처럼 말해 보세요.</p>}
+        <div className="flex items-start justify-between gap-3">
+          <h1>{tripTitle(r.personalTrip?.scenario_id === 'custom' ? r.personalTrip.label : null, v.flight?.flight, airport(v.flight?.location))}</h1>
+          {canDelete && onAdd && <button type="button" onClick={onAdd} className="btn mt-0.5 min-h-11 shrink-0 px-3.5 text-sm"><Plus size={17} aria-hidden />일정 추가</button>}
+        </div>
+        <p className="sub">{rows.length ? tripDates(rows[0].at, rows.at(-1)!.at, tz) : ''}{plan && ` · ${plan}`}</p>
+        {!days.length && <div className="flex min-h-[45dvh] flex-col items-center justify-center text-center">
+          <CalendarPlus size={34} strokeWidth={1.6} className="text-icon" aria-hidden />
+          <b className="mt-3 text-[17px]">아직 일정이 없어요</b>
+          <p className="sub">예약을 불러오거나, 루티에게<br />“내일 오후 3시 카페 약속 추가해 줘”라고 말해 보세요.</p>
+          <div className="mt-5 flex gap-2">
+            <button type="button" className="btn-main" onClick={() => go('bookings')}>예약 불러오기</button>
+            <button type="button" className="btn" onClick={() => go('chat')}>루티에게 말하기</button>
+          </div>
+        </div>}
 
         {(offer || ride) && hotel && (!route || route.approved) && (
           <div className="box">
@@ -370,11 +381,11 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
             {c ? (
               <>
                 <h2 className="mt-1.5 mb-1.5">{altName(trip, c)} · {altCost(c)}</h2>
-                <p className="sub">{appliedFlight ? (v.flight?.vendor_status === 'confirmed' ? '항공사가 변경을 확인했어요.' : '앱 일정에만 반영했어요. 항공권 변경은 항공사에 직접 해 주세요.')
-                  : status === 'approved' ? '앱 일정에 반영했어요.'
-                  : status === 'rejected' ? `선호를 기록했어요. ${rejectionSummary(v)}`
-                    : c.kind === 'flight' ? '아직 승인 전이에요. 예산에는 항공편 변경 비용만 반영했어요.'
-                    : `아직 승인 전이에요. 추가 예산 ${won(v.budget ?? 0)} 이내예요.`}</p>
+                <p className="sub">{appliedFlight ? (v.flight?.vendor_status === 'confirmed' ? '항공사가 변경을 확인했어요.' : '내 일정에만 반영했어요. 항공권은 항공사에서 직접 바꿔 주세요.')
+                  : status === 'approved' ? '내 일정에 반영했어요.'
+                  : status === 'rejected' ? `이 방법을 더 좋아한다고 기억할게요. ${rejectionSummary(v)}`
+                    : c.kind === 'flight' ? '아직 반영 전이에요. 비용은 항공편 변경만 더한 금액이에요.'
+                    : `아직 반영 전이에요. 정해 둔 ${won(v.budget ?? 0)} 안에서 갈 수 있어요.`}</p>
                 {ride && applied && !appliedFlight && (
                   <div className="mt-3 space-y-1.5 border-t border-line pt-3 text-sm">
                     <div className="flex justify-between"><span>숙소 도착 예상</span><b>{hhmm(ride.arrive, tz)}</b></div>
@@ -383,7 +394,7 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
                     </div>)}
                     {v.items.filter(i => i.type === 'rental' && i.status !== 'cancelled' && i.vendor_status && i.vendor_status !== 'not_requested')
                       .map(i => <div key={i.id} className="flex justify-between gap-2"><span>렌터카 인수</span>
-                        <b className="text-primary">{VENDOR[i.vendor_status!].text}</b></div>)}
+                        <b>{VENDOR[i.vendor_status!].text}</b></div>)}
                   </div>
                 )}
               </>
@@ -391,14 +402,14 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
               <>
                 <h2 className="mt-1.5 mb-1.5">{status === 'rejected' ? '제안을 거절했어요' : '조건에 맞는 이동 방법이 없어요'}</h2>
                 <p className="sub">{status === 'rejected' ? rejectionSummary(v) :
-                  missedCheckin ? '숙소에 늦은 체크인을 문의해 주세요.' : '이동 방법 비교에서 제외 이유를 확인해 주세요.'}</p>
+                  missedCheckin ? '숙소에 늦은 체크인을 문의해 주세요.' : '왜 어려운지 이동 방법 비교에서 볼 수 있어요.'}</p>
               </>
             )}
             {c?.kind === 'flight' && !!c.unconfirmed?.length && (
               <p className="sub">확인 필요 · {c.unconfirmed.map((id) => v.items.find((i) => i.id === id)?.name ?? id).join(', ')}</p>
             )}
             {offer && <button type="button" className="link" onClick={() => go('alternatives')}>
-              이동 방법 {status === 'pending_approval' ? '선택' : '비교 보기'} →
+              {status === 'pending_approval' ? '이동 방법 고르기' : '이동 방법 비교 보기'} →
             </button>}
           </div>
         )}
@@ -419,40 +430,34 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
             className="-mx-[21px] flex h-7 w-[calc(100%+42px)] cursor-grab touch-none items-end justify-center active:cursor-grabbing">
             <span className="block h-1 w-10 rounded-full bg-field" aria-hidden />
           </button>}
-          {!grid && day && !route && !locating && <p className="pt-2 text-xs text-sub">{!pins.length ? '위치가 확인된 장소가 없어 목록만 표시해요.'
-            : unplaced.length ? `번호를 누르면 지도에서 보여 드려요. ${unplaced.join(', ')}번은 위치를 찾지 못해 지도에 없어요.`
-              : '번호를 누르면 지도에서 그 장소를 보여 드려요.'}</p>}
+          {!grid && day && !route && !locating && (!pins.length || unplaced.length > 0) && <p className="pt-2 text-[13px] text-sub">{!pins.length ? '장소 위치를 찾지 못해 목록만 보여 드려요.'
+            : `${unplaced.join(', ')}번은 위치를 찾지 못해 지도에 없어요.`}</p>}
           {locating && <MapLocations items={missing} lookup={lookup} />}
-          <div className={`flex min-h-11 items-center justify-between ${route && !showMap ? '' : 'mt-2'}`}>
-            {grid ? <b className="text-[17px]">전체 시간표</b> : day && <label className="relative flex items-center gap-1 text-[17px] font-bold">
-                day {dayNumber} <span className="font-normal text-sub">{day?.date}</span>
-                <ChevronDown size={18} aria-hidden />
-                <select aria-label="날짜 고르기" value={day?.key ?? ''} onChange={(e) => { setSelectedKey(e.target.value); setFocus(null) }}
-                  className="absolute inset-0 cursor-pointer opacity-0">
-                  {days.map((d, k) => <option key={d.key} value={d.key}>day {k + 1} {d.date}{d.label && ` · ${d.label}`}</option>)}
-                </select>
-              </label>}
-            <button type="button" className="min-h-11 text-[14px] text-sub" onClick={() => setGrid(!grid)}>{grid ? '하루씩 보기' : '전체 시간표'}</button>
-          </div>
+          {day && <div className={`mb-5 flex items-center gap-2 ${route && !showMap ? '' : 'mt-3'}`}>
+            <div role="group" aria-label="날짜 고르기" className="-ml-[21px] flex min-w-0 flex-1 gap-2 overflow-x-auto py-1 pl-[21px] [scrollbar-width:none]">
+              {grid ? <b className="flex min-h-11 items-center text-[17px]">전체 시간표</b> : days.map((d) => (
+                <button key={d.key} type="button" aria-pressed={d.key === day.key} onClick={() => { setSelectedKey(d.key); setFocus(null) }}
+                  className="min-h-11 flex-none rounded-full bg-chip px-4 text-sm font-semibold text-sub aria-pressed:bg-ink aria-pressed:text-white">
+                  {dayNo(days, d)}일차 <span className="font-normal">{d.date}{d.label && ` ${d.label}`}</span>
+                </button>
+              ))}
+            </div>
+            <button type="button" className="min-h-11 shrink-0 text-sm font-medium text-sub" onClick={() => setGrid(!grid)}>{grid ? '하루씩 보기' : '전체 시간표'}</button>
+          </div>}
         {grid ? <TimeGrid days={days} tz={tz} open={openRow} /> : shownDay && <Timeline single now={now} nextKey={nextKey} legs={legs} days={[shownDay]} renderRow={(row) => asking === row.key ? (
-          <div role="group" aria-label="일정 지우기" className="ml-[60px] flex items-center gap-2 rounded-2xl bg-white p-3 shadow-[0_2px_10px_rgb(21_44_54/0.07)]">
-            <b className="min-w-0 flex-1 truncate text-sm">{row.title} 일정을 지울까요?</b>
-            <button type="button" disabled={deleting} onClick={() => setAsking(null)} className="min-h-11 rounded-xl border border-field px-3.5 text-sm">취소</button>
-            <button type="button" disabled={deleting} onClick={() => remove(row.key)} className="min-h-11 rounded-xl bg-primary px-3.5 text-sm text-white disabled:opacity-45">지우기</button>
+          <div role="group" aria-label="일정 지우기" className="mb-6 rounded-2xl bg-surface p-4">
+            <b className="block">‘{row.title}’ 일정을 지울까요?</b>
+            <div className="mt-3 flex gap-2">
+            <button type="button" disabled={deleting} onClick={() => setAsking(null)} className="btn flex-1">취소</button>
+            <button type="button" disabled={deleting} onClick={() => remove(row.key)} className="btn-main flex-1 bg-warn">지우기</button>
+            </div>
           </div>
         ) : undefined} onNumber={(row) => showMap && pins.some((p) => p.key === row.key) ? () => toMap(row.key) : undefined} />}
         </div>
-        {canDelete && onAdd && (
-          <button type="button" onClick={onAdd}
-            className="mt-3 flex min-h-[52px] w-full items-center justify-center gap-1.5 rounded-2xl border border-dashed border-primary text-primary">
-            <Plus size={18} aria-hidden /> 일정 추가
-          </button>
-        )}
-        {canDelete && <p className="sub mt-4">직접 넣은 일정은 휴지통 버튼으로 지울 수 있어요. 항공·숙소·렌터카·입장권은 실제 예약이라 여기서 지울 수 없어요. 취소는 예약한 곳에서 해 주세요.</p>}
-        {status !== 'rejected' && c?.kind !== 'flight' && <p className="sub mt-4">앱 일정에만 반영돼요. 차량 예약 변경과 메시지 발송은 직접 진행해 주세요.</p>}
+        {!!days.length && <p className="sub mt-2 border-t border-line pt-4">여기서 일정을 바꿔도 실제 예약은 바뀌지 않아요. 예약 변경과 취소는 예약한 곳에서 해 주세요.</p>}
       </div>
       <BottomBar page="itinerary" go={go} cta={offer?.drafts.length ? (
-        <button type="button" className="primary" onClick={() => go('messages')}>연락 초안 확인하기　→</button>
+        <button type="button" className="primary" onClick={() => go('messages')}>보낼 문구 확인하기</button>
       ) : undefined} />
     </>
   )

@@ -65,6 +65,6 @@ it('지연의 자세한 안내는 루티에만 두고, 결항과 확인할 변�
   const chat = renderToStaticMarkup(<FlightNotice monitor={late} />)
   expect(chat).toContain('12:40')
   expect(chat).toContain('12:10 약속')
-  for (const [notice, text] of [[{ flight: 'RR901', cancelled: true }, '결항 안내'], [{ flight: 'RR901', unclear: true }, '변경 내용 확인 필요']] as const)
+  for (const [notice, text] of [[{ flight: 'RR901', cancelled: true }, '결항 안내'], [{ flight: 'RR901', unclear: true }, '변경 내용을 확인해 주세요']] as const)
     expect(renderToStaticMarkup(<GmailNotice monitor={{ missing: [], notice }} />)).toContain(text)
 })

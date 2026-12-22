@@ -8,7 +8,12 @@ interface Props {
   onAction: (action: SlackAction, value?: string) => void
 }
 
-const button = 'min-h-11 rounded-xl border border-field px-3 text-sm disabled:opacity-50'
+/** 방 이름은 함께 있는 사람들의 이름이다. 같은 이름의 방이 여럿일 때만 뒤에 번호를 붙인다 */
+export function groupLabels(groups: SlackGroup[]) {
+  const names = groups.map(g => g.name.replace(/^mpdm-/, '').replace(/-\d+$/, '').replace(/--/g, ', '))
+  return names.map((name, i) => names.indexOf(name) === names.lastIndexOf(name) ? name
+    : name + ' (' + (names.slice(0, i).filter(n => n === name).length + 1) + ')')
+}
 
 export function SlackAccount({ connected, selecting, busy, onAction }: Props) {
   const [waiting, setWaiting] = useState(false)
@@ -83,39 +88,38 @@ export function SlackAccount({ connected, selecting, busy, onAction }: Props) {
     }
   }
 
+  const labels = groupLabels(groups ?? [])
   return (
-    <div className="mt-3 space-y-2 text-sm">
+    <div className="mt-3 text-sm">
       {!connected ? <>
-        <p>Slack 창에서 사용할 워크스페이스와 계정을 선택해 주세요. 관리자 승인이 필요할 수 있어요.</p>
-        <p>Slack에 연결하면 내가 참여한 그룹 DM 목록을 불러와요. 감지를 시작한 방의 대화만 일정 판단에 사용해요.</p>
-        <p className="sub">Slack 권한은 참여 중인 모든 그룹 DM에 적용돼요. 서버는 감지 대상이 아닌 방의 메시지를 저장하거나 분석하지 않아요.</p>
-        <p className="sub">공개 채널과 일대일 DM은 제외해요. Slack에 글을 보내지 않아요.</p>
+        <p className="font-medium">내가 고른 대화방 한 곳만 읽고, 글은 쓰지 않아요.</p>
         {waiting
-          ? <button type="button" className={button} onClick={() => { cancel.current(); setWaiting(false) }}>연결 취소</button>
-          : <button type="button" disabled={busy} className={button} onClick={connect}>내 Slack 계정 연결</button>}
+          ? <button type="button" className="btn mt-4 w-full" onClick={() => { cancel.current(); setWaiting(false) }}>연결 취소</button>
+          : <button type="button" disabled={busy} className="btn-main mt-4 w-full" onClick={connect}>Slack 계정 연결하기</button>}
+        <p className="sub mt-2 text-center">{waiting ? '새로 열린 Slack 창에서 연결을 마쳐 주세요.' : '회사 Slack은 관리자 승인이 필요할 수 있어요.'}</p>
+        <details className="fold mt-0">
+          <summary>권한 자세히</summary>
+          <p className="text-sub">Slack이 요청하는 권한은 참여 중인 모든 그룹 대화방에 적용돼요. 고르지 않은 방의 메시지는 저장하거나 살펴보지 않아요. 공개 채널과 1:1 대화는 읽지 않아요.</p>
+        </details>
       </> : <>
-        <div className="flex items-center justify-between gap-2">
-          <b>내 Slack 계정 연결됨</b>
-          <button type="button" className={button} disabled={busy} onClick={() => onAction('disconnect')}>연결 해제</button>
-        </div>
         {selecting && <>
-          <label className="block">
-            기존 그룹 DM 선택
-            <select className={button + ' mt-1 block w-full min-w-0 bg-white'} disabled={busy || !groups?.length}
+          <label className="block font-semibold">
+            확인할 그룹 대화방
+            <select className="field mt-1.5" disabled={busy || !groups?.length}
               value="" onChange={event => onAction('select', event.currentTarget.value)}>
-              <option disabled value="">{groups ? '감지할 방을 골라 주세요' : error ? '목록 조회 실패' : '목록을 불러오는 중…'}</option>
-              {groups?.map(group => <option key={group.id} value={group.id}>
-                {group.name.replace(/^mpdm-/, '').replace(/--/g, ', ')} ({group.id})
-              </option>)}
+              <option disabled value="">{groups ? groups.length ? '대화방을 골라 주세요' : '참여 중인 대화방이 없어요' : error ? '목록을 불러오지 못했어요' : '불러오는 중…'}</option>
+              {groups?.map((group, i) => <option key={group.id} value={group.id}>{labels[i]}</option>)}
             </select>
           </label>
-          {groups?.length === 0 && <p>이 워크스페이스에 참여 중인 그룹 DM이 없어요.</p>}
-          <button type="button" className={button} disabled={busy || (!groups && !error)}
-            onClick={() => setReload(n => n + 1)}>목록 새로고침</button>
-          <p className="sub">다른 워크스페이스를 쓰려면 연결을 해제한 뒤 다시 연결해 주세요.</p>
+          {groups?.length === 0 && <p className="sub">이 워크스페이스에는 참여 중인 그룹 대화방이 없어요. 다른 곳을 쓰려면 연결을 끊고 다시 연결해 주세요.</p>}
         </>}
+        <div className="flex justify-between">
+          {selecting ? <button type="button" className="link" disabled={busy || (!groups && !error)}
+            onClick={() => setReload(n => n + 1)}>목록 새로고침</button> : <span />}
+          <button type="button" className="link text-sub" disabled={busy} onClick={() => onAction('disconnect')}>Slack 연결 끊기</button>
+        </div>
       </>}
-      {error && <p role="alert" className="text-red-700">{error}</p>}
+      {error && <p role="alert" className="mt-2 text-warn">{error}</p>}
     </div>
   )
 }

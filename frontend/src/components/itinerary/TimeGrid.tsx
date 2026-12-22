@@ -1,16 +1,18 @@
 // 내 일정: 여행 전체를 격자 시간표로. 행은 한 시간, 열은 날짜. 일정이 있는 시간 행만 펼치고 빈 시간은 한 줄로 접는다
 import { hhmm } from '../../services/tripView'
-import type { TimelineDay, TimelineRow } from './Timeline'
+import { dayNo, type TimelineDay, type TimelineRow } from './Timeline'
 
 const hourOf = (at: string, tz: string) => Number(hhmm(at, tz).slice(0, 2))
 
-// 종류마다 파스텔 바탕 + 같은 계열 막대. 바뀐 일정은 연한 주황 바탕과 '변경'
+// 종류마다 파스텔 바탕 + 같은 계열 막대. 바뀐 일정은 연한 빨강 바탕과 '변경'
 const BAR: Record<string, string> = {
   항공: 'bg-[#e8f0fb] before:bg-[#8fb0dc]', 렌터카: 'bg-[#efeafb] before:bg-[#b3a3dc]', 약속: 'bg-[#fbeaf0] before:bg-[#e3a3b8]',
   숙소: 'bg-[#fcf3e2] before:bg-[#e3c18a]', 이동: 'bg-[#e6f5ef] before:bg-[#8fcdb5]', 입장권: 'bg-[#edf6e6] before:bg-[#add39a]',
 }
-const CHANGED = 'bg-[#ffe9df] before:bg-[#f2a184]'
-const MUTED = 'bg-white text-mute before:bg-field ring-1 ring-line'
+// 약속·입장권에서 이름으로 갈라져 나온 종류는 원래 종류의 색을 따른다
+for (const [kind, base] of [['식당', '약속'], ['카페', '약속'], ['관람', '입장권'], ['관광', '입장권']]) BAR[kind] = BAR[base]
+const CHANGED = 'bg-[#ffe9ea] before:bg-[#f0888d]'
+const MUTED = 'bg-white text-sub before:bg-field ring-1 ring-line'
 
 type Seg = { from: number; to: number; busy: boolean } // [from, to) 시
 
@@ -33,20 +35,20 @@ export function TimeGrid({ days, tz, open }: { days: TimelineDay[]; tz: string; 
   const cols = `44px repeat(${days.length}, minmax(${days.length > 2 ? 128 : 0}px, 1fr))`
 
   return (
-    <div className="-mx-[21px] mt-4 overflow-x-auto px-[21px] pb-1 [scrollbar-width:none]">
+    <div className="-mx-[21px] mt-2 overflow-x-auto px-[21px] pb-1 [scrollbar-width:none]">
       <div className="grid rounded-2xl bg-white ring-1 ring-line" style={{ gridTemplateColumns: cols }}>
         {/* 날짜 머리 */}
         <span />
-        {days.map((d, k) => (
+        {days.map((d) => (
           <div key={d.key} className="border-l border-line px-2 py-3 text-center">
-            <b className={`text-[13px] ${d.label === '오늘' ? 'text-primary' : ''}`}>day {k + 1}</b>
-            <small className="block text-[11px] text-sub">{d.date}{d.label && ` · ${d.label}`}</small>
+            <b className={`text-sm ${d.label === '오늘' ? 'text-primary' : ''}`}>{dayNo(days, d)}일차</b>
+            <small className="block text-[12px] text-sub">{d.date}{d.label && ` · ${d.label}`}</small>
           </div>
         ))}
 
         {segs.map((s) => [
-          <div key={`t${s.from}`} className={`border-t border-line pr-2 text-right text-[11px] tabular-nums text-mute ${s.busy ? 'pt-2.5' : 'py-1.5'}`}>
-            {s.busy ? hh(s.from) : s.to - s.from > 1 ? '⋯' : hh(s.from)}
+          <div key={`t${s.from}`} className={`border-t border-line pr-2 text-right text-[12px] tabular-nums text-mute ${s.busy ? 'pt-2.5' : 'py-1.5'}`}>
+            {s.busy ? hh(s.from) : s.to - s.from > 1 ? <span aria-hidden>⋮</span> : hh(s.from)}
           </div>,
           ...days.map((d) => {
             const here = d.rows.filter((r) => s.busy && hourOf(r.at, tz) === s.from)
@@ -54,17 +56,17 @@ export function TimeGrid({ days, tz, open }: { days: TimelineDay[]; tz: string; 
             return (
               <div key={`${s.from}-${d.key}`} className={`flex flex-col gap-1.5 border-t border-l border-line ${s.busy ? 'p-1.5' : 'h-7'}`}>
                 {here.map((r) => {
-                  const changed = !r.muted && (r.delayed || r.badge?.tone === 'warn')
-                  const look = r.muted ? MUTED : `text-ink ${changed ? CHANGED : BAR[r.category] ?? 'bg-chip before:bg-primary'}`
+                  const changed = !r.muted && r.delayed // 확인할 일은 글자로만 알린다. 칸마다 빨강이면 종류를 알아볼 수 없다
+                  const look = r.muted ? MUTED : `text-ink ${changed ? CHANGED : BAR[r.category] ?? 'bg-chip before:bg-[#b4c5ca]'}`
                   return (
                     <button key={r.key} type="button" onClick={() => open(r)} aria-label={`${hhmm(r.at, tz)} ${r.title}${r.badge ? ' · ' + r.badge.text : ''}`}
                       className={`relative overflow-hidden rounded-xl py-2 pr-2 pl-3 text-left before:absolute before:inset-y-2 before:left-1 before:w-[3px] before:rounded-full ${look}`}>
-                      <small className={`flex items-center gap-1 text-[11px] font-semibold tabular-nums ${r.muted ? 'line-through' : ''}`}>
+                      <small className={`flex items-center gap-1 text-[12px] font-semibold tabular-nums ${r.muted ? 'line-through' : ''}`}>
                         <span className="text-sub">{hhmm(r.at, tz)}</span>
-                        {r.delayed && <span className="text-[10px] font-bold text-warn">· 변경</span>}
+                        {r.delayed && <span className="text-[12px] font-bold text-warn">· 변경</span>}
                       </small>
                       <b className="line-clamp-2 text-[13px] leading-snug break-keep">{r.title}</b>
-                      {r.badge && <span className={`block text-[11px] font-semibold ${r.badge.tone === 'warn' ? 'text-warn' : 'text-sub'}`}>{r.badge.text}</span>}
+                      {r.badge && <span className={`block text-[12px] font-semibold ${r.badge.tone === 'warn' ? 'text-warn' : 'text-sub'}`}>{r.badge.text}</span>}
                     </button>
                   )
                 })}
@@ -73,7 +75,6 @@ export function TimeGrid({ days, tz, open }: { days: TimelineDay[]; tz: string; 
           }),
         ])}
       </div>
-      <p className="sub mt-2 text-[12px]">블록을 누르면 자세한 내용을 볼 수 있어요. 빈 시간은 ⋯로 접었어요.</p>
     </div>
   )
 }

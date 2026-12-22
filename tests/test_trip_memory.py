@@ -1054,6 +1054,168 @@ def test_personal_gmail_jeju_has_no_demo_operations_after_restore(db, personal_i
     assert decision.decision == "hold" and "확인 필요" in decision.reason and not decision.proposal
 
 
+def test_personal_gmail_delay_alerts_what_is_surely_late_without_baggage_time(db, personal_inbox):
+    """실제 예약 메일에는 짐 찾는 시간이 없다. 그래도 새 도착 시각만으로 늦는 렌터카는 알림·일정·챗봇에 나온다."""
+    _, flags = db
+    flags["rental"] = ""
+    c = start()
+    gmail(c, "fake-A")
+    dates = {"start": "2027-01-15", "end": "2027-01-16"}
+    selected = {card["id"]: {} for card in c.get("/bookings", params=dates).json()["cards"]}
+    created = c.post("/trip", json={"selected": selected, **dates}).json()
+    c.headers["X-Trip-Id"] = created["instance_id"]
+    car = next(i for i in created["items"] if i["type"] == "rental")  # 11:40 픽업
+    flags.pop("rental")
+    flags["delay"] = "2027년 1월 15일 RR901편 도착 시각 10:40에서 12:40으로 변경"
+    view = trip(c)
+    step = view["steps"][-1]
+    assert step["decision"] == "intervene" and step["llm_calls"] == 0 and not view["proposals"]
+    assert step["shown"]["impact"]["at_risk"] == [car["id"]] and step["shown"]["impact"]["unconfirmed"]
+    assert "새렌터카(픽업 11:40): 공항에서 나오면 빨라야 12:40(이동 시간 제외)이라 1시간 늦어요" in step["reason"]
+    assert view["gmail_monitor"]["notice"]["priority"]  # 메일의 우선 조치 안내도 그대로다
+    reply = c.post("/chat", json={"text": "렌터카 상태 알려줘"}).json()["reply"]
+    assert "확인할 일정은 새렌터카(픽업 시각 초과)" in reply and "나머지 일정은 영향을 아직 확인하지 못했어요" in reply
+    # 이동 대안은 공항에서 나오는 시각을 알아야 낸다. 물어봐도 답할 수 없는 것을 권하지 않는다
+    assert "이동 대안을 물어봐" not in reply and "업체나 약속 상대에게 먼저 연락" in reply
+    for text in ("렌터카 괜찮아?", "내 일정에 문제 있어?", "항공편 늦어졌어?"):  # 자료만 찾아 주고 늦는다는 말을 빠뜨리지 않는다
+        assert "확인할 일정은 새렌터카(픽업 시각 초과)" in c.post("/chat", json={"text": text}).json()["reply"], text
+
+
+def _delayed(db, rental=False):
+    """RR901이 10:40 → 12:40으로 늦어진 개인 Gmail 여행. rental: 11:40 픽업 렌터카도 있다."""
+    _, flags = db
+    if rental:
+        flags["rental"] = ""
+    c = start()
+    gmail(c, "fake-A")
+    dates = {"start": "2027-01-15", "end": "2027-01-16"}
+    selected = {card["id"]: {} for card in c.get("/bookings", params=dates).json()["cards"]}
+    created = c.post("/trip", json={"selected": selected, **dates}).json()
+    c.headers["X-Trip-Id"] = created["instance_id"]
+    flags.pop("rental", None)
+    flags["delay"] = "2027년 1월 15일 RR901편 도착 시각 10:40에서 12:40으로 변경"
+    trip(c)
+    return c, {i["type"]: i["id"] for i in created["items"]}
+
+
+def _add(c, name, at):
+    r = c.post("/items", json={"name": name, "at": f"2027-01-15T{at}:00+09:00"})
+    assert r.status_code == 200, r.text
+    return next(i["id"] for i in r.json()["trip"]["items"] if i.get("name") == name)
+
+
+def _risk(c):
+    return trip(c)["steps"][-1]["shown"]["impact"]
+
+
+@pytest.mark.parametrize("rental", [False, True])
+def test_item_added_after_the_delay_joins_the_risk_and_the_answer(db, personal_inbox, rental):
+    c, ids = _delayed(db, rental)
+    assert not rental or _risk(c)["at_risk"] == [ids["rental"]]
+    lunch = _add(c, "점심", "12:10")
+    late = ([ids["rental"]] if rental else []) + [lunch]
+    assert sorted(_risk(c)["at_risk"]) == sorted(late)
+    assert sorted(trip(c)["gmail_monitor"]["notice"]["at_risk"]) == sorted(late)
+    reply = c.post("/chat", json={"text": "내 일정에 문제 있어?"}).json()["reply"]
+    assert "점심" in reply and (not rental or "새렌터카" in reply)
+    # 채팅으로 옮겨도 여전히 늦으면 계속 알리고, 제때로 옮기면 뺀다
+    card = c.post("/chat", json={"text": "점심 12시 20분으로 바꿔줘"}).json()["card"]
+    assert c.post("/chat/confirm", json={"card_id": card["card_id"], "ok": True}).status_code == 200
+    assert lunch in _risk(c)["at_risk"]
+    assert "점심" in c.post("/chat", json={"text": "내 일정에 문제 있어?"}).json()["reply"]
+    card = c.post("/chat", json={"text": "점심 15시로 바꿔줘"}).json()["card"]
+    assert c.post("/chat/confirm", json={"card_id": card["card_id"], "ok": True}).status_code == 200
+    assert lunch not in ((_risk(c) or {}).get("at_risk") or [])
+    assert "영향 있는 일정: 점심" not in c.post("/chat", json={"text": "내 일정에 문제 있어?"}).json()["reply"]
+
+
+def test_removed_item_leaves_the_risk_and_the_answer(db, personal_inbox):
+    c, _ = _delayed(db)
+    lunch = _add(c, "점심", "12:10")
+    assert c.delete(f"/items/{lunch}").status_code == 200
+    assert not (_risk(c) or {}).get("at_risk")
+    reply = c.post("/chat", json={"text": "내 일정에 문제 있어?"}).json()["reply"]
+    assert "점심" not in reply and "10:40에서 12:40" in reply
+
+
+def test_late_only_with_an_assumed_stay_is_not_called_certain(db, personal_inbox):
+    """12:50 카페에 얼마나 머무는지는 모른다. 60분으로 보면 13:30 약속에 늦지만 확정은 아니다."""
+    c, _ = _delayed(db)
+    lunch = _add(c, "점심", "12:10")
+    r = c.post("/items", json={"name": "미술관", "at": "2027-01-15T13:20:00+09:00"})
+    message = r.json()["message"]
+    assert "미술관(시작 13:20): 앞 일정에 60분 머문다고 보면 13:40(이동 시간 제외)이라 20분 늦을 것으로 예상돼요" in message
+    step = trip(c)["steps"][-1]
+    assert step["shown"]["impact"]["at_risk"] == [lunch]  # 확실히 늦는 것만
+    assert "늦을 것으로 예상돼요" in step["reason"]
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_every_change_after_a_delay_keeps_screen_and_chat_in_step(db, personal_inbox, seed):
+    """지연 뒤 추가·이동·삭제·설정을 섞어도 화면의 위험과 채팅 답이 지금 일정으로 새로 계산한 값과 같다."""
+    from random import Random
+
+    from reroute.tools import calc
+    rng = Random(seed)
+    c, _ = _delayed(db, rental=seed % 2 == 0)
+    if seed % 3 == 0:  # 정정으로 도착이 다시 바뀐 뒤에도 같아야 한다
+        assert c.post("/options", json={"checked_bag": True}).status_code == 200
+    mine = {}
+    for n in range(7):
+        kind = rng.choice(["add", "add", "move", "remove", "option"]) if mine else "add"
+        at = f"{rng.choice([11, 12, 13, 14, 16, 18])}:{rng.choice(['00', '10', '30'])}"
+        if kind == "add":
+            r = c.post("/items", json={"name": f"모임{n}", "at": f"2027-01-15T{at}:00+09:00"})
+            if r.status_code == 200:
+                mine[f"모임{n}"] = next(i["id"] for i in r.json()["trip"]["items"] if i.get("name") == f"모임{n}")
+        elif kind == "move":
+            hour, minute = at.split(":")
+            name = rng.choice(sorted(mine))
+            card = c.post("/chat", json={"text": f"{name} {hour}시 {minute}분으로 바꿔줘"}).json()["card"]
+            if card:
+                c.post("/chat/confirm", json={"card_id": card["card_id"], "ok": True})
+        elif kind == "remove":
+            assert c.delete(f"/items/{mine.pop(rng.choice(sorted(mine)))}").status_code == 200
+        else:
+            assert c.post("/options", json={"max_extra_cost": rng.choice([10000, 50000])}).status_code == 200
+        view = trip(c)
+        session = next(s for s in trip_memory._active.values() if s["instance_id"] == view["instance_id"])
+        step = view["steps"][-1]
+        event = Event.model_validate({**step["event"], "sender_verified": True})
+        want = calc.propagate_delay(session["state"], event)
+        where = (seed, n, kind, at)
+        assert (step["shown"]["impact"] or {}).get("at_risk", []) == want.at_risk, where
+        assert view["gmail_monitor"]["notice"]["at_risk"] == want.at_risk, where
+        reply = c.post("/chat", json={"text": "내 일정에 문제 있어?"}).json()["reply"]
+        named = {i.id for i in session["state"].items if i.id in want.at_risk and i.display_name in reply}
+        assert named == set(want.at_risk), (where, reply)
+
+
+def test_personal_gmail_delay_is_mentioned_even_when_nothing_is_surely_late(db, personal_inbox):
+    """확실히 늦는 일정이 없어도 도착이 바뀐 사실과 아직 모른다는 말은 한다."""
+    _, flags = db
+    c = start()
+    gmail(c, "fake-A")
+    card, = c.get("/bookings").json()["cards"]
+    c.headers["X-Trip-Id"] = c.post("/trip", json={"selected": {card["id"]: {}}}).json()["instance_id"]
+    flags["delay"] = "2027년 1월 15일 RR901편 도착 시각 10:40에서 12:40으로 변경"
+    assert trip(c)["steps"][-1]["decision"] == "hold"
+    for text in ("내 일정에 문제 있어?", "항공편 늦어졌어?"):
+        reply = c.post("/chat", json={"text": text}).json()["reply"]
+        assert "10:40에서 12:40" in reply and "영향을 아직 확인하지 못했어요" in reply, text
+
+
+def test_personal_gmail_cancellation_is_mentioned_when_asked_about_the_trip(db, personal_inbox):
+    _, flags = db
+    c = start()
+    gmail(c, "fake-A")
+    card, = c.get("/bookings").json()["cards"]
+    c.headers["X-Trip-Id"] = c.post("/trip", json={"selected": {card["id"]: {}}}).json()["instance_id"]
+    flags["delay"] = "2027년 1월 15일 RR901편 결항되었습니다"
+    assert trip(c)["steps"][-1]["decision"] == "hold"
+    assert "RR901편 결항 소식을 받았어요" in c.post("/chat", json={"text": "내 일정에 문제 있어?"}).json()["reply"]
+
+
 @pytest.mark.parametrize(("account", "error"), [("expired", "reconnect"), ("B", "reconnect"), ("down", "unavailable")])
 def test_personal_gmail_monitor_error_stays_in_request(db, personal_inbox, account, error, monkeypatch):
     monkeypatch.setattr(api, "monotonic", lambda: 100)

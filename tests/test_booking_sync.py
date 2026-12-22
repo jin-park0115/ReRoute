@@ -613,6 +613,24 @@ def test_h13_multi_booking_mail_gets_a_note():
     assert "여러 건" in bs.plan(n, trip(), {}, NOW).text
 
 
+@pytest.mark.parametrize("text,at", [
+    ("렌터카 픽업 7시에서 9시로 바꿨어", "09:00"),
+    ("렌터카 픽업 19시에서 20시로 바꿨어", "20:00"),
+    ("렌터카 픽업 오후 7시에서 오전 9시로 바꿨어", "09:00"),
+    ("렌터카 픽업 오전 9시에서 오후 8시 30분으로 바꿨어", "20:30"),
+    ("렌터카 19시 예약을 20시로 변경했어", "20:00"),
+    ("렌터카 19:00에서 20:30으로 바꿨어", "20:30"),
+    ("렌터카 19시에서 20시 반으로 바꿨어", "20:30"),
+    ("렌터카 19시에서 20시 변경했어", "20:00"),
+    ("렌터카 저녁 8시로 바꿨어", "20:00"),
+    ("렌터카 20시로 바꿨어 원래 19시였어", "20:00"),
+])
+def test_claim_reads_the_new_time_not_the_old_one(text, at):
+    provenance = {}
+    assert bs.user_claim(text, load_trip_state(), provenance, datetime.fromisoformat("2027-05-24T12:00:00+09:00"))
+    assert provenance["CAR-1"]["claimed"]["value"][11:16] == at
+
+
 def test_h5_chat_route(session):
     client, api = session
     r = client.post("/chat", json={"text": "렌터카 20시로 바꿨어"})

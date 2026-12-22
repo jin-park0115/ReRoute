@@ -11,9 +11,9 @@ export function Field({ label, hint, children }: { label: string; hint?: string;
   )
 }
 
-export interface ChoiceItem<T> { value: T; label: string; disabled?: boolean; note?: string }
+export interface ChoiceItem<T> { value: T; label: string }
 
-/** 여러 개 중 하나. 준비 중인 선택지는 보이되 고를 수 없다 */
+/** 여러 개 중 하나 */
 export function Choice<T>({ name, items, value, onChange }: {
   name: string; items: ChoiceItem<T>[]; value: T; onChange: (v: T) => void
 }) {
@@ -22,11 +22,11 @@ export function Choice<T>({ name, items, value, onChange }: {
       {items.map((it) => {
         const on = it.value === value
         return (
-          <button key={String(it.value)} type="button" role="radio" aria-checked={on} disabled={it.disabled}
+          <button key={String(it.value)} type="button" role="radio" aria-checked={on}
             onClick={() => onChange(it.value)}
-            className={`min-h-11 rounded-2xl px-3.5 text-sm transition-colors duration-200 disabled:opacity-50 ${
-              on ? 'bg-chosen-bg text-chosen ring-2 ring-chosen' : 'bg-choice text-ink font-semibold'}`}>
-            {it.label}{it.note && <small className="ml-1 text-xs font-normal">{it.note}</small>}
+            className={`min-h-11 rounded-full px-4 text-sm transition-colors duration-200 ${
+              on ? 'bg-primary text-white' : 'bg-white font-medium text-ink ring-1 ring-field ring-inset'}`}>
+            {it.label}
           </button>
         )
       })}
@@ -36,11 +36,9 @@ export function Choice<T>({ name, items, value, onChange }: {
 
 export function Toggle({ label, checked, onChange }: { label: string; checked: boolean; onChange: (v: boolean) => void }) {
   return (
-    <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 text-[15px] font-bold">
+    <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 text-[15px] font-medium">
       {label}
-      <input type="checkbox" role="switch" checked={checked} onChange={(e) => onChange(e.target.checked)}
-        className="peer sr-only" />
-      <span aria-hidden className="relative h-7 w-12 shrink-0 rounded-full bg-field transition-colors duration-200 peer-checked:bg-primary peer-focus-visible:outline-2 peer-focus-visible:outline-primary after:absolute after:top-1 after:left-1 after:size-5 after:rounded-full after:bg-white after:transition-transform after:duration-200 peer-checked:after:translate-x-5" />
+      <input type="checkbox" role="switch" checked={checked} onChange={(e) => onChange(e.target.checked)} className="switch" />
     </label>
   )
 }
