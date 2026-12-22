@@ -54,6 +54,7 @@ from reroute.agent import (
     tools_read,
     travel_choices,
     user_events,
+    weather_pick,
 )
 from reroute.agent.cache import CacheMiss
 from reroute.config import resolve_mode
@@ -86,7 +87,7 @@ from reroute.tools.flight_match import resolve_flight
 from reroute.tools.loader import ROOT, load_scenario_inputs, load_trip_state
 from reroute.tools.policy import Reason
 from reroute.tools.presentation import active_booking_cards, shown
-from reroute.tools.timeutil import parse_aware
+from reroute.tools.timeutil import as_utc, parse_aware
 from reroute.types import Decision, Event, TripState
 
 DEFAULT_SCENARIO = "S1"
@@ -750,8 +751,9 @@ def _session_body(request: Request, demo_key: str | None, reset_id: str | None =
             poll = trip_memory.reserve_gmail_poll(store, request, monotonic(), interval=interval)
         if poll:
             try:
-                updates = personal_gmail.inbox(request, store, news=True)
+                updates = personal_gmail.inbox(request, store, news=poll)
             except HTTPException as exc:
+                poll = None
                 # 메일 권한은 탭마다 다르다. 해당 응답에만 표시하고 일정은 계속 연다.
                 request.state.gmail_error = "reconnect" if exc.status_code == 403 else "unavailable"
     with _LOCK:
@@ -782,6 +784,8 @@ def _session_body(request: Request, demo_key: str | None, reset_id: str | None =
                     s.pop("gmail_watch", None)
                 applicable = [e for e in detected if resolve_flight(s["state"], e)]
                 _gmail_news(s, demo_key, updates, detected=applicable, plans=plans)
+                if poll and poll.skipped:
+                    s.setdefault("gmail_seen", set()).update(poll.skipped)
             yield s
         if previous_trip_id and reset_id and str(previous_trip_id) != s["instance_id"]:
             trip_memory.release_custom_watch(store, previous_trip_id)
@@ -820,6 +824,36 @@ def _user_event(s: dict, type_: str, **fields) -> Decision:
     return decision
 
 
+def _weather_panel(s: dict) -> dict:
+    """감시 상태에 일정별 추천을 붙인다. 분명한 야외 일정은 여기서 자동으로 감시에 넣는다."""
+    if weather_monitor.auto(s) and _weather is not None:
+        _weather.wake.set()
+    data, picks = weather_monitor.panel(s), s.setdefault("weather_picks", {})
+    items = {i.id: i for i in s["state"].items}
+    for row in data["watches"]:
+        item, advice = items[row["item_id"]], row["advice"]
+        if row["status"] != "ok" or not advice:
+            row["recommend"] = {"key": "", "status": "none", "card": None}
+            continue
+        # 예보 숫자만 조금 바뀌면 닫은 추천을 다시 띄우지 않는다. 위험 종류·이동 보류·대안 시각이 달라지면 새 추천이다
+        basis = [item.id, item.revision, item.at, advice.get("hazards"), advice.get("restrict_travel"), advice.get("suggested_start")]
+        key = sha256(json.dumps(basis, default=str).encode()).hexdigest()[:16]
+        saved, card = picks.get(item.id), None
+        if not saved or saved["key"] != key:
+            status = "needed"
+        elif (status := saved["status"]) == "pending":
+            status = "pending" if monotonic() - saved["since"] < 90 else "expired"
+        elif status == "ready":
+            stored = s["cards"].get(saved["card_id"])
+            fresh = as_utc(_now(s)) <= as_utc(saved["view"]["expires_at"])
+            if stored and fresh and indoor_chat._valid(s, stored["_context"], _now(s)):
+                card = {"card_id": saved["card_id"], **saved["view"]}
+            else:
+                status = "expired"
+        row["recommend"] = {"key": key, "status": status, "card": card}
+    return data
+
+
 def _unclear_flight(s: dict, event: Event) -> bool:
     flight = resolve_flight(s["state"], event)
     return bool(flight and "gmail_chains" in s and flight.id in s["gmail_chains"].unclear)
@@ -831,7 +865,7 @@ def _trip(s: dict) -> dict:
     if ride := trip_history.approved_ride(s):
         extra["approved_ride"] = ride.model_dump(mode="json")
     if _weather is not None and not s.get("finished_at") and weather_monitor.enabled():
-        extra["weather"] = weather_monitor.panel(s)
+        extra["weather"] = _weather_panel(s)
     if "instance_id" in s:
         end = s.get("finished_at")
         if s.get("gmail") and not end:
@@ -1061,7 +1095,7 @@ def get_weather_watch(request: Request):
     if _weather is None or not weather_monitor.enabled():
         raise HTTPException(404, "실시간 날씨 감지가 꺼져 있어요.")
     with _session(request, None, require_open=True) as s:
-        return weather_monitor.panel(s)
+        return _weather_panel(s)
 
 
 @app.post("/weather/watch")
@@ -1074,14 +1108,100 @@ def post_weather_watch(request: Request, body: WeatherIn):
             raise HTTPException(412, "여행이 바뀌었어요. 현재 여행의 일정을 다시 확인해 주세요.")
         if body.action == "stop":
             weather_monitor.stop(s, body.item_id)
+            _weather_off(s, body.item_id, True)
         else:
             try:
                 weather_monitor.start(s, body.item_id, body.area, weather_monitor.clock())
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from None
-        result = weather_monitor.panel(s)
+            _weather_off(s, body.item_id, False)
+        result = _weather_panel(s)
     monitor.wake.set()
     return result
+
+
+def _weather_off(s: dict, item_id: str, off: bool) -> None:
+    for item in s["state"].items:
+        if item.id == item_id and (off or hasattr(item, "weather_off")):
+            item.weather_off = off
+
+
+class RecommendIn(BaseModel, extra="forbid"):
+    trip_key: str
+    item_id: str
+    key: str
+    action: Literal["initial", "retry", "dismiss"]
+    feedback: str = Field(default="", max_length=200)
+    card_id: str | None = None  # 다시 고르기: 화면에 보이던 카드
+
+
+@app.post("/weather/recommend")
+def post_weather_recommend(request: Request, body: RecommendIn, demo_key: str | None = DemoKey) -> dict:
+    """날씨 경고에 대한 추천 하나를 만든다. 지도와 모델은 여행 잠금 밖에서 부르고, 그새 바뀌었으면 결과를 버린다."""
+    if _weather is None or not weather_monitor.enabled():
+        raise HTTPException(404, "실시간 날씨 감지가 꺼져 있어요.")
+    token = uuid.uuid4().hex
+    with _session(request, demo_key, require_open=True) as s:
+        data = _weather_panel(s)
+        row = next((w for w in data["watches"] if w["item_id"] == body.item_id), None)
+        if data["trip_key"] != body.trip_key or not row or not body.key or row["recommend"]["key"] != body.key:
+            raise HTTPException(412, "일정이나 예보가 바뀌었어요. 다시 확인해 주세요.")
+        status, saved = row["recommend"]["status"], s["weather_picks"].get(body.item_id) or {}
+        same = saved.get("key") == body.key
+        previous = list(saved.get("previous", [])) if same else []
+        feedback = list(saved.get("feedback", [])) if same else []
+        if status == "pending" and body.action != "dismiss" or body.action == "initial" and status in ("ready", "dismissed"):
+            return data
+        if body.action == "retry" and body.card_id != saved.get("card_id"):
+            return data  # 다른 탭에서 이미 다시 골랐다. 지도·모델을 또 부르지 않고 최신 카드를 보여 준다
+        s["cards"].pop(saved.get("card_id"), None)
+        if body.action == "dismiss":
+            s["weather_picks"][body.item_id] = {"key": body.key, "status": "dismissed"}
+            return _weather_panel(s)
+        if body.action == "retry":
+            previous += [saved["chosen"]] if saved.get("chosen") else []
+            feedback = [*feedback, *filter(None, [body.feedback.strip()])][-5:]
+        s["weather_picks"][body.item_id] = {"key": body.key, "status": "pending", "since": monotonic(), "token": token,
+                                            "previous": previous, "feedback": feedback}
+        mode, store = _live_mode(request, s, _mode(demo_key))
+        work = deepcopy({k: s[k] for k in ("state", "scenario_id", "rain_advice") if k in s})
+        now = _now(s)
+
+    def reserve() -> bool:
+        with _budget_lock:
+            if _used_today() >= DAILY_LLM_CALLS:
+                return False
+            _USED["calls"] += 1
+        return not store or store.reserve_chat_call()
+
+    result = None
+    try:
+        item = next(i for i in work["state"].items if i.id == body.item_id)
+        result = weather_pick.pick(work, item, row["advice"], now, previous=previous, feedback=feedback, mode=mode,
+                                   reserve=reserve, places=body.action == "retry" or weather_pick.maps_left())
+    except Exception as exc:  # noqa: BLE001 — 추천 실패가 여행 화면을 막지 않게 '다시 확인하기'로 남긴다
+        logging.getLogger(__name__).error("날씨 추천 실패 (%s)", type(exc).__name__)
+    request.state.any_revision = True  # 계산하는 동안 채팅이 여행을 저장했어도 token과 카드 재검증으로 지킨다
+    with _session(request, demo_key, require_open=True) as s:
+        saved = s.setdefault("weather_picks", {}).get(body.item_id)
+        if saved and saved.get("token") == token:
+            if result is None:
+                saved.update(status="expired")
+            else:
+                card_id = f"WXP-{uuid.uuid4().hex[:12]}"
+                s["cards"][card_id] = {"card_id": card_id, "text": result["view"]["title"], "buttons": [], "auto": True,
+                                       "action": {"type": indoor_chat.ACTION, "index": result["index"]},
+                                       "_context": result["context"]}
+                saved.update(status="ready", card_id=card_id, chosen=result["chosen"], view=result["view"])
+        return _weather_panel(s)
+
+
+def _live_mode(request: Request, s: dict, mode: str):
+    """공개 서버의 cached라도 여행 소유자의 채팅·날씨 추천은 실제 모델을 쓴다. (모드, 계정별 한도를 셀 저장소)"""
+    if (mode == "cached" and s.get("instance_id") and os.getenv("REROUTE_CHAT_LIVE") == "1"
+            and agent.config.MODEL_SMALL and agent.config.MODEL_LARGE):
+        return resolve_mode().mode, trip_memory.connect(request)
+    return mode, None
 
 
 @app.post("/approve")
@@ -1632,10 +1752,7 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
                 out = None  # 규칙이 카드 없이 '하나씩 말해 달라'고만 할 문장은 루티가 나눠 처리한다(#317)
         if out is None:
             # 소유권을 확인한 여행의 의도 해석만 허용한다. 후속 이벤트 모드는 유지한다.
-            mode, store = s["mode"], None
-            if (mode == "cached" and s.get("instance_id") and os.getenv("REROUTE_CHAT_LIVE") == "1"
-                    and agent.config.MODEL_SMALL and agent.config.MODEL_LARGE):
-                mode, store = resolve_mode().mode, trip_memory.connect(request)
+            mode, store = _live_mode(request, s, s["mode"])
 
             def reserve() -> bool:
                 # 모델을 부르기 직전에 1회를 잡는다(_session 잠금 안). 실패한 외부 요청도 한도에 포함한다.
@@ -1670,7 +1787,7 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
                                  s.get("chat_options"), reserve, news=news)
         taxi_chat.dismiss(s)
         s["cards"] = {k: v for k, v in s["cards"].items()
-                      if v.get("action", {}).get("type") not in (indoor_chat.ACTION, taxi_chat.ACTION)}
+                      if v.get("auto") or v.get("action", {}).get("type") not in (indoor_chat.ACTION, taxi_chat.ACTION)}
         _say(s, "user", body.text, request_id=request_id, external=taxi_reply)
         if not out.pop("_retry_schedule", False):
             s["chat_options"] = out.get("options", [])
@@ -1763,9 +1880,9 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
         if weather_card and body.ok:
             if "ok" not in body.model_fields_set:
                 raise HTTPException(422, "명시적으로 승인해 주세요.")
-            if not s["chat"] or (s["chat"][-1].get("card") or {}).get("card_id") != body.card_id:
+            if not card.get("auto") and (not s["chat"] or (s["chat"][-1].get("card") or {}).get("card_id") != body.card_id):
                 raise HTTPException(409, "최신 카드에서 다시 선택해 주세요.")
-            if card["action"].get("index") is None:
+            if card["action"].get("index") is None or card["_context"]["options"][card["action"]["index"]]["kind"] == "keep":
                 raise HTTPException(409, "반영할 대안을 먼저 골라 주세요.")
         # 근처 추천은 수단을 바꾸면 새 카드가 나온다: 이전(차 기준) 카드로 승인하지 않게 최신 카드만 받는다
         if (body.ok and (card.get("_context") or {}).get("nearby")
@@ -1808,6 +1925,9 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
                     if context["options"][action["index"]]["kind"] != "time":
                         weather_monitor.stop(s, context["item_id"])
                     s.get("rain_advice", {}).pop(context["item_id"], None)
+                    if card.get("auto"):
+                        note = _weather_notice(before, r.state, context, action["index"])
+                        action["item_id"] = context["item_id"]
                 revised = _after_change(s, before, retell=False)  # 지각 신고는 아래에서 새 카드와 함께 다시 말한다
                 if note:
                     where = "연락 초안에서 복사해" if _attach_appointment_draft(s, action["item_id"], note) else "복사해서"
@@ -1961,6 +2081,16 @@ def _appointment_notice(before, after, item_id: str) -> str | None:
     when = (lambda d: f"{d:%H:%M}") if was.date() == now_at.date() else (lambda d: f"{d:%m/%d %H:%M}")
     verb = "미뤄도" if now_at > was else "당겨도"
     return f"{new.display_name} 시간을 {when(was)}에서 {when(now_at)}로 {verb} 괜찮을까요?"
+
+
+def _weather_notice(before, after, context, index) -> str | None:
+    """날씨 추천을 승인했을 때 함께 가는 사람에게 보낼 문구. 앱은 보내지 않는다."""
+    chosen = context["options"][index]
+    if chosen["kind"] == "time":
+        return _appointment_notice(before, after, context["item_id"])
+    old = next(i for i in before.items if i.id == context["item_id"]).display_name
+    return (f"날씨가 안 좋다고 해서 {old} 대신 {chosen['place']['name']}에 가려고 해요. 괜찮을까요?"
+            if chosen["kind"] == "place" else f"날씨가 안 좋다고 해서 {old} 일정은 빼려고 해요. 괜찮을까요?")
 
 
 def _attach_appointment_draft(s: dict, item_id: str, text: str) -> bool:

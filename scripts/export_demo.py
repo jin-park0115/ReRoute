@@ -6,6 +6,8 @@ python scripts/export_demo.py --drop S8    # S8을 만들지 않고 배포본에
 임시 폴더에 다 만든 뒤 검사를 통과해야 교체한다(#270). 필수 = 지금 index.json에 있는 장면(--drop 제외)과
 정적 예약 목록 bookings.json(booking_extract가 만든다, 여기서는 지우지 않고 검사만).
 저장된 응답이 없는 새 장면은 "선택 건너뜀"으로 따로 알리고, 캐시가 생기면 다시 돌리면 화면에 나타난다.
+S3 수하물 '있어요' 갈래(S3-bag-yes, #272)는 답만 바꿔 따로 녹화한다(키 필요, 비용 발생):
+python -c "from reroute.pipeline import runner; from scripts.export_demo import BAG_YES; runner.replay('S3', 'replay', answers=BAG_YES)"
 """
 
 import argparse
@@ -29,8 +31,11 @@ from reroute.tools.policy import OPTION_NAMES, get_option
 
 OUT = ROOT / "frontend" / "public" / "records"
 KEEP = "bookings.json"  # 이 스크립트가 만들지 않는 파일: 교체할 때 건드리지 않는다
-# (화면용 키, 시나리오, 예산). 예산 비교와 회신 장면은 저장된 응답이 있을 때만 들어간다
-EXTRA = [("S1-b10000", "S1", 10000), ("E14", "E14", None), ("E15", "E15", None)]
+# 수하물 '있어요' 갈래(#272): 같은 첫 소식이라 화면이 S3의 답 버튼으로 이어 준다
+BAG_YES = {"EVT-302": {"value": True, "body": "네, 위탁 수하물이 있어요."}}
+# (화면용 키, 시나리오, 예산, 바꾼 답). 예산 비교·회신·다른 답 장면은 저장된 응답이 있을 때만 들어간다
+EXTRA = [("S1-b10000", "S1", 10000, None), ("E14", "E14", None, None), ("E15", "E15", None, None),
+         ("S3-bag-yes", "S3", None, BAG_YES)]
 
 
 def titles() -> dict[str, str]:
@@ -39,15 +44,15 @@ def titles() -> dict[str, str]:
     return {r["scenario_id"]: r.get("title", r["scenario_id"]) for r in rows}
 
 
-def replay_cached(sid: str, budget: int | None, runs_dir: Path) -> dict:
+def replay_cached(sid: str, budget: int | None, runs_dir: Path, answers: dict | None = None) -> dict:
     try:
-        return runner.replay(sid, "cached", runs_dir, budget)
+        return runner.replay(sid, "cached", runs_dir, budget, answers)
     except CacheMiss:
         # 로컬 녹화(runs/cache)가 저장소 예제(sample-data/cache)와 첫 질문이 같으면 로컬 답이 먼저 읽혀
         # 예제 흐름이 끊긴다(예: S1 1만 원 녹화가 S1을 가림). 로컬 캐시가 없는 빈 폴더에서 예제만으로 한 번 더.
         # ponytail: runs/cache가 상대 경로라 cwd로 비켜 간다. 캐시 폴더를 인자로 받게 되면 그걸로 바꾼다
         with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
-            return runner.replay(sid, "cached", runs_dir, budget)
+            return runner.replay(sid, "cached", runs_dir, budget, answers)
 
 
 def shipped() -> set[str]:
@@ -108,15 +113,15 @@ def main(argv: list[str] | None = None) -> int:
     required = before - set(args.drop)
     trip = json.loads((DATA / "trip_state.json").read_text(encoding="utf-8"))
     names = titles()
-    jobs = [(sid, sid, None) for sid in runner.dev_scenarios() if sid not in runner.OPTIONAL] + EXTRA
+    jobs = [(sid, sid, None, None) for sid in runner.dev_scenarios() if sid not in runner.OPTIONAL] + EXTRA
     jobs = [job for job in jobs if job[0] not in args.drop]  # 뺀 장면은 저장된 응답이 있어도 만들지 않는다
     scenarios, failed = [], {}
     with tempfile.TemporaryDirectory() as tmp:
         raw, stage = Path(tmp) / "raw", Path(tmp) / "stage"
         stage.mkdir()
-        for key, sid, budget in jobs:
+        for key, sid, budget, answers in jobs:
             try:
-                out = replay_cached(sid, budget, raw)
+                out = replay_cached(sid, budget, raw, answers)
                 log = Path(out["path"])
                 check_run(log, log.with_suffix(".state.json"))
             except Exception as exc:  # noqa: BLE001 — 저장된 응답 없음·깨진 기록: 장면 하나만 실패로 모은다

@@ -162,3 +162,41 @@ def test_correction_step_keeps_impact(runs):
     step = next(s for s in json.loads(state_file.read_text(encoding="utf-8"))["steps"] if s["after_event"] == "EVT-402")
     assert step["shown"]["impact"]["calc_steps"]
     assert step["proposals"][0]["status"] == "withdrawn"
+
+
+def test_answer_override_runs_the_other_branch_without_touching_the_scenario(runs, monkeypatch):
+    # #272: S3 수하물 '있어요' 갈래. 첫 소식은 같고 사용자 답만 바뀐다(원래 시나리오 파일은 그대로)
+    from scripts.export_demo import BAG_YES
+
+    seen = []
+
+    def fake_run(event, state, mode, model=None):
+        seen.append((event.event_id, getattr(event, "value", None), event.body))
+        return agent.Decision(decision="hold", reason="테스트")
+
+    monkeypatch.setattr(agent, "run", fake_run)
+    out = runner.replay("S3", "cached", runs, answers=BAG_YES)
+    assert seen[-1] == ("EVT-302", True, "네, 위탁 수하물이 있어요.")
+    assert out["path"].name.startswith("S3-alt-")
+    seen.clear()
+    runner.replay("S3", "cached", runs)
+    assert seen[-1][:2] == ("EVT-302", False)  # 바꾼 답이 다음 실행에 남지 않는다
+
+
+def test_answer_override_only_changes_user_answers_with_valid_values(runs):
+    with pytest.raises(ValueError, match="사용자 답이 아닌"):
+        runner.replay("S3", "cached", runs, answers={"EVT-301": {"body": "다른 소식"}})
+
+
+@pytest.mark.parametrize("answers, message", [
+    ({"EVT-typo": {"value": True, "body": "네"}}, "없는 이벤트: EVT-typo"),
+    ({"EVT-302": {"value": "false", "body": "아니요"}}, "true/false만"),
+    ({"EVT-302": {"value": True}}, "본문도 함께"),
+    ({"EVT-302": {"event_id": "X", "value": True, "body": "네"}}, "value·body만"),
+    ({"EVT-302": {"type": "flight_cancelled"}}, "value·body만"),
+])
+def test_answer_override_rejects_bad_keys_before_saving(runs, answers, message):
+    # #286 리뷰: 잘못된 갈래가 대체 기록으로 저장되지 않게 실행 전에 멈춘다
+    with pytest.raises(ValueError, match=message):
+        runner.replay("S3", "cached", runs, answers=answers)
+    assert not list(runs.glob("S3*"))

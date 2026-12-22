@@ -161,7 +161,8 @@ it('홈은 실시간 감지 결과만 표시하고 정정·오류·중지 후에
   function render(watches: WeatherPanelStatus['watches'], linked = true) {
     const data: WeatherPanelStatus = { trip_key: 'trip-A', now: advice.issued_at, areas: [advice.area],
       watches, history: [{ event_id: 'past', at: advice.issued_at, reason: '비', body: '과거 예보' }] }
-    const r = { view, run, pos: 0, actions: [] as Replay['actions'], weather: { data, linked } } as Replay
+    const r = { view, run, pos: 0, actions: [] as Replay['actions'], weather: { data, linked,
+      recommendState: () => ({ asking: undefined, disabled: false, note: undefined }) } } as unknown as Replay
     return renderToStaticMarkup(<HomePage r={r} go={() => {}} trip={index.trip} demo={false} />)
   }
   const html = render([watch])
@@ -173,6 +174,13 @@ it('홈은 실시간 감지 결과만 표시하고 정정·오류·중지 후에
   expect(render([{ ...watch, status: 'error' }])).not.toContain('일본 도쿄')
   expect(render([])).not.toContain('일본 도쿄')
   expect(render([watch], false)).not.toContain('일본 도쿄')
+  // 루티 추천 카드가 있으면 겹치는 시간 제안 상자만 숨긴다
+  expect(html).toContain('시작해 보는 건 어때요?')
+  const card = { card_id: 'C1', kind: 'place' as const, title: '실내 전시관을 추천해요', reasons: ['가까워요'], warnings: [], can_apply: true,
+    place: { name: '전시관', url: 'https://example.com/map' }, selection: 'rule' as const, expires_at: advice.end, can_retry: true, apply_label: '이 장소로 바꾸기' }
+  const picked = render([{ ...watch, recommend: { key: 'K1', status: 'ready', card } }])
+  for (const part of ['실내 전시관을 추천해요', '기본 규칙 추천', 'https://example.com/map', '70%']) expect(picked).toContain(part)
+  expect(picked).not.toContain('시작해 보는 건 어때요?')
   target.at = advice.suggested_start!
   expect(render([watch])).not.toContain('일본 도쿄')
 })
