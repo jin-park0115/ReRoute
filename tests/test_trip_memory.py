@@ -136,6 +136,8 @@ def db(monkeypatch, gmail_inbox):
         if method == "PATCH":
             if flags["fail"]:
                 raise httpx.ConnectError("private failure")
+            if (race := flags.get("race")) and set(json) == {"itinerary"}:  # 읽고 쓰는 사이에 다른 화면이 먼저 저장
+                race(row)
             if flags["conflict"] or params["revision"] != f"eq.{row['revision']}":
                 return httpx.Response(200, json=[])
             if set(json) == {"itinerary"}:  # 버전을 올리지 않는 저장은 알린 메일 기록만 바꾼다
@@ -1109,6 +1111,84 @@ def test_unread_mail_notice_from_get_is_not_repeated_after_restart(db, personal_
     # 조회 전에 화면이 받은 버전으로도 쓰기가 된다
     c.headers["X-Trip-Revision"] = str(before["revision"])
     assert c.post("/chat", json={"text": "안녕"}).status_code == 200
+
+
+@pytest.fixture
+def unread(db, personal_inbox):
+    """판독 불가 메일 한 통을 받은 개인 Gmail 여행. poll()은 조회 한 번의 안내 목록을 돌려준다."""
+    rows, flags = db
+    c = start()
+    gmail(c, "fake-A")
+    dates = {"start": "2027-01-15", "end": "2027-01-16"}
+    selected = {card["id"]: {} for card in c.get("/bookings", params=dates).json()["cards"]}
+    uid = c.headers["X-Trip-Id"] = c.post("/trip", json={"selected": selected, **dates}).json()["instance_id"]
+    flags.update(delay="RR901편 일정이 바뀌었습니다. 첨부 파일을 확인하세요.",
+                 received=str(int((datetime.now().timestamp() + 60) * 1000)))
+
+    def poll():
+        for s in trip_memory._active.values():
+            s["gmail_next_poll"] = 0
+        response = c.get("/trip")
+        assert response.status_code == 200
+        return [m["text"] for m in response.json()["chat"] if "자동으로 읽지 못했어요" in m["text"]]
+
+    return rows[uid], flags, poll
+
+
+def test_unread_mail_notice_is_not_repeated_after_another_screen_saved(unread):
+    """기록 저장이 모두 실패하고 여행 버전까지 바뀌어 세션을 버려도, 이미 띄운 안내는 되풀이하지 않는다."""
+    row, flags, poll = unread
+    flags["conflict"] = True
+    assert len(poll()) == 1 and "bookings" not in row["itinerary"]
+    flags["conflict"] = False
+    row["revision"] += 1
+    assert not poll() and len(row["itinerary"]["bookings"]["told"]) == 1
+    trip_memory._active.clear()  # 그 뒤 재시작
+    assert not poll() and not poll()
+
+
+def test_unread_mail_notice_is_merged_into_the_row_another_screen_saved(unread):
+    row, flags, poll = unread
+
+    def other(row):
+        flags.pop("race")
+        row["revision"] += 1
+        row["itinerary"] = {**row["itinerary"], "label": "다른 화면에서 바꾼 이름", "named": True,
+                            "bookings": {"sources": {}, "declined": ["D1"], "told": ["OTHER"]}}
+
+    flags["race"], revision = other, row["revision"]
+    assert len(poll()) == 1
+    saved = row["itinerary"]
+    assert row["revision"] == revision + 1 and saved["label"] == "다른 화면에서 바꾼 이름"
+    assert saved["bookings"]["declined"] == ["D1"]
+    assert saved["bookings"]["told"][0] == "OTHER" and len(saved["bookings"]["told"]) == 2
+    trip_memory._active.clear()  # 다음 조회 전에 재시작
+    assert not poll()
+
+
+@pytest.mark.parametrize("change", [{"finished_at": "2027-01-17T00:00:00+00:00"}, {"itinerary": None}])
+def test_unread_mail_notice_is_not_written_to_a_finished_trip(unread, change):
+    row, flags, poll = unread
+
+    def finish(row):
+        flags.pop("race")
+        row.update(revision=row["revision"] + 1, **change)
+        flags["seen"] = deepcopy(row)
+
+    flags["race"] = finish
+    assert len(poll()) == 1 and row == flags["seen"]
+
+
+def test_unread_mail_notice_retry_is_limited(unread):
+    row, flags, poll = unread
+    tries = []
+
+    def busy(row):
+        tries.append(1)
+        row["revision"] += 1
+
+    flags["race"] = busy
+    assert len(poll()) == 1 and len(tries) == 3 and "bookings" not in row["itinerary"]
 
 
 def test_gmail_session_survives_server_restart(db, personal_inbox, monkeypatch):

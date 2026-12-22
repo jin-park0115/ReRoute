@@ -419,8 +419,9 @@ class Itinerary(BaseModel, extra="forbid"):
 
 
 def with_told(saved: Itinerary, session) -> Itinerary | None:
-    """저장된 일정에 '못 읽었다고 알린 메일'만 더한 사본. 더할 것이 없으면 None."""
+    """저장된 일정에 '못 읽었다고 알린 메일'만 더한 사본. 저장된 기록은 지우지 않는다. 더할 것이 없으면 None."""
     now, old = BookingMemory.capture(session), saved.bookings or BookingMemory()
     if now is None or set(now.told) <= set(old.told):
         return None
-    return saved.model_copy(update={"bookings": old.model_copy(update={"told": now.told})})
+    told = list(dict.fromkeys([*old.told, *now.told]))[-100:]
+    return saved.model_copy(update={"bookings": old.model_copy(update={"told": told})})
