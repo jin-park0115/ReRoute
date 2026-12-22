@@ -99,6 +99,7 @@ def test_outdoor_plan_is_watched_and_recommended_without_asking(trip):
     ("애월 해변 산책", {}, "제주 애월"), ("카페 정원", {}, None), ("저녁 약속", {}, None), ("산책", {"outdoor": False}, None),
     ("오름 등산", {"coords": {"latitude": 33.26, "longitude": 126.5}}, "서귀포"),
     ("해변 산책", {"coords": {"latitude": 37.8, "longitude": 128.9}}, None),  # 지원 지역 밖
+    ("제주시 협재해변 산책", {}, "제주시"),  # 일정 추가 화면의 예시
     ("성산동 공원 산책", {}, None), ("서울 성산동 공원 산책", {}, "서울"), ("성산대교 산책", {"location": "서울"}, "서울"),
     ("성산동 공원 산책", {"coords": {"latitude": 37.565, "longitude": 126.91}}, "서울"),
     ("성산일출봉 산책", {}, "제주 성산"), ("성산 해안 산책", {"location": "제주"}, "제주 성산"),
