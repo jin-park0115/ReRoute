@@ -574,7 +574,7 @@ def _booking_flight_note(s, suggestion):
         adopted = chains and chains.adopted.get(flight.id)
         after = adopted.after if adopted else parse_aware(schedule._latest_after(state, flight))
         news = {"flight_id": flight.id, "after": after.isoformat()}
-        if not gmail_priority.related(preview, news, suggestion.item_id):
+        if not gmail_priority.related(preview, news, suggestion.item_id, overnight_hotel=True):
             continue
         if flight.id in s.get("cancelled_arrivals", ()) or flight.status == "cancelled":
             return f"\n{flight.flight} 결항으로 변경한 일정에 갈 수 있는지 다시 확인해 주세요."

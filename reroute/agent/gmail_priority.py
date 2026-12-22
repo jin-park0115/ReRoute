@@ -89,7 +89,7 @@ def _targets(state, flight, arrival):
     return targets
 
 
-def _stops(state, flight, arrival, after):
+def _stops(state, flight, arrival, after, *, overnight_hotel=False):
     """모델 후보와 화면이 같은 운항일·연결 구간의 예약만 보도록 한다."""
     targets = _targets(state, flight, arrival)
     # 자정을 넘긴 지연도 새 도착 직후까지 본다. 다음 항공편 너머의 일정은 섞지 않는다.
@@ -105,18 +105,21 @@ def _stops(state, flight, arrival, after):
             at = parse_aware(stamp).astimezone(arrival.tzinfo)
             if as_utc(at) < as_utc(arrival) or (next_depart and at > next_depart):
                 continue
-            if at.date() == arrival.date() or (end and at <= end):
+            # 숙소 변경 카드에서는 다음 날 새벽 마감도 전날 도착편과 연결한다.
+            overnight = (overnight_hotel and item.type == "hotel" and at.hour < 6
+                         and at.date() == arrival.date() + timedelta(days=1))
+            if at.date() == arrival.date() or (end and at <= end) or overnight:
                 yield item, stamp, at
 
 
-def related(state, news, item_id):
+def related(state, news, item_id, *, overnight_hotel=False):
     """경고가 없는 일정도 같은 도착편의 검토 범위에 속하는지 확인한다."""
     flight = next((i for i in state.items if i.type == "flight" and i.id == news.get("flight_id")), None)
     if not flight or not getattr(flight, "arrive", None):
         return False
     arrival = parse_aware(flight.arrive).astimezone(ZoneInfo(state.tz))
     after = parse_aware(news["after"]) if news.get("after") else None
-    return any(item.id == item_id for item, _, _ in _stops(state, flight, arrival, after))
+    return any(item.id == item_id for item, _, _ in _stops(state, flight, arrival, after, overnight_hotel=overnight_hotel))
 
 
 def warnings(state, flight, news):

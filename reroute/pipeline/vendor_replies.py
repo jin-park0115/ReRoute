@@ -22,7 +22,8 @@ _NO = re.compile(
     r"불가|어렵|어려|안\s*(?:돼|됩|되)|(?:할|될|드릴|하실)\s*수\s*없|가능하지\s*않"
     r"|(?:드리|(?:연장|변경|조정|확정)\s*(?:하|되))지\s*못")
 _DONE = re.compile(r"(?:변경|조정|연장|확정)\s*(?:했|하였|됐|되었|됩니다|처리되었|해\s*드렸|완료)")
-_UNCERTAIN = re.compile(r"했는지|됐는지|확인\s*중|완료\s*(?:전|하려면)|잘못|오류|예정|신청|요청|경우|아닙|않|취소")
+_UNCERTAIN = re.compile(r"했는지|됐는지|확인\s*중|완료\s*(?:전|하려면)|잘못|오류|예정|신청|요청|경우|아닙|않|취소"
+                        r"|아직|보류|미확정|미승인|대기\s*중|(?:승인|확정)(?:은|이)?\s*아니")
 _REQUEST = re.compile(
     r"(?:변경|조정|연장|확정)\s*(?:을?\s*(?:원하|희망|요청(?!하신)|신청)|해\s*주(?:세|시|실|십)|부탁|바랍|할까요|하시려면"
     r"|(?:했|됐|하였|되었)(?:으면|다가|는지|다는)|(?:처리\s*)?완료\s*(?:전|하려면))")
@@ -33,6 +34,10 @@ _PENDING = re.compile(
     r"가능(?:한\s*지|\s*여부)|수\s*있는\s*지"
     r"|(?:연장|변경|조정).{0,18}(?:확인|검토|문의)\s*(?:중|하고\s*있)")
 _NEXT_CLAUSE = re.compile(r"(?:했|됐|하였|되었)?(?:으며|고)\s*,?\s+")
+_OTHER_TOPIC = re.compile(r"(?:결제|조식|차량|주차|영수증|객실|수하물)")
+_NO_CANCEL = re.compile(
+    r"(\d{1,2}:\d{2}\s*(?:으로|로)\s*" + _DONE.pattern + r")" + _NEXT_CLAUSE.pattern
+    + r"(?:이후\s*)?취소(?:는|가)?\s*불가(?:합니다|입니다|해요)?(?=[.!。]|$)")
 _OPTIONAL = re.compile(
     r"(?:연장|변경|조정)\s*[이도]?\s*가능"
     r"|(?:(?:연장|변경|조정)\s*(?:할|(?:해|도와)\s*드릴)|늦춰\s*드릴)\s*(?:수\s*있|까요)")
@@ -72,14 +77,18 @@ def body_text(mail):
                   lambda m: "{:02d}:{:02d}".format(*booking_sync._clock(m)), text)
     text = re.sub(r"저녁\s*(?=(?:0?[1-9]|1[0-2]):)", "오후 ", text)
     text = re.sub(r"(\d:\d\d\s*[aApP][mM])(?=[가-힣])", r"\1 ", text)
-    return gmail._24h(text).strip()
+    # 예약번호 없이 기존 파서로 넘어가도, 확정 시각 뒤의 취소 금지는 시각 변경 거절로 보지 않는다.
+    return _NO_CANCEL.sub(r"\1", gmail._24h(text).strip())
 
 
 def _time_clause(text):
     """‘변경했으며 결제는 확인 중’처럼 완료 뒤에 붙은 별도 문의는 시각 판정에서 뺀다."""
     done = _DONE.search(text)
-    if done and _NEXT_CLAUSE.match(text, done.end()):
-        return text[:done.end()]
+    if done and (join := _NEXT_CLAUSE.match(text, done.end())):
+        tail = text[join.end():]
+        # 변경 자체의 승인·철회 조건은 남긴다.
+        if _OTHER_TOPIC.match(tail) and not re.search(r"승인|확정|취소|이\s*변경", tail):
+            return text[:done.end()]
     return text
 
 
@@ -94,7 +103,8 @@ def change_request(text):
                 return False
             start = done.start() + verbs[-1].start()
             clause = _time_clause(line[start:])
-            return bool(_REQUEST.match(clause) or _OPTIONAL.match(clause) or _PENDING.search(clause))
+            return bool(_REQUEST.match(clause) or _OPTIONAL.match(clause) or _PENDING.search(clause)
+                        or _UNCERTAIN.search(clause))
     return False
 
 
@@ -187,7 +197,7 @@ def _read(text, base, received, *, hotel):
                 continue
             clause = _time_clause(suffix)
             firm = _DONE.search(clause) and not re.search(r"문의|가능", clause)
-            if _NO.search(suffix):
+            if _NO.search(clause):
                 # '23:00 이후 입실 불가'는 허용 범위의 경계다. '23:00까지 연장 불가'는 해당 시각의 거절이다.
                 if _BOUNDARY.match(suffix):
                     rows.setdefault("advice", [])
@@ -354,8 +364,9 @@ def summary(s, now):
         cutoff = rows.get("cutoff")
         arrival = _arrival(s, cutoff.arrival_day if cutoff and cutoff.arrival_day else day, zone)
         messages = []
-        if (pending := rows.get("pending")) and not any(
-                rows[k].received >= pending.received for k in ("confirmed", "denied", "offer", "cutoff") if k in rows):
+        # 한 회신에 현재 마감과 연장 문의가 함께 올 수 있다.
+        if (pending := rows.get("pending")) and not (cutoff and cutoff.received > pending.received) and not any(
+                rows[k].received >= pending.received for k in ("confirmed", "denied", "offer") if k in rows):
             messages.extend(f"{when:%m/%d %H:%M} 변경 가능 여부 · 업체 확인 중" for when in pending.times if when > now)
         if (offer := rows.get("offer")) and not any(
                 rows[k].received > offer.received for k in ("confirmed", "denied", "pending") if k in rows):
