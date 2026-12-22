@@ -792,10 +792,11 @@ def _trip(s: dict) -> dict:
                 if e.get("source") in ("email", "kac") and step.get("news"):
                     if e["source"] == "email" and step["decision"] != "silent_duplicate":
                         notice = dict(step["news"])
-                        if (saved := s.get("gmail_priorities", {}).get(e["source_record_id"])) and saved[1]:
+                        if saved := s.get("gmail_priorities", {}).get(e["source_record_id"]):
                             event, plan = saved
-                            context = gmail_priority.inputs(event, state, {"pass": True})
-                            notice["priority"] = gmail_priority.advice(context, plan)
+                            # 모델을 부르지 않았거나(시연·한도) 실패해도 이미 지나는 일정은 알린다
+                            if context := gmail_priority.inputs(event, state, {"pass": True}):
+                                notice["priority"] = gmail_priority.advice(context, plan)
                         extra["gmail_monitor"]["notice"] = notice
                     break
         extra.update(instance_id=s["instance_id"], options=trip_memory.Memory.capture(state).options,
