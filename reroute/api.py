@@ -2102,7 +2102,7 @@ def _recalculate(s: dict, affected: set[str] | None = None) -> None:
             unavailable.discard(source)
         else:
             unavailable.add(source)
-        if affected is not None and "alerts" in s:
+        if "alerts" in s:
             # 알림은 그 판단 단계의 id로 열려 있다(답을 듣고 다시 판단했으면 답의 id)
             alerts.update(s["alerts"], state, event.model_copy(update={"event_id": step["after_event"]}), d,
                           recalculated_at=_now(s))

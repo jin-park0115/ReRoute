@@ -288,6 +288,27 @@ def test_schedule_edit_after_bag_answer_replaces_the_alert(rides):
     assert [a["proposal_id"] for a in s["alerts"] if a["status"] == "open"] == [new.proposal_id]
 
 
+@pytest.mark.parametrize("asked", [False, True])
+def test_changed_settings_move_the_alert_to_the_new_proposal(rides, asked):
+    """설정 변경은 이전 제안을 지우고 새로 만든다. 서버 알림도 새 제안을 가리킨다."""
+    s = session(asked_trip() if asked else trip())
+    answer_bag(s) if asked else api._process(s, delay())
+
+    def opened():
+        return [a["proposal_id"] for a in api.alerts.opened(s["alerts"])]
+
+    old = opened()
+    s["state"].traveler["preferred_transport"] = "taxi"
+    api._recalculate(s)
+    assert opened() == [s["state"].proposals[-1].proposal_id] != old
+    s["state"].traveler["max_extra_cost"] = 100  # 추천이 없어지면 없는 제안의 알림을 남기지 않는다
+    api._recalculate(s)
+    assert not s["state"].proposals and not opened()
+    s["state"].traveler["max_extra_cost"] = 50000
+    api._recalculate(s)
+    assert opened() == [s["state"].proposals[-1].proposal_id]
+
+
 def test_departed_recommendation_can_still_be_rejected(rides, monkeypatch):
     s = session(trip())
     api._process(s, delay())
