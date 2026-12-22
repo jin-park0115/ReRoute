@@ -242,7 +242,7 @@ def _card(context, index):
         if compare := (opt.get("place") or {}).get("compare"):
             lines.append(f"   {compare}")
     if any(o["kind"] == "place" and not o.get("mode") for o in options) and not context.get("details"):
-        lines.append("‘1번 대중교통으로’처럼 말하면 그 출발 시각 기준 탈 노선과 시각을 다시 확인해요.")
+        lines.append("‘1번 대중교통으로’처럼 말하면 그 출발 시각 기준 탈 노선을 다시 확인해요.")
     lines += [
         options[index]["reason"] if index is not None else "반영할 대안을 번호로 다시 골라 주세요.",
         "번호로 다른 대안을 고르거나 보류할 수 있어요. 외부 예약은 변경되지 않아요.",
@@ -815,7 +815,7 @@ def _by_transit(s, ctx, idx, item, now):
         "place": found,
         **({"over_budget": True} if over else {}),
         "label": f"{found['name']} · 대중교통 · {found['arrival'][11:16]}~{found['leave'][11:16]} · {cost}",
-        "reason": f"{found['reason']}\nGoogle Maps · 대중교통 시간표 조회 · {found['source']}",
+        "reason": f"{found['reason']}\nGoogle Maps · 대중교통 경로 조회 · {found['source']}",
     }
     title = ctx["title"]
     if not over and ctx.get("over_head"):

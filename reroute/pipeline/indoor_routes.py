@@ -107,13 +107,13 @@ def _each(fn, rows):
 
 
 def compare_text(row) -> str:
-    """'가는 길 차 25분 · 대중교통 약 40분(시간표 기준)'. 조회 못 한 쪽은 '조회 못 함'.
+    """'가는 길 차 25분 · 대중교통 약 40분(예상)'. 조회 못 한 쪽은 '조회 못 함'.
     오는 길은 다를 수 있어(배차) 가는 길만 비교한다고 밝힌다."""
     # 택시 조회 또는 지도 검색의 차량 시간. 예산 때문에 대중교통으로 바꾼 곳은 바꾸기 전 택시 시간
     car = row.get("one_way_min") if row.get("mode") != "대중교통" else row.get("car_min")
     parts = [f"차 {car}분" if car else "차 조회 못 함"]
     transit = row.get("transit_min")
-    parts.append(f"대중교통 약 {transit}분(시간표 기준)" if transit else "대중교통 조회 못 함")
+    parts.append(f"대중교통 약 {transit}분(예상)" if transit else "대중교통 조회 못 함")
     return "가는 길 " + " · ".join(parts) + "(오는 길은 다를 수 있어요)"
 
 
@@ -149,7 +149,11 @@ def steps_text(row, tz) -> str:
             lines.append(f"{label}: 노선 정보 없음(도보이거나 확인 못 함)")
             continue
         lines.append(f"{label}: " + " → ".join(
+            f"{t['from'] or '정류장 미확인'}에서 {t['line'] or '노선 미확인'} 승차, {t['to'] or '정류장 미확인'} 하차"
+            if not t["depart"] and not t["arrive"] else
             f"{hm(t['depart'])} {t['from'] or '정류장 미확인'}에서 {t['line'] or '노선 미확인'} 승차, {hm(t['arrive'])} {t['to'] or '정류장 미확인'} 하차"
             for t in steps))
+    if routes.NO_TIMETABLE in (row.get("basis") or ""):
+        return "\n".join(lines) + "\n탈 시각은 확인하지 못했어요. 막차와 배차를 확인해 주세요."
     note = "\n먼 날짜라 같은 요일 시간표로 추정한 노선·시각이에요. 그날 시간표와 다를 수 있어요." if "추정" in (row.get("basis") or "") else ""
     return "\n".join(lines) + "\n시간표 기준이라 배차·지연은 반영하지 않았어요." + note

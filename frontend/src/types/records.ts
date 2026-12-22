@@ -141,7 +141,9 @@ export interface FlightBookingCard {
 /** kind가 없으면 'ground'(기존 이동 수단). 'flight'는 대체 항공편(#105) */
 export interface Alternative {
   id: string
-  cost: number
+  name?: string // 실제로 조회한 이동편(Gmail 여행)의 이름과 소요 시간. 없으면 예제 값을 쓴다
+  travel_min?: number
+  cost: number | null // null이면 요금 미확인
   transfers: number
   arrive: IsoTime // 숙소 도착 예상. 항공편은 공항에서 택시 직행 기준.
   pass: boolean
@@ -164,7 +166,7 @@ export interface Snapshot {
   approved_ride?: {
     proposal_id: string; alternative_id: string; flight_id: string; hotel_id: string
     airport_arrive: IsoTime; depart: IsoTime; arrive: IsoTime; cost: number; transfers: number
-    pickup: Record<string, IsoTime>; meeting_ids: string[]
+    pickup: Record<string, IsoTime>; meeting_ids: string[]; name?: string
   }
   delay_impact?: DelayImpact
   proposals: Proposal[]
@@ -257,6 +259,7 @@ export interface ServerTrip extends Snapshot {
   trip_id?: string
   instance_id?: string
   options?: Partial<UserOptions>
+  traveler?: Partial<UserOptions>
   scenario_id: string
   mode: Mode
   tz: string
@@ -272,7 +275,8 @@ export interface Step extends Snapshot {
   personalized?: { budget: number | null; decide_style: 'pick' | 'compare' } // 고른 취향으로 다시 계산함(#167)
   after_event: string
   event: TripEvent
-  shown: { impact: Impact | null; alternatives: Alternative[]; drafts: Draft[]; weather_area?: string; weather_missing?: string[]; weather?: WeatherAdvice[] }
+  shown: { impact: Impact | null; alternatives: Alternative[]; drafts: Draft[]; weather_area?: string; weather_missing?: string[]; weather?: WeatherAdvice[]
+    why?: { title: string; detail: string } } // 취향과 추천의 관계. 문장은 서버가 만든다
 }
 
 export interface StateRecord { scenario_id: string; budget: number | null; initial: Snapshot; steps: Step[] }

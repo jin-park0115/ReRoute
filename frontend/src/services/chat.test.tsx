@@ -18,7 +18,7 @@ import { WeatherPanel } from '../components/chat/WeatherPanel'
 import type { ChatMessage, RecordIndex, Run, ServerTrip, StateRecord } from '../types/records'
 import { ApiError, confirmCard, mergeTrip } from './api'
 import { parseLog } from './records'
-import { deriveView } from './tripView'
+import { deriveView, servedApproval } from './tripView'
 
 const DIR = fileURLToPath(new URL('../../public/records', import.meta.url))
 const read = (f: string) => readFileSync(join(DIR, f), 'utf-8')
@@ -347,6 +347,29 @@ describe('mergeTrip: 챗봇이 바꾼 것을 다른 화면에', () => {
     expect(before.offer?.alternatives.find((a) => a.id === 'ALT-TAXI')?.reason).toBe('예산 초과')
     const m = mergeTrip(s1, 1, server({ proposals: proposals.map((p) => ({ ...p, status: 'approved' as const })), steps: [...steps, step('apply_approved')] }))!
     expect(deriveView(m.run, 3, index.trip)).toMatchObject({ vendor: { status: 'confirmed' }, chosen: { id: 'ALT-LIMO' } })
+  })
+
+  it('취향 재계산이 없어도 추천 이유를 유지하고, 추천을 고른 승인 대기 중에만 보여 준다', () => {
+    const why = { title: '택시가 편하다고 하셔서 택시를 추천해요.', detail: '21:35 도착, 42,000원.' }
+    const steps = [{ ...server().steps[0], shown: { ...first.shown, why } }]
+    const m = mergeTrip(s1, 1, server({ steps }))!
+    expect(m.run.record.steps[0].shown.why).toEqual(why)
+    const html = (trip: ServerTrip, chosenId?: string) => {
+      const merged = mergeTrip(s1, 1, trip)!
+      const view = deriveView(merged.run, merged.pos, index.trip)
+      if (chosenId) view.chosen = view.offer!.alternatives.find((a) => a.id === chosenId)! // 처음 선택된 후보만 바꾼다
+      const r = { view, run: merged.run, pos: merged.pos, actions: [], runs: {} } as unknown as Replay
+      return renderToStaticMarkup(<AlternativesPage r={r} go={() => {}} trip={index.trip} demo={false} />)
+    }
+    const shown = html(server({ steps }))
+    expect(shown).toContain(why.title)
+    expect(shown).toContain(why.detail)
+    expect(shown).not.toContain('분 여유가 있어요')
+    const approved = server({ proposals: decided('approved'), steps: [...steps, step('apply_approved')] })
+    for (const hidden of [html(server({ steps }), 'ALT-LIMO'), html(approved), html(server())]) {
+      expect(hidden).not.toContain(why.title)
+      expect(hidden).toContain('분 여유가 있어요')
+    }
   })
 
   it('지운 약속은 위험·지각 연락 초안에서 빠지고 다음 소식 뒤에도 지워진 채다(#167)', () => {
@@ -703,4 +726,24 @@ describe('루티 답변 가독성(1단계)', () => {
     expect(html).not.toContain('font-semibold')
     expect(html).toContain('안녕\n둘째 줄')
   })
+})
+
+it('Gmail 여행은 조회한 이름과 요금을 보여 주고 서버 제안을 승인할 수 있다', () => {
+  const taxi = { ...first.shown.alternatives.find((a) => a.id === 'ALT-TAXI')!, name: '택시', travel_min: 17, cost: 9500, pass: true }
+  const bus = { ...taxi, id: 'ALT-BUS', name: '대중교통', travel_min: 40, cost: null, pass: false, reason: '요금 미확인' }
+  const proposal = { ...first.proposals[0], proposal_id: 'PRP-mail', alternative_id: 'ALT-TAXI', status: 'pending_approval' as const, source_event_id: 'mail' }
+  const why = { title: '택시가 편하다고 하셔서 택시를 추천해요.', detail: '' }
+  const trip = { ...first, scenario_id: 'custom', instance_id: 'gmail', mode: 'cached', tz: index.trip.tz, schedule_log: [], preferences_log: [],
+    proposals: [proposal], traveler: { max_extra_cost: 30000, max_transfers: 2 }, steps: [{ after_event: 'mail', decision: 'intervene', reason: '', llm_calls: 0, personalized: {},
+      event: { ...first.event, event_id: 'mail' }, shown: { ...first.shown, alternatives: [taxi, bus], recommended: 'ALT-TAXI', why } }] } as unknown as ServerTrip
+  const merged = mergeTrip(s1, 0, trip, true)!
+  const view = deriveView(merged.run, merged.pos, index.trip)
+  const actions = servedApproval('S1', merged.run, view.offer?.proposal)
+  expect(actions[0].event).toMatchObject({ type: 'user_approved', proposal_ref: 'PRP-mail' })
+  expect(servedApproval('S1', merged.run, { ...proposal, status: 'approved' })).toEqual([])
+  const r = { view, run: merged.run, runId: 'S1', pos: merged.pos, actions, runs: {} } as unknown as Replay
+  const html = renderToStaticMarkup(<AlternativesPage r={r} trip={index.trip} go={() => {}} demo={false} />)
+  expect(merged.run.log[0].at_risk).toEqual(first.shown.impact!.at_risk)
+  for (const text of [why.title, '추가 예산 30,000원 · 환승 2회까지', '17분', '9,500원', '대중교통', '요금 미확인', '택시로 일정에 반영하기']) expect(html).toContain(text)
+  expect(html).not.toContain('NaN')
 })

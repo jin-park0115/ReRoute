@@ -1,0 +1,188 @@
+"""Gmail 여행의 지연 추천: 실제 조회한 택시·대중교통만 후보로 쓴다. 외부 지도는 가짜로 바꾼다."""
+from datetime import datetime, timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+
+from reroute import api, gmail_api
+from reroute.agent import agent
+from reroute.agent.cache import CacheMiss
+from reroute.pipeline import ground_rides, routes
+from reroute.types import Event, Item, TripState
+
+POINT = {"latitude": 33.4996, "longitude": 126.5312}
+AT = datetime.fromisoformat
+
+
+@pytest.fixture
+def rides(monkeypatch):
+    """조회 결과와 호출 기록. None을 넣으면 조회 실패."""
+    found = {"taxi": {"minutes": 17, "fare": 9500, "basis": "출발 시각 예측", "provider": "카카오내비"},
+             "transit": {"minutes": 40, "fare": 1200, "basis": "출발 시각 예측", "provider": "Google Routes",
+                         "steps": [{"line": "325", "depart": None}]}}
+    calls = []
+
+    def leg(origin, target, departure, now, mode, detail=False):
+        calls.append((mode, target, departure))
+        return found[mode]
+
+    def unrecorded(*a, **k):
+        raise CacheMiss("녹화에 없는 새 공지")
+
+    monkeypatch.setattr(agent, "make_model", unrecorded)
+    monkeypatch.setattr(routes, "leg_for_mode", leg)
+    monkeypatch.setattr(routes, "clock", lambda: AT("2027-01-15T08:00:00+09:00"))
+    return found, calls
+
+
+def trip(**traveler):
+    """로그인한 Gmail 여행처럼 수하물 시간과 예제 이동편이 없다."""
+    return TripState(trip_id="T", tz="Asia/Seoul", traveler={
+        "checked_bag": True, "max_extra_cost": 50000, "max_transfers": 1, "heavy_luggage": False, **traveler}, items=[
+        Item(id="F", type="flight", flight="RR901", arrive="2027-01-15T18:00:00+09:00", arrival_airport="CJU"),
+        Item(id="A", type="appointment", name="저녁 약속", at="2027-01-15T19:00:00+09:00"),
+        Item(id="H", type="hotel", name="숙소", checkin_until="2027-01-15T23:00:00+09:00", coords=POINT)])
+
+
+def delay(after="2027-01-15T20:30:00+09:00", flight="RR901", before="2027-01-15T18:00:00+09:00", rid="mail"):
+    body = f"{flight} 도착 {AT(before):%H:%M}에서 {AT(after):%H:%M}으로 변경"
+    return Event(event_id=f"EVT-{rid}", source="email", source_record_id=rid, sender_verified=True, trip_id="T",
+                 type="flight_arrival_changed", flight=flight, tz="Asia/Seoul", body=body,
+                 occurred_at=AT("2027-01-15T09:00:00+09:00"), before=AT(before), after=AT(after))
+
+
+def session(state, shared=None):
+    return {"scenario_id": "custom", "mode": "cached", "state": state, "steps": [], "seq": 0, "events": {}, "cards": {},
+            "chat": [], "gmail": True, "clock": "gmail", "records": {}, "shared": shared or {}, "overrides": set(),
+            "instance_id": "I", "onboarded": True}
+
+
+def test_delay_recommends_a_looked_up_ride_and_explains_the_taste(rides):
+    s = session(trip(preferred_transport="public"), {"preferred_transport": "public"})
+    d = api._process(s, delay())
+    assert (d.decision, d.proposal.alternative_id, d.llm_calls) == ("intervene", "ALT-BUS", 0)
+    step = s["steps"][-1]
+    assert step["shown"]["why"] == {"title": "대중교통이 좋다고 하셔서 대중교통을 추천해요.",
+                                    "detail": "21:30 도착, 1,200원. 체크인 마감까지 1시간 30분 남아요."}
+    assert [(a["id"], a["name"], a["cost"], a["travel_min"]) for a in step["shown"]["alternatives"]] == [
+        ("ALT-BUS", "대중교통", 1200, 40), ("ALT-TAXI", "택시", 9500, 17)]
+    steps = " ".join(d.impact.calc_steps)
+    assert "수하물 20분(예상값)" in steps and "택시 17분(카카오내비 출발 시각 예측)" in steps
+    assert "공항 수하물 소요 시간" in api.personal_gmail.missing_info(s["state"])  # 예상값을 확인된 값으로 바꾸지 않는다
+
+
+def test_unknown_fare_is_shown_but_not_recommended(rides):
+    rides[0]["transit"]["fare"] = None
+    s = session(trip(preferred_transport="public"), {"preferred_transport": "public"})
+    assert api._process(s, delay()).proposal.alternative_id == "ALT-TAXI"
+    shown = s["steps"][-1]["shown"]
+    bus = next(a for a in shown["alternatives"] if a["id"] == "ALT-BUS")
+    assert bus["cost"] is None and not bus["pass"] and "요금 미확인" in bus["reason"]
+    assert shown["why"]["title"] == "대중교통이 좋다고 하셨지만, 대중교통은 요금을 확인할 수 없어서 택시를 추천해요."
+
+
+@pytest.mark.parametrize(("after", "picked"), [("21:39", "ALT-BUS"), ("21:40", "ALT-TAXI")])
+def test_late_departure_without_timetable_is_not_recommended(rides, after, picked):
+    """수하물 20분 뒤 22:00 출발부터는 막차를 모르는 대중교통을 추천하지 않는다."""
+    rides[0]["transit"].update(basis=routes.NO_TIMETABLE, provider="카카오맵")
+    s = session(trip(preferred_transport="public"), {"preferred_transport": "public"})
+    assert api._process(s, delay(after=f"2027-01-15T{after}:00+09:00")).proposal.alternative_id == picked
+    shown = s["steps"][-1]["shown"]
+    bus = next(a for a in shown["alternatives"] if a["id"] == "ALT-BUS")
+    assert "카카오맵 막차·배차 확인 필요" in bus["reason"]
+    assert ("막차와 배차는 확인이 필요해요." in shown["why"]["detail"]) == (picked == "ALT-BUS")
+    if picked == "ALT-TAXI":
+        assert not bus["pass"] and "막차 확인 필요" in bus["reason"]
+        assert shown["why"]["title"] == "대중교통이 좋다고 하셨지만, 대중교통은 밤늦은 출발이라 막차를 확인해야 해서 택시를 추천해요."
+
+
+def test_cheaper_subway_fits_a_small_budget(rides):
+    rides[0]["taxi"]["fare"] = 53000
+    rides[0]["transit"].update(fare=18000, kind="버스", cheaper={
+        **rides[0]["transit"], "minutes": 84, "fare": 4750, "kind": "지하철", "steps": [{"depart": None}, {"depart": None}]})
+    s = session(trip(preferred_transport="public", max_extra_cost=10000), {"preferred_transport": "public"})
+    assert api._process(s, delay()).proposal.alternative_id == "ALT-BUS-CHEAP"
+    shown = s["steps"][-1]["shown"]
+    assert shown["why"]["title"] == "대중교통이 좋다고 하셔서 지하철을 추천해요."
+    assert [(a["name"], a["cost"], a["transfers"], a["pass"]) for a in shown["alternatives"]] == [
+        ("지하철", 4750, 1, True), ("버스", 18000, 0, False), ("택시", 53000, 0, False)]
+
+
+def test_failed_lookup_keeps_the_trip_on_hold(rides):
+    rides[0].update(taxi=None, transit=None)
+    s = session(trip())
+    d = api._process(s, delay())
+    assert d.decision == "hold" and not d.proposal and not s["state"].alternatives
+    assert not hasattr(s["state"].items[0], "baggage_min_checked")
+
+
+def test_first_bus_wait_counts_and_walk_only_route_is_not_transit(rides):
+    rides[0]["transit"]["steps"] = [{"line": "325", "depart": "2027-01-15T21:30:00Z"}]  # 다음 날 06:30 첫차
+    state = trip()
+    ground_rides.refresh(state, delay())
+    bus = next(a for a in state.alternatives if a["id"] == "ALT-BUS")
+    assert bus["travel_min"] == 40 + 9 * 60 + 40  # 20:50 출발 → 첫차 대기 580분
+    rides[0]["transit"]["steps"] = []
+    state = trip()
+    ground_rides.refresh(state, delay())
+    assert [a["id"] for a in state.alternatives] == ["ALT-TAXI"]
+
+
+@pytest.mark.parametrize("change", [
+    lambda s: setattr(s.items[2], "coords", None),
+    lambda s: setattr(s.items[2], "checkin_until", None),
+    lambda s: setattr(s.items[2], "checkin_until", "2027-01-15T15:00:00+09:00"),  # 돌아오는 편처럼 체크인이 이미 지남
+    lambda s: setattr(s.items[0], "arrival_airport", "PUS"),
+])
+def test_no_lookup_without_a_known_route(rides, change):
+    state = trip()
+    change(state)
+    ground_rides.refresh(state, delay())
+    assert not state.alternatives and not rides[1]
+
+
+def test_settings_reuse_the_lookup_and_a_new_hotel_does_not(rides):
+    s = session(trip())
+    api._process(s, delay())
+    assert s["state"].proposals[-1].alternative_id == "ALT-BUS"  # 기본은 비용이 낮은 쪽
+    s["state"].traveler["preferred_transport"] = "taxi"
+    s["overrides"].add("preferred_transport")
+    api._recalculate(s)
+    assert len(rides[1]) == 2  # 처음 조회한 택시·대중교통 두 번뿐
+    step = s["steps"][-1]
+    assert (step["decision"], s["state"].proposals[-1].alternative_id) == ("intervene", "ALT-TAXI")
+    assert step["shown"]["why"]["title"] == "택시가 편하다고 하셔서 택시를 추천해요."
+    s["state"].items[2].coords = {"latitude": 33.25, "longitude": 126.56}
+    ground_rides.refresh(s["state"], delay())
+    assert len(rides[1]) == 4
+
+
+def test_ride_of_one_flight_is_not_used_for_another(rides):
+    state = trip()
+    state.items.append(Item(id="R", type="flight", flight="RR902", arrive="2027-01-17T18:00:00+09:00", arrival_airport="GMP"))
+    state.plan = ["F", "R"]
+    ground_rides.refresh(state, delay())
+    back = delay(after="2027-01-17T23:30:00+09:00", flight="RR902", before="2027-01-17T18:00:00+09:00", rid="back")
+    ground_rides.refresh(state, back)
+    assert {a["flight_id"] for a in state.alternatives} == {"F"}
+    for item in state.items:
+        item.baggage_min_checked = 20
+    impact = api.calc.propagate_delay(state, back)
+    assert "taxi_hotel_arrival" not in impact.new_times
+    assert api.find_alternatives(state, impact, state.traveler) == []
+
+
+def test_baggage_answer_uses_the_new_departure(rides):
+    state = trip(checked_bag=None)
+    state.notified.append({"question": "traveler.checked_bag", "event": delay().model_dump(mode="json")})
+    ground_rides.refresh(state, Event(
+        event_id="API-1", source="user", source_record_id="api-1", type="user_answer", trip_id="T", tz="Asia/Seoul",
+        occurred_at=AT("2027-01-15T09:00:00+09:00"), field="traveler.checked_bag", value=False))
+    assert rides[1][0][2] == AT("2027-01-15T20:30:00+09:00") + timedelta(minutes=10)
+
+
+def test_other_trips_never_look_up(rides, monkeypatch):
+    monkeypatch.setenv("REROUTE_MODE", "cached")
+    monkeypatch.setattr(gmail_api, "trip_enabled", lambda: False)
+    assert TestClient(api.app).post("/reset", json={"scenario_id": "S1"}).status_code == 200
+    assert not rides[1]

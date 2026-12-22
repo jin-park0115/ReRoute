@@ -13,6 +13,7 @@ export interface Offer {
   proposal: Proposal | null // 현재 상태
   recommended: string | null
   citations: Citation[]
+  why?: Step['shown']['why']
 }
 
 /** 택시 한 대의 마감 위험과 구분해 Python이 기록한 모든 후보의 제외 사유를 확인한다. */
@@ -143,6 +144,14 @@ export function sameOptions(a: UserOptions, b: UserOptions) {
   return norm(a) === norm(b)
 }
 
+/** 직접 만든 여행에는 녹화가 없다: 서버가 낸 제안으로 승인 행동을 만든다 */
+export function servedApproval(runId: string, run: Run, proposal?: Proposal | null): UserAction[] {
+  const last = run.record.steps.at(-1)
+  if (!last || proposal?.status !== 'pending_approval') return []
+  return [{ runId, event: { event_id: 'SERVED-APPROVE', source: 'user', source_record_id: 'SERVED-APPROVE', type: 'user_approved',
+    trip_id: last.event.trip_id, tz: last.event.tz, occurred_at: last.event.occurred_at, proposal_ref: proposal.proposal_id } }]
+}
+
 export const nextEvent =(run: Run, pos: number): TripEvent | undefined => run.record.steps[pos]?.event
 
 // ---- 화면 데이터 ----
@@ -221,6 +230,7 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
         proposal,
         recommended: proposal?.alternative_id ?? null,
         citations: logOf(offerStep)?.citations ?? [],
+        why: offerStep.shown.why,
       }
     }
   }
@@ -301,14 +311,14 @@ export function delayWarning(v: TripView, item: Item): string | undefined {
 }
 
 export const altName = (trip: Trip, a: Alternative) =>
-  a.flight ?? trip.alternatives.find((option) => option.id === a.id)?.name ?? a.id
+  a.flight ?? a.name ?? trip.alternatives.find((option) => option.id === a.id)?.name ?? a.id
 
 export const altCost = (a: Alternative) =>
-  a.kind === 'flight' ? `항공편 변경 ${won(a.cost)} · 도착 후 이동비 별도` : won(a.cost)
+  a.cost === null ? '요금 미확인' : a.kind === 'flight' ? `항공편 변경 ${won(a.cost)} · 도착 후 이동비 별도` : won(a.cost)
 
 export const altArrival = (a: Alternative, tz: string) => {
   const hotel = `${hhmm(a.arrive, tz)} 숙소 도착`
   return a.airport_arrive ? `${hhmm(a.airport_arrive, tz)} 공항 도착 · 택시 직행 시 ${hotel}` : hotel
 }
 
-export const altTravelMin = (trip: Trip, id: string) => trip.alternatives.find((a) => a.id === id)?.travel_min
+export const altTravelMin = (trip: Trip, a: Alternative) => a.travel_min ?? trip.alternatives.find((o) => o.id === a.id)?.travel_min

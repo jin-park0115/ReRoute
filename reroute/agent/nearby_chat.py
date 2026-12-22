@@ -134,7 +134,7 @@ def _find(s, now, mode=None, place_id=None, depart=None, allow_over=False):
                 f"{start_label} → {row['mode']} {row['one_way_min']}분 → {p['name']} → {row['return_min']}분 → {end_label}"
                 f" · 운임 {fare}({row['basis']}) · {p['reason']}"
                 + (f"\n{indoor_routes.steps_text(row, state.tz)}" if mode == "transit" else "")
-                + (f"\n{indoor_routes.compare_text(row)} · ‘대중교통으로’라고 하면 탈 노선과 시각을 확인해요."
+                + (f"\n{indoor_routes.compare_text(row)} · ‘대중교통으로’라고 하면 탈 노선을 확인해요."
                    if mode is None and "transit_min" in row else "")
                 + f"\n출처 {p['source']} · 외부 예약은 하지 않아요."
             ),

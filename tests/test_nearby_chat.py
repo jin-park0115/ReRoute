@@ -390,7 +390,7 @@ def test_compare_then_transit_card_then_approve(transit):
     c, found = transit
     before = len(api._S["state"].items)
     first = ask(c)["card"]
-    assert "가는 길 차 10분 · 대중교통 약 12분(시간표 기준)" in first["text"] and "대중교통으로" in first["text"]
+    assert "가는 길 차 10분 · 대중교통 약 12분(예상)" in first["text"] and "대중교통으로" in first["text"]
     picked = ask(c, "대중교통으로")["card"]
     assert "201 승차" in picked["text"] and "배차·지연은 반영하지 않았어요" in picked["text"]
     assert "대중교통 12분" in picked["text"] and "3,000원" in picked["text"]  # 왕복 운임 1500×2

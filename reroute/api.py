@@ -62,6 +62,7 @@ from reroute.gates.recheck import pending_for_flight, superseded_question
 from reroute.pipeline import (
     airport_taxi,
     booking_sync,
+    ground_rides,
     map_places,
     routes,
     slack_cards,
@@ -77,7 +78,7 @@ from reroute.pipeline.gmail_flow import _unrecorded, decide
 from reroute.pipeline.gmail_flow import agent_lock as _LOCK
 from reroute.pipeline.runner import snapshot
 from reroute.pipeline.state import withdraw
-from reroute.tools import calc, followup, policy, schedule, weather
+from reroute.tools import calc, first_pick, followup, policy, schedule, weather
 from reroute.tools.alternatives import find_alternatives, no_meeting_route
 from reroute.tools.booking_trip import build_trip
 from reroute.tools.flight_match import resolve_flight
@@ -346,6 +347,8 @@ def _process(s: dict, event: Event, *, personal=False, saved_plan=None) -> Decis
             if event.channel == replay["channel"]:
                 replay["proofs"][event.event_id] = slack_evidence.evidence(event, d, channel_filter.changes(state))
     else:
+        if s.get("gmail"):
+            ground_rides.refresh(state, event)  # 관문의 체크인 위험 계산에도 실제 이동 시간이 필요하다
         gate = gate_in(event, state)
         if personal:
             context = gmail_priority.inputs(event, state, gate)
@@ -394,7 +397,8 @@ def _process(s: dict, event: Event, *, personal=False, saved_plan=None) -> Decis
     s["steps"].append({
         "after_event": event.event_id, "decision": d.decision, "reason": d.reason,
         "proposal_status": d.proposal.status if d.proposal else None, "llm_calls": d.llm_calls,
-        "shown": shown(state, event, d),
+        "shown": _shown(s, state, event, d),
+        **({"personalized": _taste(state)} if s.get("gmail") and d.proposal else {}),
         **({"gmail_priority": {"status": plan["status"], "choice": plan["choice"],
                                "calls": plan["calls"], "tools": plan["tools"],
                                "origin": "watch" if saved_plan else "tab"}} if plan else {}),
@@ -1851,7 +1855,7 @@ def delete_item(request: Request, item_id: str, demo_key: str | None = DemoKey) 
 
 
 # 예제 대안의 이동 수단 종류(sample-data/scenarios/options.json과 같은 값). 기본 상태에 넣으면 녹화와 달라져 취향을 쓸 때만 채운다
-MODES = {"ALT-TAXI": "taxi", "ALT-CALLTAXI": "taxi", "ALT-LIMO": "limousine", "ALT-BUS": "public"}
+MODES = {"ALT-TAXI": "taxi", "ALT-CALLTAXI": "taxi", "ALT-LIMO": "limousine", "ALT-BUS": "public", "ALT-BUS-CHEAP": "public"}
 
 
 def _transport_modes(state) -> None:
@@ -1859,6 +1863,19 @@ def _transport_modes(state) -> None:
         for option in state.alternatives:
             if mode := MODES.get(option["id"]):
                 option.setdefault("mode", mode)
+
+
+def _shown(s: dict, state: TripState, event: Event, d: Decision) -> dict:
+    """화면용 정보에 취향과 추천의 관계를 덧붙인다. 직접 고른 취향이 없으면 녹화와 같은 형식이다."""
+    explicit = ({*s["shared"], *s["overrides"]} if "shared" in s  # 불러오는 중에는 instance_id가 아직 없다
+                else {row["name"] for row in getattr(state, "options_log", [])})
+    why = first_pick.explain(state, d, explicit)
+    data = shown(state, event, d)
+    rides = {a["id"]: a for a in state.alternatives if a.get("route")}
+    for row in data["alternatives"]:
+        if ride := rides.get(row["id"]):  # 화면이 예제 이름과 소요 시간으로 채우지 않게
+            row.update(name=ride["name"], travel_min=ride["travel_min"])
+    return {**data, **({"why": why} if why else {})}
 
 
 def _taste(state) -> dict:
@@ -1913,6 +1930,8 @@ def _recalculate_after_chat_edit(s: dict, before) -> list[str]:
         if base and base.get("key") and superseded_question(event, base, before):
             s.get("unavailable", set()).discard(source)
             continue
+        if s.get("gmail"):
+            ground_rides.refresh(after, event)  # 숙소를 바꿨으면 이전 숙소까지의 요금을 쓰지 않는다
         old, new = calc.propagate_delay(before, event), calc.propagate_delay(after, event)
         # 무관한 장소 미정 안내는 기존 제안을 교체할 근거가 아니다.
         if (edited in old.at_risk or edited in new.at_risk or old.at_risk != new.at_risk
@@ -1956,6 +1975,8 @@ def _recalculate(s: dict, affected: set[str] | None = None) -> None:
         event = s["events"].get(source)
         if source not in sources or not event:
             continue
+        if s.get("gmail"):
+            ground_rides.refresh(state, event)
         previous = pending.get(source)
         if previous:
             if affected is None:
@@ -2004,7 +2025,7 @@ def _recalculate(s: dict, affected: set[str] | None = None) -> None:
         if affected is not None and "alerts" in s:
             alerts.update(s["alerts"], state, event, d, recalculated_at=_now(s))
         step.update(reason=d.reason, decision=d.decision, proposal_status=d.proposal.status if d.proposal else None,
-                    shown=shown(state, event, d), personalized=_taste(state))
+                    shown=_shown(s, state, event, d), personalized=_taste(state))
     s["state"] = state
 
 

@@ -119,7 +119,8 @@ def recommend_indoor(
             f"{'다음 일정' if deadline else '원래 일정 끝'}에 늦지 않게 최대 {stay}분 머물 수 있어요(기본 관람 {place.visit_min}분)."
         )
         if row.get("mode") == "대중교통":  # 더 머물면 탈 차편이 바뀔 수 있다
-            reason += " 대중교통 시간표 기준 추정이에요."
+            reason += (" 대중교통은 막차와 배차를 확인해 주세요." if "막차" in (row.get("basis") or "")
+                       else " 대중교통 시간표 기준 추정이에요.")
         if row.get("route_text"):
             reason += " " + row["route_text"]
         if row.get("hours_note"):

@@ -787,6 +787,23 @@ def test_four_preference_upgrade_only_preserves_present_fields(db):
     assert restored["traveler"]["preferred_transport"] == "taxi"
 
 
+def test_first_pick_reason_uses_only_what_the_traveler_chose(db):
+    def why(c):
+        return trip(c)["steps"][0]["shown"].get("why")
+
+    a = start()
+    assert why(a) is None
+    assert onboard(a, {"preferred_transport": "taxi", "max_extra_cost": 10000}).is_success
+    saved = why(a)
+    assert saved["title"] == "택시가 편하다고 하셨지만, 1만 원 한도를 넘어서 리무진 버스를 추천해요."
+    trip_memory._active.clear()
+    assert why(a) == saved  # 다시 열어도 같다
+    assert why(start()) == saved  # 새 여행도 공통 취향을 물려받는다
+    assert why(start("B")) is None
+    assert a.post("/options", json={"preferred_transport": "limousine"}).is_success
+    assert why(a)["title"] == "리무진이 좋다고 하셔서 리무진 버스를 추천해요."
+
+
 def test_unversioned_seven_preference_trip_keeps_its_explicit_list():
     saved = trip_memory.Memory(options={"checked_bag": False, "heavy_luggage": True, "preferred_transport": "taxi"},
                                overrides=["preferred_transport"])

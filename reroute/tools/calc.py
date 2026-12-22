@@ -143,11 +143,12 @@ def _pickup(state: TripState, flight: Item, car: Item, depart: datetime, result:
 def _calculate(state: TripState, flight: Item, arrival: datetime, bag: bool) -> Impact:
     baggage = flight.baggage_min_checked if bag else flight.baggage_min_none
     depart = add_minutes(arrival, baggage)
+    assumed = "(예상값)" if getattr(flight, "baggage_assumed", False) else ""
     result = Impact(
         at_risk=[], new_times={flight.id: arrival, "airport_exit": depart},
-        calc_steps=[f"{arrival:%H:%M} + 수하물 {baggage}분 = {depart:%H:%M} 공항 출발"],
+        calc_steps=[f"{arrival:%H:%M} + 수하물 {baggage}분{assumed} = {depart:%H:%M} 공항 출발"],
     )
-    taxi = next((a for a in state.alternatives if a["id"] == "ALT-TAXI"), None)
+    taxi = next((a for a in state.alternatives if a["id"] == "ALT-TAXI" and a.get("flight_id") in (None, flight.id)), None)
     multiple = sum(i.type == "rental" for i in state.items) > 1
     for item in state.items:
         if item.status == "cancelled":
@@ -167,11 +168,12 @@ def _calculate(state: TripState, flight: Item, arrival: datetime, bag: bool) -> 
             hotel = add_minutes(depart, taxi["travel_min"])
             result.new_times["taxi_hotel_arrival"] = hotel
             deadline = parse_aware(item.checkin_until).astimezone(arrival.tzinfo)
+            basis = f"({taxi['basis']})" if taxi.get("basis") else ""
             late = as_utc(hotel) > as_utc(deadline)
             if late:
                 result.at_risk.append(item.id)
             result.calc_steps.append(
-                f"{depart:%H:%M} + 택시 {taxi['travel_min']}분 = {hotel:%H:%M} 숙소 도착 "
+                f"{depart:%H:%M} + 택시 {taxi['travel_min']}분{basis} = {hotel:%H:%M} 숙소 도착 "
                 f"{'>' if late else '≤'} {deadline:%H:%M} 체크인 마감"
             )
     return result
