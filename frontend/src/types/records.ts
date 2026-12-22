@@ -246,6 +246,11 @@ export interface TaxiEstimate {
 export interface GmailWatch { status: 'off' | 'active' | 'retry' | 'reconnect' | 'unavailable'; version?: string; until?: number }
 
 export interface ServerTrip extends Snapshot {
+  response_review?: {
+    key: string
+    status: 'available' | 'running' | 'ready' | 'hold' | 'dismissed'
+    entries: { reason: string; action: string | null }[]
+  }
   gmail_monitor?: { missing: string[]; watch?: GmailWatch; notice?: { flight: string; priority?: string; cancelled?: boolean; unclear?: boolean; before?: string; after?: string }; error?: 'reconnect' | 'unavailable' }
   taxi_airports?: Record<string, string>
   has_place_taxi?: boolean

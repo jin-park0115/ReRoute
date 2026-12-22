@@ -162,7 +162,14 @@ def build_agent(
     max_calls: int = config.MAX_LLM_CALLS_PER_EVENT,
     max_input_tokens: int = config.MAX_INPUT_TOKENS_PER_EVENT,
     system_prompt: str = SYSTEM_PROMPT,
+    reserve=None,
 ):
+    @before_model(can_jump_to=["end"])
+    def check_reservation(state, runtime):
+        if not reserve():
+            return {"jump_to": "end"}
+        return None
+
     return create_deep_agent(
         model=model or make_model(mode),
         tools=tools,
@@ -173,6 +180,7 @@ def build_agent(
             ModelCallLimitMiddleware(run_limit=max_calls, exit_behavior="end"),
             input_token_limit(max_input_tokens),
             *([_retry_limit(max_input_tokens)] if retry else []),
+            *([check_reservation] if reserve else []),
         ],
     )
 

@@ -42,6 +42,7 @@ from reroute import travel_preferences as prefs
 from reroute.agent import (
     agent,
     booking_extract,
+    change_response,
     chat,
     chat_sequence,
     chat_undo,
@@ -807,6 +808,17 @@ def _unclear_flight(s: dict, event: Event) -> bool:
     return bool(flight and "gmail_chains" in s and flight.id in s["gmail_chains"].unclear)
 
 
+def _resolved_check(s, step):
+    event = step.get("event", {})
+    return event.get("event_id", "").endswith(_CHECK) and not _unclear_flight(s, Event.model_validate(event))
+
+
+def _review_rows(s, slack):
+    # #355 도착 시각이 그대로면 확인 보류만 해제되고 새 단계가 생기지 않는다.
+    current = [step for step in s["steps"] if not _resolved_check(s, step)]
+    return change_response.collect({**s, "steps": current}, slack, _now(s))
+
+
 def _trip(s: dict) -> dict:
     state = s["state"]
     extra = {}
@@ -822,7 +834,7 @@ def _trip(s: dict) -> dict:
                 extra["gmail_monitor"]["watch"] = s.get("gmail_watch", {"status": "off"})
             for step in reversed(s["steps"]):
                 e = step.get("event", {})
-                if e.get("event_id", "").endswith(_CHECK) and not _unclear_flight(s, Event.model_validate(e)):
+                if _resolved_check(s, step):
                     continue
                 if e.get("source") in ("email", "kac") and step.get("news"):
                     if e["source"] == "email" and step["decision"] != "silent_duplicate":
@@ -855,6 +867,10 @@ def _trip(s: dict) -> dict:
     if "slack_watch" in s or "slack_replay" in s or s.get("slack_plans"):
         extra["slack"] = slack_cards.panel(s, _now(s))  # 채팅 질문은 /slack/watch 조회 때만 올린다(대화 순서가 섞이지 않게)
         extra["slack"]["asked"] = len(s.get("slack_asked", []))
+    if os.getenv("REROUTE_RESPONSE_AGENT") == "1" and (rows := _review_rows(s, extra.get("slack"))):
+        extra["response_review"] = change_response.view(s, rows)
+        if extra["response_review"]["status"] == "running" and monotonic() >= s["change_response"]["until"]:
+            extra["response_review"]["status"] = "available"
     return {"scenario_id": s["scenario_id"], "mode": s["mode"], "trip_id": state.trip_id, "tz": state.tz,
             "onboarded": s["onboarded"], "traveler": state.traveler,
             **snapshot(state), **extra, "steps": s["steps"], "chat": s["chat"],
@@ -958,6 +974,67 @@ def post_trip_paths(request: Request, body: PathsIn) -> dict:
     if any(legs):
         result["legs"] = legs
     return result
+
+
+class ReviewIn(BaseModel):
+    key: str = Field(pattern=r"^[0-9a-f]{64}$")
+    action: Literal["review", "dismiss"]
+    consent: bool = Field(default=False, strict=True)
+
+
+def _review_changes(rows, demo_key, request):
+    """모델 호출 전 한도를 잡고 다른 여행의 요청은 계속 처리한다."""
+    reserve = None
+    if _mode(demo_key) == "cached":
+        # 공개 화면은 시연 키를 보내지 않는다. 로그인한 여행만 기존 루티 한도를 함께 쓴다.
+        if (os.getenv("REROUTE_CHAT_LIVE") != "1" or resolve_mode().mode == "cached"
+                or not (store := trip_memory.connect(request))):
+            return change_response.run(rows, 0)
+        reserve = store.reserve_chat_call
+    with _budget_lock:
+        limit = max(0, min(change_response.MAX_CALLS, DAILY_LLM_CALLS - _used_today()))
+        day = _USED["day"]
+        _USED["calls"] += limit
+    plan = change_response.run(rows, limit, reserve)
+    with _budget_lock:
+        if day == _USED["day"]:
+            _USED["calls"] -= limit - plan["calls"]
+    return plan
+
+
+@app.post("/trip/response")
+def review_changes(request: Request, body: ReviewIn, demo_key: str | None = DemoKey) -> dict:
+    """한 묶음으로 검토만 한다. 개별 카드의 승인·거절은 각 처리기에서 다시 검증한다."""
+    if os.getenv("REROUTE_RESPONSE_AGENT") != "1":
+        raise HTTPException(404, "변경 검토가 꺼져 있어요.")
+    if body.action == "review" and not body.consent:
+        raise HTTPException(422, "이번 검토에 사용할 정보에 동의해 주세요.")
+
+    def current(s):
+        slack = slack_cards.panel(s, _now(s)) if "slack_watch" in s or "slack_replay" in s else None
+        rows = _review_rows(s, slack)
+        if not rows or change_response.fingerprint(s, rows) != body.key:
+            raise HTTPException(412, "변경 소식이 달라졌어요. 최신 여행을 확인해 주세요.")
+        return rows
+
+    with _session(request, demo_key, require_open=True) as s:
+        rows = current(s)
+        saved = s.get("change_response", {})
+        if body.action == "dismiss":
+            s["change_response"] = {"key": body.key, "status": "dismissed"}
+            return _trip(s)
+        if saved.get("key") == body.key and (saved["status"] != "running" or monotonic() < saved["until"]):
+            return _trip(s)
+        token = uuid.uuid4().hex
+        s["change_response"] = {"key": body.key, "status": "running", "token": token, "until": monotonic() + 60}
+
+    plan = _review_changes(rows, demo_key, request)
+    with _session(request, demo_key, require_open=True) as s:
+        current(s)
+        if s.get("change_response", {}).get("token") != token:
+            raise HTTPException(412, "이 검토는 더 이상 유효하지 않아요.")
+        s["change_response"] = {"key": body.key, **plan}
+        return _trip(s)
 
 
 @app.get("/trip")
