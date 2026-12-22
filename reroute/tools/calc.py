@@ -17,6 +17,7 @@ def confirmed_pickup(car: Item) -> bool:
     return car.type == "rental" and car.status == "rescheduled" and getattr(car, "vendor_status", None) == "confirmed"
 
 
+BAGGAGE_UNKNOWN = "공항 수하물 소요 시간 확인 필요"
 PICKUP_TRAVEL_UNKNOWN = "픽업 확정 · 이동 시간 확인 필요"
 
 
@@ -174,6 +175,41 @@ def _calculate(state: TripState, flight: Item, arrival: datetime, bag: bool) -> 
                 f"{depart:%H:%M} + 택시 {taxi['travel_min']}분 = {hotel:%H:%M} 숙소 도착 "
                 f"{'>' if late else '≤'} {deadline:%H:%M} 체크인 마감"
             )
+    # 위 계산은 일정마다 공항 출발 시각과만 비교한다. 렌터카 인수나 앞 약속을 거치며 쌓이는 지연은 이어서 본다.
+    from reroute.tools import knock_on  # 순환 참조 방지: knock_on → schedule → calc
+
+    items = {i.id: i for i in state.items}
+    for problem in knock_on.after_arrival(state, flight, arrival, bag):
+        # 렌터카는 위에서 셔틀·영업 마감·업체 확정 시각으로 이미 봤다
+        if problem.item_id not in result.at_risk and items[problem.item_id].type != "rental":
+            result.at_risk.append(problem.item_id)
+            result.calc_steps.append(problem.text)
+    return result
+
+
+def baggage_unknown(state: TripState, flight: Item) -> bool:
+    """공항에서 짐을 찾고 나오는 시간을 모르는 편인지. 모르면 이동편을 고를 수 없다."""
+    checked = state.traveler.get("checked_bag")
+    return ((checked is not False and getattr(flight, "baggage_min_checked", None) is None)
+            or (checked is not True and getattr(flight, "baggage_min_none", None) is None))
+
+
+def _without_baggage_time(state: TripState, flight: Item, arrival: datetime) -> Impact:
+    """개인 예약 메일에는 공항에서 짐을 찾고 나오는 시간이 없다. 0분으로 봐도 늦는 일정만 위험으로 정하고, 나머지는 '확인 필요'로 둔다."""
+    from reroute.tools import knock_on  # 순환 참조 방지: knock_on → schedule → calc
+
+    result = Impact(at_risk=[], unconfirmed=[flight.id], new_times={flight.id: arrival}, calc_steps=[BAGGAGE_UNKNOWN])
+    items = {i.id: i for i in state.items}
+    bare = flight.model_copy(update={"baggage_min_checked": 0, "baggage_min_none": 0})
+    trial = state.model_copy(update={"items": [bare if i.id == flight.id else i for i in state.items]})
+    for problem in knock_on.after_arrival(trial, bare, arrival, False):
+        car = items[problem.item_id]
+        # 영업 중이면 늦게 가도 받을 수 있다. 마감을 모르거나 업체가 시각을 확정했으면 문의해야 한다
+        if (car.type == "rental" and not confirmed_pickup(car) and not problem.shut
+                and (getattr(car, "open_24h", False) or getattr(car, "closes", None))):
+            continue
+        result.at_risk.append(problem.item_id)
+        result.calc_steps.append(problem.text)
     return result
 
 
@@ -211,11 +247,8 @@ def impact_for_flight(state: TripState, flight: Item, after: str | datetime) -> 
                 result.at_risk.append(onward.id)
         return result
     # 개인 예약에는 공항에서 짐을 찾거나 나오는 시간이 없을 수 있다.
-    checked = state.traveler.get("checked_bag")
-    if ((checked is not False and getattr(flight, "baggage_min_checked", None) is None)
-            or (checked is not True and getattr(flight, "baggage_min_none", None) is None)):
-        return Impact(at_risk=[], unconfirmed=[flight.id], new_times={flight.id: arrival},
-                      calc_steps=["공항 수하물 소요 시간 확인 필요"])
+    if baggage_unknown(state, flight):
+        return _without_baggage_time(state, flight, arrival)
     if len(flights) > 1 and flight.id not in state.plan and not any(
         leg["from"] == flight.id for leg in state.legs
     ):
@@ -257,7 +290,9 @@ def person_delay(state: TripState, now: datetime, minutes: int, *, arrival: date
     zone = ZoneInfo(state.tz)
     items = {i.id: i for i in state.items if i.status != "cancelled"}
     plan = [items[i] for i in state.plan if i in items]
-    plan.extend(i for i in items.values() if i.id not in state.plan and getattr(i, "added_by", None) == "chat")
+    # 예약 메일로 만든 여행과 메일로 더한 일정은 plan에 없다. 빼면 놓친 일정을 두고 '괜찮다'고 하게 된다
+    plan.extend(i for i in items.values() if i.id not in state.plan
+                and (getattr(i, "added_by", None) == "chat" or i.id.startswith(("BOOK-", "MAIL-"))))
     upcoming = sorted(
         (i for i in plan if (start := _start(i)) and as_utc(parse_aware(start)) >= as_utc(now)),
         key=lambda i: as_utc(parse_aware(_start(i))),
@@ -283,6 +318,9 @@ def person_delay(state: TripState, now: datetime, minutes: int, *, arrival: date
         if item.type == "flight":  # 그 뒤 항공편은 탑승 시각이 따로라 여기서 멈춘다
             result.calc_steps.append(FLIGHT_NEXT)
             break
+        start_at = parse_aware(_start(item)).astimezone(zone)
+        if prev is not None and start_at.date() > ready.date() and prev.type == "hotel":
+            break  # 그날 숙소에 들어가면 다음 날 일정에는 이어지지 않는다
         if prev is not None:
             leg = next((g for g in state.legs if g["from"] == prev.id and g["to"] == item.id), None)
             travel = (leg or {}).get("travel_min")
@@ -297,24 +335,29 @@ def person_delay(state: TripState, now: datetime, minutes: int, *, arrival: date
         result.new_times[f"arrive.{item.id}"] = ready  # 그 일정에 도착하는 시각(해결 후보가 이보다 이르면 안 된다, #178)
         if item.type == "rental":
             start = max(ready, parse_aware(item.pickup_at).astimezone(zone), key=as_utc)
-            done = add_minutes(start, item.duration_min)
-            step = f"{name} {start:%H:%M} + 인수 {item.duration_min}분 = {done:%H:%M}"
-            if item.closes and as_utc(done) > as_utc(local_time(start.date(), item.closes, state.tz)):
+            # 개인 예약 메일에는 인수 소요 시간과 영업 마감이 없을 수 있다
+            minutes_in, closes = getattr(item, "duration_min", None), getattr(item, "closes", None)
+            done = add_minutes(start, minutes_in or 0)
+            step = f"{name} {start:%H:%M} + 인수 {minutes_in}분 = {done:%H:%M}" if minutes_in else f"{name} {start:%H:%M} 인수 시작"
+            if closes and as_utc(done) > as_utc(local_time(start.date(), closes, state.tz)):
                 result.at_risk.append(item.id)
-                step += f" > {item.closes} 마감 → 당일 픽업 위험" + maybe
-            elif item.closes:
-                step += f" ≤ {item.closes} 마감" + (maybe or " → 픽업 가능")
+                step += f" > {closes} 마감 → 당일 픽업 위험" + maybe
+            elif closes:
+                step += f" ≤ {closes} 마감" + (maybe or " → 픽업 가능")
+            elif as_utc(ready) > as_utc(parse_aware(item.pickup_at)):  # 마감을 모르면 늦는 픽업을 괜찮다고 하지 않는다
+                result.at_risk.append(item.id)
+                step += f" > {parse_aware(item.pickup_at).astimezone(zone):%H:%M} 픽업 예약 → 업체 확인 필요" + maybe
             result.new_times[f"pickup_done.{item.id}"] = done
             result.calc_steps.append(step)
             ready = done
-        elif item.type == "appointment":
+        elif item.type in ("appointment", "ticket"):
             if not unknown:
                 result.new_times[f"arrival.{item.id}"] = ready
             at = parse_aware(item.at).astimezone(zone)
             late = as_utc(ready) > as_utc(at)
             if late:
                 result.at_risk.append(item.id)
-            result.calc_steps.append(f"{name} {ready:%H:%M} 도착 {'>' if late else '≤'} {at:%H:%M} 약속" + (" → 지각" if late else "") + maybe)
+            result.calc_steps.append(f"{name} {ready:%H:%M} 도착 {'>' if late else '≤'} {at:%H:%M} {'입장' if item.type == 'ticket' else '약속'}" + (" → 지각" if late else "") + maybe)
             ready = add_minutes(max(ready, at, key=as_utc), getattr(item, "duration_min", None) or 0)
         elif item.type == "hotel":
             if not unknown:

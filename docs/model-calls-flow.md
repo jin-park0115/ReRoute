@@ -2,7 +2,7 @@
 
 > 입력 하나(메일·공항·날씨·Slack·챗봇·버튼)가 들어왔을 때 **어느 단계를 지나고, 유료 LLM과 Gemma를 몇 번 부르고, 모델이 실패하면 어떻게 끝나는지**를 LLM이 차트를 따라가며 판정할 수 있게 쓴 문서다.
 > 노드마다 ID와 종류 표시(`[규칙]`·`[Gemma]`·`[유료LLM]`·`[사람]`)가 있고, 갈림 조건은 1절 입력 필드만으로 참/거짓이 정해진다. 끝 노드(`T…`)에는 결과와 예외 시나리오 ID(9절 `X…`)가 적혀 있다.
-> 기준 코드: main(#335·#338·#340 머지 뒤) + #331(12/22). 맨 앞 '한눈에'는 사람용 전체 그림이고, 판정은 0절부터 따른다. 일정 맞추기 판정 자체는 [schedule-sources-llm-rules.md](schedule-sources-llm-rules.md)에 있다.
+> 기준 코드: main(#335·#338·#340 머지 뒤) + #331(12/22). 맨 앞 '한눈에'는 사람용 전체 그림이고, 판정은 0절부터 따른다. 일정 맞추기 판정 자체는 [schedule-sources-llm-rules.md](schedule-sources-llm-rules.md)에 있다. 일정 하나를 바꿨을 때 뒤 일정까지 이어지는 계산은 [schedule-change-llm-rules.md](schedule-change-llm-rules.md)에 있다.
 
 ## 한눈에: ReRoute Deep Agent (사람용 · 판정에는 쓰지 않음)
 

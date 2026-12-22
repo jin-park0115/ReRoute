@@ -56,6 +56,23 @@ def split_request(text: str, state: TripState, now: datetime | None = None) -> t
     return intents[0], intents[1]
 
 
+def unclear_half(text: str, pair: tuple[chat.Intent, chat.Intent], state: TripState, now: datetime | None) -> dict[str, Any] | None:
+    """두 요청 중 시각을 말한 쪽이 오전인지 오후인지 모르면 되묻는 답. 하나로 정해지면 그 시각으로 고친다."""
+    parts = [p for p in _JOIN.split(text) if re.search(chat.CLOCK, p)]
+    if len(parts) != 1:
+        return None
+    intent = next((i for i in pair if i.kind in ("add", "edit") and i.at), None)
+    if intent is None:
+        return None
+    item = next((i for i in state.items if i.id == intent.item_id), None)
+    both = chat.halves(parts[0], intent.at, state, item, now)
+    if len(both) > 1:
+        return chat.ask_half(text, item.display_name if item else intent.title or "새 일정", both)
+    if both:
+        intent.at = both[0].isoformat()
+    return None
+
+
 def respond_next(intent: chat.Intent, state: TripState, now: datetime | None = None) -> dict[str, Any]:
     """확정 뒤 상태로 새 확인 카드 또는 조회 결과만 만든다."""
     if intent.kind not in {"edit", "add", "status"} or (intent.kind == "status" and not _unique(intent, state)):

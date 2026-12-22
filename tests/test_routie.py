@@ -342,3 +342,22 @@ def test_appointment_change_draft_replaces_late_notice(monkeypatch):
 def test_appointment_draft_without_event_step_stays_in_chat():
     s = {"steps": [{"decision": "monitor", "shown": {"drafts": []}}]}
     assert api._attach_appointment_draft(s, "APT-1", "문구") is False and s["steps"][0]["shown"]["drafts"] == []
+
+
+def test_agent_asks_am_or_pm_and_the_answer_skips_the_model(monkeypatch):
+    c = _server(monkeypatch, "replay", _call("propose_add", {"title": "카페", "at": "2027-05-25T10:00:00+09:00"}),
+                _call("RoutieReply", {"result_ids": ["R1"], "proposal_result_id": "R1"}, "2"))
+    asked = c.post("/chat", json={"text": "내일 10시 카페 추가해줘"}).json()
+    assert asked["by"] == "agent" and asked["card"] is None
+    assert "오전 10시인가요, 오후 10시인가요?" in asked["reply"]
+    used = api._used_today()
+    out = c.post("/chat", json={"text": "오후"}).json()
+    assert out["card"]["action"]["item"]["at"] == "2027-05-25T22:00:00+09:00"
+    assert api._used_today() == used  # 답은 모델 없이 처리한다
+
+
+def test_two_requests_with_an_unclear_hour_are_asked_with_the_agent_on(monkeypatch):
+    c = _server(monkeypatch, "replay")  # 모델은 부르지 않는다
+    asked = c.post("/chat", json={"text": "저녁 약속 30분 늦추고 내일 8시 카페 추가해줘"}).json()
+    assert asked["card"] is None and "오전 8시인가요, 오후 8시인가요?" in asked["reply"]
+    assert c.post("/chat", json={"text": "오전이요"}).json()["card"]["action"]["type"] == "edit_item"

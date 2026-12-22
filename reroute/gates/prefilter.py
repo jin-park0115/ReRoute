@@ -28,7 +28,9 @@ def gate_in(event: Event, state: TripState) -> dict[str, Any]:
     impacts = _impacts(event, state) if n.key else []
     for impact in impacts:
         if impact.unconfirmed:
-            return {"pass": False, "decision": "hold", "reason": impact.calc_steps[0]}
+            # 확실히 늦는 일정이 있으면 impact를 함께 넘긴다: 이동편은 못 정해도(AI 호출 없음) 늦는 일정은 알린다(api._certain_risk)
+            return {"pass": False, "decision": "hold", "reason": impact.calc_steps[0],
+                    **({"impact": impact} if impact.at_risk else {})}
     if blocked := _pickup_gate(event, state, impacts):
         return blocked
     if reason := no_impact(n.kind, event, state, impacts):

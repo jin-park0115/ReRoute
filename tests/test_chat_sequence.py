@@ -66,7 +66,17 @@ def client():
     return c
 
 
-def _card(client, text="저녁 약속 30분 늦추고 내일 10시 카페 추가해줘"):
+def test_unclear_hour_in_a_sequence_is_asked_first(client):
+    text = "저녁 약속 30분 늦추고 내일 8시 카페 추가해줘"  # '저녁'은 앞 요청의 말이라 카페 시각을 정하지 못한다
+    asked = client.post("/chat", json={"text": text}).json()
+    assert asked["card"] is None and "카페, 05/25 오전 8시인가요, 오후 8시인가요?" in asked["reply"]
+    first = client.post("/chat", json={"text": "오후"}).json()
+    assert first["card"]["action"]["type"] == "edit_item" and first["trip"]["chat"][-2]["text"] == "오후"
+    then = client.post("/chat/confirm", json={"card_id": first["card"]["card_id"], "ok": True}).json()["trip"]["chat"][-1]["card"]
+    assert "20:00" in then["text"]
+
+
+def _card(client, text="저녁 약속 30분 늦추고 내일 오전 10시 카페 추가해줘"):
     response = client.post("/chat", json={"text": text}).json()
     assert "_next" not in response and "_next" not in response["card"]
     return response["card"]["card_id"]

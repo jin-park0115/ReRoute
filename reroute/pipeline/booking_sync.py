@@ -20,6 +20,7 @@ from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from reroute.gates import resolver
+from reroute.tools import knock_on
 from reroute.tools.timeutil import parse_aware
 from reroute.types import Item, TripState
 
@@ -491,14 +492,30 @@ def _new_item(notice: Notice, state: TripState) -> Item:
 
 
 def apply(state: TripState, provenance: dict, s: Suggestion, now: datetime) -> tuple[TripState | None, str]:
-    """승인한 카드를 적용한다. 그새 일정이 바뀌었으면 적용하지 않는다(None, 사유)."""
+    """승인한 카드를 적용하고, 이어지는 일정에 생긴 문제를 함께 알린다. 그새 일정이 바뀌었으면 적용하지 않는다(None, 사유)."""
+    new, message = _apply(state, provenance, s, now)
+    return new, message + (_knock_on(state, new) if new is not None else "")
+
+
+def preview(state: TripState, provenance: dict, s: Suggestion, now: datetime) -> str:
+    """승인하면 이어지는 일정에 생길 문제. 사본에만 적용해 본다."""
+    new, _ = _apply(state, deepcopy(provenance), s, now)
+    return _knock_on(state, new) if new is not None else ""
+
+
+def _knock_on(before: TripState, after: TripState) -> str:
+    revisions = {i.id: i.revision for i in before.items}
+    return knock_on.text(before, after, {i.id for i in after.items if revisions.get(i.id) != i.revision})
+
+
+def _apply(state: TripState, provenance: dict, s: Suggestion, now: datetime) -> tuple[TripState | None, str]:
     if s.action == "bulk":
         revisions = {i.id: i.revision for i in state.items}
         if any(revisions.get(p.item_id) != p.revision for p in s.extra["parts"]):
             return None, "그새 일정이 바뀌었어요. 최신 알림을 확인해 주세요."
         current, sources = state, deepcopy(provenance)  # 하나라도 적용하지 못하면 일정도 출처도 그대로 둔다
         for part in s.extra["parts"]:
-            current, message = apply(current, sources, part, now)
+            current, message = _apply(current, sources, part, now)
             if current is None:
                 return None, message
         provenance.update(sources)
@@ -532,6 +549,9 @@ def apply(state: TripState, provenance: dict, s: Suggestion, now: datetime) -> t
         for name in ("coords", "place_coords", "lat", "lng"):  # 예전 장소 좌표로 경로를 계산하지 않게
             if getattr(item, name, None) is not None:
                 setattr(item, name, None)
+        for leg in copy.legs:  # 예전 장소로 잰 이동 시간도 쓰지 않는다
+            if item.id in (leg.get("from"), leg.get("to")):
+                leg["travel_min"] = None
         _log(copy, item, before)
         remember(provenance, item.id, n.source, n.observed_at, n.event_id, n.reservation_id)
         return copy, f"{_name(item)}의 장소를 '{item.location}'(으)로 바꿨어요."

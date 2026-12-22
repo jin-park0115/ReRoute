@@ -735,7 +735,7 @@ def test_taxi_input_does_not_capture_schedule_deadline(room):
     assert first["card"]["action"]["type"] == "airport_taxi"
     for text in ("내일 15:00까지", "내일 세 시까지 약속 변경해줘", "택시비는 얼마까지 괜찮아"):
         assert api.taxi_chat.reply(api._S, text) is None
-    msg = _ask(c, "내일 3시까지 카페 약속 추가해줘")
+    msg = _ask(c, "내일 오후 3시까지 카페 약속 추가해줘")
     assert msg["card"]["action"]["type"] == "add_item"
     assert msg["card"]["action"]["item"]["name"] == "카페"
     assert len(state.items) == before and not requests

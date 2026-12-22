@@ -204,7 +204,11 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
     ? saved : undefined
 
   const flightStep = findLast(steps, (s) => s.event.type === 'flight_arrival_changed' && logOf(s)?.decision !== 'silent_duplicate')
-  const analysis = findLast(steps, (s) => s.event.source !== 'weather' && s.shown.impact)
+  const computed = findLast(steps, (s) => s.event.source !== 'weather' && s.shown.impact)
+  // 공항에서 나오는 시간을 몰라 확실히 늦는 일정만 찾은 계산은, 같은 편의 도착이 다시 바뀌면 쓰지 않는다(새 시각에 늦는 일정이 없으면 계산이 오지 않는다)
+  const outdated = computed?.shown.impact?.unconfirmed?.length && flightStep
+    && steps.indexOf(flightStep) > steps.indexOf(computed) && flightStep.event.flight === computed.event.flight
+  const analysis = outdated ? undefined : computed
   const offerIdx = steps.findLastIndex((s) => logOf(s)?.decision === 'intervene' && (s.shown.alternatives.length || s.shown.drafts.length))
   const offerStep = offerIdx >= 0 ? steps[offerIdx] : undefined
 
@@ -267,7 +271,10 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
   const impact = analysis?.shown.impact ?? null
   const done = new Set(['rescheduled', 'cancelled'])
   // 챗봇으로 시각을 바꾼 일정은 기록의 위험 판단이 옛 시각 기준이라 쓰지 않는다
-  const offerRisks = offer && impact ? impact.at_risk.filter((id) => !done.has(byId(id)?.status ?? '') && !byId(id)?.chat_edited) : []
+  // 이동 제안이 없어도 확실히 늦는 일정(공항에서 나오는 시간 모름)은 표시한다
+  // 그 계산은 일정을 고칠 때마다 서버가 다시 하므로 옮긴 일정도 그대로 믿는다
+  const offerRisks = impact?.unconfirmed?.length && !offer ? impact.at_risk.filter((id) => byId(id) && byId(id)?.status !== 'cancelled')
+    : offer && impact ? impact.at_risk.filter((id) => !done.has(byId(id)?.status ?? '') && !byId(id)?.chat_edited) : []
   const delayImpact = snap.delay_impact
   const reportedRisks = delayImpact?.at_risk.filter((id) => byId(id)?.status !== 'cancelled') ?? []
   const openRisks = [...new Set([...offerRisks, ...reportedRisks])]
@@ -292,7 +299,8 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
 
 export function delayWarning(v: TripView, item: Item): string | undefined {
   if (item.status === 'cancelled') return
-  if (v.delayImpact?.at_risk.includes(item.id)) {
+  // 공항에서 나오는 시간을 모르면 이동 제안이 없다: 확실히 늦는 일정은 종류와 관계없이 여기서 표시한다
+  if (v.delayImpact?.at_risk.includes(item.id) || (v.impact?.unconfirmed?.length && v.openRisks.includes(item.id))) {
     if (item.type === 'hotel') return '마감 초과 위험'
     if (item.type === 'rental') return '픽업 위험'
     return '지각 예상'

@@ -15,7 +15,7 @@ import type { WeatherPanelStatus } from '../types/records'
 import { ChatLog } from '../components/chat/ChatLog'
 import { splitReply } from './chatText'
 import { WeatherPanel } from '../components/chat/WeatherPanel'
-import type { ChatMessage, RecordIndex, Run, ServerTrip, StateRecord } from '../types/records'
+import type { ChatMessage, Item, RecordIndex, Run, ServerTrip, StateRecord } from '../types/records'
 import { ApiError, confirmCard, mergeTrip } from './api'
 import { parseLog } from './records'
 import { deriveView } from './tripView'
@@ -721,5 +721,48 @@ it('개인 Gmail 지연 메일은 영향 계산을 보류해도 홈에서 예정
   expect(late).toContain('루티에서 확인하기')
   expect(late).not.toContain('예정대로예요')
   expect(render({ flight: 'RR901', cancelled: true })).toContain('결항')
+  // 공항에서 나오는 시간을 몰라 확실히 늦는 일정만 찾은 경우: 메일 안내를 그대로 두고 그 일정에 표시한다
+  const sure = structuredClone(run)
+  const step = sure.record.steps[0]
+  step.shown = { ...step.shown, alternatives: [], drafts: [],
+    impact: { at_risk: ['CAR-1'], calc_steps: [], new_times: {}, unconfirmed: ['FLT-1'] } }
+  step.proposals = []
+  const known = deriveView(sure, 1, index.trip)
+  expect(known.stage).toBe('normal')
+  expect(known.openRisks).toEqual(['CAR-1'])
+  const html = renderToStaticMarkup(<HomePage go={() => {}} trip={index.trip} demo={false} r={{ view: known, run: sure, pos: 1, actions: [],
+    weather: { linked: false }, personalTrip: { taxi_airports: { CJU: '제주' }, gmail_monitor: { missing: [], notice: { flight: 'RR901',
+      before: '2027-01-15T10:40:00+09:00', after: '2027-01-15T20:40:00+09:00', priority: '11:40 렌터카를 먼저 문의하세요.' } } } } as unknown as Replay} />)
+  expect(html).toContain('20:40으로 늦어졌어요')
+  expect(html).toContain('11:40 렌터카를 먼저')
+  expect(html).toContain('픽업 위험')
+  // 도착이 다시 앞당겨져 확실히 늦는 일정이 없어지면(계산 없이 보류) 이전 위험 표시를 거둔다
+  const back = structuredClone(sure)
+  const eased = structuredClone(step)
+  eased.after_event = 'EVT-EASED'
+  eased.event = { ...eased.event, event_id: 'EVT-EASED', before: eased.event.after, after: eased.event.before }
+  eased.shown = { ...eased.shown, impact: null }
+  back.record.steps = [back.record.steps[0], eased]
+  back.log = [...back.log, { ...back.log[0], event_id: 'EVT-EASED', decision: 'hold', at_risk: [] }]
+  expect(deriveView(back, 2, index.trip).openRisks).toEqual([])
+  // 옮긴 뒤에도 늦는 일정은 서버가 새 시각으로 다시 계산한 결과라 계속 표시하고, 지운 일정만 뺀다
+  for (const [change, want] of [[{ chat_edited: true, status: 'rescheduled' }, ['CAR-1']], [{ status: 'cancelled' }, []]] as const) {
+    const edited = structuredClone(sure)
+    Object.assign(edited.record.steps[0].items.find((i) => i.id === 'CAR-1')!, change)
+    expect(deriveView(edited, 1, index.trip).openRisks).toEqual(want)
+  }
+  // 같은 지연 메일이 또 온 것은 새 소식이 아니다
+  back.log[back.log.length - 1].decision = 'silent_duplicate'
+  expect(deriveView(back, 2, index.trip).openRisks).toEqual(['CAR-1'])
+  // 종류와 관계없이 홈과 내 일정 모두에 표시한다(숙소·입장권은 이동 제안이 없으면 빠졌다)
+  for (const [id, label] of [['CAR-1', '픽업 위험'], ['APT-1', '지각 예상'], ['HTL-1', '마감 초과 위험'], ['TKT-9', '지각 예상']]) {
+    const one = structuredClone(sure)
+    const at = one.record.steps[0].items.find((i) => i.id === 'APT-1')!.at
+    for (const items of [one.record.initial.items, one.record.steps[0].items]) items.push({ id: 'TKT-9', type: 'ticket', name: '야간 공연', at, status: 'booked' } as Item)
+    one.record.steps[0].shown.impact!.at_risk = [id]
+    const r = { view: deriveView(one, 1, index.trip), run: one, pos: 1, actions: [], weather: { linked: false } } as unknown as Replay
+    expect(renderToStaticMarkup(<HomePage go={() => {}} trip={index.trip} demo r={r} />), id).toContain(label)
+    expect(renderToStaticMarkup(<ItineraryPage go={() => {}} trip={index.trip} demo r={r} toast={() => {}} />), id).toContain(label)
+  }
   expect(render()).toContain('예정대로예요')
 })

@@ -10,6 +10,7 @@ import logging
 import os
 import uuid
 from contextlib import ExitStack, contextmanager
+from copy import deepcopy
 from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache
 from hashlib import sha256
@@ -276,9 +277,19 @@ def _assess_weather(s: dict, event: Event) -> Decision:
     return decision
 
 
+def _certain_risk(impact) -> Decision:
+    """공항에서 나오는 시간을 몰라 이동편은 고르지 못하지만, 바로 나와도 늦는 일정은 알린다."""
+    return Decision(decision="intervene", reason=" · ".join(impact.calc_steps[1:]), impact=impact, at_risk=impact.at_risk)
+
+
 def _decide(s: dict, event: Event, state: TripState, gate: dict) -> Decision:
     """관문 뒤 판정: 규칙 또는 에이전트(모델). 모델 오류는 _process가 이 이벤트의 보류로 바꾼다."""
     if not gate["pass"]:
+        if gate.get("impact"):
+            # 일정을 바꾸면 남은 위험을 다시 본다(_recalculate)
+            s.setdefault("unavailable", set()).add(event.event_id)
+            s.setdefault("events", {})[event.event_id] = event
+            return _certain_risk(gate["impact"])
         return Decision(decision=gate["decision"], reason=gate["reason"])
     if event.type == "user_answer" and s["mode"] == "cached":
         return agent.run(event, state, "cached", fallback_ground=True)
@@ -518,9 +529,10 @@ def _booking_sync(s: dict, notices: list) -> None:
         if not suggestion.needs_card:
             continue
         card = _booking_card(suggestion)
+        card["text"] += booking_sync.preview(state, provenance, suggestion, _now(s))  # 승인하면 뒤 일정에 생길 문제
         _save_chat_card(s, card, None)
         pending[card["card_id"]] = suggestion
-        _say(s, "assistant", suggestion.text, card=card, external=True)
+        _say(s, "assistant", card["text"], card=card, external=True)
 
 
 def _touch(s: dict, before, source: str = "user") -> None:
@@ -1468,10 +1480,17 @@ def post_slack_watch(request: Request, body: SlackIn) -> JSONResponse:
 
 def _booking_said(s: dict, text: str) -> dict | None:
     """"렌터카 20시로 바꿨어"(업체와 이미 바꿈, H5): 예약 값은 그대로 두고 말한 값만 적어 둔다."""
-    reply = booking_sync.user_claim(text, s["state"], s.setdefault("provenance", {}), _now(s))
+    said = {"intent": {"kind": "booking_said"}, "by": "rules", "llm_calls": 0, "card": None, "action": None}
+    provenance = s.setdefault("provenance", {})
+    trial = deepcopy(provenance)
+    reply = booking_sync.user_claim(text, s["state"], trial, _now(s))
     if reply is None:
         return None
-    return {"intent": {"kind": "booking_said"}, "by": "rules", "llm_calls": 0, "reply": reply, "card": None, "action": None}
+    item = next((i for i in s["state"].items if trial.get(i.id) != provenance.get(i.id)), None)
+    if item and (ask := chat.unclear_half(text, trial[item.id]["claimed"]["value"], s["state"], item)):
+        return {**said, **ask}  # 답을 들은 뒤에 적는다
+    s["provenance"] = trial
+    return {**said, "reply": reply}
 
 
 def _travel_pick(s, text) -> bool:
@@ -1496,6 +1515,8 @@ def _schedule_request(text, state, now):
     out = {"intent": {"kind": "sequence"}, "by": "rules", "llm_calls": 0, "card": None, "action": None}
     if first.kind not in ("edit", "add"):
         return {**out, "reply": "요청을 하나씩 확인할게요. 먼저 바꿀 일정과 시간을 알려 주세요."}
+    if ask := chat_sequence.unclear_half(text, pair, state, now):
+        return {**out, **ask}
     result = chat.respond(first, state, now)
     card = result["card"]
     if not card or card["action"]["type"] not in ("edit_item", "add_item"):
@@ -1528,21 +1549,27 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
             return _slack(request, s, "ask", body.text, request_id=request_id)
         s["mode"] = _mode(demo_key)
         button = (body.card_id, body.choice) if body.choice is not None else None
-        out = taxi_chat.reply(s, body.text, button, now=_now(s))
+        # 직전에 물은 '오전인가요, 오후인가요?'의 답이면 원래 말에 넣어 처리한다. 대화에는 사용자가 한 말을 남긴다
+        half = chat.half_answer(body.text, s.get("chat_options")) if button is None else None
+        said = half["said"] if half else body.text
+        out = None if half else taxi_chat.reply(s, said, button, now=_now(s))
         taxi_reply = out is not None
         # cached(녹화 재생)에는 아직 에이전트 녹화가 없어 기존 해석 녹화를 쓴다. 최종 재녹화 때 함께 녹화(#317)
         use_agent = routie.enabled() and s["mode"] != "cached"
         # 근처 추천 목록은 규칙 처리기가 매 턴 먼저 지운다. 에이전트가 '첫 번째 거로' 같은 고르기를 처리하게 따로 쥔다
         held = {k: s[k] for k in ("nearby_pending",) if k in s}
+        if half and half["intent"]:  # 무엇을 바꿀지는 이미 읽었으니 모델을 다시 부르지 않는다
+            news = next((step["news"] for step in reversed(s["steps"]) if "news" in step), None)
+            out = chat.reply(body.text, s["state"], None, _now(s), options=s["chat_options"], news=news)
         if not out:
             # 루티 에이전트가 켜져 있으면 이동·숙소 길 안내는 에이전트 도구(list_transport_options 등)가 고른다(#317)
-            out = (indoor_chat.reply(s, body.text, _now(s), button)
-                   or nearby_chat.reply(s, body.text, _now(s))
+            out = (indoor_chat.reply(s, said, _now(s), button)
+                   or nearby_chat.reply(s, said, _now(s))
                    # 번호만 말한 고르기('2번으로')는 직전 카드의 후보 목록에 묶인 후속이라 규칙이 처리한다
-                   or (None if use_agent and not _travel_pick(s, body.text) else travel_choices.reply(s, body.text))
-                   or _booking_said(s, body.text)
-                   or _schedule_request(body.text, s["state"], _now(s)))
-            if use_agent and out and out.get("intent", {}).get("kind") == "sequence" and not out.get("card"):
+                   or (None if use_agent and not _travel_pick(s, said) else travel_choices.reply(s, said))
+                   or _booking_said(s, said)
+                   or _schedule_request(said, s["state"], _now(s)))
+            if use_agent and out and out.get("intent", {}).get("kind") == "sequence" and not (out.get("card") or out.get("options")):
                 out = None  # 규칙이 카드 없이 '하나씩 말해 달라'고만 할 문장은 루티가 나눠 처리한다(#317)
         if out is None:
             # 소유권을 확인한 여행의 의도 해석만 허용한다. 후속 이벤트 모드는 유지한다.
@@ -1562,7 +1589,7 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
             previous = s.get("preview_context")
             last_id = s["chat"][-1]["id"] if s["chat"] else None
             context = previous[1] if previous and previous[0] == last_id else None
-            query = chat.preview_followup(body.text, context, s["state"])
+            query = chat.preview_followup(said, context, s["state"])
             news = next((step["news"] for step in reversed(s["steps"]) if "news" in step), None)
             cards = active_booking_cards(s["state"], s["steps"])
             tried = (routie.turn(s, query, _now(s), mode, reserve, news, cards, held=held)
@@ -1575,7 +1602,7 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
                     else:
                         s[key] = value
             elif tried:  # 에이전트 실패: 유료 재호출 없이 규칙만(이동 안내 → 기존 해석 규칙)
-                out = (travel_choices.reply(s, body.text)
+                out = (travel_choices.reply(s, said)
                        or chat.reply(query, s["state"], None, _now(s), cards, s.get("bookings"),
                                      s.get("chat_options"), news=news))
                 out["agent"] = tried["agent"]
@@ -1834,7 +1861,9 @@ def post_items(request: Request, body: ItemIn, demo_key: str | None = DemoKey) -
             return JSONResponse({"error": r.message}, status_code=400)
         before, s["state"] = s["state"], r.state
         _touch(s, before)
-        return JSONResponse({"message": r.message, "trip": _trip(s)})
+        # 채팅으로 추가할 때와 같이 대기 중인 이동 제안도 새 일정에 맞춰 다시 본다
+        message = "\n".join([r.message, *_recalculate_after_chat_edit(s, before)])
+        return JSONResponse({"message": message, "trip": _trip(s)})
 
 
 @app.delete("/items/{item_id}")
@@ -1939,7 +1968,9 @@ def _recalculate_after_chat_edit(s: dict, before) -> list[str]:
                 messages.append(f"{name} 이용이 새로 가능해졌어요. {option['reason']}")
             messages.append("이동편은 아직 확정되지 않았어요. 원하는 이동편을 별도로 승인해 주세요.")
         else:
-            messages.append(f"기존 이동 제안 재계산: {step['reason']}")
+            # 공항에서 나오는 시간을 모르면 거둘 이동 제안도 없었다
+            head = "바뀐 도착 시각으로 다시 확인했어요" if (data["impact"] or {}).get("unconfirmed") else "기존 이동 제안 재계산"
+            messages.append(f"{head}: {step['reason']}")
     return messages
 
 
@@ -1970,13 +2001,21 @@ def _recalculate(s: dict, affected: set[str] | None = None) -> None:
         base = next((n for n in state.notified if n["event_id"] == source), None)
         if base:
             base.pop("flight_offer", None)
-        impact = calc.propagate_delay(state, event) if affected is not None else None
-        if impact is not None and not impact.at_risk:
+        impact = calc.propagate_delay(state, event)
+        if affected is None and not impact.unconfirmed:
+            impact = None  # 취향만 바뀌었다: 위험은 그대로이고 이동편만 다시 고른다
+        if impact is not None and event.flight and resolve_flight(state, event) is None:
+            # 다른 편으로 바꾸거나 취소한 항공편: 계산할 편이 없는 것이지 위험이 없는 것이 아니다
+            d = Decision(decision="hold", reason="항공편이 바뀌거나 취소돼 이전 이동 제안을 거뒀어요. 이어지는 일정을 확인해 주세요.",
+                         impact=impact)
+        elif impact is not None and not impact.at_risk:
             if not impact.unconfirmed and no_impact("flight_change", event, state):
                 d = Decision(decision="silent_no_impact", reason="일정 변경 후 남은 위험이 없어요.", impact=impact)
             else:
                 d = Decision(decision="hold", reason="일정 변경 후 남은 위험을 판단하려면 일정 정보를 확인해야 해요.",
                              impact=impact)
+        elif impact is not None and impact.unconfirmed:
+            d = _certain_risk(impact)
         else:
             # 개인화 지상 이동은 원문·거절 이력 검증을 거친다. 항공편은 기존 예약 검사를 유지한다.
             d = agent.personalized_ground(event, state) if private else None

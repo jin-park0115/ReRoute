@@ -1,7 +1,8 @@
 """#161. Slack 합의는 앱 일정의 사본으로만 계산하고, 확인 순간에 다시 검사한다."""
 
+import re
 from contextlib import nullcontext
-from datetime import datetime
+from datetime import datetime, timedelta
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -54,7 +55,23 @@ def _preview(result, change):
     if result.risk_note:
         notes.append(result.risk_note.strip())
     notes.extend(c.step for c in result.conflicts)
+    if result.knock_on:
+        notes.append(result.knock_on.strip().replace("\n", " "))
     return " ".join(notes)
+
+
+def _half_note(evidence, item, after, now):
+    """대화에 오전·오후 말이 없는데 한쪽으로 읽었으면 승인 카드에서 묻는다. 원래 시각 근처로 옮기거나 다른 쪽이 이미 지났으면 분명하다."""
+    if re.search(r"오전|오후|새벽|아침|점심|낮|저녁|밤", evidence):
+        return ""
+    said = {int(m[1]) for m in re.finditer(r"(?<![\d:])([1-9]|1[01])\s*시(?!간)", evidence)}
+    other = after + timedelta(hours=12 if after.hour < 12 else -12)
+    if after.hour % 12 not in said or as_utc(other) <= as_utc(now):
+        return ""
+    at = getattr(item, "at", None)
+    if at and abs(as_utc(after) - as_utc(parse_aware(at))) <= timedelta(hours=3):
+        return ""
+    return f"{slack_guide.spoken(after)}인가요, {slack_guide.spoken(other)}인가요? 대화에 오전·오후 말이 없어 {slack_guide.spoken(after)}로 읽었어요. 맞을 때만 승인해 주세요. "
 
 
 def _build(session, now):
@@ -123,6 +140,8 @@ def _build(session, now):
                 notice["blocked"] = result.message
                 continue
             summary = _preview(result, change)
+            if after and change != "cancelled":
+                summary = _half_note(notice["evidence"], item, after, now) + summary
             if ruling is not None and ruling.outcome == "ask_user":
                 # Slack 합의 뒤 앱에서 따로 바꾼 값이 있다: 바꾸기 전에 어느 쪽이 맞는지 사용자가 고른다(승인 = 선택)
                 summary = f"{summary} Slack 합의 뒤에 앱에서 따로 바꾼 시각이 있어요. 어느 쪽이 맞는지 확인하고 승인해 주세요."
