@@ -257,31 +257,65 @@ def _pick(trip, model, **kw):
     return weather_pick.pick(api._S, walk(), advice, NOW, mode="replay", model=model, **kw)["view"]
 
 
+READ = _call("read_situation")
+CULTURE = _call("search_indoor_places", {"kind": "culture"}, "2")
+
+
+def _answer(choice, *evidence, i="9"):
+    return _call("WeatherChoice", {"choice": choice, "evidence": list(evidence)}, i)
+
+
 def test_agent_choice_and_reasons_are_used(trip):
-    model = _model(_call("read_situation"), _call("compare_options", i="2"),
-                   _call("WeatherChoice", {"choice": 2, "evidence": ["fare", "travel"]}, "3"))
-    view = _pick(trip, model)
+    view = _pick(trip, _model(READ, CULTURE, _answer("g", "fare", "travel")))
     assert view["selection"] == "agent" and "바다 갤러리" in view["title"]
     assert view["reasons"] == ["오가는 택시 비용은 약 8,600원이에요.", "택시로 가는 데 5분, 돌아오는 데 6분 걸려요."]
 
 
-def test_evidence_can_only_be_an_id():
-    options = [{"facts": {"fare": "약 8,600원"}}, {"facts": {"avoid": "피할 수 있어요."}}]
-    schema = weather_pick.answer_schema(options)
-    assert schema.model_json_schema()["properties"]["evidence"]["items"]["enum"] == ["fare", "avoid"]
+def test_agent_decides_what_to_look_up(trip):
+    """규칙은 박물관부터 찾지만, 에이전트가 카페만 알아보면 지도도 카페만 부른다."""
+    view = _pick(trip, _model(READ, _call("search_indoor_places", {"kind": "cafe"}, "2"), _answer("c", "indoor")))
+    assert view["selection"] == "agent" and "언덕 카페" in view["title"] and trip["searches"] == ["cafe"]
+
+
+def test_agent_keeps_looking_without_repeating_a_search(trip):
+    trip["museum"] = []
+    view = _pick(trip, _model(READ, _call("check_time_change", i="1"), CULTURE, CULTURE,
+                              _call("search_indoor_places", {"kind": "cafe"}, "4"), _answer("c", "travel")))
+    assert "언덕 카페" in view["title"] and trip["searches"] == ["museum", "cafe"]
+
+
+def test_skip_says_nothing_found_only_after_looking_everywhere(trip):
+    trip["museum"] = trip["cafe"] = []
+    lost = "조건에 맞는 다른 시간이나 실내 장소를 찾지 못했어요."
+    view = _pick(trip, _model(READ, CULTURE, _answer("skip", "avoid")))
+    assert view["kind"] == "skip" and lost not in view["reasons"] and view["can_retry"]
+    view = _pick(trip, _model(READ, _call("check_time_change", i="1"), CULTURE,
+                              _call("search_indoor_places", {"kind": "cafe"}, "4"), _answer("skip", "avoid")))
+    assert view["selection"] == "agent" and lost in view["reasons"]
+
+
+def test_rejected_kind_is_not_searched(trip):
+    view = _pick(trip, _model(READ, _call("search_indoor_places", {"kind": "cafe"}, "2"), CULTURE, _answer("a", "indoor")),
+                 feedback=["카페는 싫어"])
+    assert view["selection"] == "agent" and trip["searches"] == ["museum"]
+
+
+def test_evidence_can_only_be_a_known_id():
     with pytest.raises(ValueError):
-        schema(choice=1, evidence=["약 8,600원"])  # 실제 모델이 id 대신 문장을 적던 답
+        weather_pick.WeatherChoice(choice="a", evidence=["약 8,600원"])  # 실제 모델이 id 대신 문장을 적던 답
 
 
 @pytest.mark.parametrize("calls", [
-    [_call("read_situation"), _call("compare_options", i="2"), _call("WeatherChoice", {"choice": 9, "evidence": ["fare"]}, "3")],
-    [_call("read_situation"), _call("compare_options", i="2"), _call("WeatherChoice", {"choice": 1, "evidence": ["ocean_view"]}, "3")],
-    [_call("WeatherChoice", {"choice": 2, "evidence": ["fare"]})],  # 선택지를 읽지 않음
+    [READ, CULTURE, _answer("없는 곳", "fare")],
+    [READ, CULTURE, _answer("c", "fare")],  # 알아보지 않은 카페
+    [READ, CULTURE, _answer("a", "less_rain")],  # 그 선택지에 없는 근거
+    [READ, _answer("skip", "avoid")],  # 아무것도 알아보지 않음
+    [_answer("a", "fare")],
     [AIMessage(content="갤러리로 가세요")],
 ])
 def test_unverified_answer_falls_back_to_rule(trip, calls):
     view = _pick(trip, _model(*calls))
-    assert view["selection"] == "rule" and "감귤 박물관" in view["title"]
+    assert view["selection"] == "rule" and "감귤 박물관" in view["title"] and trip["searches"] == ["museum"]
 
 
 def test_daily_limit_stops_the_model(trip, monkeypatch):

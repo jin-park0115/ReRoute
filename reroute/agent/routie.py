@@ -303,13 +303,13 @@ class _Budget:
         return _check
 
 
-def build_chat_agent(tools: list[StructuredTool], model, budget: _Budget, prompt=None, reply=None):
+def build_chat_agent(tools: list[StructuredTool], model, budget: _Budget, prompt=None, reply=None, calls=None):
     allowed = {t.name for t in tools} | _ALLOWED_EXTRA
     return create_deep_agent(
         model=model, tools=tools, system_prompt=prompt or PROMPT, response_format=reply or RoutieReply,
         middleware=[
             TodoListMiddleware(),
-            ModelCallLimitMiddleware(run_limit=MAX_MODEL_CALLS, exit_behavior="end"),
+            ModelCallLimitMiddleware(run_limit=calls or MAX_MODEL_CALLS, exit_behavior="end"),
             budget.middleware(),
             _tool_filter(allowed),
         ],
