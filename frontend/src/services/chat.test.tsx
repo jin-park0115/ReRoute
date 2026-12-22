@@ -781,19 +781,30 @@ describe('개인 Gmail 항공편 상태', () => {
     expect(result.home).not.toContain('예정대로')
   })
 
-  it('비 예보와 Gmail 지연이 겹치면 홈에 새 도착 시각, 당일 위험, 날씨 안내가 함께 나온다', () => {
+  it.each([
+    { calculated: false, cancelled: false, taxi: false },
+    { calculated: true, cancelled: false, taxi: false },
+    { calculated: true, cancelled: false, taxi: true },
+    { calculated: true, cancelled: true, taxi: true },
+  ])('비 예보와 Gmail 변경이 겹쳐도 홈에 항공편 제목, 당일 위험, 날씨 안내가 함께 나온다 %o', ({ calculated, cancelled, taxi }) => {
     const run = load('S1')
     const view = deriveView(run, 0, index.trip)
     const car = view.items.find(i => i.type === 'rental')!
     const next = { ...car, id: 'next-day', pickup_at: '2027-05-25T10:00:00+09:00' }
     const advice = load('S25').record.steps[0].shown.weather![0]
+    if (calculated) view.impact = { at_risk: [car.id], calc_steps: [], new_times: {} }
+    const warning = cancelled ? '픽업 재확인' : '픽업 시각 초과'
     const notice = { flight: 'KE1207', flight_id: view.flight!.id, before: view.flight!.arrive!,
-      after: '2027-05-24T20:40:00+09:00', warnings: { [car.id]: '픽업 시각 초과', [next.id]: '다음 날 픽업 확인' } }
+      cancelled, after: cancelled ? undefined : '2027-05-24T20:40:00+09:00', warnings: { [car.id]: warning, [next.id]: '다음 날 픽업 확인' } }
     const r = { view: { ...view, items: [...view.items, next], weather: [advice] }, run, pos: 0, actions: [],
-      weather: { linked: false }, personalTrip: { gmail_monitor: { missing: [], notice } } } as unknown as Replay
+      weather: { linked: false }, personalTrip: { gmail_monitor: { missing: [], notice },
+        taxi_airports: taxi ? { [view.flight!.id]: 'CJU' } : {} } } as unknown as Replay
     const html = renderToStaticMarkup(<HomePage r={r} go={() => {}} trip={index.trip} demo />)
-    expect(html).toContain('20:40으로 늦어졌어요')
-    expect(html).toContain('픽업 시각 초과')
+    const title = html.match(/<h1[^>]*>(.*?)<\/h1>/s)?.[1]
+    expect(title).toContain(cancelled ? 'KE1207 결항' : '20:40으로 늦어졌어요')
+    expect(html).toContain(warning)
+    if (taxi && !cancelled) expect(html).toContain('공항 택시 견적')
+    if (cancelled) expect(html).not.toContain('공항 택시 견적')
     expect(html).toContain(`${advice.name} · 루티에서 확인해 보세요.`)
     expect(html).not.toContain('다음 날 픽업 확인')
   })

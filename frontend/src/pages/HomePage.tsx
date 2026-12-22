@@ -97,29 +97,30 @@ export function HomePage({ r, trip, go, demo }: PageProps) {
   const notices = flightNotices(monitor)
   const mail = notices.find(n => n.cancelled || n.unclear || n.after !== n.before) ?? monitor?.notice
   const status = flightStatus(monitor, mail)
-  const mailChange = v.stage === 'normal' && !v.impact?.at_risk.length && mail && !mail.unclear
+  const mailChange = v.stage === 'normal' && mail && !mail.unclear
     && (mail.cancelled || (!!mail.after && !!mail.before && Date.parse(mail.after) !== Date.parse(mail.before))) ? mail : null
-  // 항공편 변경과 예보가 겹치면 변경을 제목에, 예보를 루티로 연결되는 한 줄에 둔다.
-  const weatherOnly = hasWeather && v.stage === 'normal' && !needsDelayFollowup && !mailChange && !mail?.unclear
-  const taxiHelp = v.stage === 'normal' && !weatherOnly && v.impact?.at_risk.length && Object.keys(r.personalTrip?.taxi_airports ?? {}).length
+  // 위험 계산 뒤에도 항공편 소식은 제목에 남기고, 대응 안내만 상황에 맞춰 바꾼다.
+  const mailTitle = !mailChange ? null : mailChange.cancelled ? `${mailChange.flight} 결항\n안내를 받았어요`
+    : `${mailChange.flight} 도착이\n${hhmm(mailChange.after!, v.tz)}으로 ${Date.parse(mailChange.after!) > Date.parse(mailChange.before!) ? '늦어졌어요' : '앞당겨졌어요'}`
+  const hasRisk = !!v.impact?.at_risk.length
+  const weatherOnly = hasWeather && v.stage === 'normal' && !hasRisk && !needsDelayFollowup && !mailChange && !mail?.unclear
+  const taxiHelp = v.stage === 'normal' && hasRisk && !mail?.cancelled && Object.keys(r.personalTrip?.taxi_airports ?? {}).length
   const [title, sub] = needsDelayFollowup
-    ? ['지각 영향으로\n확인할 일정이 있어요', '루티에서 남은 일정과 다음 조치를 확인해 주세요.']
+    ? [mailTitle ?? '지각 영향으로\n확인할 일정이 있어요', '루티에서 남은 일정과 다음 조치를 확인해 주세요.']
     : noMeetingRoute
       ? ['약속에 맞는 이동편을\n찾지 못했어요', '이동 방법별 도착 시각과 제외 이유를 확인해 주세요.']
     : weatherOnly
       ? [weather.length ? `일정 시간에\n${[...new Set(weather.flatMap((w) => w.hazards?.length ? w.hazards : ['비']))].join('·')} 예보가 있어요` : '예보를 확인하지\n못한 일정이 있어요', weatherLine]
     : taxiHelp
-      ? ['확인이 필요한\n일정이 있어요', v.items.some((i) => ['hotel', 'appointment'].includes(i.type) && i.status !== 'cancelled')
+      ? [mailTitle ?? '확인이 필요한\n일정이 있어요', v.items.some((i) => ['hotel', 'appointment'].includes(i.type) && i.status !== 'cancelled')
         ? '루티에게 “공항 택시 견적 보여줘”라고 물어보세요. 숙소나 약속에 맞춰 도착할 수 있는지 확인해요.'
         // 견적에는 목적지(숙소·약속)와 수하물 여부가 필요하다: 없으면 그것부터 안내
         : '추천할 이동편을 정하지 못했어요. 루티에게 “서울역에서 경복궁까지 택시비 얼마야?”처럼 출발지와 목적지를 알려 주세요.']
-    : mailChange
-      ? [mailChange.cancelled ? `${mailChange.flight} 결항\n안내를 받았어요`
-        : `${mailChange.flight} 도착이\n${hhmm(mailChange.after!, v.tz)}으로 ${Date.parse(mailChange.after!) > Date.parse(mailChange.before!) ? '늦어졌어요' : '앞당겨졌어요'}`,
-        Object.keys(monitor?.notice?.warnings ?? {}).length
+    : mailChange && mailTitle
+      ? [mailTitle, hasRisk || Object.keys(monitor?.notice?.warnings ?? {}).length
           ? '기존 예약은 그대로예요. 아래에서 확인이 필요한 일정을 살펴보세요.'
           : mailChange.priority ?? '바뀐 시각 기준으로 남은 일정을 루티에서 확인해 주세요.']
-    : status && v.stage === 'normal' && !v.impact?.at_risk.length
+    : status && v.stage === 'normal' && !hasRisk
       ? [status, '예약은 그대로예요. 최신 항공사 안내를 확인해 주세요.']
     : HEAD[v.stage](v, trip)
   const run = r.run!
