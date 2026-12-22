@@ -7,7 +7,7 @@
 """
 
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from reroute.types import Alternative, Citation, Draft, Event, Impact, TripState
@@ -22,13 +22,16 @@ def build_drafts(event: Event, state: TripState, impact: Impact,
     if any(f"confirmed_pickup.{key}" in impact.new_times for key in impact.at_risk):
         # 추가 지연으로 도착일이 바뀌면 '오늘'과 '내일'의 기준이 모호하다.
         base = event.occurred_at.astimezone(tz).date()
+    # 도착 당일에 받은 소식만 '오늘·내일'로 쓴다. 여행 며칠 전에 받은 소식은 언제 읽어도 맞게 날짜로 쓴다
+    same_day = base == event.occurred_at.astimezone(tz).date()
     event_cite = _event_citation(event, sources, tz)
     if event_cite is None:  # 변경을 알린 원문을 인용할 수 없으면 어떤 초안도 근거가 없다
         return []
 
     def hm(dt: datetime) -> str:
         local = dt.astimezone(tz)
-        day = {0: "오늘 ", 1: "내일 "}.get((local.date() - base).days, f"{local:%m/%d} ") if base else ""
+        date = f"{local:%m/%d} "
+        day = ({0: "오늘 ", 1: "내일 "}.get((local.date() - base).days, date) if same_day else date) if base else ""
         return f"{day}{local:%H:%M}"
 
     if alternative and alternative.kind == "flight":
@@ -54,15 +57,17 @@ def build_drafts(event: Event, state: TripState, impact: Impact,
             Draft(kind="schedule_diff", text="\n".join(lines), citations=[event_cite]),
         ]
 
-    by_type = {i.type: i for i in state.items if i.id in impact.at_risk}
     cars = [i for i in state.items if i.type == "rental" and i.id in impact.at_risk]
-    apt = by_type.get("appointment")
+    apts = sorted((i for i in state.items if i.type == "appointment" and i.id in impact.at_risk), key=lambda i: _dt(i.at))
     hotel = next((i for i in state.items if i.type == "hotel"), None)
     after = hm(event.after)
     alt_name = _alt_name(state, alternative)
     def pickup_text(car):
         candidate = impact.new_times.get(car.id)
-        return hm(candidate) if candidate else f"내일 영업 시작({car.opens}) 이후"
+        if candidate:
+            return hm(candidate)
+        next_day = "내일" if same_day or not base else f"{base + timedelta(days=1):%m/%d}"
+        return f"{next_day} 영업 시작({car.opens}) 이후"
 
     def needs_time(car):
         return f"confirmed_pickup.{car.id}" in impact.new_times and car.id not in impact.new_times
@@ -83,7 +88,7 @@ def build_drafts(event: Event, state: TripState, impact: Impact,
     if alternative:
         lines.append(f"- 숙소 이동: {'렌터카 → ' if cars else ''}{alt_name}, {hm(alternative.arrive)} 도착 예상"
                      f" (약 {alternative.cost:,}원)")
-    if apt:
+    for apt in apts:
         lines.append(f"- {apt.name} {hm(_dt(apt.at))}: 늦을 가능성 높음")
     drafts = [Draft(kind="schedule_diff", text="[변경 일정표]\n" + "\n".join(lines), citations=[event_cite])]
 
@@ -103,10 +108,11 @@ def build_drafts(event: Event, state: TripState, impact: Impact,
                             citations=[event_cite] + ([reservation] if reservation else [])))
 
     # 3) 약속 지각 안내
-    if apt:
-        text = (f"미안해, 비행기 도착이 {after}으로 늦어져서 {hm(_dt(apt.at))} 약속에 늦을 것 같아. "
+    for apt in apts:  # 늦는 약속이 여럿이면 상대가 다를 수 있어 약속마다 이름을 넣어 따로 쓴다
+        several = len(apts) > 1
+        text = (f"미안해, 비행기 도착이 {after}으로 늦어져서 {hm(_dt(apt.at))} {apt.name if several else '약속'}에 늦을 것 같아. "
                 "공항에서 나오면 바로 다시 연락할게.")
-        drafts.append(Draft(kind="late_notice", text=text, citations=[event_cite]))
+        drafts.append(Draft(kind="late_notice", item_id=apt.id if several else None, text=text, citations=[event_cite]))
 
     # 4) 숙소 안내 — 도착 예상이 체크인 마감을 넘길 때만
     if hotel and alternative and alternative.arrive > _dt(hotel.checkin_until):

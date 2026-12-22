@@ -1,11 +1,13 @@
 import { ChevronRight, LoaderCircle, RotateCcw, ArrowUp, ArrowDown, CarTaxiFront, CalendarClock, BedDouble, CarFront, Route, Undo2 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { FlightNotice } from '../components/bookings/GmailNotice'
+import { VendorReplies as GmailReplies } from '../components/bookings/VendorReplies'
 import { createPortal } from 'react-dom'
 import { ChatLog, UserBubble } from '../components/chat/ChatLog'
 import { chooseRoutie, myRoutie, Routie, ROUTIE_NAMES, type RoutieSheet } from '../components/chat/Routie'
 import { Badge, BottomBar, type PageProps } from '../components/common/ui'
-import { API_URL, ApiError, confirmCard, controlSlack, getTrip, replayReply, resetTrip, sendChat, type ChatResult, type OnboardingTrip } from '../services/api'
+import { API_URL, ApiError, confirmCard, controlSlack, getTrip, replayReply, resetTrip, reviewChanges, sendChat, type ChatResult, type OnboardingTrip } from '../services/api'
+import { ChangeReview } from '../components/ChangeReview'
 import { VendorReplies } from '../components/chat/VendorReplies'
 import { SlackPanel, SlackNoticeTarget } from '../components/chat/SlackPanel'
 import { TripPicker } from '../components/chat/TripPicker'
@@ -14,6 +16,7 @@ import { chooseTrip, type TripSummary } from '../services/api'
 import { otherTopic } from '../services/tripTopic'
 import { WeatherPanel } from '../components/chat/WeatherPanel'
 import { WeatherNotice } from '../components/common/WeatherNotice'
+import { WeatherRecommendation } from '../components/common/WeatherRecommendation'
 import { activeWeather, missingWeather, weatherNotices } from '../services/tripView'
 
 const QUICK = ['오늘 일정에 변동 있어?', '호텔 체크인 괜찮아?', '렌터카는 어떻게 됐어?', '이동 대안 보여줘']
@@ -21,13 +24,14 @@ const QUICK = ['오늘 일정에 변동 있어?', '호텔 체크인 괜찮아?',
 const reason = (e: unknown) => (e instanceof ApiError && (e.status < 500 || e.status === 503) ? e.message : '서버 응답을 받지 못했어요. 잠시 뒤 다시 시도해 주세요.')
 
 /** 여행 비서 루티(Routie, #111). 대화 기록은 서버(trip.chat)에만 있어 새로고침해도 그대로 돌아온다 */
-export function ChatPage({ headerSlot, r, go, askBooking, onReselect, onConnect, onAdd, onRestart }: PageProps & {
+export function ChatPage({ headerSlot, r, go, askBooking, onReselect, onConnect, onAdd, onRestart, onOpenTrip }: PageProps & {
   headerSlot: HTMLSpanElement | null
   onReselect: (id: string) => void
   askBooking: boolean // 온보딩(#167)을 막 끝냄: 인사 뒤에 예약이 있는지 묻는다
   onConnect: () => void // 예약이 있다고 답함: 읽어 올 곳 고르기
   onAdd: () => void // 예약이 없다고 답함: 직접 추가
   onRestart: (t: OnboardingTrip) => void
+  onOpenTrip: (t: OnboardingTrip) => void // 새 여행을 만들거나 다른 여행으로 바꿈
 }) {
   const [trip, setTrip] = useState<OnboardingTrip | null>(null)
   const [linked, setLinked] = useState(true)
@@ -115,10 +119,12 @@ export function ChatPage({ headerSlot, r, go, askBooking, onReselect, onConnect,
   async function deliver(t: string, destination: OnboardingTrip, retry = false, pick?: { card_id: string; choice: number }) {
     if (!retry) request.current = { id: crypto.randomUUID(), trip: destination.instance_id, text: t, pick }
     const pending = request.current
-    if (!pending || pending.trip !== destination.instance_id || pending.text !== t) return
+    if (!pending || pending.trip !== destination.instance_id || pending.text !== t) return false
     setSending(t)
     setText('')
-    if (await run(() => sendChat(t, pending.id, pending.trip, pending.pick))) setSending(null)
+    const sent = await run(() => sendChat(t, pending.id, pending.trip, pending.pick))
+    if (sent) setSending(null)
+    return sent
   }
 
   async function say(t: string) {
@@ -144,7 +150,9 @@ export function ChatPage({ headerSlot, r, go, askBooking, onReselect, onConnect,
         setReplies(0)
         show(selected)
       }
-      if (suggestion) await deliver(text, selected)
+      // 못 보낸 말은 이 화면에 남겨 다시 보낼 수 있게 하고, 온보딩은 다음에 열 때 뜬다
+      if (suggestion && !await deliver(text, selected)) return
+      if (target) onOpenTrip(selected)
     } catch (e) {
       setError(reason(e))
     } finally {
@@ -249,6 +257,7 @@ export function ChatPage({ headerSlot, r, go, askBooking, onReselect, onConnect,
         </div>}
         {trip?.expires_at && <p className="sub text-center">종료된 여행이에요. {new Date(trip.expires_at).toLocaleDateString('ko-KR')}에 삭제돼요.</p>}
         {trip?.gmail_monitor && <FlightNotice monitor={trip.gmail_monitor} />}
+        <GmailReplies replies={trip?.vendor_replies} />
 
         {!API_URL && <div className="box"><b>지금은 루티와 대화할 수 없어요</b><p className="sub">서버에 연결되어 있지 않아요. 다른 화면은 그대로 볼 수 있어요.</p></div>}
         {trip && !linked && <p className="box text-sm">다른 화면과 서버의 진행 단계가 달라요. 여기서 바꾼 내용은 다른 화면에 반영되지 않아요.</p>}
@@ -274,14 +283,24 @@ export function ChatPage({ headerSlot, r, go, askBooking, onReselect, onConnect,
               )}
             </>
           )}
-          {trip && notices.map(w => live?.watches.length
-            ? <a key={w.item_id} className="box block text-sm font-semibold text-primary" href={`#weather-${w.item_id}`}>
-              {w.name} · {w.hazards?.join(' · ') ?? '비'} · {w.restrict_travel ? '이동 추천 보류' : '예보 보기 ↓'}
-            </a>
-            : <WeatherNotice key={w.item_id} advice={w} tz={trip.tz} />)}
+          {trip && !live?.watches.length && notices.map(w => <WeatherNotice key={w.item_id} advice={w} tz={trip.tz} />)}
           {missing.length > 0 && <p className="box">{missing.join(', ')} 일정은 예보가 부족해 이동 추천을 보류해요.</p>}
           {trip && <ChatLog animateLatest={replies > 0} key={trip.instance_id} chat={trip.chat} tz={trip.tz} heldAt={heldAt} busy={busy} replyAnchor={replyAnchor}
             onConfirm={confirm} onChoose={(choice, pick) => deliver(choice, trip, false, pick)} />}
+          {trip?.response_review && !trip.expires_at && (
+            <ChangeReview review={trip.response_review} busy={busy} onAction={async action => {
+              setBusy(true)
+              setError(null)
+              try {
+                show(await reviewChanges(trip, action))
+              } catch (e) {
+                setError(reason(e))
+                if (e instanceof ApiError && e.status === 412) open()
+              } finally {
+                setBusy(false)
+              }
+            }} />
+          )}
           {trip?.airport_taxi_notice && last?.text !== trip.airport_taxi_notice && <p role="status" className="my-5 text-base leading-[1.65]">{trip.airport_taxi_notice}</p>}
           {sending && <UserBubble text={sending} />}
           {(busy || (API_URL && !trip && !error)) && (
@@ -298,7 +317,8 @@ export function ChatPage({ headerSlot, r, go, askBooking, onReselect, onConnect,
         )}
 
         {trip && !trip.expires_at && live && <WeatherPanel key={live.trip_key} data={live} error={r.weather.error}
-          items={trip.items} tz={trip.tz} busy={busy || !!r.weather.saving} onChange={r.weather.change} />}
+          items={trip.items} tz={trip.tz} busy={busy || !!r.weather.saving} onChange={r.weather.change}
+          recommendation={w => <WeatherRecommendation watch={w} weather={r.weather} busy={busy} onTrip={show} />} />}
         <div ref={setSlackTarget} aria-live="polite" className="empty:hidden" />
 
         {trip && <VendorReplies items={trip.items} tz={trip.tz} busy={busy} onReplay={async (id, outcome) => {

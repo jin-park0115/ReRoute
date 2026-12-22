@@ -13,6 +13,7 @@ export interface Offer {
   proposal: Proposal | null // 현재 상태
   recommended: string | null
   citations: Citation[]
+  why?: Step['shown']['why']
 }
 
 /** 택시 한 대의 마감 위험과 구분해 Python이 기록한 모든 후보의 제외 사유를 확인한다. */
@@ -39,7 +40,8 @@ export interface TripView {
   stage: Stage
   items: Item[]
   flight?: Item
-  arrival?: string // 현재 도착 예정
+  arrival?: string // flight의 현재 도착 예정
+  arrivals: Record<string, string> // 항공편마다 현재 도착 예정(항목 id 기준). 왕복이면 늦어진 편만 새 시각이다
   arrivalSource?: Citation
   impact: Impact | null
   impactCitations: Citation[]
@@ -143,6 +145,14 @@ export function sameOptions(a: UserOptions, b: UserOptions) {
   return norm(a) === norm(b)
 }
 
+/** 직접 만든 여행에는 녹화가 없다: 서버가 낸 제안으로 승인 행동을 만든다 */
+export function servedApproval(runId: string, run: Run, proposal?: Proposal | null): UserAction[] {
+  const last = run.record.steps.at(-1)
+  if (!last || proposal?.status !== 'pending_approval') return []
+  return [{ runId, event: { event_id: 'SERVED-APPROVE', source: 'user', source_record_id: 'SERVED-APPROVE', type: 'user_approved',
+    trip_id: last.event.trip_id, tz: last.event.tz, occurred_at: last.event.occurred_at, proposal_ref: proposal.proposal_id } }]
+}
+
 export const nextEvent =(run: Run, pos: number): TripEvent | undefined => run.record.steps[pos]?.event
 
 // ---- 화면 데이터 ----
@@ -213,14 +223,16 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
     const before = offerIdx ? steps[offerIdx - 1].proposals : run.record.initial.proposals
     const created = offerStep.proposals.findLast((p) => (p.source_event_id ?? p.proposal_id.replace(/^PRP-/, '')) === offerStep.after_event)
       ?? offerStep.proposals.findLast((p) => !before.some((q) => q.proposal_id === p.proposal_id))
+      ?? offerStep.proposals.find((p) => p.proposal_id === offerStep.shown.proposal_id) // 질문에 답한 단계의 제안은 원래 소식을 가리킨다
     const proposal = (created && snap.proposals.find((p) => p.proposal_id === created.proposal_id)) ?? null
-    if (proposal?.status !== 'withdrawn') {
+    if (proposal?.status !== 'withdrawn' && proposal?.status !== 'expired') {
       offer = {
         alternatives: offerStep.shown.alternatives,
         drafts: offerStep.shown.drafts,
         proposal,
         recommended: proposal?.alternative_id ?? null,
         citations: logOf(offerStep)?.citations ?? [],
+        why: offerStep.shown.why,
       }
     }
   }
@@ -241,6 +253,15 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
   const chosen = offer?.alternatives.find((a) => a.id === chosenId && a.pass) ?? null
 
   const appliedFlight = status === 'approved' && chosen?.kind === 'flight' && chosen.flight === flight?.flight
+  const arrivals: Record<string, string> = {}
+  const flights = snap.items.filter((i) => i.type === 'flight')
+  for (const i of flights) {
+    const applied = appliedFlight && i === flight
+    const step = applied ? undefined : findLast(steps, (s) => s.event.type === 'flight_arrival_changed'
+      && logOf(s)?.decision !== 'silent_duplicate' && (flights.length === 1 || s.event.flight === i.flight))
+    const at = step?.event.after ?? (!applied && i === flight ? ride?.airport_arrive : undefined) ?? i.arrive
+    if (at) arrivals[i.id] = at
+  }
   const last = steps.length ? logOf(steps[steps.length - 1]) ?? null : null
   // ponytail: 질문 문구는 판단 사유의 "질문: " 뒤에서 읽는다. 기록에 질문 필드가 생기면 그 값으로 바꾼다
   const question = last?.decision === 'hold' && last.reason.startsWith('질문:')
@@ -258,7 +279,7 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
     }
   }
 
-  const withdrawn = snap.proposals.some((p) => p.status === 'withdrawn') && !offer
+  const withdrawn = snap.proposals.some((p) => p.status === 'withdrawn' || p.status === 'expired') && !offer
   const stage: Stage = question ? 'question'
     : status === 'approved' ? 'approved'
       : status === 'rejected' ? 'rejected'
@@ -282,7 +303,7 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
   return {
     tz, budget: run.record.budget, maxTransfers: run.entry.options?.max_transfers ?? trip.max_transfers, stage, items: snap.items, flight,
     ride,
-    arrival: appliedFlight ? flight?.arrive : flightStep?.event.after ?? ride?.airport_arrive ?? flight?.arrive ?? undefined,
+    arrival: flight && arrivals[flight.id], arrivals,
     arrivalSource: !appliedFlight && flightStep?.event.body ? { source_record_id: flightStep.event.source_record_id, quote: flightStep.event.body } : undefined,
     impact, impactCitations: analysis ? logOf(analysis)?.citations ?? [] : [],
     openRisks, delayImpact, offer, chosen, rejection, question, vendor, last, sources, weather: weatherNotices(steps, snap.items),
@@ -301,14 +322,14 @@ export function delayWarning(v: TripView, item: Item): string | undefined {
 }
 
 export const altName = (trip: Trip, a: Alternative) =>
-  a.flight ?? trip.alternatives.find((option) => option.id === a.id)?.name ?? a.id
+  a.flight ?? a.name ?? trip.alternatives.find((option) => option.id === a.id)?.name ?? a.id
 
 export const altCost = (a: Alternative) =>
-  a.kind === 'flight' ? `항공편 변경 ${won(a.cost)} · 도착 후 이동비 별도` : won(a.cost)
+  a.cost === null ? '요금 미확인' : a.kind === 'flight' ? `항공편 변경 ${won(a.cost)} · 도착 후 이동비 별도` : won(a.cost)
 
 export const altArrival = (a: Alternative, tz: string) => {
   const hotel = `${hhmm(a.arrive, tz)} 숙소 도착`
   return a.airport_arrive ? `${hhmm(a.airport_arrive, tz)} 공항 도착 · 택시 직행 시 ${hotel}` : hotel
 }
 
-export const altTravelMin = (trip: Trip, id: string) => trip.alternatives.find((a) => a.id === id)?.travel_min
+export const altTravelMin = (trip: Trip, a: Alternative) => a.travel_min ?? trip.alternatives.find((o) => o.id === a.id)?.travel_min

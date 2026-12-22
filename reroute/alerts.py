@@ -4,10 +4,11 @@
 화면(frontend/src/services/alerts.ts)은 같은 규칙으로 기록에서 알림을 만든다. 규칙을 바꾸면 둘 다 고친다.
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
+from reroute.tools.first_pick import _span
 from reroute.tools.timeutil import parse_aware
 from reroute.types import Decision, Event, TripState
 
@@ -24,8 +25,12 @@ def _detail(event: Event, state: TripState) -> str:
     if event.type == "flight_arrival_changed" and event.before and event.after:
         tz = ZoneInfo(state.tz)
         before, after = (parse_aware(t).astimezone(tz) for t in (event.before, event.after))
+        # 바로 앞 소식이 아니라 예약한 도착과 비교한다: 22:30 지연이 20:40으로 줄어도 10:40 예약보다는 늦은 것이다
+        booked = next((at for i in state.items if i.type == "flight" and i.flight == event.flight and i.arrive
+                       and abs((at := parse_aware(i.arrive).astimezone(tz)) - before) < timedelta(days=1)), before)
+        before = booked if booked != after else before
         minutes = round((after - before).total_seconds() / 60)
-        change = f"{minutes}분 지연" if minutes > 0 else f"{-minutes}분 당겨짐" if minutes < 0 else "시각 변경"
+        change = f"{_span(abs(minutes))} {'지연' if minutes > 0 else '당겨짐'}" if minutes else "시각 변경"
         return f"{event.flight or '항공편'} {change} · 도착 {before:%H:%M} → {after:%H:%M}"
     return ""
 
@@ -41,7 +46,7 @@ def _clear(alert: dict, at: datetime, by: str) -> None:
 
 def update(alerts: list[dict], state: TripState, event: Event, d: Decision, *,
            recalculated_at: datetime | None = None) -> None:
-    """일정 수정으로 다시 계산할 때는 그 운항 소식의 알림만 교체한다."""
+    """일정이나 설정을 바꿔 다시 계산할 때는 그 운항 소식의 알림만 교체한다."""
     at = recalculated_at or event.occurred_at
     proposals = {p.proposal_id: p for p in state.proposals}
     for alert in alerts:
@@ -50,6 +55,8 @@ def update(alerts: list[dict], state: TripState, event: Event, d: Decision, *,
         pid = alert.get("proposal_id")
         if pid and pid in proposals and proposals[pid].status != "pending_approval":
             _clear(alert, at, proposals[pid].status)  # 승인·거절(대안 선택) 또는 철회·만료
+        elif pid and recalculated_at and pid not in proposals:
+            _clear(alert, at, "withdrawn")  # 설정을 바꿔 다시 계산하면 이전 제안은 목록에서 빠진다
         elif alert["kind"] == "question" and event.type == "user_answer" and getattr(event, "field", None) == alert.get("field"):
             _clear(alert, at, "answered")
         elif not pid and event.type == "flight_arrival_changed" and d.decision != "silent_duplicate":

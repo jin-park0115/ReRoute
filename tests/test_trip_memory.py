@@ -432,7 +432,7 @@ def test_s5_persistence_is_idempotent_and_deletable(db):
     assert data["options"]["max_extra_cost"] == 45000
     assert data["proposals"][0]["alternative_id"] == "ALT-TAXI"
     saved = rows[c.headers["X-Trip-Id"]]["memory"]
-    assert set(saved) == {"rejections", "options", "cleared", "overrides", "overrides_version"}
+    assert set(saved) == {"rejections", "options", "cleared", "overrides", "overrides_version", "onboarded"}
     assert saved["overrides_version"] == 2
     assert saved["overrides"] == ["max_extra_cost"]
     assert not saved["rejections"] and len(saved["cleared"]) == 2
@@ -658,7 +658,7 @@ def test_onboarding_settings_and_items_are_private(db):
     assert restored["onboarded"] and any(i["id"] == "USR-1" for i in restored["items"])
 
 
-def test_onboarding_is_per_user_and_options_are_per_trip(db):
+def test_onboarding_and_options_are_per_trip(db):
     a, other, b = start(), start(), start("B")
     settings = {"decide_style": "pick", "buffer_min": 0, "can_drive": False, "max_extra_cost": 45000,
                 "max_transfers": 0, "checked_bag": False, "heavy_luggage": True, "preferred_transport": "taxi",
@@ -666,33 +666,75 @@ def test_onboarding_is_per_user_and_options_are_per_trip(db):
     assert a.post("/options", json=settings).is_success
     assert a.post("/onboarding/done").is_success
     assert a.post("/onboarding/done").is_success
-    assert trip(other)["onboarded"] and trip(other)["traveler"]["max_extra_cost"] == 50000
+    assert not trip(other)["onboarded"] and trip(other)["traveler"]["max_extra_cost"] == 50000
     trip_memory._active.clear()
     restored = trip(a)
     assert restored["onboarded"] and settings.items() <= restored["traveler"].items()
     assert not trip(b)["onboarded"]
-    assert trip(start())["onboarded"]
+    assert not trip(start())["onboarded"]
 
 
-def onboard(c, options, revision=-1):
-    return c.post("/onboarding/done", json={"options": options, "shared_revision": revision})
+def onboard(c, options):
+    return c.post("/onboarding/done", json={"options": options})
+
+
+def share(c, options):
+    """설정 화면의 기본 취향 저장. 온보딩은 공통 취향을 바꾸지 않는다."""
+    now = trip(c)
+    return c.post("/preferences", json={"options": {**now["shared"], **options}, "revision": now["shared_revision"]})
+
+
+def test_onboarding_answers_stay_in_their_trip(db):
+    a, other = start(), start()
+    answers = {"max_extra_cost": 10000, "checked_bag": False, "place_interests": ["art", "cafe"]}
+    assert not trip(a)["onboarded"]
+    done = onboard(a, answers).json()
+    assert done["onboarded"] and answers.items() <= done["traveler"].items() and not done["shared"]
+    assert set(done["overrides"]) == {"max_extra_cost", "checked_bag"}
+    trip_memory._active.clear()
+    assert trip(a)["onboarded"] and answers.items() <= trip(a)["traveler"].items()
+    for c in (other, start()):  # 이미 있던 여행도, 새로 연 여행도 따로 묻는다
+        assert not trip(c)["onboarded"] and "place_interests" not in trip(c)["traveler"]
+        assert trip(c)["traveler"]["max_extra_cost"] == 50000
+    made = a.post("/trips", json={"title": "부산"}).json()
+    real = start()
+    real.headers["X-Trip-Id"] = made["instance_id"]  # 실제 여행에는 예시 장소를 추천하지도 넣지도 않는다
+    when = "2030-05-25T10:00"
+    assert real.get("/places/recommendations", params={"at": when}).status_code == 503
+    assert real.post("/items", json={"name": "애월 식당", "at": when, "place_id": "AEWOL-REST"}).status_code == 400
+    assert not made["onboarded"] and "place_interests" not in made["traveler"]
+    for bad in (["bar"], ["art", "art"], "art"):
+        assert onboard(a, {"place_interests": bad}).status_code == 422
+
+
+def test_trip_saved_before_per_trip_onboarding_follows_account(db, monkeypatch):
+    rows, _ = db
+    a = start()
+    assert trip(a)["onboarded"] is False
+    row = rows[a.headers["X-Trip-Id"]]
+    row["memory"].pop("onboarded")
+    row["memory"]["options"]["place_interests"] = ["photo", "cafe"]  # 없어진 종류가 있어도 여행은 열린다
+    trip_memory._active.clear()
+    assert trip(a)["onboarded"] is False and trip(a)["traveler"]["place_interests"] == ["cafe"]
+    monkeypatch.setattr(trip_memory.Store, "onboarded", lambda self: True)
+    trip_memory._active.clear()
+    assert trip(a)["onboarded"] is True
 
 
 def test_both_screens_inherit_and_trip_overrides_survive_restart(db):
     a, b = start(), start("B")
     common = {"decide_style": "pick", "buffer_min": 0, "max_extra_cost": 45000, "allow_flight_change": False,
               "preferred_transport": "taxi", "checked_bag": False, "heavy_luggage": False}
-    response = onboard(a, common)
-    assert response.is_success and response.json()["shared"] == common
-    assert response.json()["overrides"] == []
+    assert share(a, common).is_success
+    assert trip(a)["shared"] == common and trip(a)["overrides"] == []
     assert common.items() <= trip(a)["traveler"].items()
-    assert not trip(b)["shared"] and not trip(b)["onboarded"]
+    assert not trip(b)["shared"]
     local = {"max_extra_cost": 10000, "decide_style": "compare", "buffer_min": 30,
              "preferred_transport": "limousine", "checked_bag": True, "heavy_luggage": True,
              "allow_flight_change": True, "max_transfers": 0, "can_drive": False, "must_keep": []}
     assert a.post("/options", json=local).is_success
     other = start(scenario="S1")
-    assert trip(other)["onboarded"] and common.items() <= trip(other)["traveler"].items()
+    assert common.items() <= trip(other)["traveler"].items()
     assert not trip(other)["overrides"]
     assert trip(other)["traveler"]["max_transfers"] == 1 and "can_drive" not in trip(other)["traveler"]
     trip_memory._active.clear()
@@ -716,10 +758,10 @@ def test_both_screens_inherit_and_trip_overrides_survive_restart(db):
 def test_second_screen_only_preserves_explicit_unknown_and_rejects_invalid_defaults(db):
     a = start()
     for invalid in ({"checked_bag": None}, {"checked_bag": 1}, {"heavy_luggage": 0}, {"preferred_transport": "car"}):
-        assert onboard(a, invalid).status_code == 422
+        assert onboard(a, invalid).status_code == 422 and share(a, invalid).status_code == 422
     assert a.post("/options", json={"checked_bag": None, "preferred_transport": "public"}).is_success
     defaults = {"checked_bag": True, "heavy_luggage": True, "preferred_transport": "taxi"}
-    assert onboard(a, defaults).is_success
+    assert share(a, defaults).is_success
     trip_memory._active.clear()
     assert trip(a)["traveler"]["checked_bag"] is None
     assert trip(a)["traveler"]["preferred_transport"] == "public"
@@ -729,21 +771,21 @@ def test_second_screen_only_preserves_explicit_unknown_and_rejects_invalid_defau
 
 def test_skipped_cards_and_shared_edits_respect_older_trips(db):
     a, other = start(), start()
-    assert onboard(a, {"buffer_min": 0, "allow_flight_change": False}).is_success
+    assert share(a, {"buffer_min": 0, "allow_flight_change": False}).is_success
     assert trip(other)["traveler"]["allow_flight_change"] is False
     assert a.post("/options", json={"max_extra_cost": 50000}).is_success
-    assert onboard(other, {"max_extra_cost": 10000, "allow_flight_change": True}, 0).is_success
-    assert onboard(a, {"preferred_transport": "public"}, 1).is_success
-    assert onboard(a, {}, 2).is_success
+    assert share(other, {"max_extra_cost": 10000, "allow_flight_change": True}).is_success
+    assert share(a, {"preferred_transport": "public"}).is_success
+    assert share(a, {}).is_success
     assert trip(a)["traveler"]["max_extra_cost"] == 50000
     assert trip(a)["traveler"]["allow_flight_change"] is True
     assert trip(a)["shared"] == {"buffer_min": 0, "allow_flight_change": True, "max_extra_cost": 10000,
                                  "preferred_transport": "public"}
     assert trip(other)["traveler"]["preferred_transport"] == "public"
     assert trip(start())["proposals"][0]["alternative_id"] == "ALT-LIMO"
-    assert onboard(a, {"decide_style": "pick"}, 0).status_code == 412
-    assert onboard(a, {"can_drive": True}, 1).status_code == 422
-    assert onboard(a, {"max_transfers": 2}, 1).status_code == 422
+    assert a.post("/preferences", json={"options": {"decide_style": "pick"}, "revision": 0}).status_code == 412
+    assert share(a, {"can_drive": True}).status_code == 422
+    assert share(a, {"max_transfers": 2}).status_code == 422
     assert "decide_style" not in trip(a)["shared"]
 
 
@@ -751,7 +793,7 @@ def test_skipped_cards_and_shared_edits_respect_older_trips(db):
 def test_four_preference_upgrade_preserves_trip_until_released(db, overrides):
     rows, _ = db
     old = start()
-    assert onboard(old, {"max_extra_cost": 45000, "buffer_min": 15}).is_success
+    assert share(old, {"max_extra_cost": 45000, "buffer_min": 15}).is_success
     row = rows[old.headers["X-Trip-Id"]]
     bags = {"checked_bag": False, "heavy_luggage": False, "preferred_transport": "taxi"}
     # 공통 취향 4개 시절에는 짐과 이동 수단을 options에만 저장했다.
@@ -769,7 +811,7 @@ def test_four_preference_upgrade_preserves_trip_until_released(db, overrides):
     # 다른 여행에서 직접 재선택한 공통값보다 기존 여행의 저장값이 우선한다.
     new = start()
     common = {"checked_bag": True, "heavy_luggage": True, "preferred_transport": "limousine"}
-    assert onboard(new, common, 0).is_success
+    assert share(new, common).is_success
     trip_memory._active.clear()
     assert bags.items() <= trip(old)["traveler"].items()
     assert common.items() <= trip(new)["traveler"].items()
@@ -783,7 +825,7 @@ def test_four_preference_upgrade_preserves_trip_until_released(db, overrides):
     assert trip(old)["traveler"]["checked_bag"] is False
     assert trip(old)["traveler"]["heavy_luggage"] is False
     assert "preferred_transport" not in trip(old)["overrides"]
-    assert onboard(new, {"preferred_transport": "public"}, trip(new)["shared_revision"]).is_success
+    assert share(new, {"preferred_transport": "public"}).is_success
     trip_memory._active.clear()
     assert trip(old)["traveler"]["preferred_transport"] == "public"
 
@@ -792,12 +834,31 @@ def test_four_preference_upgrade_only_preserves_present_fields(db):
     rows, _ = db
     a = start()
     rows[a.headers["X-Trip-Id"]]["memory"] = {"options": {"checked_bag": None}, "overrides": []}
-    assert onboard(start(), {"checked_bag": True, "preferred_transport": "taxi"}).is_success
+    assert share(start(), {"checked_bag": True, "preferred_transport": "taxi"}).is_success
     trip_memory._active.clear()
     restored = trip(a)
     assert restored["overrides"] == ["checked_bag"]
     assert restored["traveler"]["checked_bag"] is None
     assert restored["traveler"]["preferred_transport"] == "taxi"
+
+
+def test_first_pick_reason_uses_only_what_the_traveler_chose(db):
+    def why(c):
+        return trip(c)["steps"][0]["shown"].get("why")
+
+    a = start()
+    assert why(a) is None
+    assert onboard(a, {"preferred_transport": "taxi", "max_extra_cost": 10000}).is_success
+    saved = why(a)
+    assert saved["title"] == "택시가 편하다고 하셨지만, 1만 원 한도를 넘어서 리무진 버스를 추천해요."
+    trip_memory._active.clear()
+    assert why(a) == saved  # 다시 열어도 같다
+    assert why(start()) is None  # 온보딩 답은 그 여행에만 남는다(#297)
+    assert share(start(), {"preferred_transport": "taxi", "max_extra_cost": 10000}).is_success
+    assert why(start()) == saved  # 설정에서 저장한 공통 취향은 새 여행도 물려받는다
+    assert why(start("B")) is None
+    assert a.post("/options", json={"preferred_transport": "limousine"}).is_success
+    assert why(a)["title"] == "리무진이 좋다고 하셔서 리무진 버스를 추천해요."
 
 
 def test_unversioned_seven_preference_trip_keeps_its_explicit_list():
@@ -815,7 +876,7 @@ def test_legacy_memory_keeps_own_options_without_promoting_them(db):
     memory["options"].update(max_extra_cost=35000, buffer_min=0)
     trip_memory._active.clear()
     assert trip(a)["shared"] == {}
-    assert onboard(start(), {"max_extra_cost": 10000, "buffer_min": 30}).is_success
+    assert share(start(), {"max_extra_cost": 10000, "buffer_min": 30}).is_success
     assert trip(a)["traveler"]["max_extra_cost"] == 35000
     assert trip(a)["traveler"]["buffer_min"] == 0
     assert trip(start())["traveler"]["max_extra_cost"] == 10000
@@ -898,6 +959,26 @@ def test_personal_gmail_verifies_owner_before_listing(db, personal_inbox):
     assert a.get("/bookings").status_code == 403
 
 
+def test_gmail_reconnect_only_resets_own_poll(db, personal_inbox, monkeypatch):
+    monkeypatch.setattr(api, "monotonic", lambda: 100)
+    a, b = start(), start("B")
+    for client, account in ((a, "A"), (b, "B")):
+        gmail(client, "fake-" + account)
+        card, = client.get("/bookings").json()["cards"]
+        created = client.post("/trip", json={"selected": {card["id"]: {}}}).json()
+        client.headers["X-Trip-Id"] = created["instance_id"]
+        trip(client)
+    db[1]["delay"] = "2027년 1월 15일 RR901편 도착 시각 10:40에서 12:40으로 변경"
+    personal_inbox.clear()
+    gmail(a, "fake-A")
+    assert "notice" in trip(a)["gmail_monitor"]
+    assert "notice" not in trip(b)["gmail_monitor"]
+    gmail(a, "fake-A")
+    assert "notice" in trip(a)["gmail_monitor"]
+    assert personal_inbox.count(("A", "messages/delay")) == 1
+    assert ("B", "messages") not in personal_inbox
+
+
 def test_personal_gmail_period_isolation_create_restore(db, personal_inbox):
     a, b = start(), start("B")
     gmail(a, "fake-A")
@@ -974,7 +1055,8 @@ def test_personal_gmail_jeju_has_no_demo_operations_after_restore(db, personal_i
 
 
 @pytest.mark.parametrize(("account", "error"), [("expired", "reconnect"), ("B", "reconnect"), ("down", "unavailable")])
-def test_personal_gmail_monitor_error_stays_in_request(db, personal_inbox, account, error):
+def test_personal_gmail_monitor_error_stays_in_request(db, personal_inbox, account, error, monkeypatch):
+    monkeypatch.setattr(api, "monotonic", lambda: 100)
     c = start()
     gmail(c, "fake-A")
     card, = c.get("/bookings").json()["cards"]
@@ -984,8 +1066,14 @@ def test_personal_gmail_monitor_error_stays_in_request(db, personal_inbox, accou
     failed = trip(c)
     assert failed["gmail_monitor"]["error"] == error and failed["items"] == created["items"]
     assert "private error" not in str(failed)
+    db[1]["delay"] = "2027년 1월 15일 RR901편 도착 시각 10:40에서 12:40으로 변경"
     gmail(c, "fake-A")
-    assert "error" not in trip(c)["gmail_monitor"]
+    count = personal_inbox.count(("A", "messages"))
+    monitor = trip(c)["gmail_monitor"]
+    assert "error" not in monitor and not monitor.get("checking")
+    assert monitor["notice"]["after"].endswith("12:40:00+09:00")
+    trip(c)
+    assert personal_inbox.count(("A", "messages")) == count + 1
     assert "gmail_monitor" not in str(db[0])
 
 
@@ -1358,14 +1446,12 @@ def test_checked_uncertain_card_and_stale_selection(db, booking_fixture):
     assert a.post("/trip", json={"selected": {cards[0]["id"]: {}}}).status_code == 412
 
 
-def test_created_booking_trip_inherits_only_shared_taste(db, booking_fixture):
+def test_created_booking_trip_keeps_answers_given_while_preparing(db, booking_fixture):
     a, b = start(), start("B")
     original = a.headers["X-Trip-Id"]
-    defaults = {"max_extra_cost": 48000, "buffer_min": 15, "preferred_transport": "taxi",
-                "checked_bag": False, "heavy_luggage": False}
-    assert onboard(a, defaults).is_success
-    assert a.post("/options", json={"max_extra_cost": 45000}).is_success
-    assert a.post("/onboarding/done").is_success
+    answers = {"max_extra_cost": 45000, "buffer_min": 15, "preferred_transport": "taxi", "checked_bag": False,
+               "heavy_luggage": False, "place_interests": ["cafe"]}
+    assert onboard(a, answers).is_success
     assert reject(a, trip(a)["proposals"][0]["proposal_id"]).is_success
     assert a.post("/options", json={"preferred_transport": "limousine", "checked_bag": True}).is_success
     hotel = next(c for c in a.get("/bookings").json()["cards"] if c["kind"] == "hotel")
@@ -1374,8 +1460,10 @@ def test_created_booking_trip_inherits_only_shared_taste(db, booking_fixture):
     assert result.is_success, result.text
     new = result.json()
     assert new["scenario_id"] == "custom" and new["instance_id"] != original
-    assert new["onboarded"] and new["traveler"]["max_extra_cost"] == 48000
-    assert defaults.items() <= new["traveler"].items() and not new["overrides"]
+    answers.update(preferred_transport="limousine", checked_bag=True)
+    assert new["onboarded"] and answers.items() <= new["traveler"].items() and not new["shared"]
+    again = a.post("/trip", json=selection).json()  # 같은 준비 화면에서 또 만든 여행은 다시 묻는다
+    assert not again["onboarded"] and "place_interests" not in again["traveler"]
     assert not new["preferences_log"] and not new["proposals"] and not new["chat"]
     assert len(trip(a)["preferences_log"]) == 1
     a.headers["X-Trip-Id"] = new["instance_id"]
@@ -2215,11 +2303,7 @@ def test_authenticated_trip_weather_panel_follows_watch_and_correction(db, monke
     api._weather.tick()
     assert trip(a)["weather"]["watches"][0]["peak_pct"] == 10
     assert not travel_blocked()
-    assert a.post("/weather/watch", json={**watch, "action": "stop"}).is_success
-    assert not trip(a)["weather"]["watches"] and len(trip(a)["weather"]["history"]) == 1
-    trip_memory._active.clear()
-    assert not trip(a)["weather"]["watches"]
-    assert a.post("/weather/watch", json=watch).is_success
+    assert len(trip(a)["weather"]["history"]) == 1
     assert a.post("/trip/finish").is_success
     assert "weather_area" not in str(rows[watch["trip_key"]]["itinerary"])
     trip_memory._active.clear()
@@ -2233,6 +2317,7 @@ def test_public_chat_live_budget(db, monkeypatch):
     from unittest.mock import Mock
 
     _, flags = db
+    monkeypatch.setenv("REROUTE_CHAT_AGENT", "0")  # 루티 에이전트를 끈 서버의 기존 해석 경로
     monkeypatch.setattr(chat, "interpret", interpret)
     monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://example.onrender.com")
     monkeypatch.setenv("REROUTE_MODE", "replay")
@@ -2280,6 +2365,71 @@ def test_public_chat_live_budget(db, monkeypatch):
     monkeypatch.setenv("REROUTE_CHAT_LIVE", "0")
     a.post("/chat", json={"text": body["text"]}).raise_for_status()
     make.assert_called_with("cached", ambiguous=False)
+
+
+def test_place_tastes_and_place_id_survive_restore(db, monkeypatch):
+    # 상재 리뷰(#303): 다시 열어도 장소 취향과 고른 장소가 남아 같은 곳을 또 추천·추가하지 않는다
+    monkeypatch.setenv("REROUTE_MODE", "cached")
+    c = start(scenario="S1")
+    for name, value in (("pace", "slow"), ("place_budget", "low"), ("place_interests", ["sea"])):
+        assert c.post("/options", json={"name": name, "value": value}).status_code == 200
+    r = c.post("/items", json={"name": "x", "at": "2027-05-25T10:00", "place_id": "HAMDEOK-BEACH"})
+    assert r.status_code == 200, r.text
+    trip_memory._active.clear()
+    opened = trip(c)
+    assert {k: opened["traveler"].get(k) for k in ("pace", "place_budget", "place_interests")} \
+        == {"pace": "slow", "place_budget": "low", "place_interests": ["sea"]}
+    assert [i.get("place_id") for i in opened["items"] if i["id"].startswith("USR-")] == ["HAMDEOK-BEACH"]
+    recs = c.get("/places/recommendations", params={"at": "2027-05-25T16:30", "category": "sea"}).json()
+    assert "HAMDEOK-BEACH" not in [p["id"] for p in recs["places"]]
+    dup = c.post("/items", json={"name": "x", "at": "2027-05-25T16:30", "place_id": "HAMDEOK-BEACH"})
+    assert (dup.status_code, dup.json()) == (400, {"error": "함덕해수욕장은 이미 일정에 있어요."})
+
+
+def test_public_owner_chat_runs_routie(db, monkeypatch):
+    """공개 서버의 기본은 cached지만, 로그인한 여행의 채팅은 루티 에이전트가 답한다."""
+    from test_routie import _call, _model
+
+    from reroute.agent import routie
+
+    _, flags = db
+    monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://example.onrender.com")
+    monkeypatch.setenv("REROUTE_MODE", "replay")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-only")
+    monkeypatch.setenv("LLM_MODEL", "test-model")
+    monkeypatch.setenv("LLM_MODEL_LARGE", "test-model")
+    monkeypatch.setenv("REROUTE_CHAT_LIVE", "1")
+    monkeypatch.setattr(chat.agent.config, "MODEL_SMALL", "test-model")
+    monkeypatch.setattr(chat.agent.config, "MODEL_LARGE", "test-model")
+    monkeypatch.setattr(api, "_USED", {"day": None, "calls": 0})
+    modes = []
+
+    def make(mode):
+        modes.append(mode)
+        return _model(_call("get_trip_status"), _call("RoutieReply", {"result_ids": ["R1"]}, "2"))
+
+    monkeypatch.setattr(routie, "make_model", make)
+    a = start()
+    flags["budget"] = 0
+    out = a.post("/chat", json={"text": "내 일정이 전부 괜찮은지 한 번에 살펴봐 줘"}).json()
+    assert out["by"] == "agent" and out["agent"]["tools"] == ["get_trip_status"], out
+    assert modes == ["replay"] and out["trip"]["mode"] == "cached"  # 채팅만 실제 모델, 후속 이벤트는 녹화 재생
+    assert flags["budget"] == 2  # 모델을 부를 때마다 계정별 한도 1회
+    # 한도가 끝나면 모델을 부르지 않고 규칙으로 답한다
+    flags["budget"] = api.DAILY_LLM_CALLS
+    limited = a.post("/chat", json={"text": "내 일정이 전부 괜찮은지 다시 살펴봐 줘"}).json()
+    assert limited["by"] == "rules" and limited["agent"]["fallback"] == "limit"
+    assert flags["budget"] == api.DAILY_LLM_CALLS
+    # 도중에 한도가 끝나도 넘겨 부르지 않는다
+    flags["budget"] = api.DAILY_LLM_CALLS - 1
+    partial = a.post("/chat", json={"text": "내 일정이 전부 괜찮은지 또 살펴봐 줘"}).json()
+    assert partial["agent"]["fallback"] == "limit" and partial["agent"]["llm_calls"] == 1
+    assert flags["budget"] == api.DAILY_LLM_CALLS
+    # 실제 채팅을 끈 서버에서는 에이전트도 돌지 않는다
+    monkeypatch.setenv("REROUTE_CHAT_LIVE", "0")
+    built = len(modes)
+    assert "agent" not in a.post("/chat", json={"text": "예산 3만 원으로"}).json()
+    assert len(modes) == built
 
 
 @pytest.fixture
@@ -2382,7 +2532,12 @@ def background_mail(monkeypatch, personal_inbox, db):
 
         def list(self, **kw):
             assert kw["maxResults"] in (8, 100) and "지연" in kw["q"]
-            return call({"messages": [{"id": i} for i in reversed(status.ids[-kw["maxResults"]:])]})
+            start_at = int(kw.get("pageToken", 0))
+            stop_at = start_at + min(kw["maxResults"], getattr(status, "page_size", 100))
+            page = {"messages": [{"id": i} for i in status.ids[::-1][start_at:stop_at]]}
+            if stop_at < len(status.ids):
+                page["nextPageToken"] = str(stop_at)
+            return call(page)
 
         def get(self, id, **kw):
             status.called.append(id)
@@ -2548,6 +2703,165 @@ def test_offline_gmail_remove_keeps_shared_demo_watch(background_mail, monkeypat
     assert g.client.post("/gmail/watch", headers=g.headers).is_success
     assert g.client.delete("/gmail/watch").is_success
     assert not g.rows and g.stopped == 0
+
+
+def test_tab_gmail_reads_unseen_news_across_pages(background_mail, monkeypatch):
+    """탭에서 누락 복구 도중 실패해도 다음 조회 때 같은 묶음부터 다시 읽는다."""
+    g = background_mail
+    gmail(g.client, "fake-A")
+    now = [1000]
+    monkeypatch.setattr(api, "monotonic", lambda: now[0])
+    g.add("first", "2027년 1월 15일 RR901편 도착 시각 10:40에서 11:40으로 변경")
+    for i in range(7):
+        g.add(f"unsigned{i}", "다른 소식", trusted=False)
+    g.add("last", "2027년 1월 15일 RR901편 도착 시각 11:40에서 13:10으로 변경")
+    reads = []
+    failed = False
+
+    def get(client, path, **params):
+        nonlocal failed
+        if path == "profile":
+            return {"emailAddress": "a@example.test"}
+        if path == "messages":
+            assert params["q"] == api.personal_gmail._NEWS
+            if "pageToken" not in params:
+                return {"messages": [{"id": i} for i in g.ids[::-1][:5]], "nextPageToken": "second"}
+            assert params["pageToken"] == "second"
+            return {"messages": [{"id": i} for i in g.ids[::-1][4:]]}
+        mid = path.split("/")[1]
+        reads.append(mid)
+        if mid == "first" and not failed:
+            failed = True
+            raise httpx.ReadTimeout("다시 시도")
+        return g.mails[mid]
+
+    monkeypatch.setattr(api.personal_gmail, "_get", get)
+    first = trip(g.client)
+    assert reads == g.ids[::-1][:8]
+    assert first["gmail_monitor"]["notice"] == {"flight": "RR901", "unclear": True}
+    now[0] += 61
+    assert trip(g.client)["gmail_monitor"]["error"] == "unavailable"
+    now[0] += 61
+    assert trip(g.client)["gmail_monitor"]["notice"]["after"].endswith("13:10:00+09:00")
+    now[0] += 61
+    trip(g.client)
+    assert reads == [*reversed(g.ids), "first"]
+    # 새 메일과 서버 재시작 뒤의 복구 모두 확인한다.
+    g.add("latest", "2027년 1월 15일 RR901편 도착 시각 13:10에서 14:10으로 변경")
+    now[0] += 61
+    assert trip(g.client)["gmail_monitor"]["notice"]["after"].endswith("14:10:00+09:00")
+    assert reads[-1:] == ["latest"]
+    trip_memory._active.clear()
+    trip(g.client)
+    now[0] += 61
+    assert trip(g.client)["gmail_monitor"]["notice"] == {"flight": "RR901", "unclear": True}
+    now[0] += 61
+    assert trip(g.client)["gmail_monitor"]["notice"]["after"].endswith("14:10:00+09:00")
+
+
+def test_tab_gmail_prioritizes_latest_delay_after_restart(background_mail, monkeypatch):
+    g = background_mail
+    gmail(g.client, "fake-A")
+    for i in range(40):
+        g.add(f"other{i}", "무관한 변경 공지")
+    g.add("latest", "2027년 1월 15일 RR901편 도착 시각 10:40에서 20:40으로 변경")
+    reads = []
+
+    def get(client, path, **params):
+        if path == "profile":
+            return {"emailAddress": "a@example.test"}
+        if path == "messages":
+            return {"messages": [{"id": i} for i in reversed(g.ids)]}
+        mid = path.split("/")[1]
+        reads.append(mid)
+        return g.mails[mid]
+
+    monkeypatch.setattr(api.personal_gmail, "_get", get)
+    for restart in (False, True):
+        if restart:
+            trip_memory._active.clear()
+            trip(g.client)  # 저장된 여행을 먼저 복원한 뒤 조회 차례가 온다.
+            reads.clear()
+        assert trip(g.client)["gmail_monitor"]["notice"]["after"].endswith("20:40:00+09:00")
+        assert reads == g.ids[::-1][:8]
+
+
+def test_offline_gmail_push_preempts_pending_batch(background_mail, monkeypatch):
+    from reroute import gmail_watch as watch
+
+    g = background_mail
+    for i in range(12):
+        g.add(f"other{i}", "무관한 변경 공지")
+    assert g.client.post("/gmail/watch", headers=g.headers).is_success
+    monkeypatch.setattr(watch.gmail_push, "added_since",
+                        lambda users, cursor: (set(g.ids[int(cursor) - 100:]), str(g.cursor)))
+    watch.drain()
+    row, = g.rows.values()
+    assert len(watch._open(row)["pending"]) == 4
+    g.add("latest", "2027년 1월 15일 RR901편 도착 시각 10:40에서 20:40으로 변경")
+    assert g.signal().is_success
+    g.now += 5
+    watch.drain()
+    assert trip(g.client)["gmail_monitor"]["notice"]["after"].endswith("20:40:00+09:00")
+    assert [mid for mid in g.called if mid in g.ids] == [*g.ids[:8], "latest", *g.ids[8:12]]
+    assert row["cursor"] == str(g.cursor) and not watch._open(row)["pending"]
+
+
+@pytest.mark.parametrize("expired", [False, True])
+def test_offline_gmail_recovery_pages_past_eight_messages(background_mail, expired, monkeypatch):
+    """최초 조회와 이력 만료 모두 이전 페이지의 지연을 놓치지 않는다."""
+    from reroute import gmail_watch as watch
+
+    g = background_mail
+    g.page_size = 4
+    assert g.client.post("/gmail/watch", headers=g.headers).is_success
+    if expired:
+        watch.drain()
+        g.expired = True
+    g.add("first", "2027년 1월 15일 RR901편 도착 시각 10:40에서 11:40으로 변경")
+    for i in range(7):
+        g.add(f"other{i}", "다른 소식")
+    g.add("last", "2027년 1월 15일 RR901편 도착 시각 11:40에서 13:10으로 변경")
+    # 최초 감지 전에 받은 메일은 변경 이력에 없다.
+    if not expired:
+        monkeypatch.setattr(watch.gmail_push, "added_since", lambda users, cursor: (set(), str(g.cursor)))
+    g.signal()
+    watch.drain()
+    assert len([m for m in g.called if m in g.ids]) == 8
+    g.now += 5
+    watch.drain()
+    assert trip(g.client)["gmail_monitor"]["notice"]["after"].endswith("13:10:00+09:00")
+    g.now += 300
+    watch.drain()
+    assert [m for m in g.called if m in g.ids] == g.ids
+
+
+def test_offline_gmail_recovery_does_not_repeat_large_inbox(background_mail, monkeypatch):
+    """처리한 128통보다 많은 결과가 있어도 다음 복구 때 앞부분을 또 읽지 않는다."""
+    from reroute import gmail_watch as watch
+
+    g = background_mail
+    assert g.client.post("/gmail/watch", headers=g.headers).is_success
+    for i in range(129):
+        g.add(f"other{i}", "여행과 무관한 소식")
+    monkeypatch.setattr(watch.gmail_push, "added_since", lambda users, cursor: (set(), str(g.cursor)))
+    for _ in range(17):
+        watch.drain()
+        g.now += 5
+    g.now += 300
+    watch.drain()
+    assert [m for m in g.called if m in g.ids] == g.ids
+
+
+def test_gmail_search_handles_page_overlap_and_stalled_cursor():
+    def fetch(**params):
+        if not params.get("pageToken"):
+            return {"messages": [{"id": "new"}, {"id": "new"}], "nextPageToken": "next"}
+        return {"messages": [{"id": "old"}, {"id": "other"}], "nextPageToken": "next"}
+
+    assert api.personal_gmail.news_ids(fetch, {"new", "old"}) == ["old", "new"]
+    with pytest.raises(ValueError, match="페이지"):
+        api.personal_gmail.news_ids(fetch)
 
 
 def test_offline_gmail_missed_notification_retry_and_revoke(background_mail):
@@ -2746,6 +3060,211 @@ def test_offline_gmail_deep_agent_picks_one_conflict(background_mail, db, monkey
     assert len(calls) == 4
 
 
+def test_gmail_checking_until_first_poll_after_restart(background_mail):
+    c = background_mail.client
+    gmail(c, "fake-A")
+    trip_memory._active.clear()
+    first = trip(c)["gmail_monitor"]
+    assert first["checking"] and "notice" not in first
+    checked = trip(c)["gmail_monitor"]
+    assert not checked.get("checking") and not checked.get("error") and "notice" not in checked
+
+
+def test_gmail_return_notice_keeps_outbound_warnings(background_mail, db, monkeypatch):
+    from reroute import gmail_watch as watch
+
+    monkeypatch.setenv("REROUTE_GMAIL_LIVE", "0")
+    g = background_mail
+    c = g.client
+    archive = db[0][c.headers["X-Trip-Id"]]["itinerary"]
+    archive["items"].extend([
+        {"id": "USR-1", "type": "appointment", "name": "약속", "at": "2027-01-15T19:00:00+09:00"},
+        {"id": "BOOK-return", "type": "flight", "flight": "RR902", "name": "귀국편",
+         "depart": "2027-01-17T09:30:00+09:00", "arrive": "2027-01-17T10:40:00+09:00"},
+        {"id": "USR-2", "type": "ticket", "name": "공연", "at": "2027-01-17T12:10:00+09:00"},
+    ])
+    trip_memory._active.clear()
+    assert c.post("/gmail/watch", headers=g.headers).is_success
+
+    def change(mid, day, flight, before, after):
+        g.add(mid, f"2027년 1월 {day}일 {flight}편 도착 시각 {before}에서 {after}으로 변경")
+        assert g.signal().status_code == 204
+        watch.drain()
+        return trip(c)["gmail_monitor"]
+
+    assert change("out", 15, "RR901", "10:40", "20:40")["notice"]["warnings"] == {"USR-1": "약속 시각 초과"}
+    monitor = change("back", 17, "RR902", "10:40", "12:40")
+    assert monitor["notice"]["flight"] == "RR902"
+    assert monitor["notice"]["warnings"] == {"USR-1": "약속 시각 초과", "USR-2": "입장 시각 초과"}
+    assert {n["flight"]: list(n["warnings"]) for n in monitor["notices"]} == {"RR901": ["USR-1"], "RR902": ["USR-2"]}
+    session = next(iter(trip_memory._active.values()))
+    answer = chat.status_text(session["state"], "USR-1", api._chat_news(session))
+    assert "RR901" in answer and "약속 시각 초과" in answer and "RR902" not in answer
+    trip_memory._active.clear()
+    assert trip(c)["gmail_monitor"]["notice"]["warnings"] == monitor["notice"]["warnings"]
+    fixed = change("fixed", 15, "RR901", "20:40", "10:40")
+    assert fixed["notice"]["warnings"] == {"USR-2": "입장 시각 초과"}
+
+
+@pytest.mark.parametrize("round_trip", [False, True])
+def test_chat_reports_unchecked_lunch_on_its_own_flight(background_mail, db, monkeypatch, round_trip):
+    from reroute import gmail_watch as watch
+
+    monkeypatch.setenv("REROUTE_GMAIL_LIVE", "0")
+    g = background_mail
+    c = g.client
+    items = db[0][c.headers["X-Trip-Id"]]["itinerary"]["items"]
+    time = "13:10" if round_trip else "12:56"
+    items.append({"id": "lunch", "type": "appointment", "name": "점심", "at": f"2027-01-15T{time}:00+09:00"})
+    if round_trip:
+        items.extend([
+            {"id": "back", "type": "flight", "flight": "RR902", "name": "귀국편",
+             "depart": "2027-01-17T09:30:00+09:00", "arrive": "2027-01-17T10:40:00+09:00"},
+            {"id": "show", "type": "ticket", "name": "공연", "at": "2027-01-17T12:10:00+09:00"},
+        ])
+    else:
+        items.append({"id": "car", "type": "rental", "name": "렌터카", "pickup_at": "2027-01-15T11:40:00+09:00"})
+    trip_memory._active.clear()
+    assert c.post("/gmail/watch", headers=g.headers).is_success
+    for day, flight in ([(15, "RR901"), (17, "RR902")] if round_trip else [(15, "RR901")]):
+        g.add(flight, f"2027년 1월 {day}일 {flight}편 도착 시각 10:40에서 12:40으로 변경")
+        assert g.signal().status_code == 204
+        watch.drain()
+        trip(c)
+    session = next(iter(trip_memory._active.values()))
+    news = api._chat_news(session)
+    answer = chat.status_text(session["state"], "lunch", news)
+    assert "RR901" in answer and "RR902" not in answer
+    assert "아직 확인하지 못했어요" in answer and "점심: 예약대로" not in answer
+    if round_trip:
+        show = chat.status_text(session["state"], "show", news)
+        assert "RR902" in show and "입장 시각 초과" in show and "제시간에 도착할 수 있을지" not in show
+    else:
+        assert "픽업 시각 초과" in answer
+
+
+def test_personal_gmail_same_day_return_keeps_missed_lunch(background_mail, db, monkeypatch):
+    from reroute import gmail_watch as watch
+
+    monkeypatch.setenv("REROUTE_GMAIL_LIVE", "0")
+    g = background_mail
+    c = g.client
+    items = db[0][c.headers["X-Trip-Id"]]["itinerary"]["items"]
+    items.extend([
+        {"id": "lunch", "type": "appointment", "name": "점심", "at": "2027-01-15T11:40:00+09:00"},
+        {"id": "back", "type": "flight", "flight": "RR902", "name": "귀국편",
+         "depart": "2027-01-15T20:00:00+09:00", "arrive": "2027-01-15T21:10:00+09:00"},
+        {"id": "late", "type": "appointment", "name": "귀가", "at": "2027-01-15T21:30:00+09:00"},
+    ])
+    trip_memory._active.clear()
+    assert c.post("/gmail/watch", headers=g.headers).is_success
+    g.add("RR901", "2027년 1월 15일 RR901편 도착 시각 10:40에서 12:40으로 변경")
+    assert g.signal().status_code == 204
+    watch.drain()
+    trip(c)
+    session = next(iter(trip_memory._active.values()))
+    assert not session["state"].legs
+    news = api._chat_news(session)
+    answer = chat.status_text(session["state"], "lunch", news)
+    assert "RR901" in answer and "약속 시각 초과" in answer and "점심: 예약대로" not in answer
+    assert not api.gmail_priority.related(session["state"], news, "late")
+
+
+def test_gmail_push_delay_crosses_midnight(background_mail, db, monkeypatch):
+    from reroute import gmail_watch as watch
+
+    monkeypatch.setenv("REROUTE_GMAIL_LIVE", "0")
+    g = background_mail
+    c = g.client
+    archive = db[0][c.headers["X-Trip-Id"]]["itinerary"]
+    archive["items"].append({"id": "USR-1", "type": "appointment", "name": "약속", "at": "2027-01-16T00:10:00+09:00"})
+    trip_memory._active.clear()
+    assert c.post("/gmail/watch", headers=g.headers).is_success
+    for mid, before, after in [("first", "10:40", "20:40"), ("later", "20:40", "00:30")]:
+        g.add(mid, f"2027년 1월 15일 RR901편 도착 시각 {before}에서 {after}으로 변경")
+        assert g.signal().status_code == 204
+        watch.drain()
+        notice = trip(c)["gmail_monitor"]["notice"]
+    assert notice["after"] == "2027-01-16T00:30:00+09:00"
+    assert notice["warnings"] == {"USR-1": "약속 시각 초과"}
+    assert "01/16 00:10 약속" in notice["priority"]
+
+
+def test_gmail_rechecks_confirmed_pickup_after_another_delay(background_mail, db, monkeypatch):
+    from reroute import gmail_watch as watch
+
+    monkeypatch.setenv("REROUTE_GMAIL_LIVE", "0")
+    g = background_mail
+    c = g.client
+    archive = db[0][c.headers["X-Trip-Id"]]["itinerary"]
+    archive["items"].append({"id": "CAR-1", "type": "rental", "name": "렌터카",
+                             "status": "rescheduled", "vendor_status": "confirmed",
+                             "pickup_at": "2027-01-15T22:30:00+09:00"})
+    trip_memory._active.clear()
+    assert c.post("/gmail/watch", headers=g.headers).is_success
+
+    def change(mid, before, after):
+        g.add(mid, f"2027년 1월 15일 RR901편 도착 시각 {before}에서 {after}으로 변경")
+        assert g.signal().status_code == 204
+        watch.drain()
+        return trip(c)["gmail_monitor"]["notice"]
+
+    assert not change("first", "10:40", "20:40")["warnings"]
+    late = change("later", "20:40", "23:30")
+    assert late["warnings"] == {"CAR-1": "픽업 시각 초과"}
+    assert "22:30 렌터카" in late["priority"]
+    trip_memory._active.clear()
+    assert trip(c)["gmail_monitor"]["notice"]["warnings"] == late["warnings"]
+    assert change("equal", "23:30", "22:30")["warnings"] == {"CAR-1": "도착과 동시 · 이동 확인"}
+    assert not change("fixed", "22:30", "20:40")["warnings"]
+
+
+def test_offline_gmail_correction_keeps_only_remaining_conflicts(background_mail, db, monkeypatch):
+    from reroute import gmail_watch as watch
+
+    monkeypatch.setenv("REROUTE_GMAIL_LIVE", "0")
+    g = background_mail
+    c = g.client
+    archive = db[0][c.headers["X-Trip-Id"]]["itinerary"]
+    archive["items"].extend([
+        {"id": "CAR-1", "type": "rental", "name": "렌터카", "pickup_at": "2027-01-15T11:40:00+09:00"},
+        {"id": "USR-1", "type": "appointment", "name": "저녁 약속", "at": "2027-01-15T19:00:00+09:00"},
+        {"id": "HTL-1", "type": "hotel", "name": "숙소", "checkin_until": "2027-01-15T22:00:00+09:00"},
+    ])
+    trip_memory._active.clear()
+    assert c.post("/gmail/watch", headers=g.headers).is_success
+
+    def change(before, after, mid):
+        g.add(mid, f"2027년 1월 15일 RR901편 도착 시각 {before}에서 {after}으로 변경")
+        assert g.signal().status_code == 204
+        watch.drain()
+        result = trip(c)
+        notice = result["gmail_monitor"]["notice"]
+        assert notice["after"].endswith(f"{after}:00+09:00")
+        assert notice["before"].endswith("10:40:00+09:00")  # 홈의 늦어짐·앞당겨짐은 직전 공지가 아니라 예약 시각 기준
+        return notice.get("priority", "")
+
+    assert "19:00 약속" in change("10:40", "20:40", "first")
+    assert "22:00 숙소" in change("20:40", "22:30", "later")
+    priority = change("22:30", "20:40", "corrected")
+    assert "11:40 렌터카" in priority and "19:00 약속" in priority
+    assert "22:00 숙소" not in priority
+    warnings = {"CAR-1": "픽업 시각 초과", "USR-1": "약속 시각 초과", "HTL-1": "마감까지 80분 · 이동 확인"}
+    assert trip(c)["gmail_monitor"]["notice"]["warnings"] == warnings
+    trip_memory._active.clear()
+    restored = trip(c)
+    notice = restored["gmail_monitor"]["notice"]
+    assert notice["priority"] == priority and notice["warnings"] == warnings
+    assert next(i for i in restored["items"] if i["id"] == "CAR-1")["pickup_at"].endswith("11:40:00+09:00")
+    session = next(iter(trip_memory._active.values()))
+    answer = chat.status_text(session["state"], "USR-1", notice)
+    assert "약속 시각 초과" in answer and "마감까지 80분" in answer
+    change("20:40", "19:00", "equal")
+    assert trip(c)["gmail_monitor"]["notice"]["warnings"]["USR-1"] == "도착과 동시 · 이동 확인"
+    assert not change("19:00", "10:40", "on-time")
+    assert not trip(c)["gmail_monitor"]["notice"]["warnings"]
+
+
 def _add_gmail_appointment(c, db):
     # 확인 안내만으로 끝나는 경우와 실제로 조정할 일정이 있는 경우를 구분한다.
     archive = db[0][c.headers["X-Trip-Id"]]["itinerary"]
@@ -2787,7 +3306,10 @@ def test_offline_gmail_cancel_priority(background_mail, db, monkeypatch, proof, 
     step, = view["steps"]
     assert step["decision"] == "hold" and not step["proposal_status"]
     assert step["gmail_priority"]["status"] == status
-    assert ("12:10 약속" in view["gmail_monitor"]["notice"]["priority"]) == (status == "chosen")
+    priority = view["gmail_monitor"]["notice"]["priority"]
+    assert view["gmail_monitor"]["notice"]["warnings"] == {"USR-1": "결항 · 예약 확인"}
+    # 지나는 일정은 늘 코드가 알리고, '먼저 할 일'은 검증된 모델 선택일 때만 말한다
+    assert "12:10 약속" in priority and ("이에요" in priority) == (status == "chosen")
     assert len(calls) == (4 if tools else 1)
     g.add("repeat", "2027년 1월 15일 RR901편 결항되었습니다")
     g.signal()
@@ -2817,16 +3339,203 @@ def test_personal_gmail_priority_in_open_tab(background_mail, db, monkeypatch, m
     step, = result["steps"]
     notice = result["gmail_monitor"]["notice"]
     assert "12:40" in notice["after"] and not step["proposal_status"]
-    if mode in ("cached", "disabled"):
-        assert "priority" not in notice
-    elif mode == "enabled":
-        assert step["gmail_priority"]["origin"] == "tab"
-        assert "12:10 약속" in notice["priority"]
+    assert "12:10 약속" in notice["priority"]  # 모델이 없거나 실패해도 이미 지나는 일정은 알린다
+    if mode == "enabled":
+        assert step["gmail_priority"]["origin"] == "tab" and "이에요" in notice["priority"]
     else:
-        assert "정하지 못했어요" in notice["priority"]
+        assert "이에요" not in notice["priority"] and "정하지 못했어요" not in notice["priority"]
     assert "private" not in str(result)
     trip(c)
     assert len(calls) == api._used_today() == (4 if mode == "enabled" else 0)
+
+
+def test_gmail_corrected_wording_replaces_the_earlier_delay(background_mail):
+    """'변경' 대신 '정정'이라고 쓴 항공사 메일도 최신 도착 시각으로 읽는다."""
+    from reroute import gmail_watch as watch
+
+    g = background_mail
+    assert g.client.post("/gmail/watch", headers=g.headers).is_success
+    watch.drain()
+    for name, text in (("late", "10:40에서 22:30으로 변경되었습니다"), ("fixed", "22:30에서 20:40으로 정정되었습니다")):
+        g.add(name, f"2027년 1월 15일 RR901편 도착 시각이 {text}")
+        g.signal()
+        watch.drain()
+    assert trip(g.client)["gmail_monitor"]["notice"]["after"].endswith("20:40:00+09:00")
+    assert "정정" in api.personal_gmail._NEWS  # 이 말만 있는 메일도 찾아온다
+
+
+def _changes(g, *rows):
+    for name, before, after in rows:
+        g.add(name, f"2027년 1월 15일 RR901편 도착 시각 {before}에서 {after}으로 변경")
+
+
+REVERSED = [("c", "20:40", "22:30"), ("d", "22:30", "20:40"), ("b", "13:10", "20:40"), ("a", "10:40", "13:10")]
+
+
+@pytest.mark.parametrize("together", [True, False])
+@pytest.mark.parametrize("restart", [True, False])
+def test_reversed_gmail_notices_settle_on_the_linked_time(background_mail, together, restart):
+    """#351 앞 공지가 나중에 와도 마지막으로 처리한 13:10이 아니라 이어진 20:40이 남는다."""
+    from reroute import gmail_watch as watch
+
+    g = background_mail
+    c = g.client
+    assert c.post("/gmail/watch", headers=g.headers).is_success
+    watch.drain()
+    for row in [REVERSED] if together else [[r] for r in REVERSED]:
+        _changes(g, *row)
+        g.signal()
+        watch.drain()
+        if restart:
+            trip_memory._active.clear()
+        result = trip(c)
+        if row[-1][0] != "a":  # 직전 시각을 모르는 동안에는 정시로 안심시키지 않는다
+            assert result["gmail_monitor"]["notice"] == {"flight": "RR901", "unclear": True}
+    notice = result["gmail_monitor"]["notice"]
+    assert notice["after"].endswith("20:40:00+09:00") and "unclear" not in notice
+    assert trip(c)["gmail_monitor"]["notice"] == notice
+
+
+def test_withdrawn_offer_keeps_its_mail_in_the_chain_after_restart(background_mail, db, monkeypatch):
+    """철회된 제안의 공지를 건너뛰면 뒤 공지가 이어지지 않아, 재시작 뒤 지금 추천까지 사라졌다."""
+    from reroute import gmail_watch as watch
+    from reroute.pipeline import routes
+
+    ride = {"minutes": 50, "fare": 39200, "basis": "출발 시각 예측", "provider": "카카오내비"}
+    monkeypatch.setattr(routes, "leg_for_mode", lambda *a, **k: ride if a[4] == "taxi" else None)
+    g = background_mail
+    c = g.client
+    db[0][c.headers["X-Trip-Id"]]["itinerary"]["items"] += [
+        {"id": "USR-1", "type": "appointment", "name": "저녁", "at": "2027-01-15T19:00:00+09:00"},
+        {"id": "H-1", "type": "hotel", "name": "숙소", "location": "서귀포시", "checkin_until": "2027-01-15T22:00:00+09:00",
+         "place_coords": {"latitude": 33.24, "longitude": 126.41}}]
+    trip_memory._active.clear()
+    assert c.post("/gmail/watch", headers=g.headers).is_success
+    watch.drain()
+    _changes(g, ("a", "10:40", "13:10"), ("b", "13:10", "20:40"), ("c", "20:40", "22:30"), ("d", "22:30", "20:40"))
+    g.signal()
+    watch.drain()
+
+    def now():
+        result = trip(c)
+        notice = result["gmail_monitor"]["notice"]
+        return [p["status"] for p in result["proposals"]], notice.get("after", "")[11:16], result["proposals"][-1]["source_event_id"]
+
+    before = now()
+    assert before[:2] == (["withdrawn", "pending_approval"], "20:40")
+    assert c.post("/chat", json={"text": "비행기 어떻게 됐어?"}).is_success  # 철회된 제안이 여행과 함께 저장된다
+    trip_memory._active.clear()
+    assert now() == before
+    # 약속을 바꾸면 같은 소식의 추천을 다시 만들고 앞 추천은 철회로 남는다. 최신 공지까지 끝난 일로 보면 22:30으로 돌아간다.
+    card = c.post("/chat", json={"text": "저녁 약속 30분 미뤄줘"}).json()["card"]
+    assert c.post("/chat/confirm", json={"card_id": card["card_id"], "ok": True}).is_success
+    edited = now()
+    assert edited == (["withdrawn", "withdrawn", "pending_approval"], "20:40", before[2])
+    for _ in range(2):
+        trip_memory._active.clear()
+        assert now() == edited
+        assert now() == edited  # 다음 조회에서 같은 추천을 또 만들지 않는다
+    # 거절한 뒤에는 앞의 철회 기록 때문에 추천을 되살리지 않는다
+    assert c.post("/reject", json={"proposal_id": trip(c)["proposals"][-1]["proposal_id"]}).is_success
+    trip_memory._active.clear()
+    assert "pending_approval" not in now()[0]
+
+
+def test_old_duplicate_does_not_clear_an_ambiguous_delay(background_mail):
+    from reroute import gmail_watch as watch
+
+    g = background_mail
+    c = g.client
+    assert c.post("/gmail/watch", headers=g.headers).is_success
+    first, again = ("a", "10:40", "20:40"), ("b", "20:40", "22:30")
+    for row, unclear in [(first, False), (again, False), (("c", "22:30", "20:40"), False),
+                         (("b2", *again[1:]), True), (("a2", *first[1:]), True), (("d", "22:30", "21:30"), False)]:
+        _changes(g, row)
+        g.signal()
+        watch.drain()
+        notice = trip(c)["gmail_monitor"]["notice"]
+        assert notice.get("unclear", False) == unclear, row
+        session = next(s for s in trip_memory._active.values() if s["instance_id"] == c.headers["X-Trip-Id"])
+        assert bool(session["gmail_chains"].unclear) == unclear, row  # 승인 차단도 같이 유지한다
+    assert notice["after"].endswith("21:30:00+09:00")
+
+
+def test_reversed_gmail_notices_from_tab_reading(background_mail, monkeypatch):
+    """백그라운드 감지 없이 탭이 읽어도 같은 결과다."""
+    g = background_mail
+    c = g.client
+    _changes(g, *REVERSED)
+    mails = []
+    for mid in g.ids:
+        mail = api.personal_gmail.gmail.parse_mail(base64.urlsafe_b64decode(g.mails[mid]["raw"]),
+                                                   {"air@example.test": {"label": "항공사"}})
+        mails.append(mail.model_copy(update={
+            "record_id": mid, "received_at": datetime.fromtimestamp(int(g.mails[mid]["internalDate"]) / 1000, api.UTC)}))
+    monkeypatch.setattr(api.personal_gmail, "inbox", lambda *a, **k: mails)
+    monkeypatch.setattr(api.trip_memory, "reserve_gmail_poll", lambda *a, **k: api.personal_gmail.NewsPoll(frozenset()))
+    assert trip(c)["gmail_monitor"]["notice"]["after"].endswith("20:40:00+09:00")
+    before = len(trip(c)["steps"])
+    assert len(trip(c)["steps"]) == before  # 다시 읽어도 같은 공지를 또 알리지 않는다
+
+
+def test_reversed_gmail_notices_plan_uses_the_linked_time(background_mail, db, monkeypatch):
+    from reroute import gmail_watch as watch
+
+    g = background_mail
+    c = g.client
+    archive = db[0][c.headers["X-Trip-Id"]]["itinerary"]
+    archive["items"].append({"id": "USR-1", "type": "appointment", "name": "저녁", "at": "2027-01-15T19:00:00+09:00"})
+    archive["items"].append({"id": "CAR-1", "type": "rental", "name": "렌터카", "pickup_at": "2027-01-15T11:40:00+09:00"})
+    trip_memory._active.clear()
+    assert c.post("/gmail/watch", headers=g.headers).is_success
+    watch.drain()
+    calls = _priority_model(monkeypatch, "13:10에서 20:40")
+    for row in [("b", "13:10", "20:40"), ("a", "10:40", "13:10")]:
+        _changes(g, row)
+        g.signal()
+        watch.drain()
+        if row[0] == "b":
+            assert not calls  # 이어지기 전에는 모델에 묻지 않는다
+    row, = g.rows.values()
+    assert list(watch._open(row)["plans"]) == [api.personal_gmail.record_id(watch._open(row)["owner"], "b")]
+    assert "19:00 약속" in trip(c)["gmail_monitor"]["notice"]["priority"]
+
+
+def test_approval_waits_while_flight_notices_conflict(db):
+    c = start()
+    pid = trip(c)["proposals"][0]["proposal_id"]
+    session = next(iter(trip_memory._active.values()))
+    chains = session["gmail_chains"] = api.notice_chain.Chains()
+    chains.unclear.add(next(i.id for i in session["state"].items if i.type == "flight"))
+    for wanted in (pid, "first_proposal"):
+        blocked = c.post("/approve", json={"proposal_id": wanted})
+        assert blocked.status_code == 409 and "도착 시각" in blocked.text
+    assert trip(c)["proposals"][0]["status"] == "pending_approval"
+    next(iter(trip_memory._active.values()))["gmail_chains"].unclear.clear()
+    approved = c.post("/approve", json={"proposal_id": pid})
+    assert approved.is_success, approved.text
+
+
+def test_gmail_notice_gap_asks_and_departure_change_does_not_block(background_mail):
+    from reroute import gmail_watch as watch
+
+    g = background_mail
+    c = g.client
+    assert c.post("/gmail/watch", headers=g.headers).is_success
+    g.add("departure", "2027년 1월 15일 RR901편 출발 시각 09:30에서 11:30으로 변경")
+    _changes(g, ("a", "10:40", "13:10"))
+    g.add("otherday", "2027년 1월 18일 RR901편 도착 시각 15:00에서 18:00으로 변경")
+    g.signal()
+    watch.drain()
+    assert trip(c)["gmail_monitor"]["notice"]["after"].endswith("13:10:00+09:00")
+    _changes(g, ("gap", "15:00", "18:00"))
+    g.signal()
+    watch.drain()
+    assert trip(c)["gmail_monitor"]["notice"]["unclear"]
+    g.add("cancelled", "2027년 1월 15일 RR901편 결항되었습니다")
+    g.signal()
+    watch.drain()
+    assert trip(c)["gmail_monitor"]["notice"]["cancelled"]
 
 
 def _round_trip_delay():
@@ -2855,7 +3564,68 @@ def test_gmail_priority_round_trip_keeps_later_stops(linked):
     assert missed == (["rental"] if linked else []) + ["appointment", "hotel"]
 
 
-def test_gmail_priority_same_day_stops_at_next_flight():
+def test_confirmed_pickup_uses_current_shuttle_and_ignores_old_risks():
+    state, event = _round_trip_delay()
+    flight = api.resolve_flight(state, event)
+    car = next(i for i in state.items if i.type == "rental")
+    car.status, car.vendor_status, car.open_24h = "rescheduled", "confirmed", True
+    car.pickup_at = "2027-05-24T22:30:00+09:00"
+    news = {"after": "2027-05-24T20:40:00+09:00", "at_risk": [car.id]}
+    assert car.id not in api.gmail_priority.warnings(state, flight, news)
+    # 도착 자체는 픽업 전이어도 셔틀을 타고 가면 확정 시각을 넘긴다.
+    news = {"after": "2027-05-24T22:29:00+09:00", "at_risk": []}
+    assert api.gmail_priority.warnings(state, flight, news)[car.id] == "조정 필요"
+    car.status = "cancelled"
+    assert car.id not in api.gmail_priority.warnings(state, flight, news)
+
+
+def test_gmail_priority_midnight_and_ticket():
+    from datetime import timedelta
+
+    from reroute.types import Item
+
+    state, event = _round_trip_delay()
+    flight = api.resolve_flight(state, event)
+    event = event.model_copy(update={"after": event.after + timedelta(hours=1), "body": "도착 18:00에서 00:30으로 변경"})
+    state.items.extend([
+        Item(id="ticket", type="ticket", at="2027-05-24T23:50:00+09:00"),
+        Item(id="next", type="appointment", at="2027-05-25T00:10:00+09:00"),
+        Item(id="near", type="appointment", at="2027-05-25T00:35:00+09:00"),
+        Item(id="later", type="appointment", at="2027-05-25T17:10:00+09:00"),
+    ])
+    news = {"after": event.after.isoformat(), "unknown": True, "at_risk": []}
+    warnings = api.gmail_priority.warnings(state, flight, news)
+    assert warnings["next"] == "약속 시각 초과"
+    assert warnings["ticket"] == "입장 시각 초과"
+    assert warnings["near"] == "약속까지 5분 · 이동 확인"
+    assert "later" not in warnings
+    context = api.gmail_priority.inputs(event, state, {"pass": True})
+    advice = api.gmail_priority.advice(context, None)
+    assert "05/25 00:10 약속" in advice and "23:50 입장권" in advice
+    assert "17:10" not in str(context["schedule"])
+
+
+@pytest.mark.parametrize("linked", [True, False])
+def test_short_unknown_transfer_and_pickup(linked):
+    state, event = _round_trip_delay()
+    flight = api.resolve_flight(state, event)
+    car = next(i for i in state.items if i.id == "CAR-1")
+    car.pickup_at = "2027-05-24T23:35:00+09:00"
+    other = state.items[-1]
+    other.depart = "2027-05-24T23:40:00+09:00"
+    other.arrive = "2027-05-25T00:45:00+09:00"
+    if linked:
+        state.legs.append({"from": flight.id, "to": other.id})
+    else:
+        state.legs = []
+    news = {"after": event.after.isoformat(), "unknown": True, "at_risk": []}
+    warnings = api.gmail_priority.warnings(state, flight, news)
+    assert warnings[car.id] == "픽업까지 5분 · 이동 확인"
+    assert warnings[other.id] == "연결편 출발까지 10분 · 이동 확인"
+
+
+@pytest.mark.parametrize("linked", [True, False])
+def test_gmail_priority_same_day_stops_at_next_flight(linked):
     from reroute.types import Item
 
     state, event = _round_trip_delay()
@@ -2863,8 +3633,11 @@ def test_gmail_priority_same_day_stops_at_next_flight():
     other.depart = "2027-05-24T23:05:00+09:00"
     other.arrive = "2027-05-25T00:15:00+09:00"
     state.items.append(Item(id="other", type="appointment", at="2027-05-24T23:25:00+09:00"))
-    state.legs.extend([{"from": "HTL-1", "to": other.id}, {"from": other.id, "to": "other"},
-                       {"from": "APT-1", "to": "CAR-1"}])
+    if linked:
+        state.legs.extend([{"from": "HTL-1", "to": other.id}, {"from": other.id, "to": "other"},
+                           {"from": "APT-1", "to": "CAR-1"}])
+    else:
+        state.legs = []
     context = api.gmail_priority.inputs(event, state, {"pass": True})
     assert [row["time"] for row in context["schedule"]] == ["19:00", "20:45", "23:00", "23:05"]
 
@@ -2927,6 +3700,23 @@ def test_gmail_priority_verify_without_model(monkeypatch, bag):
     assert not calls and plan["calls"] == api._used_today() == 0
     advice = api.gmail_priority.advice(context, plan)
     assert "공항" in advice and ("짐을 찾고" in advice) == (bag is True)
+
+
+def test_gmail_priority_lists_missed_schedule_without_model():
+    """모델이 없거나 실패해도 새 도착 시각으로 이미 지나는 일정을 시각 순으로 모두 알린다(20:40 도착 사례)."""
+    from reroute.agent import gmail_priority as gp
+
+    context = {"notice": {"type": "flight_arrival_changed", "evidence": "13:10에서 20:40"},
+               "schedule": [{"kind": "appointment", "time": "19:00", "essential": False, "missed": True},
+                            {"kind": "rental", "time": "11:40", "essential": False, "missed": True},
+                            {"kind": "hotel", "time": "22:00", "essential": False, "missed": False}],
+               "options": [1, 2], "checked_bag": None, "buffer_min": None}
+    for plan in (None, {"context": gp.fingerprint(context), "choice": 0, "status": "failed"}):
+        text = gp.advice(context, plan)
+        assert text.index("11:40 렌터카") < text.index("19:00 약속") and "22:00" not in text
+        assert "렌터카 업체에" in text and "동행자에게" in text and "이에요" not in text
+    chosen = gp.advice(context, {"context": gp.fingerprint(context), "choice": 1, "status": "chosen"})
+    assert chosen.startswith("도착 전에 이미 시작되거나 마감되는 일정은 19:00 약속이에요.") and "함께 확인할 일정: 11:40 렌터카" in chosen
 
 
 def _planning_trip():
@@ -2993,7 +3783,9 @@ def test_slack_plans_poll_restart_and_isolation(db, monkeypatch):
     stored = rows[uid]["slack_plans"]
     assert len(stored) == 3 and stored[0]["day"] is None
     assert stored[1]["day_label"] == "1일차" and stored[2]["day"] == "2027-01-15"
-    assert set(stored[0]) == {"summary", "who", "at", "agreed", "objected", "event_id", "day", "day_label", "time", "topic"}
+    assert set(stored[0]) == {"summary", "who", "at", "agreed", "objected", "event_id", "day", "day_label", "time", "topic",
+                              "vote_at"}
+    assert stored[0]["vote_at"] == {"동행자-bbbb": "2026-12-21T14:01:00+09:00", "동행자-cccc": "2026-12-21T14:02:00+09:00"}
     assert not any(word in json.dumps(rows[uid], ensure_ascii=False) for word in ("먹자", "맛있대", "C_PRIVATE", "싫어"))
     assert c.get("/slack/watch").headers["X-Trip-Revision"] == "0"
     assert c.get("/slack/watch", headers={"X-Trip-Revision": "99"}).is_success
@@ -3009,6 +3801,18 @@ def test_slack_plans_poll_restart_and_isolation(db, monkeypatch):
     assert trip(c)["slack"]["plans"] == plans
 
 
+def _reconnect_plans(c, uid):
+    assert c.post("/slack/watch", json={"action": "disconnect"}).is_success
+    trip_memory._active.clear()
+    trip(c)
+    restored = next(s for s in trip_memory._active.values() if s["instance_id"] == uid)
+    watch = restored["slack_watch"] = api.slack_watch.Watch()
+    watch.channel = api.slack_source.Channel("C_PRIVATE", "비공개")
+    watch.generation = uuid4().hex
+    _bind_writer(restored)
+    return restored
+
+
 def test_slack_plan_reconnect_keeps_unseen_votes(db, monkeypatch):
     monkeypatch.delenv("REROUTE_LOCAL_SLACK", raising=False)
     rows, flags = db
@@ -3019,14 +3823,7 @@ def test_slack_plan_reconnect_keeps_unseen_votes(db, monkeypatch):
     _plan_message(session, "싫어", 2, "동행자-cccc")
     before = rows[uid]["slack_plans"]
     writes = flags["plan_writes"]
-    assert c.post("/slack/watch", json={"action": "disconnect"}).is_success
-    trip_memory._active.clear()
-    trip(c)
-    restored = next(s for s in trip_memory._active.values() if s["instance_id"] == uid)
-    watch = restored["slack_watch"] = api.slack_watch.Watch()
-    watch.channel = api.slack_source.Channel("C_PRIVATE", "비공개")
-    watch.generation = uuid4().hex
-    _bind_writer(restored)
+    restored = _reconnect_plans(c, uid)
     _plan_message(restored, root)
     plan, = c.get("/slack/watch").json()["plans"]
     assert plan["agreed"] == ["동행자-bbbb"] and plan["objected"] == ["동행자-cccc"]
@@ -3036,6 +3833,58 @@ def test_slack_plan_reconnect_keeps_unseen_votes(db, monkeypatch):
     trip_memory._active.clear()
     plan, = trip(c)["slack"]["plans"]
     assert plan["agreed"] == ["동행자-bbbb", "동행자-cccc"] and plan["objected"] == ["동행자-dddd"]
+
+
+def test_slack_plan_legacy_vote_only_changes_after_reconnect(db, monkeypatch):
+    monkeypatch.delenv("REROUTE_LOCAL_SLACK", raising=False)
+    rows, flags = db
+    c, uid, session = _planning_trip()
+    root, who = "저녁 7시에 흑돼지 먹자", "동행자-bbbb"
+    _plan_message(session, root)
+    _plan_message(session, "싫어", 2, who)
+    del rows[uid]["slack_plans"][0]["vote_at"]  # #335에서 저장한 기록
+    writes = flags["plan_writes"]
+    restored = _reconnect_plans(c, uid)
+    watch = restored["slack_watch"]
+    watch.archive_at = datetime.fromisoformat("2026-12-21T14:03:00+09:00")
+    _plan_message(restored, root)
+    _plan_message(restored, "좋아", 1, who)
+    assert api.slack_watch.saved_plans(restored)[0].objected == [who]
+    assert flags["plan_writes"] == writes
+    _plan_message(restored, "좋아", 4, who)
+    assert rows[uid]["slack_plans"][0]["agreed"] == [who]
+    assert rows[uid]["slack_plans"][0]["vote_at"][who] == "2026-12-21T14:04:00+09:00"
+
+
+def test_slack_plan_reconnect_ignores_older_vote_per_person(db, monkeypatch):
+    monkeypatch.delenv("REROUTE_LOCAL_SLACK", raising=False)
+    rows, flags = db
+    c, uid, session = _planning_trip()
+    root = "저녁 7시에 흑돼지 먹자"
+    who, other = "동행자-bbbb", "동행자-cccc"
+    _plan_message(session, root)
+    _plan_message(session, "좋아", 1, who)
+    _plan_message(session, "싫어", 2, who)
+    _plan_message(session, "좋아", 5, other)
+    writes = flags["plan_writes"]
+    restored = _reconnect_plans(c, uid)
+    _plan_message(restored, root)
+    _plan_message(restored, "좋아", 1, who)
+    plan, = c.get("/slack/watch").json()["plans"]
+    assert plan["objected"] == [who] and plan["agreed"] == [other]
+    assert flags["plan_writes"] == writes
+    # 같은 반대가 반복돼도 마지막 시각은 갱신한다. 다른 사람의 더 늦은 답글은 영향을 주지 않는다.
+    _plan_message(restored, "싫어", 4, who)
+    assert rows[uid]["slack_plans"][0]["vote_at"][who] == "2026-12-21T14:04:00+09:00"
+    restored = _reconnect_plans(c, uid)
+    _plan_message(restored, root)
+    _plan_message(restored, "좋아", 3, who)
+    assert rows[uid]["slack_plans"][0]["objected"] == [who]
+    _plan_message(restored, "좋아", 6, who)
+    trip_memory._active.clear()
+    plan, = trip(c)["slack"]["plans"]
+    assert not plan["objected"] and set(plan["agreed"]) == {who, other}
+    assert "vote_at" not in plan
 
 
 @pytest.mark.parametrize("action", ["stop", "disconnect"])
@@ -3144,6 +3993,30 @@ def test_slack_start_saves_without_a_followup_request(db, monkeypatch, push):
     assert rows[uid]["revision"] == revision and flags["plan_writes"] == 1
     assert "먹자" not in str(rows[uid])
     assert _kept(c)[0]["summary"] == "1일차 19:00 · 저녁 · 흑돼지"
+
+
+def test_replayed_proposal_does_not_undo_newer_objection(db, monkeypatch):
+    monkeypatch.delenv("REROUTE_LOCAL_SLACK", raising=False)
+    rows, flags = db
+    c, uid, session = _planning_trip()
+    root = "흑돼지 먹자"
+    repeat = "오후 7시에 흑돼지 먹자"
+    who = "동행자-bbbb"
+    _plan_message(session, root)
+    _plan_message(session, repeat, 40, who)
+    _plan_message(session, "싫어", 41, who)
+    before = rows[uid]["slack_plans"][0]
+    assert before["objected"] == [who] and before["time"] == "19:00"
+    writes = flags["plan_writes"]
+    restored = _reconnect_plans(c, uid)
+    _plan_message(restored, root)
+    _plan_message(restored, repeat, 40, who)
+    assert rows[uid]["slack_plans"][0] == before
+    assert flags["plan_writes"] == writes
+    assert c.get("/slack/watch").json()["plans"] == []
+    _plan_message(restored, repeat, 42, who)
+    plan, = c.get("/slack/watch").json()["plans"]
+    assert plan["agreed"] == [who] and not plan["objected"]
 
 
 def test_slack_repeated_plan_keeps_votes_after_reconnect_and_root_deletion(db, monkeypatch):

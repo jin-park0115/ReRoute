@@ -185,10 +185,17 @@ def _risk_note(before: TripState, after: TripState, item_id: str) -> tuple[str, 
     if new is None:
         return "", []
     exit_at = new.new_times.get("airport_exit")
-    if item_id in new.at_risk:
-        when = f" 공항 출발 {_local(exit_at, after):%H:%M}보다 이르러" if exit_at else ""
-        return f"{when} 지각 위험이 있어요.", new.at_risk
     item = next((i for i in after.items if i.id == item_id), None)
+    if item_id in new.at_risk:
+        if not exit_at:
+            return " 지각 위험이 있어요.", new.at_risk
+        at, depart = _local(item.at, after), _local(exit_at, after)
+        # 비행기를 타기 전 약속은 도착 지연 때문에 못 간다고 단정하지 않는다
+        if any(as_utc(at) < as_utc(getattr(f, "depart", None) or f.arrive) for f in _plan_flights(after)):
+            return f" 공항 출발 {depart:%H:%M}보다 이르러 지각 위험이 있어요.", new.at_risk
+        day = "" if at.date() == depart.date() else "%m/%d "
+        return (f" {at:%H:%M}에는 갈 수 없어요. 공항에서 {depart:{day}%H:%M}에 나올 예정이에요. "
+                "그 뒤 시각으로 다시 정해 주세요."), new.at_risk
     if exit_at and item and item.type == "appointment" and getattr(item, "at", None):
         depart = _local(exit_at, after)
         at = _local(item.at, after)
@@ -210,6 +217,11 @@ def _risk_note(before: TripState, after: TripState, item_id: str) -> tuple[str, 
     if old and item_id in old.at_risk:
         return " 지각 위험이 사라져요.", new.at_risk
     return "", new.at_risk
+
+
+def confirm_ask(r: Result, item_id: str, verb: str = "바꿀까요") -> str:
+    """확인 카드의 마지막 질문. 지킬 수 없는 시각이면 권하는 말로 들리지 않게 '그래도'를 붙인다."""
+    return f"{'그래도 ' if item_id in r.at_risk else ''}이렇게 {verb}?"
 
 
 def edit_item(state: TripState, item_id: str, changes: dict[str, Any], now: datetime,
@@ -282,7 +294,8 @@ def add_item(state: TripState, fields: dict[str, Any], now: datetime) -> Result:
     n = 1 + sum(1 for i in state.items if i.id.startswith("USR-"))
     item = Item(id=f"USR-{n}", type="appointment", name=fields["name"], at=_local(fields["at"], state).isoformat(),
                 duration_min=fields.get("duration_min") or DEFAULT_MIN, location=fields.get("location"),
-                added_by="chat", **{k: fields[k] for k in ("opens", "closes") if fields.get(k)})
+                added_by="chat", **{k: fields[k] for k in ("opens", "closes", "place_id", "place_category", "place_near",
+                                                                "kakao", "coords", "place_coords") if fields.get(k)})
     copy = state.model_copy(deep=True)
     copy.items.append(item)
     found = conflicts(copy, item, now)

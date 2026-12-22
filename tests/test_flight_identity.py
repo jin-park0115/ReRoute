@@ -29,7 +29,7 @@ def test_chat_recalculation_keeps_both_warnings(front):
     before = state.model_dump()
     result = schedule.edit_item(state, "APT-1", {"shift_min": -1}, NOW)
     assert set(result.at_risk) == {"CAR-1", "APT-1"}
-    assert "20:50" in result.message and "지각 위험이 있어요" in result.message
+    assert "20:50" in result.message and "20:44에는 갈 수 없어요" in result.message
     assert state.model_dump() == before
 
 

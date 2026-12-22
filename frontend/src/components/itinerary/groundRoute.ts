@@ -59,11 +59,11 @@ export function groundRoute(v: TripView, day: TimelineDay, trip: Trip): GroundRo
   const display = points.some(p => !p) ? 'missing'
     : new Set(points.map(p => p?.join(','))).size < points.length ? 'overlap' : 'map'
   const transport = 'alternative_id' in travel
-    ? trip.alternatives.find(a => a.id === travel.alternative_id)?.name ?? '승인한 이동편'
+    ? travel.name ?? trip.alternatives.find(a => a.id === travel.alternative_id)?.name ?? '승인한 이동편'
     : altName(trip, travel)
   return {
     id, approved, origin, destination, pickup, transport, display,
     budget: v.budget != null ? `추가 예산 ${won(v.budget)}` : '',
-    detail: `${hhmm(travel.arrive, v.tz)} 도착 예상 · ${won(travel.cost)}`,
+    detail: `${hhmm(travel.arrive, v.tz)} 도착 예상 · ${travel.cost === null ? '요금 미확인' : won(travel.cost)}`,
   }
 }

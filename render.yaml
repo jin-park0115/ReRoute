@@ -13,16 +13,18 @@ services:
     envVars:
       - key: REROUTE_PUBLIC  # 공개 서버 잠금(#40·#126): 기본 cached, 채팅 예외 외에는 시연 암호 필요. 반드시 1
         value: "1"
-      - key: REROUTE_CHAT_LIVE  # 여행 소유자의 채팅 의도 해석만 허용
+      - key: REROUTE_CHAT_LIVE  # 여행 소유자의 채팅(루티 Deep Agent 포함)에만 실제 모델 허용
+        value: "1"
+      - key: REROUTE_WEATHER_LIVE  # 야외 일정 예보 감시(Open-Meteo, 키·비용 없음). 추천의 장소·모델 호출은 아래 한도 안에서
         value: "1"
       # 아래는 값을 저장소에 두지 않는다(sync: false). Render 화면에서 직접 넣고, 비워 두면 녹화 재생만 된다
       - key: OPENAI_API_KEY
         sync: false
-      - key: ANTHROPIC_API_KEY  # Claude 모델(claude-…)을 쓸 때만
+      - key: ANTHROPIC_API_KEY  # 팀 구성은 OpenAI만이라 비워 둔다. Claude 모델(claude-…)로 바꿀 때만
         sync: false
       - key: LLM_MODEL          # 예전 이름 OPENAI_MODEL도 동작
         sync: false
-      - key: LLM_MODEL_LARGE    # 애매한 판단 모델(팀 구성: claude-sonnet-5-5). 재생하려면 녹화 때와 같아야 함
+      - key: LLM_MODEL_LARGE    # 애매한 판단 모델(팀 구성 12/21: gpt-6.1-terra, LLM_MODEL은 gpt-6-luna). 재생하려면 녹화 때와 같아야 함
         sync: false
       - key: REROUTE_DEMO_KEY
         sync: false
@@ -49,7 +51,7 @@ services:
       # 외부 지도 API: 공개 서버에서도 부르되 아래 하루 상한과 10분 캐시로 막는다(reroute/external.py)
       - key: REROUTE_GOOGLE_PLACES_KEY   # Google Places·Routes 공용
         sync: false
-      - key: REROUTE_KAKAO_REST_KEY      # 있으면 택시 경로(카카오), 없으면 대중교통(Google Routes)
+      - key: REROUTE_KAKAO_REST_KEY      # 택시(카카오내비)와 국내 대중교통(카카오맵). 없으면 대중교통만 Google Routes로
         sync: false
       - key: REROUTE_DAILY_MAP_CALLS     # 지도 API 하루 호출 상한. 비우면 200
         sync: false

@@ -4,11 +4,18 @@ import json
 from copy import deepcopy
 from pathlib import Path
 
+from reroute.tools.indoor import place_coords
 from reroute.tools.timeutil import parse_aware
 from reroute.tools.weather import Forecast
 from reroute.types import TRAVELER_DEFAULTS, Event, TripState
 
 ROOT = Path(__file__).resolve().parents[2]
+LISTS = ("add_items", "add_legs", "plan", "legs", "alternatives")  # 점(.) 경로가 아니라 목록으로 주는 상태
+ADDED = {  # 추가할 수 있는 예약과 시간 계산에 필요한 항목
+    "flight": {"id", "flight", "arrive", "location", "baggage_min_checked", "baggage_min_none"},
+    "rental": {"id", "name", "pickup_at", "opens", "closes", "duration_min"},
+    "appointment": {"id", "name", "at", "duration_min", "location"},
+}
 DATA = ROOT / "sample-data"
 EVAL = ROOT / "eval" / "scenarios_eval.json"
 # 기존 파일(S1~S7, E01~E17)은 그대로 두고, 새 시나리오는 트랙 폴더의 자기 파일에만 넣는다(#105)
@@ -68,17 +75,25 @@ def apply_overrides(state_dict: dict, overrides: dict) -> dict:
     """비교 모델과 같은 입력을 쓴다. 예약과 이동 구간은 기존 항목을 덮어쓰지 않고 추가한다."""
     _check_input(overrides)
     raw = deepcopy(state_dict)
-    for key in ("add_items", "add_legs", "plan"):
+    for key in LISTS:
         if key in overrides and not isinstance(overrides[key], list):
             raise ValueError(f"{key} 목록 필요")
+    # 실제 장소 시나리오(S34)는 예제 구간·이동편과 섞이지 않게 목록째 바꾼다
+    for key in ("legs", "alternatives"):
+        if key in overrides:
+            raw[key] = deepcopy(overrides[key])
+    for alt in overrides.get("alternatives", []):
+        if not isinstance(alt, dict) or not all(isinstance(alt.get(k), str) and alt[k] for k in ("id", "name")):
+            raise ValueError("이동편 ID와 이름 필요")
+        if any(type(alt.get(k)) is not int or alt[k] < 0 for k in ("cost", "transfers", "travel_min")):
+            raise ValueError("이동편 요금·환승·소요 시간은 0 이상 정수")
     for item in overrides.get("add_items", []):
-        if not isinstance(item, dict) or item.get("type") not in ("rental", "flight"):
-            raise ValueError("추가 항목은 항공편이나 렌터카만 지원합니다")
-        required = ({"id", "flight", "arrive", "location", "baggage_min_checked", "baggage_min_none"}
-                    if item["type"] == "flight" else {"id", "name", "pickup_at", "opens", "closes", "duration_min"})
+        if not isinstance(item, dict) or item.get("type") not in ADDED:
+            raise ValueError("추가 항목은 항공편, 렌터카, 약속만 지원합니다")
+        required = ADDED[item["type"]]
         if not required.issubset(item):
             raise ValueError("추가 예약의 시간 계산에 필요한 항목 누락")
-        for field in ("arrive", "depart", "pickup_at"):
+        for field in ("arrive", "depart", "pickup_at", "at"):
             if field in item:
                 parse_aware(item[field])
     raw["items"].extend(deepcopy(overrides.get("add_items", [])))
@@ -102,8 +117,10 @@ def apply_overrides(state_dict: dict, overrides: dict) -> dict:
         if minutes is not None and (type(minutes) is not int or minutes < 0):
             raise ValueError("잘못된 이동 시간")
     alts = {alt["id"]: alt for alt in raw.get("alternatives", [])}
+    if len(alts) != len(raw.get("alternatives", [])):
+        raise ValueError("중복 이동편 ID")
     for path, value in overrides.items():
-        if path in ("add_items", "add_legs", "plan"):
+        if path in LISTS:
             continue
         match path.split("."):
             # 새 옵션(TRAVELER_DEFAULTS)은 시나리오가 적은 경우에만 상태에 넣는다(안 적으면 기존 입력 그대로 → 녹화 호환)
@@ -114,8 +131,8 @@ def apply_overrides(state_dict: dict, overrides: dict) -> dict:
                 items[item_id]["reservation_id"] = value
             case ["items", item_id, "depart"] if item_id in items and items[item_id]["type"] == "flight":
                 items[item_id]["depart"] = parse_aware(value).isoformat()
-            # 숙소 주소는 숙소까지 이동시간 조회용(예약 메일의 주소와 같은 값)
-            case ["items", item_id, "location"] if item_id in items and items[item_id]["type"] in ("ticket", "hotel"):
+            # 숙소 주소는 숙소까지 이동시간 조회용(예약 메일의 주소와 같은 값), 렌터카 주소는 지도 표시용
+            case ["items", item_id, "location"] if item_id in items and items[item_id]["type"] in ("ticket", "hotel", "rental"):
                 if not isinstance(value, str) or not value.strip():
                     raise ValueError("장소가 필요합니다")
                 items[item_id]["location"] = value
@@ -123,6 +140,8 @@ def apply_overrides(state_dict: dict, overrides: dict) -> dict:
                 if type(value) is not bool:
                     raise ValueError("야외 여부는 true 또는 false만 허용합니다")
                 items[item_id]["outdoor"] = value
+            case ["items", item_id, "place_coords"] if item_id in items:  # 지도에 표시할 실제 위치(S34)
+                items[item_id]["place_coords"] = value
             case ["items", item_id, field] if item_id in items and field not in ("id", "type"):
                 if field not in items[item_id] and field != "open_24h":
                     raise ValueError(f"알 수 없는 항목 필드: {path}")
@@ -132,6 +151,8 @@ def apply_overrides(state_dict: dict, overrides: dict) -> dict:
                 alts[alt_id]["mode"] = value
             case _:
                 raise ValueError(f"잘못된 상태 경로: {path}")
+    if any("place_coords" in item and not place_coords(item["place_coords"]) for item in raw["items"]):
+        raise ValueError("지도 위치는 위도와 경도 숫자")
     _check_input(raw)
     return raw
 

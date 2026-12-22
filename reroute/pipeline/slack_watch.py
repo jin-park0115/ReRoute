@@ -3,6 +3,7 @@
 import logging
 import re
 from copy import deepcopy
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from threading import Event, Lock, RLock, Thread
 from time import monotonic
@@ -68,7 +69,8 @@ def saved_plans(session):
     saved = session.get("slack_plans", [])
     if watch := session.get("slack_watch"):
         with watch.lock:
-            return trip_plan.validated([*(watch.archive if watch.archive is not None else saved), *watch.plans])
+            archive = watch.archive if watch.archive is not None else saved
+            return trip_plan.validated([*archive, *watch.plans], reconnected_at=watch.archive_at)
     return trip_plan.validated([*saved, *trip_plan.plans(session["state"])])
 
 
@@ -91,7 +93,7 @@ class Watch:
         self.changes = []
         self.proofs = {}
         self.plans = []
-        self.archive = self.write_plans = None
+        self.archive = self.archive_at = self.write_plans = None
         self.persisted = []
         self.save_failed = False
         self.push = False
@@ -104,7 +106,8 @@ class Watch:
         """감지 잠금 안에서 순서대로 기록한다. 일시 장애 시 같은 결과를 다시 쓴다."""
         if not self.write_plans:
             return
-        plans = trip_plan.validated([*self.archive, *(p for p in self.plans if not (isinstance(p, dict) and p.get("dated")))])
+        current = [p for p in self.plans if not (isinstance(p, dict) and p.get("dated"))]
+        plans = trip_plan.validated([*self.archive, *current], reconnected_at=self.archive_at)
         if plans == self.persisted and not self.save_failed:
             return
         self.save_failed = not self.write_plans(plans)
@@ -137,7 +140,7 @@ class Watch:
                           for p in saved_plans(session) if p.agreed] if session else [],
             }
 
-    def prepare(self, target):
+    def prepare(self, target, talk=()):
         if self.signal:
             raise source.ReadError("현재 감지를 먼저 중지한 뒤 채널을 선택해 주세요.")
         self.stop()
@@ -147,7 +150,8 @@ class Watch:
         self.range_label = None
         self.last_ok = None
         try:
-            self.channel = source.select(target, self.account)
+            channel = source.select(target, self.account)
+            self.channel = channel if channel.live else replace(channel, talk=tuple(e for e in talk if e.channel == channel.id))
         except source.ReadError as exc:
             self.error = str(exc)
             return self.error
@@ -191,6 +195,7 @@ class Watch:
             since, self.range_label = _history(lookback, start, state.tz)
             if open_plans:
                 self.archive, self.write_plans = open_plans()
+                self.archive_at = start  # 감지를 멈춘 뒤에도 과거 답글과 새 의견을 구분한다.
                 self.persisted = self.archive
             self.generation = uuid4().hex
             signal = self.signal = Event()
@@ -440,7 +445,7 @@ def control(session, action, value="", scenario_time=None, lookback="now", open_
             return "ReRoute 연결은 해제했어요. Slack에서 앱 접근 권한도 직접 해제해 주세요." + warning
         return "Slack 연결을 해제하고 감지를 중지했어요." + warning
     if action == "select":
-        return watch.prepare(value)
+        return watch.prepare(value, session.get("slack_talk", ()))
     if action == "start":
         session["slack_plans"] = saved_plans(session)
         watch.start(value, session["state"], scenario_time, lookback, open_plans)

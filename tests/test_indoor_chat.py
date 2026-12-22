@@ -101,6 +101,8 @@ def test_search_again(client, monkeypatch, missing):
 
     def get(url, **kwargs):
         assert kwargs["headers"]["Authorization"] == "KakaoAK fake"
+        if "dapi.kakao.com" in url:  # 휴관 표시 확인
+            return httpx.Response(200, request=httpx.Request("GET", url), json={"documents": []})
         legs.append(kwargs["params"])
         return httpx.Response(
             200,
@@ -306,7 +308,9 @@ def test_undo_place_is_explicit_and_restores_coordinates(client):
     item = next(i for i in api._S["state"].items if i.id == "APT-1")
     item.place_coords = {"latitude": 33.45, "longitude": 126.31}
     item.lat, item.lng = 33.45, 126.31
+    item.place_id, item.opens, item.closes = "KAKAO-1", "08:00", "22:00"  # 추천에서 고른 장소(#297)
     changed = _switch_place(client)
+    assert not {"place_id", "opens", "closes"} & set(next(i for i in changed["items"] if i["id"] == item.id))
     assert "before_place" not in changed["schedule_log"][-1]
     _, read_state, _ = api.tools_read.make_read_tools(api._S["state"])
     assert "before_place" not in read_state()["schedule_log"][-1]
@@ -321,6 +325,7 @@ def test_undo_place_is_explicit_and_restores_coordinates(client):
     assert done.is_success
     restored = next(i for i in api._S["state"].items if i.id == item.id)
     assert (restored.name, restored.at, restored.location) == (item.name, item.at, item.location)
+    assert (restored.place_id, restored.opens, restored.closes) == ("KAKAO-1", "08:00", "22:00")
     assert restored.outdoor and not hasattr(restored, "indoor_visit")
     assert routes.point(restored) == restored.place_coords == item.place_coords
     assert confirm(client, card, ok=True).status_code == 404
@@ -386,7 +391,8 @@ def test_live_missing_and_duplicate(client):
     count = len(api._S["chat"])
     api._process(api._S, event)
     api._process(api._S, event)
-    assert len(api._S["chat"]) == count + 1
+    assert len(api._S["chat"]) == count  # 추천 카드가 대신한다
+    assert len(api._S["weather_log"]) == 1  # 같은 예보는 한 번만 기록한다
     card = ask(client)
     weather_monitor._clear_forecast(state, item.id)
     assert confirm(client, card, ok=True).status_code == 409

@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 from reroute import external
 from reroute.pipeline import routes
+from reroute.tools.alternatives import no_last_ride
 
 
 def _km(a, b) -> float:
@@ -35,14 +36,21 @@ def enrich(rows, origin, start, now, destination=None, mode=None, budget=None, d
 
     def lookup(row, how=None):
         target = row["coords"]
+        row.pop("late_ride", None)
         if mode == "transit":
             row.update(one_way_min=None, return_min=None, mode=None, steps=None)
         leg = (lambda a, b, when: routes.leg_for_mode(a, b, when, now, "transit")) if how == "transit" else go
         out = leg(origin, target, start)
         if not out:
             return
-        back = leg(target, destination, start + timedelta(minutes=out["minutes"] + row["visit_min"]))
+        leave = start + timedelta(minutes=out["minutes"] + row["visit_min"])
+        back = leg(target, destination, leave)
         if not back or back["mode"] != out["mode"]:
+            return
+        # 공항 이동편과 같은 기준: 막차를 모르는 대중교통을 밤에 타야 하면 추천하지 않는다
+        if any(no_last_ride({"no_timetable": ride["basis"] == routes.NO_TIMETABLE and ride.get("steps") != []}, at, "Asia/Seoul")
+               for ride, at in ((out, start), (back, leave))):
+            row["late_ride"] = True
             return
         fare = out["fare"] + back["fare"] if out["fare"] is not None and back["fare"] is not None else None
         admission = row.get("admission", row["price_krw"])
@@ -107,13 +115,13 @@ def _each(fn, rows):
 
 
 def compare_text(row) -> str:
-    """'가는 길 차 25분 · 대중교통 약 40분(시간표 기준)'. 조회 못 한 쪽은 '조회 못 함'.
+    """'가는 길 차 25분 · 대중교통 약 40분(예상)'. 조회 못 한 쪽은 '조회 못 함'.
     오는 길은 다를 수 있어(배차) 가는 길만 비교한다고 밝힌다."""
     # 택시 조회 또는 지도 검색의 차량 시간. 예산 때문에 대중교통으로 바꾼 곳은 바꾸기 전 택시 시간
     car = row.get("one_way_min") if row.get("mode") != "대중교통" else row.get("car_min")
     parts = [f"차 {car}분" if car else "차 조회 못 함"]
     transit = row.get("transit_min")
-    parts.append(f"대중교통 약 {transit}분(시간표 기준)" if transit else "대중교통 조회 못 함")
+    parts.append(f"대중교통 약 {transit}분(예상)" if transit else "대중교통 조회 못 함")
     return "가는 길 " + " · ".join(parts) + "(오는 길은 다를 수 있어요)"
 
 
@@ -122,6 +130,8 @@ def transit_reason(row, start, deadline, tz, limit_label="다음 일정") -> str
     그 밖의 이유(영업시간·예산)는 빈 문자열: 부르는 쪽이 기존 안내를 쓴다."""
     if row is None:
         return "이 장소를 다시 찾지 못했어요."
+    if row.get("late_ride"):
+        return "밤 10시~새벽 6시에 대중교통을 타야 하는데 막차를 확인할 수 없어요."
     if row.get("one_way_min") is None or row.get("return_min") is None:
         if external.limited():  # 경로가 비었을 때만: 마지막 허용 호출로 조회에 성공한 경우를 한도로 오해하지 않게
             return f"오늘 지도 조회 한도({external.daily_limit()}회)에 닿아 대중교통 경로를 확인하지 못했어요."
@@ -149,7 +159,11 @@ def steps_text(row, tz) -> str:
             lines.append(f"{label}: 노선 정보 없음(도보이거나 확인 못 함)")
             continue
         lines.append(f"{label}: " + " → ".join(
+            f"{t['from'] or '정류장 미확인'}에서 {t['line'] or '노선 미확인'} 승차, {t['to'] or '정류장 미확인'} 하차"
+            if not t["depart"] and not t["arrive"] else
             f"{hm(t['depart'])} {t['from'] or '정류장 미확인'}에서 {t['line'] or '노선 미확인'} 승차, {hm(t['arrive'])} {t['to'] or '정류장 미확인'} 하차"
             for t in steps))
+    if routes.NO_TIMETABLE in (row.get("basis") or ""):
+        return "\n".join(lines) + "\n탈 시각은 확인하지 못했어요. 막차와 배차를 확인해 주세요."
     note = "\n먼 날짜라 같은 요일 시간표로 추정한 노선·시각이에요. 그날 시간표와 다를 수 있어요." if "추정" in (row.get("basis") or "") else ""
     return "\n".join(lines) + "\n시간표 기준이라 배차·지연은 반영하지 않았어요." + note

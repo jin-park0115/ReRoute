@@ -21,7 +21,7 @@ from email.utils import parseaddr, parsedate_to_datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from reroute.tools.loader import DATA, ROOT, load_trip_state
 from reroute.tools.timeutil import local_time
@@ -36,7 +36,7 @@ _TIME = r"(\d{1,2}:\d{2})"
 # 편명: 항공사 코드 두 글자(영문 하나 이상) + 숫자 3~4자리. 숫자만 있는 예약번호는 아니다
 _FLIGHT_NO = r"(?<![A-Z0-9])((?:[A-Z]{2}|[A-Z]\d|\d[A-Z])\d{3,4})(?!\d)"
 _FLIGHT_CHANGE = [  # 편명, 변경 전, 변경 후
-    re.compile(rf"{_FLIGHT_NO}편.*?{_TIME}\s*에서\s*{_TIME}\s*(?:으로|로)\s*변경"),
+    re.compile(rf"{_FLIGHT_NO}편.*?{_TIME}\s*에서\s*{_TIME}\s*(?:으로|로)\s*(?:변경|정정)"),
     re.compile(rf"[Ff]light\s+{_FLIGHT_NO}.*?from\s+{_TIME}\s+to\s+{_TIME}"),
 ]
 _FLIGHT_NAMED = re.compile(rf"{_FLIGHT_NO}\s*편|[Ff]light\s+{_FLIGHT_NO}")
@@ -64,6 +64,9 @@ class Mail(BaseModel):
     subject: str
     text: str
     received_at: datetime
+    sender_key: str = Field(default="", exclude=True)
+    thread_key: str = Field(default="", exclude=True)
+    reply_only: bool = Field(default=False, exclude=True)
 
 
 def load_senders() -> dict[str, dict]:
@@ -89,6 +92,7 @@ def parse_mail(raw: bytes, senders: dict[str, dict]) -> Mail:
         record_id="mail-" + hashlib.sha256(str(msg["Message-ID"] or raw[:500]).encode()).hexdigest()[:12],
         sender=info["label"] if info and signed else "미확인 발신자",  # 사칭 메일에 업체 이름을 붙이지 않는다
         verified=bool(info) and signed,
+        sender_key=hashlib.sha256(addr.encode()).hexdigest() if info and signed else "",
         signed=signed,
         item=item,
         subject=subject,
@@ -132,8 +136,11 @@ def to_event(mail: Mail, state: TripState, *, read=None) -> tuple[Event | None, 
             end = local_time(day + timedelta(days=1), after.zfill(5), state.tz)
         known = _arrivals(state, flight, day)
         if known and start not in known:  # 같은 날 같은 편인데 원래 시각이 도착 시각이 아님: 출발 변경일 수 있다
+            # 도착 공지면 앞 공지가 아직 안 온 것일 수 있다: 시각을 남겨 뒤에 이어 본다 (#351)
+            times = ({"before": start.isoformat(), "after": end.isoformat()}
+                     if re.search(r"도착|arriv", body, re.IGNORECASE) else {})
             return Event.model_validate({**base, "type": "flight_change_unclear", "flight": flight,
-                                         "body": body[:BODY_MAX]}), "출발 변경일 수 있음(보류)"
+                                         "body": body[:BODY_MAX], **times}), "출발 변경일 수 있음(보류)"
         return Event.model_validate({**base, "type": "flight_arrival_changed", "flight": flight,
                                      "before": start.isoformat(), "after": end.isoformat(),
                                      "body": body[:BODY_MAX]}), "항공편 시각 변경"

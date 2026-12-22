@@ -43,20 +43,20 @@ describe('개인 여행 세션', () => {
     expect(network.mock.calls[3][1].headers['X-Trip-Revision']).toBe('2')
   })
 
-  it('온보딩에서 직접 고른 두 화면의 값을 한 요청으로 보내고 여행 변경은 분리한다', async () => {
+  it('온보딩에서 고른 값을 공통 취향 버전 없이 한 요청으로 보내고 여행 변경은 분리한다', async () => {
     const trip = { instance_id: 'mine', scenario_id: 'S1', shared_revision: 3 }
     const network = vi.fn().mockResolvedValueOnce(result(identity('A')))
       .mockResolvedValueOnce(result(trip)).mockResolvedValueOnce(result(trip))
       .mockResolvedValueOnce(result(trip)).mockResolvedValueOnce(result(trip))
     vi.stubGlobal('fetch', network)
     const api = await import('./api')
-    const current = await api.getTrip()
+    await api.getTrip()
     const options = { buffer_min: 0, allow_flight_change: false, preferred_transport: 'taxi' as const }
-    await api.finishOnboarding(options, current.shared_revision)
+    await api.finishOnboarding(options)
     await api.saveOptions({ buffer_min: 15 })
     await api.followCommon('buffer_min')
     expect(network.mock.calls[2][0]).toBe(apiUrl + '/onboarding/done')
-    expect(JSON.parse(network.mock.calls[2][1].body)).toEqual({ options, shared_revision: 3 })
+    expect(JSON.parse(network.mock.calls[2][1].body)).toEqual({ options })
     expect(network.mock.calls[3][0]).toBe(apiUrl + '/options')
     expect(JSON.parse(network.mock.calls[3][1].body)).toEqual({ buffer_min: 15 })
     expect(network.mock.calls[4][0]).toBe(apiUrl + '/options/buffer_min')

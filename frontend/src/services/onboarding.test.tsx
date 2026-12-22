@@ -1,9 +1,9 @@
 // 온보딩(#167): 성향 표와 취향 카드. 서버는 부르지 않는다.
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, expect, it, vi } from 'vitest'
-import { OnboardingPage } from '../pages/OnboardingPage'
+import { InterestCards, OnboardingPage } from '../pages/OnboardingPage'
 import { ApiError, setOption } from './api'
-import { changedOptions, GROUP_TITLES, personality, pickedOptions, SCREENS, toggleCard, type Traveler } from './onboarding'
+import { changedOptions, GROUP_TITLES, INTERESTS, needsOnboarding, personality, pickedOptions, SCREENS, toggleCard, type Traveler } from './onboarding'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -44,10 +44,32 @@ it('첫 화면은 큰 카드 8개와 건너뛰기, 고르기 전에는 다음을
   expect(html).toContain('어떤 여행이 좋아요?')
   expect(html.match(/aria-pressed="false"/g)).toHaveLength(SCREENS[0].cards.length)
   expect(html).toContain('건너뛰기')
+  expect(html).toContain('이번 여행에 쓸 취향이에요')
+  expect(html.replaceAll('<!-- -->', '')).toContain('>1/3<') // 취향 2화면 + 관심사
   expect(html).toMatch(/disabled=""[^>]*>하나 이상 골라 주세요/)
   // 카테고리마다 소제목이 붙는다
   for (const t of ['비용', '여유 시간', '고르는 방식', '비행기']) expect(html).toContain(`>${t}</h2>`)
   expect(SCREENS.flatMap((s) => s.cards).every((c) => GROUP_TITLES[c.group])).toBe(true)
+})
+
+it('관심사는 여러 개 함께 저장하고, 안 고르면 보내지 않는다', () => {
+  expect(pickedOptions(['save'], ['cafe', 'sea', 'art'])).toEqual({ max_extra_cost: 10000, place_interests: ['cafe', 'sea', 'art'] })
+  expect(pickedOptions(['save'], [])).toEqual({ max_extra_cost: 10000 })
+})
+
+it('관심사 카드 8개: 다른 온보딩 카드와 같은 크기이고 고른 것만 눌린 상태다', () => {
+  const html = renderToStaticMarkup(<InterestCards picked={['cafe', 'sea']} onChange={() => undefined} />)
+  expect(html).toContain('role="group" aria-label="관심사"')
+  expect(html.match(/min-h-\[124px\]/g)).toHaveLength(8)
+  expect(html.match(/aria-pressed="true"/g)).toHaveLength(2)
+  for (const { label } of INTERESTS) expect(html).toContain(label)
+})
+
+it('온보딩은 아직 안 했고 끝나지 않은 여행에서만 뜬다', () => {
+  const fresh = { onboarded: false }
+  expect(needsOnboarding(fresh)).toBe(true)
+  expect(needsOnboarding({ ...fresh, onboarded: true })).toBe(false)
+  expect(needsOnboarding({ ...fresh, expires_at: '2027-01-01' })).toBe(false)
 })
 
 it('저장이 400이면 서버가 준 이유로 실패한다', async () => {

@@ -9,7 +9,7 @@ from typing import get_args
 
 from pydantic import ValidationError
 
-from reroute.tools.loader import apply_overrides, load_trip_state, scenario_files
+from reroute.tools.loader import LISTS, apply_overrides, load_trip_state, scenario_files
 from reroute.types import DecisionKind, Event, ProposalStatus
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,12 +30,15 @@ def calculate_timing(arrival, overrides):
     if start.utcoffset() is None:
         raise ValueError("arrival에 시간대 필요")
     closes = overrides.get("items.CAR-1.closes", "20:00")
+    shuttle = next((leg["travel_min"] for leg in overrides.get("legs", [])
+                    if (leg["from"], leg["to"]) == ("FLT-1", "CAR-1")), 15)
+    taxi = next((alt["travel_min"] for alt in overrides.get("alternatives", []) if alt["id"] == "ALT-TAXI"), 50)
 
     def for_bag(bag):
         exit_at = start + timedelta(minutes=20 if bag else 10)
-        counter = exit_at + timedelta(minutes=15)
+        counter = exit_at + timedelta(minutes=shuttle)
         done = counter + timedelta(minutes=20)
-        hotel = exit_at + timedelta(minutes=50)
+        hotel = exit_at + timedelta(minutes=taxi)
         result = {
             "checked_bag": bag,
             "airport_exit": exit_at.isoformat(),
@@ -93,7 +96,7 @@ def check_scenario(scenario):
     if not isinstance(overrides, dict):
         errors.append("state_overrides 객체 필요")
         overrides = {}
-    extra = {"add_items", "add_legs", "plan"}
+    extra = set(LISTS)
     if extra.intersection(overrides):
         try:
             apply_overrides(load_trip_state().model_dump(mode="json"), overrides)

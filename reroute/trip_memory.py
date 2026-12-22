@@ -55,6 +55,7 @@ class Memory(BaseModel):
     cleared: list[ProposalKey] = []
     overrides: list[str] | None = None
     overrides_version: Literal[1, 2] = 1
+    onboarded: bool | None = Field(default=None, exclude_if=lambda v: v is None)  # None은 계정 단위로 완료를 저장하던 예전 여행
 
     def explicit_keys(self):
         if self.overrides is None:
@@ -72,12 +73,15 @@ class Memory(BaseModel):
         memory = cls.capture(session["state"])
         memory.overrides = sorted(session["overrides"])
         memory.overrides_version = 2
+        memory.onboarded = session.get("onboarded")
         return memory
 
     @classmethod
     def capture(cls, state: TripState) -> "Memory":
         return cls(
-            options={k: state.traveler[k] for k in (*policy.OPTION_NAMES, "decide_style", "buffer_min", "can_drive")
+            options={k: state.traveler[k] for k in (*policy.OPTION_NAMES, "decide_style", "buffer_min", "can_drive",
+                                                     # 장소 추천 취향(#297)은 여행별 값이라 공통 취향(SHARED) 대신 여기 저장한다
+                                                     "place_interests", "pace", "place_budget")
                      if k in state.traveler},
             rejections=[{k: row[k] for k in Rejection.model_fields} for row in state.preferences_log],
             cleared=getattr(state, "cleared_preference_ids", []),
@@ -89,6 +93,8 @@ class Memory(BaseModel):
             self.options["must_keep"] = [i for i in self.options["must_keep"]
                                          if not isinstance(i, str) or not i.startswith("USR-")
                                          or any(item.id == i for item in state.items)]
+        if isinstance(interests := self.options.get("place_interests"), list):  # 8종류로 나누기 전의 관심사
+            self.options["place_interests"] = [i for i in interests if i not in ("sightseeing", "photo")]
         # 저장소에서 읽은 값도 사용자 입력과 똑같이 검사한다. 횟수는 행 순서로 다시 센다.
         for name, value in self.options.items():
             if policy._check_option(state, name, value):
@@ -131,7 +137,7 @@ class TripRow(BaseModel):
 def snapshot(session):
     return {"memory": Memory.from_session(session).model_dump(mode="json"),
             "itinerary": history.Itinerary.capture(session).model_dump(mode="json"),
-            "chat_log": history.transcript(session["chat"])}
+            "chat_log": history.transcript(session["chat"], session["state"].items)}
 
 
 class Store:
@@ -284,15 +290,8 @@ class Store:
 
         return registered.slack_plans, write
 
-    def save_onboarding(self, row, memory, changes):
-        revision, shared = changes
-        rows = self._request("POST", "/rest/v1/rpc/save_travel_onboarding",
-                             json={"p_trip": str(row.id), "p_revision": row.revision,
-                                   "p_memory": memory,
-                                   "p_shared_revision": revision, "p_shared": shared})
-        return self._validate_row(rows, row.id)
-
     def onboarded(self) -> bool:
+        """여행별 완료 값이 없는 예전 여행만 계정 단위 기록을 따른다."""
         rows = self._request("GET", "/rest/v1/user_onboarding",
                              params={"user_id": f"eq.{self.owner}", "select": "user_id,onboarding_done"})
         if rows == []:
@@ -300,11 +299,6 @@ class Store:
         if rows != [{"user_id": str(self.owner), "onboarding_done": True}]:
             raise HTTPException(503, _ERROR)
         return True
-
-    def finish_onboarding(self):
-        # 다른 탭에서 이미 완료했다면 최초 완료 시각을 유지한다.
-        self._request("POST", "/rest/v1/user_onboarding", json={"onboarding_done": True},
-                      prefer="resolution=ignore-duplicates,return=representation")
 
     def booking_choices(self, trip_id: UUID) -> dict[tuple[str, str], bool]:
         rows = self._request("GET", "/rest/v1/booking_review",
@@ -398,28 +392,38 @@ def release_custom_watch(store: Store, trip_id: UUID) -> None:
         session.pop("pending_taxi", None)
 
 
-def start_custom(store: Store, session: dict, previous: str | None, reviews: list[dict] | None) -> None:
-    """예약·빈 여행에는 공통으로 지정한 값만 적용한다."""
+def start_custom(store: Store, session: dict, previous: str | None, reviews: list[dict] | None, taste=None) -> None:
+    """예약·빈 여행에는 공통으로 지정한 값과, 준비용 여행의 온보딩에서 방금 답한 값(taste)만 적용한다."""
+    taste = taste or {}
     shared, revision = store.preferences()
-    session.update(shared=shared, shared_revision=revision, overrides=set())
-    prefs.apply_preferences(session["state"], prefs.defaults("custom"), shared, set())
+    session.update(shared=shared, shared_revision=revision, overrides=set(prefs.SHARED.intersection(taste)))
+    prefs.apply_preferences(session["state"], prefs.defaults("custom"), shared, session["overrides"])
+    session["state"].traveler.update(taste)
     row = store.create_reviewed(session, previous, reviews) if reviews is not None else store.create(session)
     session.update(instance_id=str(row.id), records={})
     _close_other_cards(store, row.id)
     _remember(store, row, session)
 
 
-def reserve_gmail_poll(store: Store, request: Request, now: float, *, interval=60) -> bool:
-    """잠금 안에서 조회 차례만 정한다. 메일은 잠금을 풀고 읽는다."""
+def reset_gmail_poll(store: Store) -> None:
+    """재연결한 사용자의 다음 여행 조회만 앞당긴다. 처리한 메일 ID는 유지한다."""
+    for (url, owner, _), current in _active.items():
+        if (url, owner) == (store.url, store.owner) and current.get("gmail") and not current.get("finished_at"):
+            current.pop("gmail_next_poll", None)
+            current.pop("gmail_checked", None)
+
+
+def reserve_gmail_poll(store: Store, request: Request, now: float, *, interval=60) -> personal_gmail.NewsPoll | None:
+    """잠금 안에서 여행별 조회 차례와 처리한 ID를 복사한다. 메일은 잠금을 풀고 읽는다."""
     if request.method != "GET" or request.url.path != "/trip" or not personal_gmail.token(request, store):
-        return False
+        return None
     current = _active.get((store.url, store.owner, requested_trip(request)))
     if not current or not current.get("gmail") or current.get("finished_at"):
-        return False
+        return None
     if now < current.get("gmail_next_poll", 0):
-        return False
+        return None
     current["gmail_next_poll"] = now + interval
-    return True
+    return personal_gmail.NewsPoll(frozenset(current.get("gmail_seen", ())), vendors=bool(current.get("vendor_links")))
 
 
 def requested_trip(request: Request) -> UUID:
@@ -443,7 +447,8 @@ def journey(store: Store, request: Request, reset_id: str | None = None, initial
         row = store.load(trip_id)
         expected = request.headers.get("X-Trip-Revision")
         duplicate = request_id is not None and any(m.request_id == request_id for m in row.chat_log)
-        if request.method != "GET" and expected is not None and expected != str(row.revision) and not duplicate:
+        if (request.method != "GET" and expected is not None and expected != str(row.revision) and not duplicate
+                and not getattr(request.state, "any_revision", False)):
             raise HTTPException(412, _STALE)
         if row.finished_at and request.method != "GET" and not allow_finished:
             raise HTTPException(412, "종료된 여행이에요. 다른 여행을 열어 주세요.")
@@ -475,17 +480,19 @@ def journey(store: Store, request: Request, reset_id: str | None = None, initial
                 if stale and reset_id is None and stale["state"].trip_id == session["state"].trip_id:
                     # 다른 화면이 저장해 세션을 새로 읽어도, 저장하지 못한 안내 기록은 잇는다(같은 안내를 되풀이하지 않게)
                     session["booking_told"] = {**session.get("booking_told", {}), **stale.get("booking_told", {})}
-                session["onboarded"] = store.onboarded()
+                if not row:
+                    session["onboarded"] = False  # 온보딩은 새 여행마다 한다
+                elif memory.onboarded is None:
+                    session["onboarded"] = store.onboarded()
+                else:
+                    session["onboarded"] = memory.onboarded
                 if not row:
                     row = store.create(session)
                 session["instance_id"] = str(row.id)
-            elif not session["onboarded"] and request.method == "GET":
-                session["onboarded"] = store.onboarded()
             if current and reset_id is None and initialize is not None and not row.finished_at:
                 shared, revision = store.preferences()
                 if session["shared_revision"] != revision:
                     session.update(shared=shared, shared_revision=revision, refresh_preferences=True)
-            was_done = session["onboarded"]
             writing = request.method != "GET" and not duplicate
             before = snapshot(session) if writing else None
             if reset_id is not None and raw and row.itinerary:
@@ -515,25 +522,20 @@ def journey(store: Store, request: Request, reset_id: str | None = None, initial
                 slack_watch.release(_active.pop((store.url, store.owner, row.id), None))
                 request.state.trip_revision = row.revision
                 return
-            if changes := session.pop("onboarding_changes", None):
-                row = store.save_onboarding(row, after["memory"], changes)
-            else:
-                if request.method == "GET" and not row.finished_at and row.itinerary:
-                    row = store.save_told(row, session)
-                if writing and after != before:
-                    if row.finished_at:
-                        row = store.save(row, {"chat_log": []})
-                    else:
-                        row = store.save(row, after)
-                elif (request.method == "GET" and request.url.path != "/slack/watch" and not row.finished_at
-                      and row.itinerary and row.itinerary.airport_taxi):
-                    # Slack 상태 조회에서 부수적으로 일정 버전을 올리지 않는다.
-                    arrival = history.capture_arrival(session)
-                    if arrival and arrival != row.itinerary.taxi_arrival:
-                        itinerary = row.itinerary.model_copy(update={"taxi_arrival": arrival})
-                        row = store.save(row, {"itinerary": itinerary.model_dump(mode="json")})
-                if not was_done and session["onboarded"]:
-                    store.finish_onboarding()
+            if request.method == "GET" and not row.finished_at and row.itinerary:
+                row = store.save_told(row, session)
+            if writing and after != before:
+                if row.finished_at:
+                    row = store.save(row, {"chat_log": []})
+                else:
+                    row = store.save(row, after)
+            elif (request.method == "GET" and request.url.path != "/slack/watch" and not row.finished_at
+                  and row.itinerary and row.itinerary.airport_taxi):
+                # Slack 상태 조회에서 부수적으로 일정 버전을 올리지 않는다.
+                arrival = history.capture_arrival(session)
+                if arrival and arrival != row.itinerary.taxi_arrival:
+                    itinerary = row.itinerary.model_copy(update={"taxi_arrival": arrival})
+                    row = store.save(row, {"itinerary": itinerary.model_dump(mode="json")})
             request.state.trip_revision = row.revision
             if request.url.path == "/trip" or reset_id is not None:
                 _close_other_cards(store, row.id)

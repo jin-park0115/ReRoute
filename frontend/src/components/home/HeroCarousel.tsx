@@ -2,7 +2,7 @@
 import { CircleHelp, Siren, type LucideIcon } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { itemLabel, type AlertKind, type HomeAlert } from '../../services/alerts'
-import { when, type TripView } from '../../services/tripView'
+import { hhmm, when, type TripView } from '../../services/tripView'
 import type { Item } from '../../types/records'
 import type { Page } from '../common/ui'
 import { FlightHeroBody, HeroFrame } from '../flight/FlightHero'
@@ -57,19 +57,25 @@ function Slide({ a, v, go }: { a: HomeAlert; v: TripView; go: (p: Page) => void 
 }
 
 function NextSlide({ next, v, base }: { next?: { item: Item; at: string }; v: TripView; base: string }) {
-  const f = v.flight
-  if (!next || next.item.type === 'flight') return f?.arrive ? <HeroFrame code={f.location} at={v.arrival ?? f.arrive} tz={v.tz}><FlightHeroBody v={v} /></HeroFrame> : null
+  const f = next?.item.type === 'flight' ? next.item : v.flight // 왕복이면 다음에 탈 편
+  if (!next || next.item.type === 'flight') {
+    const arrival = f && (v.arrivals[f.id] ?? f.arrive)
+    return f?.arrive && arrival ? <HeroFrame code={f.location} at={arrival} tz={v.tz}><FlightHeroBody v={{ ...v, flight: f, arrival }} /></HeroFrame> : null
+  }
+  const time = hhmm(next.at, v.tz)
+  const day = when(next.at, v.tz, base).slice(0, -time.length).trim() // 같은 날이면 빈 글자
   return (
     <HeroFrame code={f?.location} at={next.at} tz={v.tz}>
-      <span className="text-sm font-bold">다음 일정</span>
-      <div className="my-1.5 text-[36px] leading-tight font-bold tracking-[-1.6px] tabular-nums">{when(next.at, v.tz, base)}</div>
-      <b className="block text-[17px]">{itemLabel(next.item)}</b>
-      {next.item.location && <small className="block text-[13px] opacity-80">{next.item.location}</small>}
+      <span className="text-sm font-bold">다음 일정{day && ` · ${day}`}</span>
+      <div className="my-1.5 text-[36px] leading-tight font-bold tracking-[-1.6px] tabular-nums">{time}</div>
+      <b className="block truncate text-[17px]">{itemLabel(next.item)}</b>
+      {next.item.location && <small className="mt-0.5 block truncate text-[13px] font-medium">{next.item.location}</small>}
     </HeroFrame>
   )
 }
 
-export function HeroCarousel({ alerts, next, v, base, go }: {
+export function HeroCarousel({ alerts, next, v, base, go, status }: {
+  status?: string
   alerts: HomeAlert[]; next?: { item: Item; at: string }; v: TripView; base: string; go: (p: Page) => void
 }) {
   const track = useRef<HTMLDivElement>(null)
@@ -79,7 +85,9 @@ export function HeroCarousel({ alerts, next, v, base, go }: {
   // 알림 카드가 앞에, 맨 뒤는 늘 지금 일정(항공편 도착 또는 가장 가까운 다음 일정)
   const slides = [
     ...alerts.map((a) => ({ key: a.id, label: a.title, body: <Slide a={a} v={v} go={go} /> })),
-    { key: 'next', label: '다음 일정', body: <NextSlide next={next} v={v} base={base} /> },
+    { key: 'next', label: '다음 일정', body: status && v.flight
+      ? <HeroFrame code={v.flight.location} at={v.flight.arrive ?? base} tz={v.tz}><b>{status}</b></HeroFrame>
+      : <NextSlide next={next} v={v} base={base} /> },
   ]
   const GAP = 12 // gap-3
   const show = (k: number) => track.current?.scrollTo({ left: k * (track.current.clientWidth + GAP), behavior: 'smooth' })

@@ -91,6 +91,7 @@ export interface Item {
   chat_edited?: boolean // 화면에서만 붙인다: 시각을 바꾸거나 추가하거나 지운 일정(ServerTrip.schedule_log)
   schedule_change?: '장소 변경' | '시간 변경' | '장소·시간 변경'
   place_coords?: { latitude: number; longitude: number } | null
+  place_id?: string // 장소 추천에서 고른 곳. KAKAO-로 시작하면 카카오 장소 ID
 }
 
 export interface Proposal { source_event_id?: string; proposal_id: string; alternative_id: string; status: ProposalStatus }
@@ -141,7 +142,9 @@ export interface FlightBookingCard {
 /** kind가 없으면 'ground'(기존 이동 수단). 'flight'는 대체 항공편(#105) */
 export interface Alternative {
   id: string
-  cost: number
+  name?: string // 실제로 조회한 이동편(Gmail 여행)의 이름과 소요 시간. 없으면 예제 값을 쓴다
+  travel_min?: number
+  cost: number | null // null이면 요금 미확인
   transfers: number
   arrive: IsoTime // 숙소 도착 예상. 항공편은 공항에서 택시 직행 기준.
   pass: boolean
@@ -164,7 +167,7 @@ export interface Snapshot {
   approved_ride?: {
     proposal_id: string; alternative_id: string; flight_id: string; hotel_id: string
     airport_arrive: IsoTime; depart: IsoTime; arrive: IsoTime; cost: number; transfers: number
-    pickup: Record<string, IsoTime>; meeting_ids: string[]
+    pickup: Record<string, IsoTime>; meeting_ids: string[]; name?: string
   }
   delay_impact?: DelayImpact
   proposals: Proposal[]
@@ -210,6 +213,25 @@ export interface ChatMessage {
 
 /** reroute/api.py _trip(): 지금 상태, 처리한 이벤트들, 대화 기록 */
 export interface ServerStep { personalized?: Step['personalized']; after_event: string; decision: DecisionKind; reason: string; llm_calls: number; shown: Step['shown']; event?: TripEvent }
+/** 야외 일정에 대해 루티가 고른 대응 하나. 적용은 확인 카드(card_id)로 승인할 때만 한다 */
+export interface WeatherPick {
+  card_id: string
+  kind: 'time' | 'place' | 'skip' | 'keep'
+  title: string
+  reasons: string[]
+  warnings: string[]
+  place: { name: string; url: string } | null
+  selection: 'agent' | 'rule' | 'safety'
+  expires_at: string
+  can_apply: boolean
+  can_retry: boolean
+  apply_label: string
+}
+export interface WeatherRecommend {
+  key: string
+  status: 'none' | 'needed' | 'pending' | 'ready' | 'dismissed' | 'expired'
+  card: WeatherPick | null
+}
 export interface WeatherPanelStatus {
   trip_key: string
   areas: string[]
@@ -222,7 +244,10 @@ export interface WeatherPanelStatus {
     next_check: string | null
     peak_pct: number | null
     advice: WeatherAdvice | null
+    unclear?: boolean // 야외인지 몰라 루티가 물을 일정
+    recommend?: WeatherRecommend // 구버전 서버에는 없다
   }[]
+  asks?: string[] // 야외인데 지역을 몰라 루티가 물을 일정. 구버전 서버에는 없다
   history: { event_id: string; at: string; reason: string; body: string }[]
 }
 export interface TaxiEstimate {
@@ -245,18 +270,34 @@ export interface TaxiEstimate {
 
 export interface GmailWatch { status: 'off' | 'active' | 'retry' | 'reconnect' | 'unavailable'; version?: string; until?: number }
 
+interface GmailFlightNotice {
+  flight: string; flight_id?: string; priority?: string; cancelled?: boolean; unclear?: boolean
+  before?: string; after?: string; warnings?: Record<string, string>
+}
+
 export interface ServerTrip extends Snapshot {
-  gmail_monitor?: { missing: string[]; watch?: GmailWatch; notice?: { flight: string; priority?: string; cancelled?: boolean; unclear?: boolean; after?: string }; error?: 'reconnect' | 'unavailable' }
+  gmail_monitor?: {
+    missing: string[]; watch?: GmailWatch; checking?: boolean; error?: 'reconnect' | 'unavailable'
+    notice?: GmailFlightNotice
+    notices?: GmailFlightNotice[]
+  }
   taxi_airports?: Record<string, string>
   has_place_taxi?: boolean
+  vendor_replies?: { item_id: string; name: string; received: string; messages: string[] }[]
   airport_taxi?: TaxiEstimate
   airport_taxi_notice?: string
   label?: string
   expires_at?: string | null
   weather?: WeatherPanelStatus
+  response_review?: {
+    key: string
+    status: 'available' | 'running' | 'ready' | 'hold' | 'retry' | 'dismissed'
+    entries: { reason: string; action: string | null }[]
+  }
   trip_id?: string
   instance_id?: string
   options?: Partial<UserOptions>
+  traveler?: Partial<UserOptions>
   scenario_id: string
   mode: Mode
   tz: string
@@ -272,7 +313,8 @@ export interface Step extends Snapshot {
   personalized?: { budget: number | null; decide_style: 'pick' | 'compare' } // 고른 취향으로 다시 계산함(#167)
   after_event: string
   event: TripEvent
-  shown: { impact: Impact | null; alternatives: Alternative[]; drafts: Draft[]; weather_area?: string; weather_missing?: string[]; weather?: WeatherAdvice[] }
+  shown: { impact: Impact | null; alternatives: Alternative[]; drafts: Draft[]; weather_area?: string; weather_missing?: string[]; weather?: WeatherAdvice[]
+    proposal_id?: string | null; why?: { title: string; detail: string } } // 취향과 추천의 관계. 문장은 서버가 만든다
 }
 
 export interface StateRecord { scenario_id: string; budget: number | null; initial: Snapshot; steps: Step[] }
@@ -288,7 +330,39 @@ export interface UserOptions {
   preferred_transport: 'taxi' | 'limousine' | 'public' | 'any'
   notify_by: 'app' | 'email' | 'sms'
   allow_flight_change: boolean
+  place_interests?: PlaceCategory[] // 온보딩에서 고른 관심사. 서버 기본값 []·normal·any
+  pace?: Pace
+  place_budget?: PriceTier | 'any'
 }
+
+export type PlaceCategory = 'history' | 'art' | 'cafe' | 'food' | 'activity' | 'shopping' | 'sea' | 'nature'
+export type Pace = 'slow' | 'normal' | 'fast'
+export type PriceTier = 'low' | 'mid' | 'high'
+
+/** GET /places/recommendations 한 장. travel_assumed면 이동시간은 시연용 가정값 */
+export interface PlaceRecommendation {
+  id: string
+  name: string
+  location: string
+  category: PlaceCategory
+  price_tier: PriceTier | null
+  duration_min: number
+  travel_min: number | null
+  travel_assumed: boolean
+  source: string
+  opens?: string | null // 방문하는 날의 영업시간(실제 검색일 때만)
+  closes?: string | null
+  hours_known?: boolean // 실제 검색에서 false면 '영업시간 미확인'. 시연 목록에는 없다
+  match: string | null // 맞는 관심사 라벨(예: 카페). 없으면 화면은 아무 말도 하지 않는다
+}
+/** 추천 목록과 지금 고른 속도·예산(일정 추가 화면에서 바꾼다) */
+export interface PlaceTaste { pace: Pace; place_budget: PriceTier | 'any' }
+/** 추천이 어떻게 나왔는지. total: 서버가 찾은 곳. 시연 목록은 available(시간·예산에 맞는 곳),
+ *  실제 검색(live)은 checked(이동시간·영업시간을 조회해 본 곳). need_area면 기준으로 삼을 일정이 없어 지역을 물어야 한다 */
+export interface PlaceInfo {
+  total: number; available?: number; checked?: number; live?: boolean; area?: string | null; need_area?: boolean; reason: string | null
+}
+export interface PlaceRecommendations extends PlaceTaste, PlaceInfo { places: PlaceRecommendation[] }
 
 export interface ScenarioEntry {
   id: string

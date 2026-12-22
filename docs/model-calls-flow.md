@@ -596,7 +596,10 @@ flowchart TD
     C3 -- 예 --> TC_EV["T_C_EVIDENCE [규칙]<br/>유료 0"]
     C3 -- 아니오 --> C4{"C4 [규칙]<br/>input.rule_handled?<br/>택시 견적 · 실내 · 근처 · 직전 후보 번호 · '바꿨어' · 되돌리기·연속"}
     C4 -- 예 --> TC_RULE["T_C_RULE [규칙]<br/>규칙 답 · 유료 0"]
-    C4 -- 아니오 --> C4A{"C4A [규칙]<br/>env.REROUTE_CHAT_AGENT and mode ≠ cached?"}
+    C4 -- 아니오 --> C5{"C5 [규칙]<br/>mode == cached and session.owned_trip and<br/>env.REROUTE_CHAT_LIVE and env.models_both_set?"}
+    C5 -- 예 --> C5M["C5M mode = A1~A3 결과(공개 서버 무시)"]
+    C5 -- 아니오 --> C4A
+    C5M --> C4A{"C4A [규칙]<br/>env.REROUTE_CHAT_AGENT and mode ≠ cached?"}
 
     C4A -- 예 --> CA["CA [유료LLM] 루티 Deep Agent (6.1)<br/>도구 13개 중에서 골라 부르고 결과를 고름<br/>한 턴 4회 · 10초 · 호출당 8초 · 재시도 없음"]
     CA --> CAX{"CAX outcomes.routie"}
@@ -606,10 +609,7 @@ flowchart TD
 
     C4A -- 아니오 --> C4T{"C4T [규칙]<br/>input.travel_rule?<br/>이동 수단 · 숙소 가는 길"}
     C4T -- 예 --> TC_RULE
-    C4T -- 아니오 --> C5{"C5 [규칙]<br/>mode == cached and session.owned_trip and<br/>env.REROUTE_CHAT_LIVE and env.models_both_set?"}
-    C5 -- 예 --> C5M["C5M mode = A1~A3 결과(공개 서버 무시)"]
-    C5 -- 아니오 --> C6
-    C5M --> C6{"C6 [규칙]<br/>input.precheck_handled?<br/>수정 번호 · 수하물·픽업 · 'N분 늦으면?' · 선택지 번호"}
+    C4T -- 아니오 --> C6{"C6 [규칙]<br/>input.precheck_handled?<br/>수정 번호 · 수하물·픽업 · 'N분 늦으면?' · 선택지 번호"}
     C6 -- 예 --> TC_RULE
     C6 -- 아니오 --> C7{"C7 [규칙]<br/>input.direct?<br/>분명한 한 문장"}
     C7 -- 예 --> C13
@@ -646,13 +646,13 @@ flowchart TD
 | C1 | `session.repeat_request` (같은 `request_id`의 답이 이미 있음) | T_C_REPEAT | C2 |
 | C2 | Slack 제어 명령 | T_C_SLACK_CMD | C3 |
 | C3 | Slack 근거 질문 and (`session.slack_watch_active` 또는 Slack 녹화 재생 중) | T_C_EVIDENCE | C4 |
-| C4 | `input.rule_handled`가 있음(택시 견적 → 실내 → 근처 → 직전 카드의 후보 번호 → "바꿨어" → 되돌리기·연속 요청 순서). 연속 요청인데 규칙이 카드 없이 "하나씩 말해 달라"고만 할 문장은, 에이전트가 켜져 있으면 답하지 않고 넘긴다 | T_C_RULE | C4A |
+| C4 | `input.rule_handled`가 있음(택시 견적 → 실내 → 근처 → 직전 카드의 후보 번호 → "바꿨어" → 되돌리기·연속 요청 순서). 연속 요청인데 규칙이 카드 없이 "하나씩 말해 달라"고만 할 문장은, 에이전트가 켜져 있으면 답하지 않고 넘긴다 | T_C_RULE | C5 |
+| C5 | `mode == "cached"` and `session.owned_trip` and `env.REROUTE_CHAT_LIVE` and `env.models_both_set`. 공개 서버에서도 로그인한 여행은 여기서 모드가 바뀌어 루티 Deep Agent까지 간다 | C5M → C4A | C4A |
 | C4A | `env.REROUTE_CHAT_AGENT` and `mode != "cached"`. 녹화 재생에는 아직 에이전트 녹화가 없어 기존 해석 녹화를 쓴다 | CA | C4T |
 | CA | 루티 Deep Agent 전체. path에 `CA`를 적고 유료 호출을 `outcomes.routie_calls`(없으면 1)만큼 더한다. 호출마다 하루 상한을 먼저 잡고, 못 잡으면 그 자리에서 멈춘다(`limit`) | CAX | — |
 | CAX | `outcomes.routie`: `partial`은 정리 호출 전에 10초가 다 되어, 이미 부른 도구 결과를 코드가 순서대로 조합한 것 | 차트 화살표 | — |
 | CF | 이동 안내 규칙 → C6·C7·C8과 같은 검사 → 규칙 해석. Gemma도 유료 모델도 부르지 않는다 | C13 | — |
-| C4T | `input.travel_rule` (에이전트가 켜져 있으면 이 일은 도구 `list_transport_options`·`get_lodging_transport`가 한다) | T_C_RULE | C5 |
-| C5 | `mode == "cached"` and `session.owned_trip` and `env.REROUTE_CHAT_LIVE` and `env.models_both_set` | C5M | C6 |
+| C4T | `input.travel_rule` (에이전트가 켜져 있으면 이 일은 도구 `list_transport_options`·`get_lodging_transport`가 한다) | T_C_RULE | C6 |
 | C6 | `input.precheck_handled` | T_C_RULE | C7 |
 | C7 | `input.direct` | C13 | C8 |
 | C8 | `input.booking_card` | C13 (규칙 해석) | C9 |
@@ -662,7 +662,7 @@ flowchart TD
 | C11X | `outcomes.paid_chat` 값으로 갈림 | 차트 화살표 | — |
 | C13 | `input.kind_after == "answer"` | E1 | T_C_REPLY |
 
-C5M으로 모드가 replay로 바뀌어도 에이전트는 쓰지 않는다. 에이전트를 쓸지는 바뀌기 전 모드로 정한다.
+에이전트를 쓸지는 C5M으로 바뀐 뒤의 모드로 정한다. 그래서 공개 서버에서도 로그인한 여행의 채팅은 루티 Deep Agent가 답한다.
 
 ### 6.1 CA 안쪽: 루티 Deep Agent (설명용 · path에 적지 않음)
 
@@ -1282,7 +1282,7 @@ flowchart TD
 **예 3: 챗봇 로컬 모델 주소가 바깥 http (X23).** `REROUTE_CHAT_AGENT = false`, `LOCAL_MODEL = gemma`, `LOCAL_MODEL_URL = http://8.8.8.8:11434/v1`, 규칙 처리기·사전 검사·분명한 한 문장 모두 아님, mode replay, 유료 해석 성공.
 
 ```json
-{"mode": "replay", "path": ["A1","A2","A3","A4","C1","C2","C3","C4","C4A","C4T","C5","C6","C7","C8","C9","C11","C11M","C11X","C12","C13","T_C_REPLY"],
+{"mode": "replay", "path": ["A1","A2","A3","A4","C1","C2","C3","C4","C5","C4A","C4T","C6","C7","C8","C9","C11","C11M","C11X","C12","C13","T_C_REPLY"],
  "paid_llm_calls": 1, "gemma_calls": 0, "counted_in_daily_cap": true, "result": "답 또는 확인 카드", "scenario": "X23"}
 ```
 
@@ -1296,7 +1296,7 @@ flowchart TD
 **예 5: 루티에게 두 가지를 한 번에 물음.** "렌터카 언제까지 받아야 해? 그리고 약속 30분 미뤄줘", mode replay, 규칙 처리기 아님, 에이전트 성공, `routie_calls = 2`.
 
 ```json
-{"mode": "replay", "path": ["A1","A2","A3","A4","C1","C2","C3","C4","C4A","CA","CAX","C13","T_C_REPLY"],
+{"mode": "replay", "path": ["A1","A2","A3","A4","C1","C2","C3","C4","C5","C4A","CA","CAX","C13","T_C_REPLY"],
  "paid_llm_calls": 2, "gemma_calls": 0, "counted_in_daily_cap": true, "result": "답 또는 확인 카드", "scenario": null}
 ```
 
