@@ -2124,7 +2124,12 @@ def background_mail(monkeypatch, personal_inbox, db):
 
         def list(self, **kw):
             assert kw["maxResults"] in (8, 100) and "지연" in kw["q"]
-            return call({"messages": [{"id": i} for i in reversed(status.ids[-kw["maxResults"]:])]})
+            start_at = int(kw.get("pageToken", 0))
+            stop_at = start_at + min(kw["maxResults"], getattr(status, "page_size", 100))
+            page = {"messages": [{"id": i} for i in status.ids[::-1][start_at:stop_at]]}
+            if stop_at < len(status.ids):
+                page["nextPageToken"] = str(stop_at)
+            return call(page)
 
         def get(self, id, **kw):
             status.called.append(id)
@@ -2290,6 +2295,165 @@ def test_offline_gmail_remove_keeps_shared_demo_watch(background_mail, monkeypat
     assert g.client.post("/gmail/watch", headers=g.headers).is_success
     assert g.client.delete("/gmail/watch").is_success
     assert not g.rows and g.stopped == 0
+
+
+def test_tab_gmail_reads_unseen_news_across_pages(background_mail, monkeypatch):
+    """탭에서 누락 복구 도중 실패해도 다음 조회 때 같은 묶음부터 다시 읽는다."""
+    g = background_mail
+    gmail(g.client, "fake-A")
+    now = [1000]
+    monkeypatch.setattr(api, "monotonic", lambda: now[0])
+    g.add("first", "2027년 1월 15일 RR901편 도착 시각 10:40에서 11:40으로 변경")
+    for i in range(7):
+        g.add(f"unsigned{i}", "다른 소식", trusted=False)
+    g.add("last", "2027년 1월 15일 RR901편 도착 시각 11:40에서 13:10으로 변경")
+    reads = []
+    failed = False
+
+    def get(client, path, **params):
+        nonlocal failed
+        if path == "profile":
+            return {"emailAddress": "a@example.test"}
+        if path == "messages":
+            assert params["q"] == api.personal_gmail._NEWS
+            if "pageToken" not in params:
+                return {"messages": [{"id": i} for i in g.ids[::-1][:5]], "nextPageToken": "second"}
+            assert params["pageToken"] == "second"
+            return {"messages": [{"id": i} for i in g.ids[::-1][4:]]}
+        mid = path.split("/")[1]
+        reads.append(mid)
+        if mid == "first" and not failed:
+            failed = True
+            raise httpx.ReadTimeout("다시 시도")
+        return g.mails[mid]
+
+    monkeypatch.setattr(api.personal_gmail, "_get", get)
+    first = trip(g.client)
+    assert reads == g.ids[::-1][:8]
+    assert first["gmail_monitor"]["notice"] == {"flight": "RR901", "unclear": True}
+    now[0] += 61
+    assert trip(g.client)["gmail_monitor"]["error"] == "unavailable"
+    now[0] += 61
+    assert trip(g.client)["gmail_monitor"]["notice"]["after"].endswith("13:10:00+09:00")
+    now[0] += 61
+    trip(g.client)
+    assert reads == [*reversed(g.ids), "first"]
+    # 새 메일과 서버 재시작 뒤의 복구 모두 확인한다.
+    g.add("latest", "2027년 1월 15일 RR901편 도착 시각 13:10에서 14:10으로 변경")
+    now[0] += 61
+    assert trip(g.client)["gmail_monitor"]["notice"]["after"].endswith("14:10:00+09:00")
+    assert reads[-1:] == ["latest"]
+    trip_memory._active.clear()
+    trip(g.client)
+    now[0] += 61
+    assert trip(g.client)["gmail_monitor"]["notice"] == {"flight": "RR901", "unclear": True}
+    now[0] += 61
+    assert trip(g.client)["gmail_monitor"]["notice"]["after"].endswith("14:10:00+09:00")
+
+
+def test_tab_gmail_prioritizes_latest_delay_after_restart(background_mail, monkeypatch):
+    g = background_mail
+    gmail(g.client, "fake-A")
+    for i in range(40):
+        g.add(f"other{i}", "무관한 변경 공지")
+    g.add("latest", "2027년 1월 15일 RR901편 도착 시각 10:40에서 20:40으로 변경")
+    reads = []
+
+    def get(client, path, **params):
+        if path == "profile":
+            return {"emailAddress": "a@example.test"}
+        if path == "messages":
+            return {"messages": [{"id": i} for i in reversed(g.ids)]}
+        mid = path.split("/")[1]
+        reads.append(mid)
+        return g.mails[mid]
+
+    monkeypatch.setattr(api.personal_gmail, "_get", get)
+    for restart in (False, True):
+        if restart:
+            trip_memory._active.clear()
+            trip(g.client)  # 저장된 여행을 먼저 복원한 뒤 조회 차례가 온다.
+            reads.clear()
+        assert trip(g.client)["gmail_monitor"]["notice"]["after"].endswith("20:40:00+09:00")
+        assert reads == g.ids[::-1][:8]
+
+
+def test_offline_gmail_push_preempts_pending_batch(background_mail, monkeypatch):
+    from reroute import gmail_watch as watch
+
+    g = background_mail
+    for i in range(12):
+        g.add(f"other{i}", "무관한 변경 공지")
+    assert g.client.post("/gmail/watch", headers=g.headers).is_success
+    monkeypatch.setattr(watch.gmail_push, "added_since",
+                        lambda users, cursor: (set(g.ids[int(cursor) - 100:]), str(g.cursor)))
+    watch.drain()
+    row, = g.rows.values()
+    assert len(watch._open(row)["pending"]) == 4
+    g.add("latest", "2027년 1월 15일 RR901편 도착 시각 10:40에서 20:40으로 변경")
+    assert g.signal().is_success
+    g.now += 5
+    watch.drain()
+    assert trip(g.client)["gmail_monitor"]["notice"]["after"].endswith("20:40:00+09:00")
+    assert [mid for mid in g.called if mid in g.ids] == [*g.ids[:8], "latest", *g.ids[8:12]]
+    assert row["cursor"] == str(g.cursor) and not watch._open(row)["pending"]
+
+
+@pytest.mark.parametrize("expired", [False, True])
+def test_offline_gmail_recovery_pages_past_eight_messages(background_mail, expired, monkeypatch):
+    """최초 조회와 이력 만료 모두 이전 페이지의 지연을 놓치지 않는다."""
+    from reroute import gmail_watch as watch
+
+    g = background_mail
+    g.page_size = 4
+    assert g.client.post("/gmail/watch", headers=g.headers).is_success
+    if expired:
+        watch.drain()
+        g.expired = True
+    g.add("first", "2027년 1월 15일 RR901편 도착 시각 10:40에서 11:40으로 변경")
+    for i in range(7):
+        g.add(f"other{i}", "다른 소식")
+    g.add("last", "2027년 1월 15일 RR901편 도착 시각 11:40에서 13:10으로 변경")
+    # 최초 감지 전에 받은 메일은 변경 이력에 없다.
+    if not expired:
+        monkeypatch.setattr(watch.gmail_push, "added_since", lambda users, cursor: (set(), str(g.cursor)))
+    g.signal()
+    watch.drain()
+    assert len([m for m in g.called if m in g.ids]) == 8
+    g.now += 5
+    watch.drain()
+    assert trip(g.client)["gmail_monitor"]["notice"]["after"].endswith("13:10:00+09:00")
+    g.now += 300
+    watch.drain()
+    assert [m for m in g.called if m in g.ids] == g.ids
+
+
+def test_offline_gmail_recovery_does_not_repeat_large_inbox(background_mail, monkeypatch):
+    """처리한 128통보다 많은 결과가 있어도 다음 복구 때 앞부분을 또 읽지 않는다."""
+    from reroute import gmail_watch as watch
+
+    g = background_mail
+    assert g.client.post("/gmail/watch", headers=g.headers).is_success
+    for i in range(129):
+        g.add(f"other{i}", "여행과 무관한 소식")
+    monkeypatch.setattr(watch.gmail_push, "added_since", lambda users, cursor: (set(), str(g.cursor)))
+    for _ in range(17):
+        watch.drain()
+        g.now += 5
+    g.now += 300
+    watch.drain()
+    assert [m for m in g.called if m in g.ids] == g.ids
+
+
+def test_gmail_search_handles_page_overlap_and_stalled_cursor():
+    def fetch(**params):
+        if not params.get("pageToken"):
+            return {"messages": [{"id": "new"}, {"id": "new"}], "nextPageToken": "next"}
+        return {"messages": [{"id": "old"}, {"id": "other"}], "nextPageToken": "next"}
+
+    assert api.personal_gmail.news_ids(fetch, {"new", "old"}) == ["old", "new"]
+    with pytest.raises(ValueError, match="페이지"):
+        api.personal_gmail.news_ids(fetch)
 
 
 def test_offline_gmail_missed_notification_retry_and_revoke(background_mail):
@@ -2684,7 +2848,7 @@ def test_reversed_gmail_notices_from_tab_reading(background_mail, monkeypatch):
         mails.append(mail.model_copy(update={
             "record_id": mid, "received_at": datetime.fromtimestamp(int(g.mails[mid]["internalDate"]) / 1000, api.UTC)}))
     monkeypatch.setattr(api.personal_gmail, "inbox", lambda *a, **k: mails)
-    monkeypatch.setattr(api.trip_memory, "reserve_gmail_poll", lambda *a, **k: True)
+    monkeypatch.setattr(api.trip_memory, "reserve_gmail_poll", lambda *a, **k: api.personal_gmail.NewsPoll(frozenset()))
     assert trip(c)["gmail_monitor"]["notice"]["after"].endswith("20:40:00+09:00")
     before = len(trip(c)["steps"])
     assert len(trip(c)["steps"]) == before  # 다시 읽어도 같은 공지를 또 알리지 않는다
