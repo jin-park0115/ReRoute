@@ -15,6 +15,7 @@ import type { WeatherPanelStatus } from '../types/records'
 import { ChatLog } from '../components/chat/ChatLog'
 import { splitReply } from './chatText'
 import { WeatherPanel } from '../components/chat/WeatherPanel'
+import { WeatherRecommendation } from '../components/common/WeatherRecommendation'
 import { deriveAlerts, openAlerts } from './alerts'
 import type { ChatMessage, Item, RecordIndex, Run, ServerTrip, StateRecord } from '../types/records'
 import { ApiError, confirmCard, mergeTrip } from './api'
@@ -136,21 +137,41 @@ it('실시간 예보는 조회 출처와 대안을 보이고 오류가 나면 �
     <WeatherPanel onChange={async () => true} items={items} tz="Asia/Tokyo" busy={false}
       data={{ trip_key: 'example', watches: [{ ...row, status }], now: advice.issued_at, areas: ['제주 애월', '일본 도쿄'], history: [] }} />)
   const html = render('ok')
-  for (const part of ['일본 도쿄', '감지 중지', '조회 · Open-Meteo', 'CC BY 4.0', '12:00', '30%']) {
+  for (const part of ['일본 도쿄', 'https://open-meteo.com/', 'CC BY 4.0', '12:00', '30%']) {
     expect(html).toContain(part)
   }
   expect(html).not.toContain('예제 예보')
+  expect(render('error')).toContain('다시 확인하고 있어요')
   expect(render('error')).not.toContain('30%')
-  expect(render('error')).toContain('자동으로 다시 확인')
+  expect(render('ok')).not.toMatch(/끄기|중지/) // 예보는 항상 살펴본다
+  // 추천이 있으면 이유와 주의는 하나씩만 펼치고 나머지는 '자세히'에 둔다. '그대로 둘게요' 뒤에는 접는다
+  const card = { card_id: 'C1', kind: 'skip' as const, title: '일정은 빼는 걸 추천해요', reasons: ['첫 이유', '둘째 이유'], warnings: ['첫 주의', '둘째 주의'],
+    place: null, selection: 'rule' as const, expires_at: advice.end, can_apply: true, can_retry: true, apply_label: '일정에서 빼기' }
+  const weather = { recommend: async () => {}, recommendState: () => ({ asking: undefined, disabled: false, note: '' }) }
+  const withCard = (status: 'ready' | 'dismissed') => renderToStaticMarkup(<WeatherPanel onChange={async () => true} items={items} tz="Asia/Tokyo" busy={false}
+    recommendation={w => <WeatherRecommendation watch={w} weather={weather} onTrip={() => {}} />}
+    data={{ trip_key: 'example', now: advice.issued_at, areas: [], history: [], watches: [{ ...row, status: 'ok', recommend: { key: 'K', status, card: status === 'ready' ? card : null } }] }} />)
+  const [open, folded] = withCard('ready').split('<details')
+  for (const part of ['일정은 빼는 걸 추천해요', '첫 이유', '첫 주의', '일정에서 빼기', '70%']) expect(open).toContain(part)
+  for (const part of ['둘째 이유', '둘째 주의', '기본 규칙', '내부 판단']) { expect(open).not.toContain(part); expect(folded).toContain(part) }
+  expect(withCard('ready')).not.toContain('시작해 보는 건 어때요?')
+  const asked = renderToStaticMarkup(<WeatherPanel onChange={async () => true} items={items} tz="Asia/Tokyo" busy={false}
+    data={{ trip_key: 'example', now: advice.issued_at, areas: [], history: [], watches: [{ ...row, status: 'ok', unclear: true, recommend: { key: '', status: 'none', card: null } }] }} />).split('<details')[0]
+  for (const part of ['야외 일정인가요?', '일본 도쿄 예보 기준', '네, 야외예요', '아니요, 실내예요', '70%']) expect(asked).toContain(part)
+  expect(asked).not.toMatch(/추천|어때요/) // 답하기 전에는 권하지 않는다
+  expect(withCard('dismissed')).toBe('')
 })
 
-it('대기 중인 야외 일정은 일정과 지역을 선택해야 감지할 수 있다', () => {
+it('지역을 모르는 야외 일정만 지역을 묻고, 물을 것이 없으면 날씨 칸을 숨긴다', () => {
   const { items } = load('S25').record.steps[0]
-  const html = renderToStaticMarkup(<WeatherPanel onChange={async () => true} items={items} tz="Asia/Seoul" busy={false}
-    data={{ trip_key: 'example', watches: [], now: '2027-05-25T08:00:00+09:00', areas: ['제주 애월', '일본 도쿄'], history: [] }} />)
-  for (const part of ['애월 해안 산책', '일본 도쿄', '제주 애월', '자동 감지 시작', 'disabled']) expect(html).toContain(part)
+  const render = (asks?: string[]) => renderToStaticMarkup(<WeatherPanel onChange={async () => true} items={items} tz="Asia/Seoul" busy={false}
+    data={{ trip_key: 'example', watches: [], asks, now: '2027-05-25T08:00:00+09:00', areas: ['제주 애월', '일본 도쿄'], history: [] }} />)
+  expect(render()).toBe('') // 구버전 서버
+  expect(render([])).toBe('')
+  const { id } = items.find(i => i.name === '애월 해안 산책')!
+  for (const part of ['애월 해안 산책', '일본 도쿄', '제주 애월', '어느 지역인가요?', '알려 주기']) expect(render([id])).toContain(part)
 })
-it('홈은 실시간 감지 결과만 표시하고 정정·오류·중지 후에는 지난 예보를 숨긴다', () => {
+it('홈은 비 예보를 한 문장으로만 알리고 추천은 루티로 보내며, 정정·오류·중지 후에는 숨긴다', () => {
   const run = load('S25')
   const advice = { ...run.record.steps[0].shown.weather![0], source_record_id: 'OPEN-METEO-live', area: '일본 도쿄' }
   const view = deriveView(run, 0, index.trip)
@@ -166,24 +187,21 @@ it('홈은 실시간 감지 결과만 표시하고 정정·오류·중지 후에
       recommendState: () => ({ asking: undefined, disabled: false, note: undefined }) } } as unknown as Replay
     return renderToStaticMarkup(<HomePage r={r} go={() => {}} trip={index.trip} demo={false} />)
   }
-  const html = render([watch])
-  expect(html).toContain('일본 도쿄')
-  expect(html).toContain('조회 · Open-Meteo')
-  expect(html).toContain('70%')
-  expect(html).toContain('30%')
-  expect(render([{ ...watch, advice: null, peak_pct: 20 }])).not.toContain('일본 도쿄')
-  expect(render([{ ...watch, status: 'error' }])).not.toContain('일본 도쿄')
-  expect(render([])).not.toContain('일본 도쿄')
-  expect(render([watch], false)).not.toContain('일본 도쿄')
-  // 루티 추천 카드가 있으면 겹치는 시간 제안 상자만 숨긴다
-  expect(html).toContain('시작해 보는 건 어때요?')
-  const card = { card_id: 'C1', kind: 'place' as const, title: '실내 전시관을 추천해요', reasons: ['가까워요'], warnings: [], can_apply: true,
-    place: { name: '전시관', url: 'https://example.com/map' }, selection: 'rule' as const, expires_at: advice.end, can_retry: true, apply_label: '이 장소로 바꾸기' }
-  const picked = render([{ ...watch, recommend: { key: 'K1', status: 'ready', card } }])
-  for (const part of ['실내 전시관을 추천해요', '기본 규칙 추천', 'https://example.com/map', '70%']) expect(picked).toContain(part)
-  expect(picked).not.toContain('시작해 보는 건 어때요?')
+  const card = { card_id: 'C1', kind: 'skip' as const, title: '일정은 빼는 걸 추천해요', reasons: [], warnings: [], can_apply: true,
+    place: null, selection: 'rule' as const, expires_at: advice.end, can_retry: true, apply_label: '일정에서 빼기' }
+  const pick = (status: 'ready' | 'dismissed') => render([{ ...watch, recommend: { key: 'K1', status, card: status === 'ready' ? card : null } }])
+  for (const html of [render([watch]), pick('ready')]) {
+    for (const part of ['비 예보가 있어요', `${advice.name} · 루티에서`, '루티에서 확인하기']) expect(html).toContain(part)
+    for (const part of ['Open-Meteo', '70%', '시작해 보는', '빼는 걸 추천', '일정에서 빼기']) expect(html).not.toContain(part)
+  }
+  const quiet = '비 예보가 있어요'
+  expect(pick('dismissed')).not.toContain(quiet)
+  expect(render([{ ...watch, advice: null, peak_pct: 20 }])).not.toContain(quiet)
+  expect(render([{ ...watch, status: 'error' }])).not.toContain(quiet)
+  expect(render([])).not.toContain(quiet)
+  expect(render([watch], false)).not.toContain(quiet)
   target.at = advice.suggested_start!
-  expect(render([watch])).not.toContain('일본 도쿄')
+  expect(render([watch])).not.toContain(quiet)
 })
 
 const AT = '2027-05-24T15:00:00+09:00'

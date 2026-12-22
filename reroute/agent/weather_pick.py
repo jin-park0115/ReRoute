@@ -178,7 +178,7 @@ class Finder:
                 facts |= ({"not_checked": "조건에 맞는 다른 시간이 없고, 실내 장소는 지금 조회하지 못했어요."} if self.failed
                           else {"no_alternative": "조건에 맞는 다른 시간이나 실내 장소를 찾지 못했어요."})
             found.append({"kind": "skip", "label": "앱 일정에서 제외", "reason": "이 일정만 앱에서 제외해요.", "facts": facts,
-                          "warnings": ["앱 일정에서만 빠져요. 실제 예약이 있으면 직접 취소해야 해요."]})
+                          "warnings": ["실제 예약은 직접 취소해 주세요."]})
         facts = {"no_change": "일정과 이동을 바꾸지 않아도 돼요."}
         if not self.editable:
             facts = {"vendor": "업체 예약이라 앱에서 바꿀 수 없어요. 변경할 수 있는지 예약한 곳에 문의해 주세요."}
@@ -305,6 +305,7 @@ def pick(s, item, advice, now, *, previous=(), feedback=(), mode="cached", reser
         "keep": lambda: (f"‘{name}’은 앱에 그대로 두고, 이동은 보류해 주세요" if advice.get("restrict_travel")
                          else f"‘{name}’ 일정은 그대로 두는 걸 추천해요", ""),
     }[o["kind"]]()
+    evidence = sorted(evidence, key=lambda k: k in ("avoid", "same_activity"))  # 화면은 첫 이유만 펼친다. 뻔한 말은 뒤로
     context = {
         "schedule": indoor_chat._schedule_snapshot(state), "item_id": item.id, "revision": item.revision, "at": item.at,
         "notice": deepcopy(indoor_chat._notice(state, item)), "expires": (now + EXPIRES).isoformat(),
