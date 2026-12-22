@@ -74,7 +74,7 @@ python scripts/core_records.py --out runs/core
 | 5 | S39 | 날씨 | 비에는 다른 시간 제안, 폭우·강풍에는 이동 보류 |
 | 6 | S34·S38 | 개인화 | 예산과 거절 이력에 따라 추천이 바뀜 |
 
-예제 데이터는 `sample-data/`에 있습니다. 위 시나리오는 `scenarios/core_five.json`, 메일 원문은 `emails/`, 저장된 모델 응답은 `cache/`입니다. 예약, 항공 안내, 대화, 예보, 업체 회신은 예제이고 장소, 요금, 이동 시간은 조회한 값을 저장한 것입니다.
+예제 데이터는 `sample-data/`에 있습니다. S34는 `scenarios/real_places.json`, S36~S39는 `scenarios/core_five.json`, 메일 원문은 `emails/`, 저장된 모델 응답은 `cache/`입니다. 예약, 항공 안내, 대화, 예보, 업체 회신은 예제이고 장소, 요금, 이동 시간은 조회한 값을 저장한 것입니다.
 
 ## Deep Agents가 하는 일
 
