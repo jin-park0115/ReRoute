@@ -5,8 +5,8 @@ import type { WeatherAdvice, WeatherPick } from '../../types/records'
 
 /** 핵심(언제·무슨 예보·추천 하나)만 펼치고 근거는 '자세히'로 접는다. 계산과 후보 선택은 서버가 한다.
  *  children: 루티의 추천. 없으면 기록의 시간 제안. pick: 추천 카드가 있으면 제목이 일정 이름을 대신한다 */
-export function WeatherNotice({ advice: w, tz, pick, children, action }: {
-  advice: WeatherAdvice; tz: string; pick?: WeatherPick | null; children?: ReactNode; action?: ReactNode
+export function WeatherNotice({ advice: w, tz, pick, children }: {
+  advice: WeatherAdvice; tz: string; pick?: WeatherPick | null; children?: ReactNode
 }) {
   const live = w.source_record_id.startsWith('OPEN-METEO-')
   const hazards = w.hazards?.length ? w.hazards : ['비']
@@ -37,7 +37,6 @@ export function WeatherNotice({ advice: w, tz, pick, children, action }: {
           ? <>조회 · <a className="underline" href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a> · 시간대별 최댓값</>
           : '기준 · 예제 예보'}</p>
         <p className="sub">{!children && '기존 일정은 그대로예요. '}ReRoute의 내부 판단이에요. 공식 기상 특보는 기상 당국에서 확인해 주세요.</p>
-        {action}
       </details>
     </section>
   )

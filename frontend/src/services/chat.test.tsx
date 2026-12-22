@@ -137,11 +137,13 @@ it('실시간 예보는 조회 출처와 대안을 보이고 오류가 나면 �
     <WeatherPanel onChange={async () => true} items={items} tz="Asia/Tokyo" busy={false}
       data={{ trip_key: 'example', watches: [{ ...row, status }], now: advice.issued_at, areas: ['제주 애월', '일본 도쿄'], history: [] }} />)
   const html = render('ok')
-  for (const part of ['일본 도쿄', '날씨 확인 끄기', 'https://open-meteo.com/', 'CC BY 4.0', '12:00', '30%']) {
+  for (const part of ['일본 도쿄', 'https://open-meteo.com/', 'CC BY 4.0', '12:00', '30%']) {
     expect(html).toContain(part)
   }
   expect(html).not.toContain('예제 예보')
-  expect(render('error')).toBe('') // 감지 상태는 내 일정에서 본다
+  expect(render('error')).toContain('다시 확인하고 있어요')
+  expect(render('error')).not.toContain('30%')
+  expect(render('ok')).not.toMatch(/끄기|중지/) // 예보는 항상 살펴본다
   // 추천이 있으면 이유와 주의는 하나씩만 펼치고 나머지는 '자세히'에 둔다. '그대로 둘게요' 뒤에는 접는다
   const card = { card_id: 'C1', kind: 'skip' as const, title: '일정은 빼는 걸 추천해요', reasons: ['첫 이유', '둘째 이유'], warnings: ['첫 주의', '둘째 주의'],
     place: null, selection: 'rule' as const, expires_at: advice.end, can_apply: true, can_retry: true, apply_label: '일정에서 빼기' }
@@ -156,15 +158,14 @@ it('실시간 예보는 조회 출처와 대안을 보이고 오류가 나면 �
   expect(withCard('dismissed')).toBe('')
 })
 
-it('자동으로 켜지 못한 야외 일정만 지역을 묻고, 물을 것이 없으면 날씨 칸을 숨긴다', () => {
+it('지역을 모르는 야외 일정만 지역을 묻고, 물을 것이 없으면 날씨 칸을 숨긴다', () => {
   const { items } = load('S25').record.steps[0]
-  const render = (off?: WeatherPanelStatus['off']) => renderToStaticMarkup(<WeatherPanel onChange={async () => true} items={items} tz="Asia/Seoul" busy={false}
-    data={{ trip_key: 'example', watches: [], off, now: '2027-05-25T08:00:00+09:00', areas: ['제주 애월', '일본 도쿄'], history: [] }} />)
+  const render = (asks?: string[]) => renderToStaticMarkup(<WeatherPanel onChange={async () => true} items={items} tz="Asia/Seoul" busy={false}
+    data={{ trip_key: 'example', watches: [], asks, now: '2027-05-25T08:00:00+09:00', areas: ['제주 애월', '일본 도쿄'], history: [] }} />)
   expect(render()).toBe('') // 구버전 서버
   expect(render([])).toBe('')
-  const { id: item_id } = items.find(i => i.name === '애월 해안 산책')!
-  for (const part of ['애월 해안 산책', '일본 도쿄', '제주 애월', '어느 지역인가요?', '날씨 확인']) expect(render([{ item_id, area: null, ask: true }])).toContain(part)
-  expect(render([{ item_id, area: null, ask: false }])).toBe('') // 내 일정에서만 켠다
+  const { id } = items.find(i => i.name === '애월 해안 산책')!
+  for (const part of ['애월 해안 산책', '일본 도쿄', '제주 애월', '어느 지역인가요?', '알려 주기']) expect(render([id])).toContain(part)
 })
 it('홈은 비 예보를 한 문장으로만 알리고 추천은 루티로 보내며, 정정·오류·중지 후에는 숨긴다', () => {
   const run = load('S25')

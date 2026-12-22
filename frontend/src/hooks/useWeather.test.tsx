@@ -2,8 +2,7 @@
 import { isValidElement, type ReactElement, type ReactNode } from 'react'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { WeatherRecommendation } from '../components/common/WeatherRecommendation'
-import { WeatherSwitch } from '../components/itinerary/WeatherSwitch'
-import { ApiError, confirmCard, getTrip, readWeather, recommendWeather, watchWeather } from '../services/api'
+import { ApiError, confirmCard, getTrip, readWeather, recommendWeather } from '../services/api'
 import type { WeatherPanelStatus, WeatherPick, WeatherRecommend } from '../types/records'
 import { useWeather, type Weather } from './useWeather'
 
@@ -31,7 +30,7 @@ vi.mock('react', async original => {
 })
 vi.mock('../services/api', async original => ({
   ...await original<typeof import('../services/api')>(),
-  readWeather: vi.fn(), recommendWeather: vi.fn(), confirmCard: vi.fn(), getTrip: vi.fn(), watchWeather: vi.fn(),
+  readWeather: vi.fn(), recommendWeather: vi.fn(), confirmCard: vi.fn(), getTrip: vi.fn(),
 }))
 
 const card: WeatherPick = { card_id: 'C1', kind: 'time', title: '‘해안 산책’을 14:00로 옮기는 걸 추천해요', reasons: ['비가 그쳐요'],
@@ -200,37 +199,4 @@ it('여행을 바꾼 뒤 늦게 온 추천은 버린다', async () => {
   answer(panel('ready'))
   await h.settle()
   expect(h.current.data).toBe(other)
-})
-
-it('이름으로 야외인지 모르는 일정을 내 일정에서 켜고, 끄고, 다시 켠다', async () => {
-  const state = (on: boolean) => ({ trip_key: 'A', areas: ['서귀포', '부산'], now: '', history: [],
-    watches: on ? [{ item_id: 'I1', area: '서귀포', status: 'waiting', checked: null, next_check: null, peak_pct: null, advice: null }] : [],
-    off: on ? [] : [{ item_id: 'I1', area: '서귀포', ask: false }] }) as WeatherPanelStatus
-  vi.mocked(watchWeather).mockImplementation(async action => state(action === 'start'))
-  const onDone = vi.fn()
-  const view = mount(() => {
-    const weather = useWeather()
-    return { weather, tree: WeatherSwitch({ id: 'I1', name: '친구와 약속', weather, onClose: vi.fn(), onDone }) }
-  })
-  const all = (node: ReactNode): ReactElement<any>[] => Array.isArray(node) ? node.flatMap(all)
-    : !isValidElement<{ children?: ReactNode }>(node) ? [] : typeof node.type === 'function' ? all((node.type as (p: unknown) => ReactNode)(node.props))
-      : [node, ...all(node.props.children)]
-  const find = (type: string, label?: string) => all(view.current.tree).find(e => e.type === type && (!label || e.props.children === label))
-  await view.settle()
-  view.current.weather.syncWeather(state(false), true)
-  await view.settle()
-  const turnOn = async () => {
-    const area = find('select')!.props.defaultValue // 서버가 아는 지역은 미리 골라 둔다
-    find('form')!.props.onSubmit({ preventDefault() {}, currentTarget: { elements: { namedItem: () => ({ value: area }) } } })
-    await view.settle()
-  }
-  await turnOn()
-  expect(watchWeather).toHaveBeenLastCalledWith('start', 'I1', '서귀포', 'A')
-  expect(find('form')).toBeUndefined()
-  find('button', '감지 중지')!.props.onClick()
-  await view.settle()
-  expect(watchWeather).toHaveBeenLastCalledWith('stop', 'I1', '', 'A')
-  await turnOn()
-  expect(find('button', '감지 중지')).toBeDefined()
-  expect(onDone).toHaveBeenCalledTimes(3)
 })

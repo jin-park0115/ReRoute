@@ -245,7 +245,7 @@ export interface WeatherPanelStatus {
     advice: WeatherAdvice | null
     recommend?: WeatherRecommend // 구버전 서버에는 없다
   }[]
-  off?: { item_id: string; area: string | null; ask: boolean }[] // 직접 켤 수 있는 일정. ask만 루티가 먼저 묻는다. 구버전 서버에는 없다
+  asks?: string[] // 야외인데 지역을 몰라 루티가 물을 일정. 구버전 서버에는 없다
   history: { event_id: string; at: string; reason: string; body: string }[]
 }
 export interface TaxiEstimate {

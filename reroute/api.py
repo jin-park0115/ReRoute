@@ -1188,9 +1188,9 @@ def demo_reply(request: Request, body: DemoReplyIn) -> JSONResponse:
 
 
 class WeatherIn(BaseModel, extra="forbid"):
-    action: Literal["start", "stop"]
+    action: Literal["start"]  # 지역을 모르는 일정의 지역을 받는다. 끄기는 없다
     item_id: str
-    area: str = ""
+    area: str
     trip_key: str | None = None
 
 
@@ -1210,24 +1210,13 @@ def post_weather_watch(request: Request, body: WeatherIn):
     with _session(request, None, require_open=True) as s:
         if body.trip_key and body.trip_key != (s.get("instance_id") or s["state"].trip_id):
             raise HTTPException(412, "여행이 바뀌었어요. 현재 여행의 일정을 다시 확인해 주세요.")
-        if body.action == "stop":
-            weather_monitor.stop(s, body.item_id)
-            _weather_off(s, body.item_id, True)
-        else:
-            try:
-                weather_monitor.start(s, body.item_id, body.area, weather_monitor.clock())
-            except ValueError as exc:
-                raise HTTPException(422, str(exc)) from None
-            _weather_off(s, body.item_id, False)
+        try:
+            weather_monitor.start(s, body.item_id, body.area, weather_monitor.clock())
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
         result = _weather_panel(s)
     monitor.wake.set()
     return result
-
-
-def _weather_off(s: dict, item_id: str, off: bool) -> None:
-    for item in s["state"].items:
-        if item.id == item_id and (off or hasattr(item, "weather_off")):
-            item.weather_off = off
 
 
 class RecommendIn(BaseModel, extra="forbid"):

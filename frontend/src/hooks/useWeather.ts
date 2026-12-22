@@ -38,18 +38,18 @@ export function useWeather() {
     return () => window.clearTimeout(timer)
   }, [state, waiting, syncWeather])
 
-  async function change(action: 'start' | 'stop', itemId: string, area: string) {
+  async function change(itemId: string, area: string) {
     const { data } = state
     if (!data || state.saving) return false
     const ticket = ++version.current
     setState({ data, linked: state.linked, saving: true })
     try {
-      const latest = await watchWeather(action, itemId, area, data.trip_key)
+      const latest = await watchWeather(itemId, area, data.trip_key)
       if (version.current !== ticket) return false
       syncWeather(latest.trip_key === data.trip_key ? latest : undefined, state.linked)
       return latest.trip_key === data.trip_key
     } catch (e) {
-      if (version.current === ticket) setState({ data, linked: state.linked, error: e instanceof Error ? e.message : '감지 설정을 저장하지 못했어요.' })
+      if (version.current === ticket) setState({ data, linked: state.linked, error: e instanceof Error ? e.message : '지역을 저장하지 못했어요.' })
       return false
     }
   }

@@ -93,7 +93,7 @@ NEAR_KM = 40  # 이보다 멀면 다른 지역 예보라 자동으로 고르지 
 
 
 def outdoor(item) -> bool:
-    """야외라고 저장됐거나 이름이 분명한 일정만. 애매하면 사용자가 직접 고른다."""
+    """야외라고 저장됐거나 이름이 분명한 일정만. 애매하면 감시하지 않는다."""
     if (known := getattr(item, "outdoor", None)) is not None:
         return known is True
     name = getattr(item, "name", None) or ""
@@ -130,30 +130,23 @@ def _real(session) -> bool:
     return session.get("clock") in ("live", "gmail") or session.get("scenario_id") == "weather-live"
 
 
-def unwatched(session, now) -> list[dict]:
-    """직접 켤 수 있는 일정. ask는 루티가 먼저 물을 일정: 야외인데 지역을 모르고(area 없음) 사용자가 끄지 않았다."""
+def asks(session, now) -> list[str]:
+    """루티가 지역을 물을 일정: 야외인데 어느 지역인지 모른다."""
     if not _real(session):
         return []
-    rows = []
-    for item in session["state"].items:
-        if item.id in session.get("weather_watches", {}) or not _item(session, item.id) or as_utc(item.at) <= now:
-            continue
-        area = area_for(item)
-        if not area and routes.point(item):  # 위치는 아는데 예보하지 않는 지역이다. 다른 지역을 고르게 하지 않는다
-            continue
-        ask = outdoor(item) and not area and not getattr(item, "weather_off", False)
-        rows.append({"item_id": item.id, "area": area, "ask": ask})
-    return rows
+    # 위치를 아는데 예보하지 않는 지역이면 묻지 않는다. 다른 지역을 고르게 하면 틀린 예보가 된다
+    return [item.id for item in session["state"].items
+            if item.id not in session.get("weather_watches", {}) and _item(session, item.id) and as_utc(item.at) > now
+            and outdoor(item) and not area_for(item) and not routes.point(item)]
 
 
 def auto(session) -> bool:
-    """분명한 야외 일정을 묻지 않고 감시한다. 사용자가 끈 일정은 다시 켜지 않는다."""
+    """분명한 야외 일정을 묻지 않고 감시한다. 켜고 끄는 설정은 없다."""
     if session.get("finished_at") or not _real(session) or not enabled():
         return False
     now, added = clock(), False
     for item in session["state"].items:
-        if (item.id in session.get("weather_watches", {}) or getattr(item, "weather_off", False)
-                or not outdoor(item) or not (area := area_for(item))):
+        if item.id in session.get("weather_watches", {}) or not outdoor(item) or not (area := area_for(item)):
             continue
         try:
             start(session, item.id, area, now)
@@ -206,7 +199,7 @@ def panel(session):
                      "peak_pct": watch.peak if status == "ok" else None,
                      "advice": watch.advice if status == "ok" else None})
     return {"trip_key": session.get("instance_id") or session["state"].trip_id,
-            "areas": list(open_meteo.AREAS), "watches": rows, "off": unwatched(session, now),
+            "areas": list(open_meteo.AREAS), "watches": rows, "asks": asks(session, now),
             "history": session.get("weather_log", []), "now": now.isoformat()}
 
 
