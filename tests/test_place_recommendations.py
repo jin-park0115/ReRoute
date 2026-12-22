@@ -40,12 +40,12 @@ def set_options(client, **options):
 
 def test_default_is_shortest_travel_and_same_every_time(client):
     first = client.get(URL, params={"at": "2027-05-25T10:00"})
-    # 동문시장 15+10=25, 함덕해수욕장·함덕 카페 25+25=50(같으면 id 순). 탑동(25)은 11시에 열어 10시에는 빠진다
-    assert ids(first) == ["DONGMUN-MARKET", "HAMDEOK-BEACH", "HAMDEOK-CAFE"]
+    # 동문시장·민속자연사박물관 15+10=25(같으면 id 순), 도립미술관 20+20=40. 탑동(25)은 11시에 열어 10시에는 빠진다
+    assert ids(first) == ["DONGMUN-MARKET", "FOLK-MUSEUM", "ART-MUSEUM"]
     assert client.get(URL, params={"at": "2027-05-25T10:00"}).json() == first.json()
     place = first.json()["places"][0]
     assert place | {"source": None} == {"id": "DONGMUN-MARKET", "name": "동문재래시장", "location": "제주시",
-                                        "category": "shopping", "price_tier": "low", "duration_min": 60,
+                                        "category": "shopping", "match": None, "price_tier": "low", "duration_min": 60,
                                         "travel_min": 25, "travel_assumed": True, "source": None}
     assert first.json()["reason"] is None
 
@@ -57,8 +57,9 @@ def test_interests_come_first(client):
 
 def test_budget_drops_pricier_places(client):
     set_options(client, place_budget="low")
-    # 탑동 소품가게·함덕 카페·애월 식당(mid)이 빠지고 새별오름(25+35=60)이 들어온다
-    assert ids(client.get(URL, params={"at": "2027-05-25T10:00"})) == ["DONGMUN-MARKET", "HAMDEOK-BEACH", "SAEBYEOL-OREUM"]
+    # 함덕 카페(mid)·아쿠아플라넷(high)과 가격을 모르는 감귤박물관이 빠진다
+    assert ids(client.get(URL, params={"at": "2027-05-25T10:00", "category": "cafe"})) == ["HYEOPJAE-CAFE"]
+    assert ids(client.get(URL, params={"at": "2027-05-25T10:00", "category": "activity"})) == []
 
 
 def test_category_filter(client):
@@ -71,11 +72,11 @@ def test_travel_and_buffer_boundary(client):
     # 느긋하게(90분): 12:00~13:30, 입장권 14:00까지 30분. 입장권까지 30분 이내인 곳만 된다
     set_options(client, pace="slow")
     r = client.get(URL, params={"at": "2027-05-25T12:00"})
-    assert ids(r) == ["DONGMUN-MARKET", "TAPDONG-SHOP", "HAMDEOK-BEACH"]
+    assert ids(r) == ["DONGMUN-MARKET", "FOLK-MUSEUM", "TAPDONG-SHOP"]
     assert {p["duration_min"] for p in r.json()["places"]} == {90}
     # 여유 30분을 더하면 가장 가까운 곳(10분)도 40분이 필요해 들어갈 곳이 없다
     set_options(client, buffer_min=30)
-    assert client.get(URL, params={"at": "2027-05-25T12:00"}).json() == {"places": [], "reason": "자료 없음",
+    assert client.get(URL, params={"at": "2027-05-25T12:00"}).json() == {"places": [], "reason": "자료 없음", "total": 18, "available": 0,
                                                                           "pace": "slow", "place_budget": "any"}
 
 
@@ -155,6 +156,30 @@ def test_delayed_arrival_blocks_places_before_landing(hhmm, reason):
     assert pr.check_place(load_trip_state("S1"), beach, datetime.fromisoformat("2027-05-24T19:40:00+09:00"), 60, now)[0] is None
 
 
+@pytest.mark.parametrize("at, blocked", [
+    ("2027-05-23T18:00", False), ("2027-05-24T19:40", True), ("2027-05-25T00:10", True), ("2027-05-25T00:30", False)])
+def test_arrival_pushed_past_midnight_blocks_from_planned_day(at, blocked):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from reroute.tools import place_recommendations as pr
+    state = _delayed_s1("2027-05-25T00:30:00+09:00")
+    state.items = [i for i in state.items if i.type == "flight"]
+    now = datetime(2027, 5, 22, 9, tzinfo=ZoneInfo("Asia/Seoul"))
+    beach = pr.find_place(pr.load_candidates(), "HAMDEOK-BEACH")
+    error = pr.check_place(state, beach, datetime.fromisoformat(f"{at}:00+09:00"), 30, now)[0]
+    assert ("도착(00:30) 전" in (error or "")) is blocked, error
+
+
+def test_buffer_kept_when_travel_time_is_unknown(client):
+    client.post("/options", json={"name": "buffer_min", "value": 30})
+    assert client.post("/items", json={"name": "점심", "at": "2027-05-26T14:00"}).status_code == 200  # 끝나는 시각을 모르면 시작을 기준으로 본다
+    for at, ok in (("2027-05-26T14:29", False), ("2027-05-26T14:30", True)):
+        assert ("HAMDEOK-BEACH" in ids(client.get(URL, params={"at": at, "category": "sea"}))) is ok
+        r = client.post("/items", json={"name": "함덕", "at": at, "place_id": "HAMDEOK-BEACH"})
+        assert (r.status_code == 200) is ok, r.json()
+
+
 def test_time_change_after_pick_still_checks_hours(client):
     # 함덕 언덕카페는 10시 개점: 추천을 고른 뒤 09:30으로 바꿔도 place_id가 있으면 서버가 막는다
     r = client.post("/items", json={"name": "함덕 언덕카페", "at": "2027-05-25T09:30", "place_id": "HAMDEOK-CAFE"})
@@ -213,6 +238,73 @@ def test_unknown_travel_is_null_and_sorted_last():
     assert [p["id"] for p in pr.recommend_places(state, parse_aware("2027-05-25T10:00:00+09:00"), now, data)["places"]] == ["B"]
 
 
+# --- 관심사 섞기·휴무 요일·후보 자료 ---------------------------------------------------------
+
+def _recommend(at="2027-05-25T10:00:00+09:00", category=None, **taste):
+    from reroute.tools import place_recommendations as pr
+    from reroute.tools.loader import load_trip_state
+    from reroute.tools.timeutil import parse_aware
+    state = load_trip_state("S1")
+    state.traveler.update({"buffer_min": 0, **taste})
+    now = parse_aware("2027-05-24T10:00:00+09:00")
+    return pr.recommend_places(state, parse_aware(at), now, pr.load_candidates(), category)["places"]
+
+
+def test_interests_are_mixed_regardless_of_pick_order():
+    from itertools import permutations
+    # 1차례: 바다(함덕 50)·카페(함덕 50)·자연(새별오름 60), 자연이 4곳이어도 한 곳만 먼저 나온다
+    for order in permutations(["nature", "cafe", "sea"]):
+        places = _recommend(place_interests=list(order))
+        assert [(p["id"], p["match"]) for p in places] == [
+            ("HAMDEOK-BEACH", "바다"), ("HAMDEOK-CAFE", "카페"), ("SAEBYEOL-OREUM", "자연·산책")]
+    # 두 종류면 1곳씩 돈 뒤 2차례로 넘어간다: 자연 2번째는 만장굴(85), 바다 2번째는 협재(75)
+    assert [p["id"] for p in _recommend(place_interests=["nature", "sea"])] == ["HAMDEOK-BEACH", "SAEBYEOL-OREUM", "HYEOPJAE-BEACH"]
+
+
+def test_rest_is_filled_with_other_categories():
+    places = _recommend(place_interests=["sea"])
+    assert [(p["id"], p["match"]) for p in places] == [("HAMDEOK-BEACH", "바다"), ("HYEOPJAE-BEACH", "바다"), ("DONGMUN-MARKET", None)]
+    # 종류를 직접 고르면 관심사가 아니어도 그 종류만 나온다
+    assert [(p["id"], p["match"]) for p in _recommend(category="cafe", place_interests=["sea"])] == [
+        ("HAMDEOK-CAFE", None), ("HYEOPJAE-CAFE", None)]
+
+
+def test_interests_only_reorder_and_no_interest_keeps_travel_order(monkeypatch):
+    from reroute.tools import place_recommendations as pr
+    monkeypatch.setattr(pr, "LIMIT", 99)
+    plain = _recommend()
+    assert plain == sorted(plain, key=lambda p: (p["travel_min"] is None, p["travel_min"] or 0, p["id"]))
+    assert {p["match"] for p in plain} == {None}
+    liked = _recommend(place_interests=["nature", "food"])
+    assert {p["id"] for p in liked} == {p["id"] for p in plain}
+
+
+def test_weekly_closed_day_excludes():
+    from reroute.tools import place_recommendations as pr
+    from reroute.tools.loader import load_trip_state
+    from reroute.tools.timeutil import parse_aware
+    state = load_trip_state("S1")
+    state.traveler["buffer_min"] = 0
+    now = parse_aware("2027-05-24T10:00:00+09:00")
+    museum = pr.find_place(pr.load_candidates(), "ART-MUSEUM")
+    assert pr.check_place(state, museum, parse_aware("2027-05-31T10:00:00+09:00"), 60, now) == (
+        "제주도립미술관 휴무일(월요일)이라 갈 수 없어요.", None)
+    assert pr.check_place(state, museum, parse_aware("2027-05-25T10:00:00+09:00"), 60, now) == (None, 40)
+    assert _recommend("2027-05-31T10:00:00+09:00", "art") == []
+
+
+def test_candidates_cover_every_category():
+    from collections import Counter
+
+    from reroute.tools import place_recommendations as pr
+    places = pr.load_candidates()["places"]
+    counts = Counter(p["category"] for p in places)
+    assert set(counts) == set(pr.CATEGORIES) and min(counts.values()) >= 2
+    assert len({p["id"] for p in places}) == len(places)
+    assert all(set(p["travel_min"]) == {"HTL-1", "TKT-1"} and p["source"] for p in places)
+    assert all(day in range(7) for p in places for day in p.get("closed_weekdays", []))
+
+
 # --- 전체 점검: 모든 예제 여행 × 이틀 동안 매시 × 취향 조합에서 지켜야 할 약속 ----------------------
 
 TASTES = [
@@ -240,6 +332,7 @@ def test_sweep_invariants(scenario_id):
             for category in (None, "cafe"):
                 out = pr.recommend_places(state, at, now, data, category)
                 assert out == pr.recommend_places(state, at, now, data, category)  # 같은 입력 같은 결과
+                assert len(out["places"]) == min(3, out["available"]) and out["available"] <= out["total"]
                 places = out["places"]
                 assert len(places) <= pr.LIMIT and (out["reason"] is None) == bool(places)
                 assert len({p["id"] for p in places}) == len(places)
@@ -247,6 +340,8 @@ def test_sweep_invariants(scenario_id):
                 for p in places:
                     raw = pr.find_place(data, p["id"])
                     assert category in (None, p["category"])
+                    assert at.weekday() not in raw.get("closed_weekdays", [])
+                    assert p["match"] == (pr.CATEGORY_LABELS[p["category"]] if p["category"] in taste.get("place_interests", []) else None)
                     assert p["id"] not in pr.taken(state)
                     assert p["duration_min"] == stay
                     assert p["travel_assumed"] == (p["travel_min"] is not None)  # 모르는 값을 가정값으로 보이지 않는다
@@ -254,3 +349,11 @@ def test_sweep_invariants(scenario_id):
                     assert (tier or 0) <= cap and (tier is not None or taste.get("place_budget", "any") == "any")
                     # 일정 추가(POST /items)도 같은 검사로 받아 준다
                     assert pr.check_place(state, raw, at, stay, now) == (None, p["travel_min"])
+
+
+def test_counts_are_what_was_really_checked(client):
+    get = lambda **q: client.get(URL, params={"at": "2027-05-25T10:00", **q}).json()
+    everything, art, monday = get(), get(category="art"), get(category="art", at="2027-05-31T10:00")
+    assert everything["total"] == 18 and 3 <= everything["available"] < 18  # 11시에 여는 곳은 빠진다
+    assert art["total"] == 2
+    assert monday["total"] == 2 and monday["available"] == 0  # 월요일 휴관

@@ -288,12 +288,12 @@ export interface UserOptions {
   preferred_transport: 'taxi' | 'limousine' | 'public' | 'any'
   notify_by: 'app' | 'email' | 'sms'
   allow_flight_change: boolean
-  place_interests?: PlaceCategory[] // 장소 추천(#297). 서버 기본값 []·normal·any
+  place_interests?: PlaceCategory[] // 온보딩에서 고른 관심사. 서버 기본값 []·normal·any
   pace?: Pace
   place_budget?: PriceTier | 'any'
 }
 
-export type PlaceCategory = 'food' | 'cafe' | 'sea' | 'sightseeing' | 'photo' | 'shopping'
+export type PlaceCategory = 'history' | 'art' | 'cafe' | 'food' | 'activity' | 'shopping' | 'sea' | 'nature'
 export type Pace = 'slow' | 'normal' | 'fast'
 export type PriceTier = 'low' | 'mid' | 'high'
 
@@ -308,10 +308,19 @@ export interface PlaceRecommendation {
   travel_min: number | null
   travel_assumed: boolean
   source: string
+  opens?: string | null // 방문하는 날의 영업시간(실제 검색일 때만)
+  closes?: string | null
+  hours_known?: boolean // 실제 검색에서 false면 '영업시간 미확인'. 시연 목록에는 없다
+  match: string | null // 맞는 관심사 라벨(예: 카페). 없으면 화면은 아무 말도 하지 않는다
 }
 /** 추천 목록과 지금 고른 속도·예산(일정 추가 화면에서 바꾼다) */
 export interface PlaceTaste { pace: Pace; place_budget: PriceTier | 'any' }
-export interface PlaceRecommendations extends PlaceTaste { places: PlaceRecommendation[]; reason: string | null }
+/** 추천이 어떻게 나왔는지. total: 서버가 찾은 곳. 시연 목록은 available(시간·예산에 맞는 곳),
+ *  실제 검색(live)은 checked(이동시간·영업시간을 조회해 본 곳). need_area면 기준으로 삼을 일정이 없어 지역을 물어야 한다 */
+export interface PlaceInfo {
+  total: number; available?: number; checked?: number; live?: boolean; area?: string | null; need_area?: boolean; reason: string | null
+}
+export interface PlaceRecommendations extends PlaceTaste, PlaceInfo { places: PlaceRecommendation[] }
 
 export interface ScenarioEntry {
   id: string

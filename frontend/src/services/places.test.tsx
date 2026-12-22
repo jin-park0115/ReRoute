@@ -1,7 +1,7 @@
 // 장소 추천(#297): 쿼리, 카드 문구, 선택한 장소 전송, 늦은 응답 무시. 서버는 fetch를 바꿔 끼운다.
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, expect, it, vi } from 'vitest'
-import { PlaceList, placeLoader, TasteRow, type Recs } from '../pages/AddItemPage'
+import { KINDS, PlaceList, placeLoader, TasteRow, type Recs } from '../pages/AddItemPage'
 import type { PlaceRecommendation } from '../types/records'
 import { addItem, getPlaceRecommendations } from './api'
 
@@ -9,10 +9,10 @@ afterEach(() => vi.unstubAllGlobals())
 
 const place = (id: string, more: Partial<PlaceRecommendation> = {}): PlaceRecommendation => ({
   id, name: `장소 ${id}`, location: '애월', category: 'cafe', price_tier: 'low',
-  duration_min: 60, travel_min: 20, travel_assumed: true, source: 'demo', ...more,
+  duration_min: 60, travel_min: 20, travel_assumed: true, source: 'demo', match: null, ...more,
 })
 const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200 })
-const html = (recs: Recs, picked?: string) => renderToStaticMarkup(<PlaceList recs={recs} picked={picked} onPick={() => undefined} />)
+const html = (recs: Recs, picked?: string) => renderToStaticMarkup(<PlaceList title="취향에 맞는 추천" recs={recs} picked={picked} onPick={() => undefined} />)
 
 it('시각과 종류를 쿼리로 인코딩하고, 종류가 없으면 category를 빼고 부른다', async () => {
   const fetch = vi.fn(async () => ok({ places: [], reason: '자료 없음' }))
@@ -21,6 +21,8 @@ it('시각과 종류를 쿼리로 인코딩하고, 종류가 없으면 category�
   await getPlaceRecommendations('2027-05-24T13:00')
   const urls = fetch.mock.calls.map((c) => String((c as unknown[])[0]))
   expect(urls[0]).toMatch(/\/places\/recommendations\?at=2027-05-24T13%3A00&category=sea$/)
+  await getPlaceRecommendations('2027-05-24T13:00', undefined, '부산')
+  expect(String((fetch.mock.calls[2] as unknown[])[0])).toMatch(/&near=%EB%B6%80%EC%82%B0$/)
   expect(urls[1]).toMatch(/\/places\/recommendations\?at=2027-05-24T13%3A00$/)
 })
 
@@ -35,6 +37,17 @@ it('추천은 3장까지, 머무는 시간·가정 이동시간·가격대를 �
     expect(out).toContain(text)
   }
   expect(out).toMatch(/aria-pressed="true"[^>]*>(?:(?!<button).)*장소 b/)
+})
+
+it('관심사와 맞는 곳에만 이유를 보인다', () => {
+  const out = html([place('a', { match: '카페' }), place('b')])
+  expect(out).toContain('>취향에 맞는 추천</p>')
+  expect(out.match(/관심사\([^)]*\)와 맞아요/g)).toEqual(['관심사(카페)와 맞아요'])
+})
+
+it('종류 버튼은 관심사 8개와 추천 없는 약속', () => {
+  expect(KINDS).toHaveLength(9)
+  expect(KINDS.filter((k) => !k.category).map((k) => k.label)).toEqual(['약속'])
 })
 
 it('빈 결과는 자료 없음, 실패는 불러오지 못했다고 하고 안 불렀으면 아무것도 없다', () => {
@@ -101,4 +114,22 @@ it('실패하면 지금 값을 바꾸지 않는다', async () => {
   placeLoader((r) => shown.push(r), (t) => tastes.push(t))('2027-05-25T10:00')
   await vi.waitFor(() => expect(shown).toEqual(['loading', 'failed']))
   expect(tastes).toEqual([])
+})
+
+it('찾는 동안 빈 카드 3장을, 찾은 뒤에는 서버가 센 수를 보여 준다', () => {
+  const loading = html('loading')
+  expect(loading).toContain('가까운 장소의 영업시간과 이동시간을 확인하고 있어요')
+  expect(loading.match(/animate-pulse/g)).toHaveLength(3)
+  const found = renderToStaticMarkup(<PlaceList title="취향에 맞는 추천" recs={[place('a')]} info={{ total: 18, available: 9, reason: null }} onPick={() => undefined} />)
+  expect(found).toContain('예시 장소 18곳 중 시간과 예산이 맞는 9곳에서 골랐어요')
+})
+
+it('실제 검색은 어디서 몇 곳을 찾았는지와 영업시간을, 모르면 미확인이라고 보인다', () => {
+  const info = { total: 40, checked: 3, live: true, area: '제주 시내', reason: null }
+  const out = renderToStaticMarkup(<PlaceList title="취향에 맞는 추천" info={info} onPick={() => undefined} recs={[
+    place('a', { travel_assumed: false, hours_known: true, opens: '09:00', closes: '18:00' }), place('b', { hours_known: false })]} />)
+  for (const text of ['제주 시내 근처에서 40곳을 찾아', '차로 20분 ', '영업 09:00~18:00', '영업시간 미확인']) expect(out).toContain(text)
+  const none = (more: object) => renderToStaticMarkup(<PlaceList title="" info={{ ...info, ...more }} onPick={() => undefined} recs={[]} />)
+  expect(none({ reason: '아직 국내 장소만 찾을 수 있어요.' })).toContain('아직 국내 장소만 찾을 수 있어요.')
+  expect(none({ need_area: true })).toBe('') // 지역을 묻는 칸이 대신 보인다
 })
