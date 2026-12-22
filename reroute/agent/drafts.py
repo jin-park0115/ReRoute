@@ -111,7 +111,8 @@ def build_drafts(event: Event, state: TripState, impact: Impact,
     # 3) 약속 지각 안내
     if apt:
         text = (f"미안해, 비행기 도착이 {after}으로 늦어져서 {hm(_dt(apt.at))} 약속에 늦을 것 같아. "
-                "공항에서 나오면 바로 다시 연락할게.")
+                + (f"{alt_name}로 가면 숙소에 {hm(alternative.arrive)}쯤 도착해. 약속 시간을 다시 맞출 수 있을까?"
+                   if alternative and hotel else "공항에서 나오면 바로 다시 연락할게."))
         drafts.append(Draft(kind="late_notice", text=text, citations=[event_cite]))
 
     # 4) 숙소 안내 — 도착 예상이 체크인 마감을 넘길 때만

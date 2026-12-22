@@ -27,6 +27,7 @@ from reroute import api
 from reroute.agent import cache
 from reroute.pipeline import preference_demo, runner
 from reroute.tools.loader import load_all_scenarios
+from reroute.tools.timeutil import as_utc
 
 DECISION = {
     "intervene": "개입", "apply_approved": "승인 반영", "change_proposed": "변경 제안 감지(알림만)",
@@ -34,11 +35,13 @@ DECISION = {
     "silent_duplicate": "침묵(중복)", "silent_no_impact": "침묵(영향 없음)", "hold": "보류(질문)",
     "resume_silent": "재개(문제 없음)", "correct": "정정 · 제안 철회", "record_rejection": "승인 거절 기록",
 }
+TRACES = ROOT / "sample-data" / "core_traces.json"  # 녹화할 때 남긴 LangSmith 트레이스 ID (키나 주소는 없다)
+REASON = {"cost_over": "비용 부담", "transfer_inconvenient": "환승 불편", "time_mismatch": "시간이 맞지 않음", "custom": "직접 입력"}
 CORE = [
     ("S34", "행동", "지연을 먼저 알아채고 승인과 단톡방 합의까지 이어 간다"),
     ("S36", "침묵 · 정정", "중복과 영향 없는 소식에는 침묵하고, 정정되면 제안을 거둔다"),
     ("S37", "보류", "결과를 가르는 정보가 없으면 한 번만 묻는다"),
-    ("S38", "승인 거절", "제안을 거절하면 사용자의 선택과 이유를 남긴다"),
+    ("S38", "승인 거절", "비싼 택시를 거절하면 고른 리무진으로 일정을 잇고 이유를 남긴다"),
     ("S39", "날씨", "비가 오면 다른 시간을 권하고, 위험해지면 이동을 보류한다"),
 ]
 
@@ -91,12 +94,27 @@ def commit() -> str:
     def git(*args):
         return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
 
-    sha = git("rev-parse", "HEAD")
+    try:
+        sha = git("rev-parse", "HEAD")
+    except (OSError, subprocess.CalledProcessError):  # ZIP으로 받은 폴더에는 Git 정보가 없다
+        return "확인 불가(Git 정보가 없는 폴더에서 생성)"
     return f"`{sha}`" + (" + 커밋하지 않은 변경 있음(제출 전 다시 생성)" if git("status", "--porcelain") else "")
 
 
 def one_line(text: str) -> str:
     return " / ".join(line.strip() for line in text.splitlines() if line.strip())
+
+
+def next_day(state) -> str:
+    """업체가 09:00를 확정한 뒤의 둘째 날. 여행 데이터의 이동 시간으로 잇는다."""
+    items, legs = {i.id: i for i in state.items}, {(g["from"], g["to"]): g["travel_min"] for g in state.legs}
+    walk, museum = items["APT-2"], items["TKT-1"]
+
+    def hm(value):
+        return f"{as_utc(value).astimezone(ZoneInfo(state.tz)):%H:%M}"
+
+    return (f"09:20 인수 완료 → 이동 {legs['CAR-1', 'APT-2']}분 → {hm(walk.at)} {walk.name}({walk.duration_min}분) → "
+            f"이동 {legs['APT-2', 'TKT-1']}분 → {hm(museum.at)} {museum.name}")
 
 
 def weather_line(text: str) -> str:
@@ -115,13 +133,12 @@ def main(argv: list[str] | None = None) -> int:
     out.mkdir(parents=True, exist_ok=True)
     sha, rows = commit(), {s["scenario_id"]: s for s in load_all_scenarios("dev")}
     results = {}
+    traces = json.loads(TRACES.read_text(encoding="utf-8")) if TRACES.exists() else {}
 
     def replay(sid):
         results[sid] = runner.replay(sid, "cached", runs_dir=out / "raw")
 
-    calls = recorded_calls(lambda: replay("S34"))
-    for sid, *_ in CORE[1:]:
-        replay(sid)
+    calls = {sid: recorded_calls(lambda sid=sid: replay(sid)) for sid, *_ in CORE}
     with contextlib.redirect_stdout(io.StringIO()):
         prefs = preference_demo.run_demo(out / "raw")
         ending = app_ending()
@@ -138,6 +155,10 @@ def main(argv: list[str] | None = None) -> int:
         "```bash", "python -m reroute replay S34 --mode cached   # S36, S37, S38, S39도 같다. API 키 필요 없음",
         "python -m reroute preference-demo            # 6번 개인화 비교", "python scripts/core_records.py               # 이 문서 다시 만들기", "```", "",
         "저장된 실제 모델 응답을 재생하므로 새 모델 호출은 없다. 장소, 주소, 요금, 이동 시간은 조회한 실제 정보이고 예약, 항공 안내, 대화, 예보, 업체 회신은 예제다.", "",
+        "예제로 단순하게 만든 부분과 한계:", "",
+        "- 렌터카 마감은 정규 영업시간인 19:45로 두었다. 업체 안내로는 사전운전 등록자에 한해 21시 전까지 추가 요금을 내고 무인으로 받을 수 있지만, 이 선택지는 제안에 넣지 않았다.",
+        "- 다음 날 아침 숙소에서 렌터카 영업소까지 가는 방법과 비용은 계산하지 않는다.",
+        "- 예약번호는 예제 메일에 없으므로 지어내지 않고, 보내기 전에 확인하라고 표시한다.", "",
         "| 순서 | 번호 | 유형 | 내용 |", "| --- | --- | --- | --- |",
         *(f"| {n} | {sid} | {kind} | {title} |" for n, (sid, kind, title) in enumerate(CORE, 1)),
         "| 6 | S34 비교 | 개인화 | 같은 지연에서 예산과 거절 이력이 바뀌면 추천도 바뀐다 |",
@@ -166,14 +187,22 @@ def main(argv: list[str] | None = None) -> int:
                 if card.get("comparisons"):
                     doc += ["- 비교(앞뒤 3시간 안에서 30분 간격, 확률이 같으면 가장 이른 시간). 확률이 10%인 14:00 시작은 이 범위 밖이고 14:00 박물관 입장과도 겹친다:",
                             *(f"  - {c}" for c in card["comparisons"])]
-            if line["llm_calls"]:
+            if line["decision"] == "record_rejection":
+                saved = results[sid]["final_state"].preferences_log[-1]
+                names = {a["id"]: a["name"] for a in results[sid]["final_state"].alternatives}
+                doc.append(f"- 저장된 선호: 선택 {names[saved['chosen']]} · 이유 {REASON[saved['reason']]} · {saved['count']}회째")
+            if line["llm_calls"] or line["decision"] == "record_rejection":
                 doc += [f"- 초안: {one_line(d['text'])}" for d in (steps[i].get("shown") or {}).get("drafts") or []]
+            if line["llm_calls"]:
                 doc += ["", "저장된 응답의 출처(위 모델 호출):", "", "| 호출 | 모델 | OpenAI 응답 ID | 녹화 시각(KST) |",
-                        "| --- | --- | --- | --- |", *calls]
+                        "| --- | --- | --- | --- |", *calls[sid]]
+                if trace := traces.get(sid):
+                    doc += ["", f"녹화 때 LangSmith에 남긴 트레이스 ID: `{trace}`"]
             doc.append("")
         if sid == "S34":
             doc += ["### 결말: 앱에서 승인한 뒤", "", *(f"- {what}: {one_line(reply)}" for what, reply in ending), "",
-                    "약속을 22:40으로 옮기면 승인한 리무진으로도 늦지 않는다. 지각 위험이 풀리고 렌터카는 다음 날 09:00에 받는다."]
+                    ("약속을 옮기면 승인한 리무진으로도 늦지 않는다. 업체 회신에는 필수 일정인 박물관만 나오지만, "
+                    f"다음 날 전체 흐름은 {next_day(results['S34']['final_state'])}이다.")]
     doc += ["", "## 6. 같은 지연에서 예산과 거절 이력이 바뀌면 추천도 바뀐다 (S34 비교 · 개인화)", "",
             "1번과 같은 여행, 같은 지연에서 사용자 조건만 하나씩 바꿨다. 추천 순위는 코드가 계산한다(모델 호출 0회).", "",
             "| 단계 | 바꾼 것 | 추천 | 비용 | 숙소 도착 |", "| --- | --- | --- | --- | --- |",

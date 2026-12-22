@@ -22,6 +22,18 @@ def test_matches_answers(monkeypatch, tmp_path, sid):
     assert not result["missing_required_citations"] and not result["unsupported_claims"]
 
 
+def test_rejection_continues_with_the_chosen_ride(monkeypatch, tmp_path):
+    """S38: 택시를 거절하고 고른 리무진의 도착 시각과 초안이 거절 단계에 이어진다."""
+    monkeypatch.setattr(agent, "make_model", model)
+    out = runner.replay("S38", runs_dir=tmp_path)
+    first, after = json.loads(out["path"].with_suffix(".state.json").read_text(encoding="utf-8"))["steps"]
+    assert out["final_state"].proposals[0].alternative_id == "ALT-TAXI"
+    assert next(a for a in first["shown"]["alternatives"] if a["id"] == "ALT-LIMO")["pass"]  # 화면에서 고를 수 있다
+    text = {d["kind"]: d["text"] for d in after["shown"]["drafts"]}
+    assert "리무진 버스, 오늘 22:18" in text["schedule_diff"] and "22:18" in text["late_notice"]
+    assert "리무진 버스 선택(4,500원, 22:18" in out["log"][1]["reason"]
+
+
 def test_budget_and_history_change_the_recommendation(tmp_path):
     rows = preference_demo.run_demo(tmp_path)
     assert [r["recommended"] for r in rows] == ["ALT-LIMO", "ALT-TAXI", "ALT-TAXI", "ALT-LIMO", "ALT-TAXI"]

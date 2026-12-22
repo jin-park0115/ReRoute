@@ -358,9 +358,9 @@
     },
     {
       "scenario_id": "S38",
-      "title": "(핵심 4) 실제 장소 · 리무진 제안 거절 → 택시 선택과 이유 기록",
+      "title": "(핵심 4) 실제 장소 · 예산 5만 원에 택시 추천 → 비용 때문에 거절하고 리무진 선택",
       "state_overrides": {
-        "traveler.max_extra_cost": 10000,
+        "traveler.max_extra_cost": 50000,
         "items.CAR-1.name": "제주다움렌터카",
         "items.CAR-1.closes": "19:45",
         "items.CAR-1.location": "제주특별자치도 제주시 제성1길 75",
@@ -458,9 +458,9 @@
       },
       "events": [
         {
-          "event_id": "EVT-S34-1",
+          "event_id": "EVT-S38-1",
           "source": "email",
-          "source_record_id": "msg-s34-ke1207",
+          "source_record_id": "msg-s38-ke1207",
           "sender": "noreply@airline.example",
           "sender_verified": true,
           "type": "flight_arrival_changed",
@@ -478,24 +478,24 @@
           "source_record_id": "reject-s38",
           "type": "user_rejected",
           "proposal_ref": "first_proposal",
-          "reason": "time_mismatch",
-          "chosen_instead": "ALT-TAXI",
+          "reason": "cost_over",
+          "chosen_instead": "ALT-LIMO",
           "tz": "Asia/Seoul",
           "occurred_at": "2027-05-24T14:12:00+09:00",
-          "body": "숙소에 너무 늦게 도착해요. 돈이 더 들어도 택시로 갈게요.",
+          "body": "택시는 비용이 부담돼요. 리무진 버스로 갈게요.",
           "trip_id": "TRIP-JEJU-01"
         }
       ],
       "expected": {
         "decision_per_event": {
-          "EVT-S34-1": "intervene",
+          "EVT-S38-1": "intervene",
           "EVT-S38-2": "record_rejection"
         },
         "proposal_status_after": "rejected",
-        "hotel_arrival_after": "2027-05-24T21:37:00+09:00",
+        "hotel_arrival_after": "2027-05-24T22:18:00+09:00",
         "preferences_log_added": {
-          "reason": "time_mismatch",
-          "chosen": "ALT-TAXI",
+          "reason": "cost_over",
+          "chosen": "ALT-LIMO",
           "count": 1
         },
         "category": "intervene",
@@ -506,7 +506,7 @@
         ],
         "proposal_status_final": "rejected",
         "citations_required": [
-          "msg-s34-ke1207"
+          "msg-s38-ke1207"
         ],
         "timing": {
           "arrival": "2027-05-24T20:30:00+09:00",
@@ -518,7 +518,8 @@
           "dinner_late": true,
           "taxi_hotel_arrival": "2027-05-24T21:37:00+09:00",
           "hotel_ok": true
-        }
+        },
+        "recommended": "ALT-TAXI"
       }
     },
     {

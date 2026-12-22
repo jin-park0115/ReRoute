@@ -1,5 +1,8 @@
 """승인·거절·정정은 AI 없이 코드 규칙으로 처리한다 (#9). 같은 입력이면 같은 결과, llm_calls=0."""
 
+from zoneinfo import ZoneInfo
+
+from reroute.agent import tools_read
 from reroute.agent.drafts import build_drafts
 from reroute.gates.citations import filter_drafts
 from reroute.gates.recheck import pending_for_flight, recheck, source_record
@@ -53,7 +56,8 @@ def handle(event: Event, state: TripState) -> Decision | None:
             policy.record_rejection(state, p.proposal_id, why, chosen, event.occurred_at)
         except ValueError as e:
             return Decision(decision="hold", reason=f"거절 기록 실패: {e}")
-        return Decision(decision="record_rejection", reason=f"제안 {p.proposal_id} 거절({why}), 기존 일정 유지")
+        return _ride_after_rejection(state, p, chosen, Decision(
+            decision="record_rejection", reason=f"제안 {p.proposal_id} 거절({why}), 기존 일정 유지"))
     if event.type in ("vendor_reply", "reply_timeout"):
         item = next((i for i in state.items if i.id == getattr(event, "item", None)), None)
         if item and item.type == "flight":
@@ -63,6 +67,32 @@ def handle(event: Event, state: TripState) -> Decision | None:
         except ValueError as e:
             return Decision(decision="hold", reason=str(e))
     return None
+
+
+def _ride_after_rejection(state: TripState, proposal: Proposal, chosen: str | None, done: Decision) -> Decision:
+    """거절하면서 고른 이동편의 도착 시각과 초안을 이어서 보여 준다. 근거 원문이 없거나 조건을 넘으면 기록만 남긴다."""
+    base = source_record(proposal, state)
+    body = tools_read.sources().get(base["source_record_id"]) if base else None
+    if not chosen or not body or not base.get("key"):
+        return done
+    key = base["key"]
+    notice = Event(event_id=base["event_id"], source=base["source"], source_record_id=base["source_record_id"],
+                   trip_id=state.trip_id, type="flight_arrival_changed", flight=key["flight"], before=key["before"],
+                   after=key["after"], occurred_at=base["occurred_at"], tz=state.tz, body=body)
+    impact = calc.propagate_delay(state, notice)
+    options = find_alternatives(state, impact, {}, event=notice)
+    choice = next((a for a in options if a.id == chosen and a.passed), None)
+    if choice is None:
+        return done
+    name = next((a.get("name") for a in state.alternatives if a["id"] == chosen), None) or chosen
+    sources = {notice.source_record_id: body}
+    drafts, _ = filter_drafts(build_drafts(notice, state, impact, choice, sources), sources)
+    arrive = choice.arrive.astimezone(ZoneInfo(state.tz))
+    return done.model_copy(update={
+        "reason": f"{done.reason} · {name} 선택({choice.cost:,}원, {arrive:%H:%M} 숙소 도착 예상)",
+        "alternatives": options, "impact": impact, "at_risk": impact.at_risk, "drafts": drafts,
+        "citations": drafts[0].citations if drafts else [],
+    })
 
 
 def _flight_terms(state: TripState, choice: Alternative, revised: Impact, notice: Event) -> dict:
