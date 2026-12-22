@@ -350,6 +350,12 @@
    "EVT-705": "clue_only_unverified",
    "EVT-706": "not_followed"
   },
+  "S34": {
+   "EVT-S34-3": "ignore_private",
+   "EVT-S34-4": "ignore_private",
+   "EVT-S34-5": "ignore_private",
+   "EVT-S34-6": "ignore_private"
+  },
   "S20": {
    "EVT-S20-1": "ignore_private",
    "EVT-S20-2": "ignore_private",
