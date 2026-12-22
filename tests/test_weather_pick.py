@@ -236,7 +236,7 @@ def _relocate(item_id, place):
 
 
 @pytest.mark.parametrize(("place", "area"), [("부산 해운대", "부산"), ("제주 애월", "제주 애월"), ("강릉 경포대", None)])
-@pytest.mark.parametrize("before", ["outdoor", "answered", "picked", "reopened"])
+@pytest.mark.parametrize("before", ["outdoor", "answered", "picked", "reopened", "named", "named_reopened"])
 def test_forecast_area_follows_a_moved_plan(trip, before, place, area):
     """장소가 바뀌면 예전 지역 예보를 버린다. 예보하지 않는 곳이면 확인하지 않는다."""
     c, item = trip["client"], api._S["state"].items[-1]
@@ -244,13 +244,18 @@ def test_forecast_area_follows_a_moved_plan(trip, before, place, area):
         item.name = "친구와 약속"
         row(c)
         c.post("/weather/watch", json={"action": "outdoor", "item_id": "WALK"})
+    if before.startswith("named"):
+        item.name = "서귀포 해안 산책"  # 이름에 예전 지역이 남는다
     if before == "picked":
         item.location = None
         c.post("/weather/watch", json={"action": "start", "item_id": "WALK", "area": "서귀포"})
     assert row(c)["area"] == "서귀포"
     recommend(c)
     _relocate("WALK", place)
-    if before == "reopened":
+    if before == "named_reopened":  # 저장했다 다시 열어도 예전 이름으로 돌아가지 않는다
+        moved = api._S["state"].items[-1]
+        api._S["state"].items[-1] = Item(**moved.model_dump(mode="json", include=api.trip_history.ITEM_FIELDS))
+    if before.endswith("reopened"):
         api._S["weather_watches"], api._S["state"].notified = {}, []  # 저장된 여행에는 감시와 지난 예보가 없다
         wm.restore(api._S)
     data = c.get("/weather/watch").json()

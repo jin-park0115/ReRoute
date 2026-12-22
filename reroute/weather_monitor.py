@@ -137,7 +137,9 @@ def area_for(item) -> str | None:
                                     (center[1] - at["longitude"]) * math.cos(math.radians(center[0])))
         area = min(open_meteo.AREAS, key=lambda a: km(open_meteo.AREAS[a]))
         return area if km(open_meteo.AREAS[area]) <= NEAR_KM else None
-    text = f"{getattr(item, 'location', None) or ''} {getattr(item, 'name', None) or ''}"
+    text = getattr(item, "location", None) or ""
+    if not getattr(item, "relocated", False):  # 메일로 장소가 바뀐 일정은 이름에 예전 지명이 남아 있을 수 있다
+        text += f" {getattr(item, 'name', None) or ''}"
     found = [a for a in open_meteo.AREAS if _named(a, text)]
     if len({"제주" if a in JEJU else a for a in found}) != 1:
         return None  # 적힌 곳이 없거나 서로 다른 도시다. 짐작하지 않는다

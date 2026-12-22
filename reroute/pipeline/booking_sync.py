@@ -529,6 +529,7 @@ def apply(state: TripState, provenance: dict, s: Suggestion, now: datetime) -> t
             row["old_refs"] = [*row.get("old_refs", []), old_ref][-5:]
     if s.action == "relocate":
         item.location, item.revision = s.extra["location"], item.revision + 1
+        item.relocated = True  # 날씨 지역을 예전 이름에서 찾지 않게
         for name in ("coords", "place_coords", "lat", "lng", "weather_area"):  # 예전 장소로 경로·날씨를 보지 않게
             if getattr(item, name, None) is not None:
                 setattr(item, name, None)
