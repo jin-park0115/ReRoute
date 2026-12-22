@@ -2154,6 +2154,7 @@ def test_public_chat_live_budget(db, monkeypatch):
     from unittest.mock import Mock
 
     _, flags = db
+    monkeypatch.setenv("REROUTE_CHAT_AGENT", "0")  # 루티 에이전트를 끈 서버의 기존 해석 경로
     monkeypatch.setattr(chat, "interpret", interpret)
     monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://example.onrender.com")
     monkeypatch.setenv("REROUTE_MODE", "replay")
@@ -2201,6 +2202,52 @@ def test_public_chat_live_budget(db, monkeypatch):
     monkeypatch.setenv("REROUTE_CHAT_LIVE", "0")
     a.post("/chat", json={"text": body["text"]}).raise_for_status()
     make.assert_called_with("cached", ambiguous=False)
+
+
+def test_public_owner_chat_runs_routie(db, monkeypatch):
+    """공개 서버의 기본은 cached지만, 로그인한 여행의 채팅은 루티 에이전트가 답한다."""
+    from test_routie import _call, _model
+
+    from reroute.agent import routie
+
+    _, flags = db
+    monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://example.onrender.com")
+    monkeypatch.setenv("REROUTE_MODE", "replay")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-only")
+    monkeypatch.setenv("LLM_MODEL", "test-model")
+    monkeypatch.setenv("LLM_MODEL_LARGE", "test-model")
+    monkeypatch.setenv("REROUTE_CHAT_LIVE", "1")
+    monkeypatch.setattr(chat.agent.config, "MODEL_SMALL", "test-model")
+    monkeypatch.setattr(chat.agent.config, "MODEL_LARGE", "test-model")
+    monkeypatch.setattr(api, "_USED", {"day": None, "calls": 0})
+    modes = []
+
+    def make(mode):
+        modes.append(mode)
+        return _model(_call("get_trip_status"), _call("RoutieReply", {"result_ids": ["R1"]}, "2"))
+
+    monkeypatch.setattr(routie, "make_model", make)
+    a = start()
+    flags["budget"] = 0
+    out = a.post("/chat", json={"text": "내 일정이 전부 괜찮은지 한 번에 살펴봐 줘"}).json()
+    assert out["by"] == "agent" and out["agent"]["tools"] == ["get_trip_status"], out
+    assert modes == ["replay"] and out["trip"]["mode"] == "cached"  # 채팅만 실제 모델, 후속 이벤트는 녹화 재생
+    assert flags["budget"] == 2  # 모델을 부를 때마다 계정별 한도 1회
+    # 한도가 끝나면 모델을 부르지 않고 규칙으로 답한다
+    flags["budget"] = api.DAILY_LLM_CALLS
+    limited = a.post("/chat", json={"text": "내 일정이 전부 괜찮은지 다시 살펴봐 줘"}).json()
+    assert limited["by"] == "rules" and limited["agent"]["fallback"] == "limit"
+    assert flags["budget"] == api.DAILY_LLM_CALLS
+    # 도중에 한도가 끝나도 넘겨 부르지 않는다
+    flags["budget"] = api.DAILY_LLM_CALLS - 1
+    partial = a.post("/chat", json={"text": "내 일정이 전부 괜찮은지 또 살펴봐 줘"}).json()
+    assert partial["agent"]["fallback"] == "limit" and partial["agent"]["llm_calls"] == 1
+    assert flags["budget"] == api.DAILY_LLM_CALLS
+    # 실제 채팅을 끈 서버에서는 에이전트도 돌지 않는다
+    monkeypatch.setenv("REROUTE_CHAT_LIVE", "0")
+    built = len(modes)
+    assert "agent" not in a.post("/chat", json={"text": "예산 3만 원으로"}).json()
+    assert len(modes) == built
 
 
 @pytest.fixture

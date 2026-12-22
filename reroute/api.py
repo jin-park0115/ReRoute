@@ -61,7 +61,7 @@ from reroute.agent.cache import CacheMiss
 from reroute.config import resolve_mode
 from reroute.gates import channel_filter
 from reroute.gates.prefilter import _impacts, gate_in, is_new, no_impact
-from reroute.gates.recheck import pending_for_flight, superseded_question
+from reroute.gates.recheck import pending_for_flight, recheck, superseded_question
 from reroute.pipeline import (
     airport_taxi,
     booking_sync,
@@ -459,6 +459,9 @@ def _process(s: dict, event: Event, *, personal=False, saved_plan=None) -> Decis
             # 같은 예제의 같은 이벤트라도 새 제안은 이전 승인·거절 요청과 구분한다.
             d.proposal.proposal_id = f"PRP-{uuid.uuid4().hex}"
             s["events"][source.event_id] = source
+        for old in state.proposals:  # 같은 편의 새 소식으로 다시 추천했다: 승인할 수 없게 된 이전 제안은 내린다
+            if old.status == "pending_approval" and recheck(old, state)["changed"]:
+                withdraw(state, old.proposal_id)
         state.proposals.append(d.proposal)
     s["steps"].append({
         "after_event": event.event_id, "decision": d.decision, "reason": d.reason,
@@ -467,6 +470,7 @@ def _process(s: dict, event: Event, *, personal=False, saved_plan=None) -> Decis
         **({"personalized": _taste(state)} if s.get("gmail") and d.proposal else {}),
         **({"gmail_priority": {"status": plan["status"], "choice": plan["choice"],
                                "calls": plan["calls"], "tools": plan["tools"],
+                               **({"error": plan["error"]} if "error" in plan else {}),
                                "origin": "watch" if saved_plan else "tab"}} if plan else {}),
         # 챗봇 상태 답용 도착 변경 요약: 지연이 와도 예약 상태는 그대로라 이것으로 알린다
         **({"news": news} if (news := _news(state, event, d)) else {}),
@@ -1873,8 +1877,10 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
         forgot = _forget_delay(s, said) if button is None and not half else None
         out = forgot or (None if half else taxi_chat.reply(s, said, button, now=_now(s)))
         taxi_reply = out is not None and not forgot
+        # 소유권을 확인한 여행의 채팅만 실제 모델을 쓴다. 후속 이벤트 모드(s["mode"])는 유지한다.
+        mode, store = _live_mode(request, s, s["mode"])
         # cached(녹화 재생)에는 아직 에이전트 녹화가 없어 기존 해석 녹화를 쓴다. 최종 재녹화 때 함께 녹화(#317)
-        use_agent = routie.enabled() and s["mode"] != "cached"
+        use_agent = routie.enabled() and mode != "cached"
         # 근처 추천 목록은 규칙 처리기가 매 턴 먼저 지운다. 에이전트가 '첫 번째 거로' 같은 고르기를 처리하게 따로 쥔다
         held = {k: s[k] for k in ("nearby_pending",) if k in s}
         if half and half["intent"]:  # 무엇을 바꿀지는 이미 읽었으니 모델을 다시 부르지 않는다
@@ -1891,9 +1897,6 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
             if use_agent and out and out.get("intent", {}).get("kind") == "sequence" and not (out.get("card") or out.get("options")):
                 out = None  # 규칙이 카드 없이 '하나씩 말해 달라'고만 할 문장은 루티가 나눠 처리한다(#317)
         if out is None:
-            # 소유권을 확인한 여행의 의도 해석만 허용한다. 후속 이벤트 모드는 유지한다.
-            mode, store = _live_mode(request, s, s["mode"])
-
             def reserve() -> bool:
                 # 모델을 부르기 직전에 1회를 잡는다(_session 잠금 안). 실패한 외부 요청도 한도에 포함한다.
                 # 채팅 예외는 재시작에도 유지되는 Supabase 카운터까지 통과해야 한다.
@@ -1909,7 +1912,7 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
             news = next((step["news"] for step in reversed(s["steps"]) if "news" in step), None)
             cards = active_booking_cards(s["state"], s["steps"])
             tried = (routie.turn(s, query, _now(s), mode, reserve, news, cards, held=held)
-                     if use_agent and mode != "cached" else None)
+                     if use_agent else None)
             if tried and "reply" in tried:
                 out = tried
                 for key, value in (out.pop("_session_set", None) or {}).items():  # 도구가 사본에서 만든 후속 선택 목록

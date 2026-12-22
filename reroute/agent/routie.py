@@ -148,7 +148,8 @@ def make_tools(ctx: TurnContext) -> list[StructuredTool]:
         return ctx.add("list_transport_options", out, "lookup")
 
     def get_lodging_transport(modes: list[TransportMode] | None = None, include_margin: bool = False) -> dict:
-        """숙소까지 가는 방법·시간·요금을 묻는 질문에 쓴다. modes로 특정 수단만, include_margin이면 체크인 여유까지."""
+        """숙소까지 가는 방법·시간·요금을 묻거나 비교해 달라는 질문에 쓴다. modes로 특정 수단만(전부 비교하면 비운다),
+        include_margin이면 체크인 시간에 맞는지까지."""
         out = travel_choices.lodging_transport(ctx.s, modes=modes, include_margin=include_margin)
         if not out:
             return {"error": "숙소 이동 정보를 계산할 수 없어요."}

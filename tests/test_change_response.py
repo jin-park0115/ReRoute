@@ -276,6 +276,16 @@ def test_joint_flight_vendor_weather_and_slack(monkeypatch):
     assert trip(c)["response_review"]["status"] == "available"
 
 
+@pytest.mark.parametrize("said, status", [
+    ("risk_appointment입니다. " + "약속을 놓칠 수 있어 동행자에게 먼저 연락하는 것이 좋습니다. " * 3, "ready"),
+    ("risk_hotel", "hold"),  # 조사한 근거와 다르면 받지 않는다
+])
+def test_plan_survives_extra_words_around_the_evidence(monkeypatch, said, status):
+    scripted(monkeypatch, [(1, said, "contact")])
+    row = response.Signal("risk_appointment", "지각", "APT", ("contact", "verify"))
+    assert response.run([row], 5)["status"] == status
+
+
 @pytest.mark.parametrize("picks,inspect", [
     ([(1, "restricted", "indoor")], [1]),
     ([(1, "invalid", "pause")], [1]),

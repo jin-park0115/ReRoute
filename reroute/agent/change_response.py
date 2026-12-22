@@ -1,6 +1,8 @@
 """#354 여러 출처의 변경을 함께 검토한다. 모델에는 분류와 선택 번호만 보낸다."""
 import json
+import re
 from dataclasses import asdict, dataclass
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 from langchain.agents.middleware import wrap_tool_call
@@ -205,8 +207,9 @@ def fingerprint(s, rows):
 class Pick(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     number: int = Field(ge=1, le=MAX_SIGNALS)
-    evidence: str = Field(max_length=40)
-    action: str = Field(max_length=30)
+    # 길이 제한을 두면 모델이 설명을 덧붙였을 때 맞는 선택까지 버려진다(gmail_priority에서 실측)
+    evidence: str = Field(description="inspect_options가 준 evidence 문자열만 그대로. 이유나 설명은 쓰지 않는다")
+    action: Literal[tuple(_ACTIONS)]
 
 
 class ResponsePlan(BaseModel):
@@ -304,7 +307,8 @@ def run(rows, limit=None, reserve=None):
                 return result
             target = rows[pick.number - 1].target
             allowed = option(pick.number)
-            if target in selected or pick.evidence != allowed["evidence"] or pick.action not in allowed["actions"]:
+            quoted = re.findall(r"\d+-\w+", pick.evidence, re.ASCII)  # '1-slack'이 '11-slack'에 맞지 않게 통째로 비교
+            if target in selected or allowed["evidence"] not in quoted or pick.action not in allowed["actions"]:
                 return result
             selected.add(target)
             holds.discard(pick.number)
