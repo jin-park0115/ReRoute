@@ -2,7 +2,7 @@
 import { CircleHelp, Siren, type LucideIcon } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { itemLabel, type AlertKind, type HomeAlert } from '../../services/alerts'
-import { when, type TripView } from '../../services/tripView'
+import { hhmm, when, type TripView } from '../../services/tripView'
 import type { Item } from '../../types/records'
 import type { Page } from '../common/ui'
 import { FlightHeroBody, HeroFrame } from '../flight/FlightHero'
@@ -59,12 +59,14 @@ function Slide({ a, v, go }: { a: HomeAlert; v: TripView; go: (p: Page) => void 
 function NextSlide({ next, v, base }: { next?: { item: Item; at: string }; v: TripView; base: string }) {
   const f = v.flight
   if (!next || next.item.type === 'flight') return f?.arrive ? <HeroFrame code={f.location} at={v.arrival ?? f.arrive} tz={v.tz}><FlightHeroBody v={v} /></HeroFrame> : null
+  const time = hhmm(next.at, v.tz)
+  const day = when(next.at, v.tz, base).slice(0, -time.length).trim() // 같은 날이면 빈 글자
   return (
     <HeroFrame code={f?.location} at={next.at} tz={v.tz}>
-      <span className="text-sm font-bold">다음 일정</span>
-      <div className="my-1.5 text-[36px] leading-tight font-bold tracking-[-1.6px] tabular-nums">{when(next.at, v.tz, base)}</div>
-      <b className="block text-[17px]">{itemLabel(next.item)}</b>
-      {next.item.location && <small className="block text-[13px] opacity-80">{next.item.location}</small>}
+      <span className="text-sm font-bold">다음 일정{day && ` · ${day}`}</span>
+      <div className="my-1.5 text-[36px] leading-tight font-bold tracking-[-1.6px] tabular-nums">{time}</div>
+      <b className="block truncate text-[17px]">{itemLabel(next.item)}</b>
+      {next.item.location && <small className="mt-0.5 block truncate text-[13px] font-medium">{next.item.location}</small>}
     </HeroFrame>
   )
 }
