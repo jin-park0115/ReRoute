@@ -141,6 +141,24 @@ def fits(m: re.Match, at: datetime) -> bool:
     return minutes % 1440 == clock or either and minutes % 720 == clock % 720
 
 
+_MOVE = re.compile(r"(미루|미뤄|미뤘|미룰|미룬|미룸|늦추|늦춰|늦췄|늦출|늦춘|늦춤)|(?:당기|당겨|당겼|당길|당긴|당김|땡기|땡겨|땡겼|땡김)")
+_TO_CLOCK = re.compile(CLOCK + r"\s*(?:으로|로|까지|쯤|에)*\s*(?:좀|더|만)?\s*$")
+
+
+def against(text: str, at: datetime, old: datetime) -> bool:
+    """"20:00으로 미뤄줘"인데 원래가 20:45처럼, 새 시각이 말한 방향과 반대이거나 그대로인지.
+    채팅·이미 바꿨다는 말·동행 채널·로컬 모델이 모두 이 함수로 본다. 방향을 말하지 않았으면("바꿔줘") False."""
+    text = plain(text)
+    moves = list(_MOVE.finditer(text))
+    if near := [(m, c) for m in moves if (c := _TO_CLOCK.search(text[:m.start()]))]:
+        # 시각 바로 뒤의 말이 먼저다. 요청이 둘이면("약속 20시로 당기고 렌터카 21시로 미뤄줘") 이 시각에 붙은 말만 본다
+        said = [m for m, c in near if fits(c, at)]
+    else:  # "비행기 미뤄져서 약속 20시로", "회의 미뤄서"는 이유다
+        said = [m for m in moves if not re.match(r"지|져|졌|진|서", text[m.end():])]
+    said = [m for m in said if not re.match(r"지\s*(?:말|마|않)", text[m.end():])]  # "20시로 당기지 말고"
+    return bool(said) and (at <= old if said[-1][1] else at >= old)
+
+
 def in_clock(text: str, start: int, at: datetime | None, day: date | None = None) -> bool:
     """"21시 30분 미뤄줘"의 "30분"(start)이 옮길 양이 아니라 새 시각의 분인지. at: 그 일정의 지금 시각, day: 말한 날짜.
     원래 21:00인 일정이면 "21시 일정을 30분"이라는 말이다. 채팅과 동행 채널이 같이 쓴다."""

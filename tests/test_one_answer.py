@@ -232,7 +232,7 @@ def test_minutes_of_a_clock_are_not_an_amount_to_move(at, text, chat_at, channel
     out = chat.reply(f"약속 {head}{'미뤄줘' if verb == '미' else '당겨줘'}", state, None, NOW)
     assert (out["card"] and out["card"]["action"]["changes"]["at"][8:16]) == chat_at, out["reply"]
     if chat_at is None:
-        assert "시각을 알려 주세요" in out["reply"]
+        assert "시각을 다시 알려 주세요" in out["reply"]
     said = f"저녁 약속 {head}{'미루자' if verb == '미' else '당기자'}"
     found = schedule_change.detect(_msg(said), state)
     assert found.after.isoformat()[8:16] == channel
@@ -241,6 +241,59 @@ def test_minutes_of_a_clock_are_not_an_amount_to_move(at, text, chat_at, channel
     dinner = next(i for i in state.items if i.id == "APT-1")
     for phrase, whole in ((said, ""), (said[said.index(head):], said)):
         assert local_slack.from_phrase(dinner, phrase, NOW, SEOUL, whole).isoformat()[8:16] == channel
+
+
+BACKWARD = [  # 상재 #364 리뷰: 정각이거나 "으로"가 붙으면 방향 확인이 빠졌다. 원래 20:45
+    (f"{clock_}{to} {verb}", at, wrong)
+    for clock_, at in (("20:30", "24T20:30"), ("20:00", "24T20:00"), ("20시", "24T20:00"), ("오후 8시", "24T20:00"), ("8시", "24T20:00"),
+                       ("21:30", "24T21:30"), ("21:00", "24T21:00"), ("9시", "24T21:00"), ("9시 반", "24T21:30"),
+                       ("내일 20:00", "25T20:00"), ("내일 21시 30분", "25T21:30"), ("자정", "25T00:00"))
+    for to in ("", "으로", "까지") for verb in ("미", "당")
+    for wrong in [(at < "24T20:45") == (verb == "미")]]
+
+
+@pytest.mark.parametrize("words,at,wrong", BACKWARD)
+def test_a_time_against_the_said_direction_is_asked_again(words, at, wrong):
+    head, verb = words[:-1], words[-1]
+    out = chat.reply(f"약속 {head}{'미뤄줘' if verb == '미' else '당겨줘'}", _state(), None, NOW)
+    if wrong:
+        assert out["card"] is None and "시각을 다시 알려 주세요" in out["reply"]
+    else:
+        assert out["card"]["action"]["changes"]["at"][8:16] == at
+    # 이미 바꿨다는 말(동행 채널): 방향이 반대면 확정하지 않는다
+    if "까지" not in head:
+        found = schedule_change.detect(_msg(f"저녁 약속 {head}{'미뤘어' if verb == '미' else '당겼어'}"), _state())
+        assert found.after.isoformat()[8:16] == at and found.status == ("clue" if wrong else "confirmed")
+
+
+@pytest.mark.parametrize("said,wrong", [("8시로 미뤘어", True), ("9시로 미뤘어", False), ("9시로 당겼어", True), ("8시로 당겼어", False)])
+def test_gemma_does_not_confirm_against_the_said_direction(monkeypatch, said, wrong):
+    text, state = f"저녁 약속 {said}", _state()
+    label = local_slack.Label(decision="confirmed", item="APT-1", when=said.split("로")[0], after=None, quote=said, done=said)
+    monkeypatch.setattr(local_slack, "enabled", lambda: True)
+    monkeypatch.setattr(local_slack, "ask", lambda *_: label)
+    for rule in (schedule_change.detect(_msg(text), state), None):  # 규칙이 읽었을 때와 못 읽었을 때
+        found = local_slack.review(_msg(text), state, rule)
+        assert (found.status == "clue") == wrong
+
+
+@pytest.mark.parametrize("said,claimed", [
+    ("20:00으로 미뤘어", "24T20:00"), ("18:00으로 미뤘어", None), ("18시로 당겼어", "24T18:00"), ("21시로 당겼어", None),
+    ("내일 18시로 미뤘어", "25T18:00"), ("내일 18시로 당겼어", None), ("18시로 바꿨어", "24T18:00")])
+def test_a_claimed_booking_time_against_the_said_direction_is_not_written(said, claimed):
+    kept: dict = {}
+    reply = booking_sync.user_claim(f"렌터카 {said}", _state(), kept, NOW)  # 원래 19:00
+    assert (kept["CAR-1"]["claimed"]["value"][8:16] if kept else None) == claimed
+    assert claimed or "다시 알려 주세요" in reply
+
+
+@pytest.mark.parametrize("text,at,wrong", [
+    ("약속 20시로 당기고 렌터카 21시로 미뤄줘", "24T20:00", False), ("약속 20시로 미루고 렌터카 21시로 당겨줘", "24T20:00", True),
+    ("약속 20시로 바꿔주고 렌터카 21시로 미뤄줘", "24T20:00", False), ("비행기 미뤄져서 약속 20시로 바꿔줘", "24T20:00", False),
+    ("20시로 당기지 말고 21시로 바꿔줘", "24T21:00", False), ("20:45로 미뤄줘", "24T20:45", True), ("약속 20시로 바꿔줘", "24T20:00", False)])
+def test_direction_belongs_to_its_own_time(text, at, wrong):
+    old = datetime.fromisoformat("2027-05-24T20:45:00+09:00")
+    assert clock.against(text, datetime.fromisoformat(f"2027-05-{at}:00+09:00"), old) == wrong
 
 
 def test_what_if_reads_the_clock_too():

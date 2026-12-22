@@ -438,13 +438,20 @@ def user_claim(text: str, state: TripState, provenance: dict, now: datetime) -> 
         return f"{_name(item)}을(를) 몇 시로 바꾸셨는지 다시 알려 주세요. 예: '렌터카 오후 8시로 바꿨어'"
     if (read := clock.hour24(m)) is None:
         return None
+    zone = ZoneInfo(state.tz)
+    days = next((n for word, n in (("내일", 1), ("모레", 2)) if word in said), 0)  # "오늘 바꿨어"의 오늘은 바꾼 날이다
+    day = now.astimezone(zone).replace(hour=12) + timedelta(days=days) if days else base.astimezone(zone)
     # 오전·오후를 말하지 않았으면 여기서 고르지 않는다: 부르는 쪽(api._booking_said)이 chat.settle_half로 정하거나 묻는다
-    value = clock.on(base.astimezone(ZoneInfo(state.tz)), read, named=False)
+    value = clock.on(day, read, named=bool(days))
+    either = [value] + [value + timedelta(hours=12)] * (not m[1] and m[2][0] != "0" and 1 <= int(m[2]) <= 11)
+    if value != base and all(clock.against(said, x, base) for x in either):  # "20시로 미뤘어"인데 예약이 21시다
+        return (f"{_name(item)} 예약은 지금 {_hm(base, state.tz, bool(days))}인데 {_hm(value, state.tz, bool(days))}은 말씀하신 방향과 반대예요. "
+                "몇 시로 바꾸셨는지 다시 알려 주세요.")
     if value == base:
         return f"{_name(item)}은(는) 이미 {_hm(base, state.tz)}로 되어 있어요."
     provenance.setdefault(item.id, {})["claimed"] = {"value": value.isoformat(), "at": now.isoformat()}
-    return (f"알겠어요. {_name(item)}을(를) {_hm(value, state.tz)}로 바꾸셨다고 적어 둘게요. 예약 정보는 업체 확인 메일이 "
-            f"올 때까지 {_hm(base, state.tz)}로 둬요. 메일이 오면 맞춰 보고 알려 드릴게요.")
+    return (f"알겠어요. {_name(item)}을(를) {_hm(value, state.tz, bool(days))}로 바꾸셨다고 적어 둘게요. 예약 정보는 업체 확인 메일이 "
+            f"올 때까지 {_hm(base, state.tz, bool(days))}로 둬요. 메일이 오면 맞춰 보고 알려 드릴게요.")
 
 
 # 사용자가 붙인 이름의 종류 힌트(G2: "렌터카 픽업"은 이름이 달라도 같은 날 렌터카 예약과 같은 일정일 수 있다)

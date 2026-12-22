@@ -336,7 +336,7 @@ def _handle(event: Event, state: TripState) -> Decision:
         # 지난 일·남의 일·후기·다른 교통수단 잡담: 일정 낱말이 있어도 우리 일정의 변화가 아니다(원문 없이 버림)
         return _second_look(event, state) or _ignore(event, state, "ignore_private", "private")
     rule = _detect(event, state)
-    if change := local_slack.review(event, state, rule, recent(event, state)):
+    if change := local_slack.review(event, state, rule, recent(event, state), _agreed(state)):
         if _outside_trip(change, state):
             return _ignore(event, state, "ignore_private", "private")  # 여행 기간 밖의 새 약속은 여행 일정이 아니다
         # 인용은 원문 전체가 아니라 감지에 쓴 짧은 발췌만(원문에 섞인 다른 이야기를 남기지 않게)
@@ -955,7 +955,7 @@ def _second_look(event: Event, state: TripState) -> Decision | None:
     우리 일정을 가리키는 말·시각이 없는 잡담은 보내지 않는다(12/20 시험지 100문장: 이 경로 호출 29 → 18, 놓친 판정 0)."""
     if not local_slack.mentions_item(event.text or "", state):
         return None
-    change = local_slack.review(event, state, None, recent(event, state))
+    change = local_slack.review(event, state, None, recent(event, state), _agreed(state))
     if change is None and (quote := local_slack.flagged(event)):
         return _raw_dropped(Decision(decision="clue_only_unverified", reason="확인되지 않은 일정 단서 · 로컬 모델이 읽음 · 알림·변경 없음",
                                      citations=_cite(event, quote)), event.source == "slack")

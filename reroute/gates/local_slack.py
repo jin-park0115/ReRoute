@@ -34,6 +34,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel
 
 from reroute.gates import schedule_change
+from reroute.tools import clock
 from reroute.tools.timeutil import parse_aware
 from reroute.types import Event, ScheduleChange, TripState
 
@@ -372,8 +373,9 @@ def after(label: Label, state: TripState, now: datetime) -> datetime | None:
 
 
 def review(event: Event, state: TripState, change: ScheduleChange | None,
-           context: list[str] | None = None) -> ScheduleChange | None:
-    """규칙 결과(change, 못 읽었으면 None)를 Gemma 판정과 합친다. 꺼져 있거나 답이 없으면 규칙 결과 그대로.
+           context: list[str] | None = None, agreed: dict | None = None) -> ScheduleChange | None:
+    """agreed: 이미 정해진(아직 앱에 넣지 않은) 시각. 당기고 미루는 방향은 여기서부터 본다.
+    규칙 결과(change, 못 읽었으면 None)를 Gemma 판정과 합친다. 꺼져 있거나 답이 없으면 규칙 결과 그대로.
     규칙 결과를 바꾸지 않을 때는 받은 객체를 그대로 돌려준다(tier가 이것으로 규칙·로컬을 가른다).
     바꿀 때 why는 규칙 것을 둔다: 다른 단계가 why를 정해 둔 말로 비교한다(아파서·반대 등)."""
     text = getattr(event, "text", None) or ""
@@ -450,7 +452,10 @@ def review(event: Event, state: TripState, change: ScheduleChange | None,
         return change  # 원래 시각 그대로("그대로 가자", "…그냥 원래대로"): 변화가 아니다. 규칙 결과 그대로
     # 새 시각은 언제나 코드가 원문에서 계산한 값. Gemma가 구절 없이 다른 시각을 말했으면 엇갈린 것이라 확정하지 않는다
     conflict = phrase_at is None and model is not None and new is not None and model != new
-    checked = (bool(CANCEL_WORD.search(text)) and not doubted) if cancel else new is not None and not conflict
+    start = (agreed or {}).get(item.id) or schedule_change._at(item, zone)
+    # "8시로 미루자"인데 원래가 8시 45분: 말과 방향이 반대면 잘못 읽었을 수 있다. 규칙(_change)과 같이 사람 확인 단서로만
+    turned = not (cancel or aside) and None not in (new, start) and clock.against(schedule_change._digits(text), new, start)
+    checked = (bool(CANCEL_WORD.search(text)) and not doubted) if cancel else new is not None and not conflict and not turned
     alone = cancel and schedule_change._personal(text)  # "나 저녁 약속 취소했어. 이제 너희랑 놀 수 있어": 자기 약속일 수 있다
     flight_ok = item.type != "flight" or (REBOOKED.search(text) and not NEWS.search(text))
     if (label.decision == "confirmed" and ruled and change.status == "confirmed" and (cancel or new == rule_at)
@@ -465,7 +470,7 @@ def review(event: Event, state: TripState, change: ScheduleChange | None,
         # 코드가 원문에서 계산한 시각이 있을 때만. 항공편은 본인이 다시 예약했다는 말만(전해 들은 지연은 항공사 정보가 정한다).
         # 확정도 "이렇게 바꿀까요?" 카드로 사람이 승인해야 반영된다
         status = "confirmed"
-    elif ranged or UNDECIDED.search(text) or several(state, text) or (cancel and (doubted or alone)):
+    elif turned or ranged or UNDECIDED.search(text) or several(state, text) or (cancel and (doubted or alone)):
         status = "clue"  # "2시나 3시로", "바꿀까 말까 고민중", "저녁이랑 숙소 둘 다 한시간씩": 하나로 정할 수 없다
     elif label.decision in ("confirmed", "proposed") and (new is not None or cancel) and not GIVE_UP.search(text):
         status = "proposed"  # 바뀐다는 건 읽었지만 끝난 일인지 코드로 확인 못 함 → 알림(제안)까지
@@ -483,6 +488,8 @@ def review(event: Event, state: TripState, change: ScheduleChange | None,
         options = sorted(set(choices))[:3]
         _asks[event.event_id] = {"question": f"{schedule_change._name(item)} 시각이 " + " · ".join(f"{t:%m/%d %H:%M}" for t in options)
                                  + " 중 언제인가요?", "options": [t.isoformat() for t in options], "confirm": whole}
+    if turned and change is not None and change.item_id == item.id and change.after == new:
+        return change.model_copy(update={"status": "clue"})  # 규칙도 같은 이유로 단서다: 규칙이 읽은 시각은 남긴다
     if ruled and status == change.status and (status == "clue" or change.after == (None if cancel else new)):
         return change  # 결과가 규칙과 같다(tier는 규칙)
     if ruled and status == "clue":

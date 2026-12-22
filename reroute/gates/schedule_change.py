@@ -556,7 +556,7 @@ def _change(target: Item, before, after, status, who, quote, sent, text: str = "
             return None  # 이미 그 시각 → 변화 없음
         # 확정된 변경(예: 9시)을 원래 시각(8시 45분)으로 되돌림 → 그것도 변화로 남겨야 다음 계산이 맞다
     elif start is not None and after != start and (
-            (LATER.search(text) and after < start) or (EARLIER.search(text) and after > start)):
+            (LATER.search(text) and after < start) or (EARLIER.search(text) and after > start) or clock.against(text, after, start)):
         status = "clue"  # "미루자"인데 더 이른 시각처럼 말과 방향이 반대 → 잘못 읽었을 수 있어 단서로만
     if after is not None and after < sent:
         status = "clue"  # 이미 지난 시각으로 바꾸자는 말 → 잘못 읽었을 수 있다

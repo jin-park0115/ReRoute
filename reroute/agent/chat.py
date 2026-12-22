@@ -115,7 +115,9 @@ def halves(text: str, at: str, state: TripState, item: Item | None, now: datetim
         opens = closes = None
     # 이미 지난 시각이나 렌터카 영업시간 밖은 뜻했을 리 없다
     ahead = [x for x in both if as_utc(x) > as_utc(_today(state, now))] or both[1:]
-    return [x for x in ahead if (not opens or f"{x:%H:%M}" >= opens) and (not closes or f"{x:%H:%M}" <= closes)] or ahead
+    ahead = [x for x in ahead if (not opens or f"{x:%H:%M}" >= opens) and (not closes or f"{x:%H:%M}" <= closes)] or ahead
+    old = _item_at(item.id, state) if item else None  # "9시로 미뤄줘"인데 원래가 20:45면 09:00이 아니라 21:00이다
+    return [x for x in ahead if not old or not clock.against(text, x, old)] or ahead
 
 
 def ask_half(text: str, name: str, both: list[datetime], intent: Intent | None = None, pos: int | None = None) -> dict[str, Any]:
@@ -305,14 +307,7 @@ def by_rules(text: str, state: TripState, now: datetime | None = None) -> Intent
             return Intent(kind="edit", item_id=item, minutes=minutes)
         base = _today(state, now) if any(w in t for w in DAYS) else _when_base(item, state, now)
         new = clock.target(t)
-        at = _clock_at(t, base, new) if new else None
-        if moved and at and (old := _item_at(item, state)):
-            # '21시 30분 당겨줘'인데 원래가 20:45면 어느 쪽인지 모른다: 시각을 다시 묻는다
-            both = [parse_aware(at)] + [parse_aware(at) + timedelta(hours=12)] * (not new[1] and int(new[2]) < 12)
-            both = [x for x in both if as_utc(x) > as_utc(_today(state, now))] or both  # 이미 지난 쪽은 뜻했을 리 없다
-            if all(x >= old if m[3] == "당겨" else x <= old for x in both):
-                at = None
-        return Intent(kind="edit", item_id=item, at=at)
+        return Intent(kind="edit", item_id=item, at=_clock_at(t, base, new) if new else None)
     # '늦잠 자서 1시간 늦어': 일정 수정(늦춰줘)·상태 질문 뒤에 본다. 주어가 일정이면('비행기 놓쳤어', '반납 늦어도 돼?') 신고가 아니다(희주 #178 리뷰)
     if re.search(SELF_DELAY, t) and not re.search(rf"({FLIGHT}|항공|렌터카|반납).*({SELF_DELAY})", t):
         return Intent(kind="self_delay", minutes=delay_minutes(t))
@@ -971,6 +966,14 @@ def delay_followup(state: TripState, reported_at: datetime, minutes: int, out: d
     return done
 
 
+def _turned(item: Item, new: datetime, old: datetime, state: TripState) -> str:
+    new = new.astimezone(ZoneInfo(state.tz))
+    day = "%m/%d " if new.date() != old.date() else ""
+    side = "같은" if new == old else "더 이른" if new < old else "더 늦은"
+    return (f"{item.display_name}은(는) 지금 {old:{day}%H:%M}이고, 말씀하신 {new:{day}%H:%M}은 {side} 시각이에요. "
+            f"일정은 바꾸지 않았어요. 바꿀 시각을 다시 알려 주세요. 예: '{item.display_name} 21시로 바꿔줘'")
+
+
 def respond(intent: Intent, state: TripState, now: datetime | None = None,
             booking_cards: list[dict] | None = None, bookings: dict | None = None, *,
             offer_options: bool = True, text: str | None = None, arrive: datetime | None = None,
@@ -987,7 +990,13 @@ def respond(intent: Intent, state: TripState, now: datetime | None = None,
             return out
     if intent.kind in ("add", "edit") and intent.at and text:
         target = next((i for i in state.items if i.id == intent.item_id), None) if intent.kind == "edit" else None
-        if both := halves(text, intent.at, state, target, now):
+        both = halves(text, intent.at, state, target, now)
+        old = _item_at(target.id, state) if target else None
+        if old and all(clock.against(clock.plain(text), x, old) for x in both or [parse_aware(intent.at)]):
+            # "20:00으로 미뤄줘"인데 원래가 20:45: 시각과 방향 중 무엇이 맞는지 모르니 카드를 만들지 않고 다시 묻는다
+            out["reply"] = _turned(target, both[0] if both else parse_aware(intent.at), old, state)
+            return out
+        if both:
             if len(both) > 1:
                 return ask_half(clock.plain(text), target.display_name if target else intent.title or "새 일정", both, intent)
             intent.at = both[0].isoformat()
@@ -1184,8 +1193,10 @@ def reply(text: str, state: TripState, mode: str | None, now: datetime | None = 
                 at = _clock_at(asked, base, said) if said else None
                 both = halves(asked, at, state, next(i for i in state.items if i.id == item), now) if at else []
                 new, old = both[0] if both else at and parse_aware(at), _item_at(item, state)
-                shift = int((new - old).total_seconds() // 60) if new and old and len(both) < 2 else 0
-                message = "몇 시로 옮길지 오전·오후와 함께 다시 알려 주세요. 일정은 변경하지 않았어요."
+                turned = bool(new and old) and clock.against(asked, new, old)
+                shift = int((new - old).total_seconds() // 60) if new and old and len(both) < 2 and not turned else 0
+                message = (_turned(next(i for i in state.items if i.id == item), new, old, state) if turned
+                           else "몇 시로 옮길지 오전·오후와 함께 다시 알려 주세요. 일정은 변경하지 않았어요.")
             if item and 1 <= abs(shift) <= 1440:
                 result = schedule.edit_item(state, item, {"shift_min": shift}, now or datetime.now(UTC))
                 message = f"일정 변경 없이 계산한 결과예요. {result.message}"
