@@ -115,8 +115,9 @@ def _bare(name, place) -> str:
     return name
 
 
-def _google(place) -> dict | None:
-    """이름과 위치가 모두 맞는 구글 장소가 하나로 정해질 때만 쓴다. 다른 곳의 영업시간을 붙이지 않는다."""
+def _google(place, fresh=False) -> dict | None:
+    """이름과 위치가 모두 맞는 구글 장소가 하나로 정해질 때만 쓴다. 다른 곳의 영업시간을 붙이지 않는다.
+    fresh: 저장 직전에는 캐시를 건너뛰고 새로 묻는다. 새로 못 받으면 추천 때 받은 값으로 검사한다."""
     key = (os.getenv("REROUTE_GOOGLE_PLACES_KEY") or "").strip()
     if not key:
         return None
@@ -136,7 +137,11 @@ def _google(place) -> dict | None:
             return None
 
     mine, same = _bare(place["name"], place), []
-    for found in external.cached(("google_place", place["id"]), fetch, spend_once=False) or []:
+    slot = ("google_place", place["id"])
+    rows = external.cached(slot, fetch, fresh, spend_once=False)
+    if rows is None and fresh:
+        rows = external.cached(slot, lambda: None, False, spend_once=False)
+    for found in rows or []:
         try:
             if _bare(found["displayName"]["text"], place) == mine:
                 same.append((_km(place["coords"], found["location"]), found))
@@ -212,7 +217,7 @@ def _center(state, start, stay, near) -> tuple[str, dict] | None:
     return None
 
 
-def verify(state, place, start, stay, now) -> tuple[str | None, int | None, dict]:
+def verify(state, place, start, stay, now, *, fresh=False) -> tuple[str | None, int | None, dict]:
     """(못 가는 이유, 이동시간 합, 이동시간·영업시간을 채운 장소). 추천과 일정 추가가 같이 쓴다."""
     place = {k: v for k, v in place.items() if k not in ("travel_min", "opens", "closes", "closed_weekdays", "hours_known", "price_tier")}
     before, after = rules._neighbors(state, start, start + timedelta(minutes=stay))
@@ -221,7 +226,7 @@ def verify(state, place, start, stay, now) -> tuple[str | None, int | None, dict
     rough = place | {"travel_min": {i: int(_km(p, place["coords"]) / 120 * 60) for i, p, _ in ends}}
     if error := rules.check_place(state, rough, start, stay, now)[0]:
         return error, None, place
-    found = _google(place)
+    found = _google(place, fresh)
     if found:
         if found.get("businessStatus") not in (None, "OPERATIONAL"):
             return f"{place['name']}은 지금 영업하지 않아요.", None, place
@@ -287,3 +292,19 @@ def recommend(state, at: datetime, now: datetime, category: str | None = None, n
 
 def find(place_id: str) -> dict | None:
     return _FOUND.get(place_id)
+
+
+def relive(state) -> None:
+    """다시 연 여행의 카카오 장소를 실시간으로 다시 찾는다. 저장된 것은 ID와 우리 검색 조건(종류·지역)뿐이다.
+    shortcut: 카카오에는 ID 조회가 없어 같은 조건으로 검색해 ID를 맞춘다. 검색에 안 나오면 저장용 이름으로 남는다."""
+    for item in state.items:
+        if item.status == "cancelled" or not rules.unresolved(item):
+            continue
+        place, category = find(item.place_id), getattr(item, "place_category", None)
+        if place is None and category in SEARCH:
+            center = _center(state, schedule._local(item.at, state), item.duration_min, getattr(item, "place_near", None))
+            place = next((p for p in center and _candidates(category, center[1]) or [] if p["id"] == item.place_id), None)
+        if place:
+            item.name, item.location = place["name"], place["location"]
+            item.coords = item.place_coords = place["coords"]
+            item.kakao = {"name": place["name"], "location": place["location"]}

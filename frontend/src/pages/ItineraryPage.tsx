@@ -13,8 +13,14 @@ import { TimeGrid } from '../components/itinerary/TimeGrid'
 import { AIRPORTS, placePoint } from '../services/places'
 import { Timeline, type TimelineDay, type TimelineRow } from '../components/itinerary/Timeline'
 import { missedItems, needsNewTime } from '../services/alerts'
+import type { Item } from '../types/records'
 import { API_URL, ApiError, deleteItem, roadPaths, type RoadLeg } from '../services/api'
 import { allMissCheckin, altCost, altName, altTravelMin, dayKey, dayLabel, delayWarning, hhmm, minutesBetween, won } from '../services/tripView'
+
+/** 다시 연 여행에는 카카오 장소 ID만 남는다. 다시 찾지 못했으면 카카오맵에서 확인하게 한다 */
+const kakaoLink = (i: Item) => i.place_id?.startsWith('KAKAO-')
+  ? <a className="link" target="_blank" rel="noopener noreferrer" href={`https://place.map.kakao.com/${i.place_id.slice(6)}`}>카카오맵에서 장소 보기 ↗</a>
+  : undefined
 
 type Row = LineProps & { at: string; key: string; delayed?: boolean }
 
@@ -203,7 +209,7 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
       })
     } else if (i.type === 'appointment' && i.at) {
       rows.push({ key: i.id, at: i.at, icon, time: late ? old(i.at) : hhmm(i.at, tz), title: i.name,
-        detail: risk ? '새 시간 정하기 · 약속 상대에게 연락' : i.location === i.name ? undefined : i.location || (placePoint(i) ? '지도에서 위치 보기' : '장소 미정'),
+        detail: risk ? '새 시간 정하기 · 약속 상대에게 연락' : i.location === i.name ? undefined : i.location || (placePoint(i) ? '지도에서 위치 보기' : kakaoLink(i) ?? '장소 미정'),
         badge: risk || late ? { text: '연락 필요', tone: 'warn' } : i.schedule_change ? { text: i.schedule_change, tone: 'neutral' }
           : i.chat_edited && !i.added_by ? { text: '루티가 변경', tone: 'neutral' } : undefined,
         action: deleteAction })

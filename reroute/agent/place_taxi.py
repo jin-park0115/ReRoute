@@ -8,6 +8,7 @@ from reroute.pipeline import airport_taxi as taxi
 from reroute.pipeline import routes
 from reroute.tools import weather
 from reroute.tools.indoor import place_coords
+from reroute.tools.place_recommendations import unresolved
 from reroute.tools.timeutil import add_minutes, as_utc
 
 STALE = "일정이나 이동 조건이 바뀌었어요. 출발지와 목적지를 다시 알려 주세요."
@@ -24,7 +25,7 @@ def _stop(item):
     point = place_coords(getattr(item, "place_coords", None) or routes.point(item))
     query = getattr(item, "location", None)
     if not query or re.fullmatch(r"[A-Z]+-\d+", query):
-        query = item.display_name
+        query = "장소 미정" if unresolved(item) else item.display_name
     return {"id": item.id, "revision": item.revision, "label": item.display_name,
             "query": query, "point": point}
 

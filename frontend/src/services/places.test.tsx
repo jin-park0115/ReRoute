@@ -59,11 +59,11 @@ it('빈 결과는 자료 없음, 실패는 불러오지 못했다고 하고 안 
 it('추천을 고르면 place_id를 함께 보내고, 직접 넣으면 보내지 않는다', async () => {
   const fetch = vi.fn(async () => ok({ message: '넣었어요', trip: {} }))
   vi.stubGlobal('fetch', fetch)
-  await addItem('장소 a', '2027-05-24T13:00', 'a')
+  await addItem('장소 a', '2027-05-24T13:00', 'a', '부산')
   await addItem('직접 쓴 곳', '2027-05-24T13:00')
   const bodies = fetch.mock.calls.map((c) => JSON.parse(String(((c as unknown[])[1] as RequestInit).body)))
   expect(bodies).toEqual([
-    { name: '장소 a', at: '2027-05-24T13:00', place_id: 'a' },
+    { name: '장소 a', at: '2027-05-24T13:00', place_id: 'a', near: '부산' },
     { name: '직접 쓴 곳', at: '2027-05-24T13:00' },
   ])
 })

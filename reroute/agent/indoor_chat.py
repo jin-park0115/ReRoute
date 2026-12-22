@@ -954,6 +954,11 @@ def apply(s, card, now):
             if hasattr(target, key):
                 delattr(target, key)
         target.weather_area = None
+        # 다른 장소가 됐으니 추천에서 고른 장소의 ID·영업시간을 남기지 않는다. 되돌리면 다시 붙인다
+        picked = {k: getattr(item, k) for k in ("place_id", "opens", "closes")
+                  if getattr(item, "place_id", None) and getattr(item, k, None)}
+        for key in picked:
+            delattr(target, key)
         result.state.schedule_log[-1].update(
             before_name=getattr(item, "name", item.id), after_name=place["name"],
             before_place={
@@ -963,6 +968,7 @@ def apply(s, card, now):
                 "coords": routes.point(item),
                 "place_coords": getattr(item, "place_coords", None),
                 "duration_min": getattr(item, "duration_min", None),
+                **({"picked": picked} if picked else {}),
             },
         )
         span = "왕복 이동 포함, 기존 시간 유지"

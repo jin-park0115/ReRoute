@@ -308,7 +308,9 @@ def test_undo_place_is_explicit_and_restores_coordinates(client):
     item = next(i for i in api._S["state"].items if i.id == "APT-1")
     item.place_coords = {"latitude": 33.45, "longitude": 126.31}
     item.lat, item.lng = 33.45, 126.31
+    item.place_id, item.opens, item.closes = "KAKAO-1", "08:00", "22:00"  # 추천에서 고른 장소(#297)
     changed = _switch_place(client)
+    assert not {"place_id", "opens", "closes"} & set(next(i for i in changed["items"] if i["id"] == item.id))
     assert "before_place" not in changed["schedule_log"][-1]
     _, read_state, _ = api.tools_read.make_read_tools(api._S["state"])
     assert "before_place" not in read_state()["schedule_log"][-1]
@@ -323,6 +325,7 @@ def test_undo_place_is_explicit_and_restores_coordinates(client):
     assert done.is_success
     restored = next(i for i in api._S["state"].items if i.id == item.id)
     assert (restored.name, restored.at, restored.location) == (item.name, item.at, item.location)
+    assert (restored.place_id, restored.opens, restored.closes) == ("KAKAO-1", "08:00", "22:00")
     assert restored.outdoor and not hasattr(restored, "indoor_visit")
     assert routes.point(restored) == restored.place_coords == item.place_coords
     assert confirm(client, card, ok=True).status_code == 404

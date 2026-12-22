@@ -136,7 +136,7 @@ class TripRow(BaseModel):
 def snapshot(session):
     return {"memory": Memory.from_session(session).model_dump(mode="json"),
             "itinerary": history.Itinerary.capture(session).model_dump(mode="json"),
-            "chat_log": history.transcript(session["chat"])}
+            "chat_log": history.transcript(session["chat"], session["state"].items)}
 
 
 class Store:

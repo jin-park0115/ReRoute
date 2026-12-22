@@ -91,6 +91,7 @@ export interface Item {
   chat_edited?: boolean // 화면에서만 붙인다: 시각을 바꾸거나 추가하거나 지운 일정(ServerTrip.schedule_log)
   schedule_change?: '장소 변경' | '시간 변경' | '장소·시간 변경'
   place_coords?: { latitude: number; longitude: number } | null
+  place_id?: string // 장소 추천에서 고른 곳. KAKAO-로 시작하면 카카오 장소 ID
 }
 
 export interface Proposal { source_event_id?: string; proposal_id: string; alternative_id: string; status: ProposalStatus }

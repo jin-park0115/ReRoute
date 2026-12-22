@@ -1006,6 +1006,9 @@ def post_trip_paths(request: Request, body: PathsIn) -> dict:
 @app.get("/trip")
 def get_trip(request: Request, demo_key: str | None = DemoKey) -> dict:
     with _session(request, demo_key) as s:
+        if place_search.enabled() and not s.get("finished_at") and not s.get("places_relived"):
+            s["places_relived"] = True  # 여행을 다시 열 때 한 번만 묻는다
+            place_search.relive(s["state"])
         data = _trip(s)
         if "gmail_monitor" in data:
             error = getattr(request.state, "gmail_error", None)
@@ -1991,6 +1994,7 @@ class ItemIn(BaseModel):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)]
     at: datetime  # 시간대가 없으면 여행지 시각으로 본다
     place_id: str | None = None  # 추천(#297)에서 고른 장소. 이름 대신 후보의 이름·위치·머무는 시간을 쓴다
+    near: Annotated[str, StringConstraints(strip_whitespace=True, max_length=40)] | None = None  # 추천받을 때 쓴 지역
 
 
 @app.post("/items")
@@ -2013,7 +2017,7 @@ def post_items(request: Request, body: ItemIn, demo_key: str | None = DemoKey) -
             # 추천을 고른 뒤 시각을 바꿨을 수 있어 추천과 같은 검사를 다시 한다
             local = at.astimezone(ZoneInfo(s["state"].tz))
             if live:
-                error, _, place = place_search.verify(s["state"], place, local, stay, _now(s))
+                error, _, place = place_search.verify(s["state"], place, local, stay, _now(s), fresh=True)
             else:
                 error, _ = place_recommendations.check_place(s["state"], place, local, stay, _now(s))
             if error:
@@ -2021,6 +2025,9 @@ def post_items(request: Request, body: ItemIn, demo_key: str | None = DemoKey) -
             fields.update(name=place["name"], location=place["location"], place_id=place["id"], duration_min=stay,
                           coords=place.get("coords"), place_coords=place.get("coords"),
                           **{k: place[k] for k in ("opens", "closes") if place.get(k)})
+            if live:  # 이름·주소·좌표는 서버 메모리에만 둔다. 여행 기록에는 ID와 검색 조건만 남는다(trip_history)
+                fields.update(place_category=place["category"], place_near=body.near and trip_history.clean(body.near),
+                              kakao={"name": place["name"], "location": place["location"]})
         r = schedule.add_item(s["state"], fields, _now(s))
         if not r.ok:
             if (dup := booking_sync.duplicate(body.name, at, s["state"])) and dup[0] == "same":

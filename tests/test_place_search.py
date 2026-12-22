@@ -156,11 +156,16 @@ def test_price_over_budget_is_refused_when_saving(maps, monkeypatch):
     query = {"at": "2027-05-25T10:00", "category": "art", "near": "부산"}
     pick = c.get("/places/recommendations", params=query).json()["places"][0]
     body = {"name": "x", "at": "2027-05-25T10:00", "place_id": pick["id"]}
-    external._CACHE.clear()
+    # 실제 저장 순서 그대로다: 추천 때 받은 캐시를 지우지 않는다(상재 리뷰)
     maps["google"]["가 미술관"] = google("가 미술관", **price("90000"))
     refused = c.post("/items", json=body)
     assert refused.status_code == 400 and "예산" in refused.json()["error"]
-    external._CACHE.clear()
+    maps["google"]["가 미술관"] = google("가 미술관", businessStatus="CLOSED_TEMPORARILY")
+    closed = c.post("/items", json=body)
+    assert closed.status_code == 400 and "영업하지 않아요" in closed.json()["error"]
+    maps["google_status"] = 500  # 새로 못 받으면 마지막으로 받은 값으로 검사한다
+    assert "영업하지 않아요" in c.post("/items", json=body).json()["error"]
+    maps["google_status"] = 200
     maps["google"]["가 미술관"] = google("가 미술관", **price("9000"))
     assert c.post("/items", json=body).status_code == 200
 

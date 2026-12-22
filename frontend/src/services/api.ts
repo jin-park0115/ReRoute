@@ -470,8 +470,8 @@ export const finishOnboarding = (options?: Traveler) =>
   call<OnboardingTrip>('/onboarding/done', postBody(options ? { options } : {}))
 export const followCommon = (name: string) => call<OnboardingTrip>('/options/' + name, { method: 'DELETE' })
 /** 직접 추가(#167). at은 여행지 시각(2027-05-25T10:00) */
-export const addItem = (name: string, at: string, place_id?: string) =>
-  call<{ message: string; trip: OnboardingTrip }>('/items', postBody(place_id ? { name, at, place_id } : { name, at }))
+export const addItem = (name: string, at: string, place_id?: string, near?: string) =>
+  call<{ message: string; trip: OnboardingTrip }>('/items', postBody(place_id ? { name, at, place_id, ...(near && { near }) } : { name, at }))
 /** 장소 추천(#297). at은 YYYY-MM-DDTHH:MM, 종류를 안 고르면 category 없이. near는 직접 쓴 지역 */
 export const getPlaceRecommendations = (at: string, category?: PlaceCategory, near?: string) =>
   call<PlaceRecommendations>('/places/recommendations?' + new URLSearchParams({ at, ...(category && { category }), ...(near && { near }) }))

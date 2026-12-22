@@ -168,7 +168,7 @@ export function AddItemPage({ r, go, onDone }: PageProps & { onDone: (p: 'chat' 
     setBusy(true)
     setError(null)
     try {
-      const res = await addItem(name, `${day}T${time}`, entry.place_id)
+      const res = await addItem(name, `${day}T${time}`, entry.place_id, near)
       r.sync(res.trip)
       setAdded([...added, res.message])
       setEntry({ name: '' })

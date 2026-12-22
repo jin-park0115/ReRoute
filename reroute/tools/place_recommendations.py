@@ -148,5 +148,19 @@ def recommend_places(state: TripState, at: datetime, now: datetime, data: dict[s
             "pace": traveler.get("pace") or "normal", "place_budget": traveler.get("place_budget") or "any"}
 
 
+def saved_label(category: str | None) -> str:
+    """카카오 장소의 저장용 이름. 카카오는 장소 ID·URL만 저장을 허용한다(devtalk.kakao.com/t/149619)."""
+    return f"카카오맵에서 고른 {CATEGORY_LABELS.get(category, '장소')}"
+
+
+def is_kakao(item) -> bool:
+    return str(getattr(item, "place_id", None) or "").startswith("KAKAO-")
+
+
+def unresolved(item) -> bool:
+    """다시 연 여행에서 아직 카카오에 다시 물어보지 못한 장소. 저장용 이름으로 위치를 찾으면 엉뚱한 곳이 나온다."""
+    return is_kakao(item) and item.name == saved_label(getattr(item, "place_category", None))
+
+
 def find_place(data: dict[str, Any], place_id: str) -> dict | None:
     return next((p for p in data["places"] if p["id"] == place_id), None)
