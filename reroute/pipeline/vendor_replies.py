@@ -27,7 +27,7 @@ _REQUEST = re.compile(
 _REVOKES_PRIOR = re.compile(
     r"(?:앞서|기존|이전|먼저|종전|이미|당초).{0,12}확정.{0,18}(?:시간|시각|픽업|인수|마감|연장|변경)\s*(?:으로|로)")
 _NO_MORE_CHANGES = re.compile(r"(?:추가\s*변경|재변경|다시\s*변경)")
-_OPTIONAL = re.compile(r"(?:연장|변경|조정)\s*(?:이?\s*가능|할\s*수\s*있|할까요)")
+_OPTIONAL = re.compile(r"(?:연장|변경|조정)\s*(?:이?\s*가능|(?:할|해\s*드릴)\s*(?:수\s*있|까요))")
 _BOUNDARY = re.compile(r"\s*(?:이후|이전|보다|넘|부터|뒤|전(?:에|\s)|후(?:에|\s))")
 _OFFER = re.compile(r"가능|할\s*수\s*있|제안|권해|권장|추천|괜찮")
 _ADVICE = re.compile(r"수하물|이동|문의|연락|권장|권해|입실|도착|확인해")
@@ -35,6 +35,7 @@ _ADVICE = re.compile(r"수하물|이동|문의|연락|권장|권해|입실|도�
 
 class Link(BaseModel, extra="forbid"):
     received: AwareDatetime
+    approved_cutoff_received: AwareDatetime | None = Field(default=None, exclude_if=lambda v: v is None)
     ref: str = Field(pattern=r"^(?:[a-f0-9]{64})?$")
     thread: str = Field(pattern=r"^(?:[a-f0-9]{64})?$")
 
@@ -112,6 +113,24 @@ def _day(match, base, received):
     return base.date().replace(year=year, month=int(match[2]), day=int(match[3]))
 
 
+def _hotel_base(state, item_id, current):
+    """연장 전 숙박일을 저장된 변경 이력에서 찾는다. 다른 날짜로 옮긴 숙박은 따라가지 않는다."""
+    original = current
+    for change in reversed(getattr(state, "schedule_log", [])):
+        if change["item_id"] != item_id:
+            continue
+        if not change.get("before") or not change.get("after") or parse_aware(change["after"]) != current:
+            break
+        before = parse_aware(change["before"]).astimezone(current.tzinfo)
+        if before.date() == current.date():
+            current = before
+            continue
+        if before.hour >= 18 and current.hour < 6 and current.date() == before.date() + timedelta(days=1):
+            return before
+        break
+    return original
+
+
 def _read(text, base, received, *, hotel):
     """거절과 대안을 한 통에 줄 수 있어 시각별로 분리한다. 날짜가 모호하면 제안하지 않는다."""
     day = base.date()
@@ -144,7 +163,7 @@ def _read(text, base, received, *, hotel):
             cutoff = prior_cutoff or _CUTOFF.search(prefix[-14:]) or (hotel and "연장" in suffix)
             # “1월 15일 22:00에서 00:30”의 날짜는 이전 마감에 붙는다. 새 시각의 명시 날짜가 우선이다.
             implicit_day = not dates or (prior_cutoff and not _DAY.search(prefix) and day == base.date())
-            if hotel and implicit_day and at.hour < 6 and (prior_cutoff or base).hour >= 18:
+            if hotel and implicit_day and at.hour < 6 and (base.hour >= 18 or prior_cutoff and prior_cutoff.hour >= 18):
                 at += timedelta(days=1)
             prior_cutoff = at if cutoff and re.match(r"\s*에서", suffix) else None
             if re.match(r"\s*(?:도착|출발|에서|부터|기준)", suffix) or re.search(r"(?:공항|항공편)\s*(?:도착)?\s*$", prefix):
@@ -207,7 +226,10 @@ def consume(s, mail):
         return True
     zone = ZoneInfo(state.tz)
     try:
-        fresh = _read(body, at.astimezone(zone), mail.received_at.astimezone(zone), hotel=item.type == "hotel")
+        base = at.astimezone(zone)
+        if item.type == "hotel":
+            base = _hotel_base(state, key, base)
+        fresh = _read(body, base, mail.received_at.astimezone(zone), hotel=item.type == "hotel")
     except (ValueError, OverflowError):
         return True
     if fresh is None:
@@ -221,6 +243,11 @@ def consume(s, mail):
             return True
     if not fresh:
         return False
+    # 복원 후 예전 연장이 최신 확정보다 먼저 도착해도 되돌리는 카드를 만들지 않는다.
+    approved = links[key].approved_cutoff_received
+    if approved and mail.received_at < approved:
+        fresh.pop("cutoff_change", None)
+        fresh.pop("cutoff", None)
     change = fresh.pop("cutoff_change", None)
     if change:
         fresh["cutoff"] = change
@@ -236,10 +263,7 @@ def consume(s, mail):
         if kind in saved and saved[kind].received > reply.received:
             continue
         if kind == "cutoff" and item.type == "hotel":
-            # 연장 승인 뒤 다시 연장돼도 처음 숙소와 연결한 도착일을 유지한다.
-            prior = saved.get(kind)
-            day = prior.arrival_day if prior and at in prior.times else at.astimezone(zone).date()
-            reply = Reply(reply.received, reply.times, day)
+            reply = Reply(reply.received, reply.times, base.date())
         saved[kind] = reply
         # 호텔은 기존 동기화 대상이 입실 시각이 아닌 체크인 마감이다.
         if kind == "confirmed" and len(reply.times) == 1 and (item.type != "hotel" or reply is change):
@@ -249,6 +273,19 @@ def consume(s, mail):
                                          at=reply.times[0], item_id=key, source="vendor_reply")
             s.setdefault("booking_notices", []).append(notice)
     return True
+
+
+def record_approval(s, suggestion):
+    """성공한 숙소 마감 변경만 기록한다. 같은 메일은 복원 시 여유 시간 안내를 다시 계산한다."""
+    if suggestion.action == "bulk":
+        for part in suggestion.extra["parts"]:
+            record_approval(s, part)
+        return
+    notice = suggestion.notice
+    link = s.get("vendor_links", {}).get(suggestion.item_id)
+    if (link and suggestion.action == "update" and notice and notice.source == "vendor_reply"
+            and notice.item_type == "hotel" and notice.kind == "time_change"):
+        link.approved_cutoff_received = notice.observed_at
 
 
 def _revoked(s, key, when, received):

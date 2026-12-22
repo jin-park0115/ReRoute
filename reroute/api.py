@@ -2091,6 +2091,7 @@ def _confirm_booking(s: dict, body) -> JSONResponse:
         if new is None:
             status = 409
         else:
+            vendor_replies.record_approval(s, suggestion)
             s["state"] = new
             revised = _recalculate_after_chat_edit(s, before)
             if revised:

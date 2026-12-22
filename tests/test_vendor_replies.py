@@ -392,11 +392,14 @@ def test_confirmed_location_after_request(session, receive):
     assert card.action == "relocate" and card.extra["location"] == "신제주점"
 
 
-@pytest.mark.parametrize("proposal", ["연장 가능합니다", "연장할 수 있습니다", "연장할까요"])
+@pytest.mark.parametrize("proposal", [
+    "으로 연장 가능합니다", "으로 연장할 수 있습니다", "으로 연장할까요",
+    "까지 연장해 드릴 수 있습니다", "까지 연장해 드릴까요", "까지 연장해드릴 수 있어요",
+])
 def test_optional_extension_is_not_a_deadline(session, receive, proposal):
     subject = "중문 숙소 회신 (JM-2201)"
     receive(mail(subject, "체크인 마감은 22:00입니다."))
-    receive(mail(subject, f"체크인 마감을 23:00으로 {proposal}. 원하시면 회신해 주세요.", 2))
+    receive(mail(subject, f"체크인 마감을 23:00{proposal}. 원하시면 회신해 주세요.", 2))
     text = str(vr.summary(session, NOW))
     assert "23:00 입실 가능 · 업체 확정 필요" in text and "80분" in text
     assert "140분" not in text and not session["cards"]
@@ -443,3 +446,89 @@ def test_overnight_deadline_approval(session, receive, monkeypatch, change, with
     session["gmail"] = True
     receive(mail(subject, "체크인 마감을 00:30에서 01:00으로 연장했습니다.", 3))
     assert "150분" in str(vr.summary(session, NOW))
+
+
+@pytest.mark.parametrize("change", [
+    "체크인 마감을 22:00에서 00:30으로 연장했습니다.",
+    "1월 15일 체크인 마감을 22:00에서 00:30으로 연장했습니다.",
+    "체크인 마감을 1월 16일 00:30으로 연장했습니다.",
+    "체크인 마감을 00:30으로 연장했습니다.",
+])
+def test_approved_extension_replayed_after_restart(db, personal_inbox, session, monkeypatch, change):
+    rows, _ = db
+    c = memory.start()
+    memory.gmail(c, "fake-A")
+    dates = {"start": "2027-01-15", "end": "2027-01-16"}
+    cards = c.get("/bookings", params=dates).json()["cards"]
+    created = c.post("/trip", json={"selected": {card["id"]: {} for card in cards}, **dates}).json()
+    uid = c.headers["X-Trip-Id"] = created["instance_id"]
+    archive = rows[uid]["itinerary"]
+    archive["items"].extend([
+        session["state"].items[2].model_dump(mode="json"),
+        {"id": "back", "type": "flight", "flight": "RR902", "arrive": "2027-01-16T19:00:00+09:00"},
+    ])
+    archive["vendor_links"] = {"h": session["vendor_links"]["h"].model_dump(mode="json")}
+    subject = "중문 숙소 회신 (JM-2201)"
+    inbox = [mail("항공편 변경", "2027년 1월 15일 RR901편 도착 시각 10:40에서 20:40으로 변경"),
+             mail(subject, change, 2)]
+    monkeypatch.setattr(personal_gmail, "inbox", lambda *a, **kw: list(inbox))
+    monkeypatch.setattr(api, "_now", lambda s: NOW)
+
+    def reopen():
+        trip_memory._active.clear()
+        memory.trip(c)  # 저장된 여행 복원
+        view = memory.trip(c)  # 첫 Gmail 조회
+        active = next(iter(trip_memory._active.values()))
+        return view, active
+
+    view, active = reopen()
+    cid, = active["booking_suggestions"]
+    assert "230분" in str(view.get("vendor_replies"))
+    body = {"card_id": cid, "ok": True}
+    assert "approved_cutoff_received" not in rows[uid]["itinerary"]["vendor_links"]["h"]
+    assert c.post("/chat/confirm", json=body).status_code == 200
+    assert rows[uid]["itinerary"]["vendor_links"]["h"]["approved_cutoff_received"]
+    for _ in range(2):
+        view, active = reopen()
+        assert not active["booking_suggestions"]
+        assert "230분" in str(view.get("vendor_replies"))
+        assert "330분" not in str(view["vendor_replies"])
+        assert c.post("/chat/confirm", json=body).status_code == 404
+        hotel = next(i for i in view["items"] if i["id"] == "h")
+        assert "01-16T00:30" in hotel["checkin_until"]
+        assert len([r for r in view["schedule_log"] if r["item_id"] == "h"]) == 1
+    assert change not in str(rows[uid]) and "JM-2201" not in str(rows[uid])
+
+    # 이후 새 확정은 막지 않는다. 다시 열어 두 확정을 오래된 순서로 읽어도 되돌리지 않는다.
+    inbox.append(mail(subject, "체크인 마감을 00:30에서 01:00으로 연장했습니다.", 3))
+    view, active = reopen()
+    second, = active["booking_suggestions"]
+    assert "01-16T01:00" in active["booking_suggestions"][second].value
+    assert c.post("/chat/confirm", json={"card_id": second, "ok": True}).status_code == 200
+    view, active = reopen()
+    assert not active["booking_suggestions"]
+    assert "260분" in str(view.get("vendor_replies"))
+    inbox.reverse()
+    inbox.append(mail("항공편 변경", "2027년 1월 15일 RR901편 도착 시각 20:40에서 22:30으로 변경", 4))
+    view, active = reopen()
+    assert not active["booking_suggestions"]
+    assert "150분" in str(view.get("vendor_replies"))
+
+
+def test_legacy_hotel_history_uses_only_matching_contiguous_changes(session):
+    state = session["state"]
+    base = datetime.fromisoformat("2027-12-31T22:00:00+09:00")
+    approved = base + timedelta(minutes=150)
+    latest = approved + timedelta(minutes=30)
+    state.schedule_log = [
+        {"item_id": "h", "before": base.isoformat(), "after": approved.isoformat()},
+        {"item_id": "other", "before": None, "after": latest.isoformat()},
+        {"item_id": "h", "before": approved.isoformat(), "after": latest.isoformat()},
+    ]
+    assert vr._hotel_base(state, "h", latest) == base
+    moved = latest + timedelta(days=1)
+    assert vr._hotel_base(state, "h", moved) == moved
+    state.schedule_log.append({"item_id": "h", "before": latest.isoformat(), "after": moved.isoformat()})
+    assert vr._hotel_base(state, "h", moved) == moved
+    state.schedule_log.append({"item_id": "h", "before": None, "after": latest.isoformat()})
+    assert vr._hotel_base(state, "h", latest) == latest
