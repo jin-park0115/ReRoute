@@ -2488,6 +2488,16 @@ def test_offline_gmail_deep_agent_picks_one_conflict(background_mail, db, monkey
     assert len(calls) == 4
 
 
+def test_gmail_checking_until_first_poll_after_restart(background_mail):
+    c = background_mail.client
+    gmail(c, "fake-A")
+    trip_memory._active.clear()
+    first = trip(c)["gmail_monitor"]
+    assert first["checking"] and "notice" not in first
+    checked = trip(c)["gmail_monitor"]
+    assert not checked.get("checking") and not checked.get("error") and "notice" not in checked
+
+
 def test_offline_gmail_correction_keeps_only_remaining_conflicts(background_mail, db, monkeypatch):
     from reroute import gmail_watch as watch
 
@@ -2518,9 +2528,20 @@ def test_offline_gmail_correction_keeps_only_remaining_conflicts(background_mail
     priority = change("22:30", "20:40", "corrected")
     assert "11:40 렌터카" in priority and "19:00 약속" in priority
     assert "22:00 숙소" not in priority
+    warnings = {"CAR-1": "픽업 시각 초과", "USR-1": "약속 시각 초과", "HTL-1": "마감까지 80분 · 이동 확인"}
+    assert trip(c)["gmail_monitor"]["notice"]["warnings"] == warnings
     trip_memory._active.clear()
-    assert trip(c)["gmail_monitor"]["notice"]["priority"] == priority
-    assert not change("20:40", "10:40", "on-time")
+    restored = trip(c)
+    notice = restored["gmail_monitor"]["notice"]
+    assert notice["priority"] == priority and notice["warnings"] == warnings
+    assert next(i for i in restored["items"] if i["id"] == "CAR-1")["pickup_at"].endswith("11:40:00+09:00")
+    session = next(iter(trip_memory._active.values()))
+    answer = chat.status_text(session["state"], "USR-1", notice)
+    assert "약속 시각 초과" in answer and "마감까지 80분" in answer
+    change("20:40", "19:00", "equal")
+    assert trip(c)["gmail_monitor"]["notice"]["warnings"]["USR-1"] == "도착과 동시 · 이동 확인"
+    assert not change("19:00", "10:40", "on-time")
+    assert not trip(c)["gmail_monitor"]["notice"]["warnings"]
 
 
 def _add_gmail_appointment(c, db):
@@ -2565,6 +2586,7 @@ def test_offline_gmail_cancel_priority(background_mail, db, monkeypatch, proof, 
     assert step["decision"] == "hold" and not step["proposal_status"]
     assert step["gmail_priority"]["status"] == status
     priority = view["gmail_monitor"]["notice"]["priority"]
+    assert view["gmail_monitor"]["notice"]["warnings"] == {"USR-1": "결항 · 예약 확인"}
     # 지나는 일정은 늘 코드가 알리고, '먼저 할 일'은 검증된 모델 선택일 때만 말한다
     assert "12:10 약속" in priority and ("이에요" in priority) == (status == "chosen")
     assert len(calls) == (4 if tools else 1)

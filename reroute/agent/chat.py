@@ -557,6 +557,13 @@ def status_text(state: TripState, item_id: str | None, news: dict | None = None)
     fmt ="%H:%M" if _hm(news["before"], state, "%d") == _hm(news["after"], state, "%d") else "%m/%d %H:%M"  # 날을 넘기면 날짜도
     before, after = (_hm(news[k], state, fmt) for k in ("before", "after"))
     head = f"{news['flight']} 도착이 {before}에서 {after}(으)로 바뀌었어요."
+    if news["before"] == news["after"]:
+        head = f"{news['flight']} 도착이 예약 시각 {after}(으)로 돌아왔어요."
+    if warnings := news.get("warnings"):
+        affected = [f"{i.display_name}({warnings[i.id]})" for i in state.items if i.id in warnings]
+        if item and item.type == "rental" and (detail := rental_status(state, item, news)):
+            base = detail.text
+        return f"{head} 확인할 일정은 {', '.join(affected)}이에요.\n{base}"
     live = {i.id: i for i in state.items if i.status in ("booked", "at_risk") and not getattr(i, "chat_edited", False)}
     risk = [live[i] for i in news["at_risk"] if i in live]
     pickup = rental_status(state, item, news) if item and item.type == "rental" and item.id in live else None

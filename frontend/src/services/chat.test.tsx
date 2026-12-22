@@ -9,6 +9,7 @@ import type { PageProps } from '../components/common/ui'
 import { ItineraryPage } from '../pages/ItineraryPage'
 import type { Replay } from '../hooks/useReplay'
 import { HomePage } from '../pages/HomePage'
+import { FlightNotice } from '../components/bookings/GmailNotice'
 import { AlternativesPage } from '../pages/AlternativesPage'
 import { decisionToast } from '../components/common/labels'
 import type { WeatherPanelStatus } from '../types/records'
@@ -702,6 +703,56 @@ describe('루티 답변 가독성(1단계)', () => {
     expect(html).toContain('<p>바른렌터카: 예약대로, <strong>19:00</strong> 픽업이에요.</p>')
     expect(html).not.toContain('font-semibold')
     expect(html).toContain('안녕\n둘째 줄')
+  })
+})
+
+describe('개인 Gmail 항공편 상태', () => {
+  function screens(monitor: NonNullable<ServerTrip['gmail_monitor']>) {
+    const run = load('S1')
+    const view = deriveView(run, 0, index.trip)
+    const r = { view, run, pos: 0, actions: [], weather: { linked: false },
+      personalTrip: { gmail_monitor: monitor } } as unknown as Replay
+    const props = { r, go: () => {}, trip: index.trip, demo: true }
+    return {
+      home: renderToStaticMarkup(<HomePage {...props} />),
+      plan: renderToStaticMarkup(<ItineraryPage {...props} toast={() => {}} />),
+      chat: renderToStaticMarkup(<FlightNotice monitor={monitor} />),
+    }
+  }
+
+  it.each([
+    [{ checking: true }, '조회 중'],
+    [{ error: 'unavailable' as const }, '확인 지연'],
+    [{ notice: { flight: 'KE1207', unclear: true } }, '확인 필요'],
+    [{ notice: { flight: 'KE1207', cancelled: true } }, '결항'],
+  ] as const)('아직 안심할 수 없는 상태 %s', (monitor, label) => {
+    const result = screens({ missing: [], ...monitor })
+    for (const html of Object.values(result)) expect(html).toContain(label)
+    expect(result.home).not.toContain('예정대로')
+  })
+
+  it('이동시간 미확정 시 같은 경고를 표시하고 정시 복귀 후 해제한다', () => {
+    const run = load('S1')
+    const view = deriveView(run, 0, index.trip)
+    const car = view.items.find(i => i.type === 'rental')!
+    const hotel = view.items.find(i => i.type === 'hotel')!
+    const before = view.flight!.arrive!
+    const warnings = { [car.id]: '픽업 시각 초과', [hotel.id]: '마감까지 80분 · 이동 확인' }
+    const notice = { flight: 'KE1207', before, after: '2027-05-24T20:40:00+09:00', warnings, priority: '렌터카 업체에 먼저 문의하세요.' }
+    const result = screens({ missing: [], notice })
+    for (const html of [result.plan, result.home]) {
+      expect(html).toContain('픽업 시각 초과')
+      expect(html).toContain('19:00')
+      expect(html).toContain('마감까지 80분')
+    }
+    expect(result.chat).toContain('마감까지 80분')
+    expect(result.chat).toContain(notice.priority)
+    expect(result.home).toContain('기존 예약은 그대로예요')
+    expect(result.home).not.toContain(notice.priority)
+    expect(result.home).not.toContain('예정대로')
+    const onTime = screens({ missing: [], notice: { ...notice, after: before, warnings: {} } })
+    expect(onTime.home).toContain('예정대로예요')
+    expect(onTime.plan).not.toContain('픽업 시각 초과')
   })
 })
 

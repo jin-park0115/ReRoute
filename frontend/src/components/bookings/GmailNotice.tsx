@@ -88,13 +88,27 @@ export function GmailNotice({ monitor, compact = false, inSheet = false, onAtten
   </>
 }
 
+export function flightStatus(monitor?: Monitor) {
+  const n = monitor?.notice
+  if (n?.cancelled) return n.flight + ' 결항'
+  if (n?.unclear) return n.flight + ' 변경 내용 확인 필요'
+  if (!monitor || (n?.after && n.after !== n.before)) return
+  if (monitor.error === 'reconnect') return 'Gmail 다시 연결 필요'
+  if (monitor.error || ['retry', 'unavailable'].includes(monitor.watch?.status ?? '')) return '새 메일 확인 지연'
+  if (monitor.checking) return '항공편 변경 조회 중'
+}
+
 export function FlightNotice({ monitor }: { monitor: Monitor }) {
   const notice = monitor.notice
+  const status = flightStatus(monitor)
   return <>
+    {!notice && status && <p role="status" className="box my-2 text-sm">{status}</p>}
     {notice && <section role="status" className="box my-2 text-sm">
       <b>항공사 메일 · {notice.flight} {notice.cancelled ? '결항 안내' :
         notice.unclear || !notice.after ? '변경 내용 확인 필요' : '도착 예정 ' + notice.after.slice(5, 16).replace('T', ' ')}</b>
       {notice.priority && <p className="mt-1">{notice.priority}</p>}
+      {!!Object.keys(notice.warnings ?? {}).length &&
+        <p className="mt-1 text-warn">{[...new Set(Object.values(notice.warnings!))].join(' · ')}</p>}
     </section>}
   </>
 }

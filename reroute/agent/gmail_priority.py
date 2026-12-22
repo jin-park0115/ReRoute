@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from reroute.agent import agent
 from reroute.tools.flight_match import resolve_flight
-from reroute.tools.timeutil import parse_aware
+from reroute.tools.timeutil import as_utc, parse_aware
 
 MAX_CALLS = 5
 PROMPT = """항공편 변경을 받은 여행자가 지금 먼저 할 일 하나를 결정한다.
@@ -79,6 +79,44 @@ def _targets(state, flight, arrival):
     return targets
 
 
+def _stops(state, flight, arrival):
+    """모델 후보와 화면이 같은 운항일·연결 구간의 예약만 보도록 한다."""
+    targets = _targets(state, flight, arrival)
+    for item in state.items:
+        if item.id == flight.id or item.id not in targets or item.status == "cancelled" or item.type not in _FIELDS:
+            continue
+        field, _ = _FIELDS[item.type]
+        if stamp := getattr(item, field, None):
+            at = parse_aware(stamp).astimezone(arrival.tzinfo)
+            if at >= arrival and at.date() == arrival.date():
+                yield item, stamp, at
+
+
+def warnings(state, flight, news):
+    """도착만으로 알 수 있는 영향과 이동 시간이 필요한 판단을 구분한다."""
+    arrival = parse_aware(flight.arrive).astimezone(ZoneInfo(state.tz))
+    after = parse_aware(news["after"]) if news.get("after") else None
+    if not news.get("cancelled") and (not after or after <= arrival):
+        return {}
+    result = {}
+    for item, _, at in _stops(state, flight, arrival):
+        if item.status == "rescheduled":
+            continue
+        if news.get("cancelled"):
+            result[item.id] = "결항 · 예약 확인"
+        elif after > at:
+            result[item.id] = {"hotel": "체크인 마감 초과", "rental": "픽업 시각 초과",
+                               "flight": "연결편 출발 시각 초과"}.get(item.type, "약속 시각 초과")
+        elif item.id in news["at_risk"]:
+            result[item.id] = "조정 필요"
+        elif after == at:
+            result[item.id] = "도착과 동시 · 이동 확인"
+        elif item.type == "hotel" and news.get("unknown"):
+            minutes = int((as_utc(at) - as_utc(after)).total_seconds() // 60)
+            result[item.id] = f"마감까지 {minutes}분 · 이동 확인"
+    return result
+
+
 def inputs(event, state, gate):
     """시간이 불명확하면 도착 자체가 마감을 넘긴 경우만 충돌로 본다."""
     if (event.source != "email" or not event.sender_verified or not event.before
@@ -97,17 +135,8 @@ def inputs(event, state, gate):
     # 정정 공지의 변경 전 시각은 직전 공지 기준이다. 남은 지연은 예약 시각으로 판단한다.
     if not cancelled and (not event.after or event.after <= arrival):
         return
-    targets = _targets(state, flight, arrival)
     rows, subjects = [], [flight.id, flight.arrive]
-    for item in state.items:
-        if item.id == flight.id or item.id not in targets or item.status == "cancelled" or item.type not in _FIELDS:
-            continue
-        field, _ = _FIELDS[item.type]
-        if not (stamp := getattr(item, field, None)):
-            continue
-        at = parse_aware(stamp).astimezone(zone)
-        if at < arrival or at.date() != arrival.date():
-            continue
+    for item, stamp, at in _stops(state, flight, arrival):
         subjects.append((item.id, stamp))
         rows.append({"kind": item.type, "time": at.strftime("%H:%M"),
                      "essential": item.id in state.traveler.get("must_keep", []),

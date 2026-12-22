@@ -1,6 +1,7 @@
 import { itemKind, VENDOR, rejectionSummary } from '../components/common/labels'
 import { BottomBar, Evidence, Line, type LineProps, type PageProps } from '../components/common/ui'
 import { HeroCarousel } from '../components/home/HeroCarousel'
+import { flightStatus } from '../components/bookings/GmailNotice'
 import { deriveAlerts, itemTime, missedItems, needsNewTime, nextItem, openAlerts } from '../services/alerts'
 import { activeWeather, allMissCheckin, altName, dayKey, dayLabel, delayWarning, hhmm, minutesBetween, when, type Trip, type TripView } from '../services/tripView'
 import type { Item } from '../types/records'
@@ -28,12 +29,15 @@ const HEAD: Record<TripView['stage'], (v: TripView, trip: Trip) => [string, stri
 }
 
 /** 오늘 일정 한 줄. 시각은 기록 값, 상태 배지는 기록의 위험 항목·업체 상태 */
-function itemLine(i: Item, v: TripView, trip: Trip, base: string, missed: string[]): LineProps | null {
+function itemLine(i: Item, v: TripView, trip: Trip, base: string, missed: string[], mailWarning?: string): LineProps | null {
+  if (i.status === 'cancelled') return null
   const t = v.impact?.new_times ?? {}
   const risk = v.openRisks.includes(i.id) || missed.includes(i.id)
   const icon = itemKind(i.type, i.name).icon
   const warning = delayWarning(v, i)
   const at = i.at ?? i.pickup_at ?? i.checkin_until
+  if (!warning && mailWarning && at) return { icon, time: when(at, v.tz, base || at), title: i.name,
+    detail: mailWarning, badge: { text: '확인 필요', tone: 'warn' } }
   if (warning && at) return { icon, time: when(at, v.tz, base || at), title: i.name, detail: i.location,
     badge: { text: warning, tone: 'warn' } }
   if (i.type === 'rental' && i.pickup_at) {
@@ -44,7 +48,7 @@ function itemLine(i: Item, v: TripView, trip: Trip, base: string, missed: string
         : `${i.name} · ${i.closes ? `${i.closes} 마감` : '마감 시각 확인 필요'}${t.pickup_done && !i.vendor_status ? ` · ${hhmm(t.pickup_done, v.tz)} 인수 완료 예상` : ''}`
     return { icon, time: when(i.pickup_at, v.tz, base), title: '렌터카 픽업', detail, badge: missed.includes(i.id) ? { text: '변경 필요', tone: 'warn' } : card ?? (risk ? { text: '변경 필요', tone: 'warn' } : undefined) }
   }
-  if (i.type === 'appointment' && i.at && i.status !== 'cancelled') {
+  if (i.type === 'appointment' && i.at) {
     const detail = `${i.location ?? '장소 미정'}${risk && t.airport_exit ? ` · 공항 출발은 ${hhmm(t.airport_exit, v.tz)}` : ''}`
     const late = i.chat_edited && v.impact?.at_risk.includes(i.id) // 옛 시각 기준 위험: 새 시각의 판단은 챗봇 답에만 있다
     return { icon, time: when(i.at, v.tz, base || i.at), title: i.name, detail: late ? '지각 여부는 루티에게 확인해 주세요' : detail,
@@ -86,6 +90,7 @@ export function HomePage({ r, trip, go, demo }: PageProps) {
   const taxiHelp = v.stage === 'normal' && !weatherOnly && v.impact?.at_risk.length && Object.keys(r.personalTrip?.taxi_airports ?? {}).length
   // 개인 Gmail 항공사 메일: 영향 계산을 보류해도 지연·결항 자체는 '예정대로'로 덮지 않는다
   const mail = r.personalTrip?.gmail_monitor?.notice
+  const status = flightStatus(r.personalTrip?.gmail_monitor)
   const mailChange = v.stage === 'normal' && !v.impact?.at_risk.length && mail && !mail.unclear
     && (mail.cancelled || (!!mail.after && !!mail.before && Date.parse(mail.after) !== Date.parse(mail.before))) ? mail : null
   const [title, sub] = needsDelayFollowup
@@ -102,19 +107,28 @@ export function HomePage({ r, trip, go, demo }: PageProps) {
     : mailChange
       ? [mailChange.cancelled ? `${mailChange.flight} 결항\n안내를 받았어요`
         : `${mailChange.flight} 도착이\n${hhmm(mailChange.after!, v.tz)}으로 ${Date.parse(mailChange.after!) > Date.parse(mailChange.before!) ? '늦어졌어요' : '앞당겨졌어요'}`,
-        mailChange.priority ?? '바뀐 시각 기준으로 남은 일정을 루티에서 확인해 주세요.']
+        Object.keys(mailChange.warnings ?? {}).length
+          ? '기존 예약은 그대로예요. 아래에서 확인이 필요한 일정을 살펴보세요.'
+          : mailChange.priority ?? '바뀐 시각 기준으로 남은 일정을 루티에서 확인해 주세요.']
+    : status && v.stage === 'normal' && !v.impact?.at_risk.length
+      ? [status, '예약은 그대로예요. 최신 항공사 안내를 확인해 주세요.']
     : HEAD[v.stage](v, trip)
   const run = r.run!
   const alerts = openAlerts(deriveAlerts(run, r.pos, v.tz))
   // 시연의 '지금'은 마지막으로 받은 소식의 시각(처음이면 첫 소식 직전)
   const now = (r.pos ? run.record.steps[r.pos - 1] : run.record.steps[0])?.event.occurred_at ?? live?.now ?? base
-  const missed = missedItems(v.items, v.arrivals)
+  const flight = mail && v.items.find(i => i.type === 'flight' && i.status !== 'cancelled'
+    && (mail.flight_id ? i.id === mail.flight_id : i.flight === mail.flight))
+  const hero = flight && mail?.after && !status
+    ? { ...v, flight, arrival: mail.after, arrivals: { ...v.arrivals, [flight.id]: mail.after } } : v
+  const missed = missedItems(v.items, hero.arrivals)
   const unchecked = needsNewTime(v.items, missed, !!v.impact, mail?.after)
   const adjusting = v.items.filter((i) => v.impact?.at_risk.includes(i.id) && i.status !== 'rescheduled').map((i) => i.id)
   const shown = homeDay(v.items, demo ? now : live?.now ?? new Date().toISOString(), v.tz)
   const onDay = (i: Item) => { const at = i.at ?? i.pickup_at ?? i.checkin_until; return !!at && dayKey(at, v.tz) === shown.day }
   const lines = (weatherOnly ? v.items : v.items.filter(onDay))
-    .map((i) => itemLine(i, v, trip, weatherOnly ? base : shown.anchor, unchecked)).filter((l): l is LineProps => !!l)
+    .map((i) => itemLine(i, v, trip, weatherOnly ? base : shown.anchor, unchecked, mail?.warnings?.[i.id]))
+    .filter((l): l is LineProps => !!l)
   const q = v.question
   const answers = [true, false].map((value) => ({
     value, action: r.actions.find((a) => a.event.type === 'user_answer' && a.event.field === q?.field && a.event.value === value),
@@ -135,7 +149,7 @@ export function HomePage({ r, trip, go, demo }: PageProps) {
         <p className="sub">{sub}</p>
         {weather.map((w) => <WeatherNotice key={w.item_id} advice={w} tz={v.tz} />)}
         {missing.length > 0 && <p className="box">{missing.join(', ')} 일정은 예보가 부족해 이동 추천을 보류해요.</p>}
-        <HeroCarousel alerts={alerts} next={nextItem(v.items, now, v.arrivals, [...adjusting, ...Object.keys(missed)])} v={v} base={now} go={go} />
+        <HeroCarousel alerts={alerts} next={nextItem(v.items, now, hero.arrivals, [...adjusting, ...Object.keys(missed)])} status={status} v={hero} base={now} go={go} />
 
         {q && (
           <div className="box">

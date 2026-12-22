@@ -758,6 +758,8 @@ def _session_body(request: Request, demo_key: str | None, reset_id: str | None =
             if s.pop("refresh_preferences", False):
                 _refresh_preferences(s)
             if s.get("gmail") and not s.get("finished_at"):
+                if poll:
+                    s["gmail_checked"] = not getattr(request.state, "gmail_error", None)
                 if watch:
                     s["gmail_watch"] = watch
                 else:
@@ -802,6 +804,21 @@ def _user_event(s: dict, type_: str, **fields) -> Decision:
     return decision
 
 
+def _display_news(s, step):
+    """예약 시각과 현재 일정을 기준으로 화면과 루티에 같은 근거를 준다."""
+    news = dict(step["news"])
+    e = step.get("event", {})
+    if "instance_id" not in s or e.get("source") != "email" or news.get("unclear"):
+        return news
+    state = s["state"]
+    if flight := resolve_flight(state, Event.model_validate(e)):
+        news["flight_id"] = flight.id
+        if news.get("before"):
+            news["before"] = parse_aware(flight.arrive).isoformat()
+        news["warnings"] = gmail_priority.warnings(state, flight, news)
+    return news
+
+
 def _unclear_flight(s: dict, event: Event) -> bool:
     flight = resolve_flight(s["state"], event)
     return bool(flight and "gmail_chains" in s and flight.id in s["gmail_chains"].unclear)
@@ -818,7 +835,11 @@ def _trip(s: dict) -> dict:
         end = s.get("finished_at")
         if s.get("gmail") and not end:
             extra["gmail_monitor"] = {"missing": personal_gmail.missing_info(state)}
-            if gmail_watch.enabled() and any(i.type == "flight" and i.status != "cancelled" for i in state.items):
+            watch = s.get("gmail_watch", {})
+            has_flight = any(i.type == "flight" and i.status != "cancelled" for i in state.items)
+            if has_flight and not s.get("gmail_checked") and not watch.get("checked"):
+                extra["gmail_monitor"]["checking"] = True
+            if has_flight and gmail_watch.enabled():
                 extra["gmail_monitor"]["watch"] = s.get("gmail_watch", {"status": "off"})
             for step in reversed(s["steps"]):
                 e = step.get("event", {})
@@ -826,10 +847,7 @@ def _trip(s: dict) -> dict:
                     continue
                 if e.get("source") in ("email", "kac") and step.get("news"):
                     if e["source"] == "email" and step["decision"] != "silent_duplicate":
-                        notice = dict(step["news"])
-                        # 연속 공지의 before는 직전 공지 시각이다. 화면은 예약한 도착 시각과 비교한다
-                        if notice.get("before") and (flight := resolve_flight(state, Event.model_validate(e))):
-                            notice["before"] = parse_aware(flight.arrive).isoformat()
+                        notice = _display_news(s, step)
                         if saved := s.get("gmail_priorities", {}).get(e["source_record_id"]):
                             event, plan = saved
                             # 모델을 부르지 않았거나(시연·한도) 실패해도 이미 지나는 일정은 알린다
@@ -1606,7 +1624,9 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
             last_id = s["chat"][-1]["id"] if s["chat"] else None
             context = previous[1] if previous and previous[0] == last_id else None
             query = chat.preview_followup(body.text, context, s["state"])
-            news = next((step["news"] for step in reversed(s["steps"]) if "news" in step), None)
+            news = next((_display_news(s, step) for step in reversed(s["steps"]) if "news" in step
+                         and (not step.get("event", {}).get("event_id", "").endswith(_CHECK)
+                              or _unclear_flight(s, Event.model_validate(step["event"])))), None)
             cards = active_booking_cards(s["state"], s["steps"])
             tried = (routie.turn(s, query, _now(s), mode, reserve, news, cards, held=held)
                      if use_agent and mode != "cached" else None)
