@@ -70,6 +70,10 @@ def _targets(state, flight, arrival):
     else:
         return {item.id for item in state.items if item.type != "flight"}
 
+    # 개인 Gmail처럼 이동 구간이 없으면 _stops가 예약 도착부터 다음 편 출발까지로 한정한다.
+    if not state.legs:
+        return {item.id for item in state.items}
+
     # 같은 날 여러 편이 있으면 연결된 구간만 따라가고, 다음 편 너머로는 넘어가지 않는다.
     links = {}
     for leg in state.legs:

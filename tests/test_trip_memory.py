@@ -2779,6 +2779,33 @@ def test_chat_reports_unchecked_lunch_on_its_own_flight(background_mail, db, mon
         assert "픽업 시각 초과" in answer
 
 
+def test_personal_gmail_same_day_return_keeps_missed_lunch(background_mail, db, monkeypatch):
+    from reroute import gmail_watch as watch
+
+    monkeypatch.setenv("REROUTE_GMAIL_LIVE", "0")
+    g = background_mail
+    c = g.client
+    items = db[0][c.headers["X-Trip-Id"]]["itinerary"]["items"]
+    items.extend([
+        {"id": "lunch", "type": "appointment", "name": "점심", "at": "2027-01-15T11:40:00+09:00"},
+        {"id": "back", "type": "flight", "flight": "RR902", "name": "귀국편",
+         "depart": "2027-01-15T20:00:00+09:00", "arrive": "2027-01-15T21:10:00+09:00"},
+        {"id": "late", "type": "appointment", "name": "귀가", "at": "2027-01-15T21:30:00+09:00"},
+    ])
+    trip_memory._active.clear()
+    assert c.post("/gmail/watch", headers=g.headers).is_success
+    g.add("RR901", "2027년 1월 15일 RR901편 도착 시각 10:40에서 12:40으로 변경")
+    assert g.signal().status_code == 204
+    watch.drain()
+    trip(c)
+    session = next(iter(trip_memory._active.values()))
+    assert not session["state"].legs
+    news = api._chat_news(session)
+    answer = chat.status_text(session["state"], "lunch", news)
+    assert "RR901" in answer and "약속 시각 초과" in answer and "점심: 예약대로" not in answer
+    assert not api.gmail_priority.related(session["state"], news, "late")
+
+
 def test_gmail_push_delay_crosses_midnight(background_mail, db, monkeypatch):
     from reroute import gmail_watch as watch
 
@@ -3169,7 +3196,8 @@ def test_gmail_priority_midnight_and_ticket():
     assert "17:10" not in str(context["schedule"])
 
 
-def test_short_unknown_transfer_and_pickup():
+@pytest.mark.parametrize("linked", [True, False])
+def test_short_unknown_transfer_and_pickup(linked):
     state, event = _round_trip_delay()
     flight = api.resolve_flight(state, event)
     car = next(i for i in state.items if i.id == "CAR-1")
@@ -3177,14 +3205,18 @@ def test_short_unknown_transfer_and_pickup():
     other = state.items[-1]
     other.depart = "2027-05-24T23:40:00+09:00"
     other.arrive = "2027-05-25T00:45:00+09:00"
-    state.legs.append({"from": flight.id, "to": other.id})
+    if linked:
+        state.legs.append({"from": flight.id, "to": other.id})
+    else:
+        state.legs = []
     news = {"after": event.after.isoformat(), "unknown": True, "at_risk": []}
     warnings = api.gmail_priority.warnings(state, flight, news)
     assert warnings[car.id] == "픽업까지 5분 · 이동 확인"
     assert warnings[other.id] == "연결편 출발까지 10분 · 이동 확인"
 
 
-def test_gmail_priority_same_day_stops_at_next_flight():
+@pytest.mark.parametrize("linked", [True, False])
+def test_gmail_priority_same_day_stops_at_next_flight(linked):
     from reroute.types import Item
 
     state, event = _round_trip_delay()
@@ -3192,8 +3224,11 @@ def test_gmail_priority_same_day_stops_at_next_flight():
     other.depart = "2027-05-24T23:05:00+09:00"
     other.arrive = "2027-05-25T00:15:00+09:00"
     state.items.append(Item(id="other", type="appointment", at="2027-05-24T23:25:00+09:00"))
-    state.legs.extend([{"from": "HTL-1", "to": other.id}, {"from": other.id, "to": "other"},
-                       {"from": "APT-1", "to": "CAR-1"}])
+    if linked:
+        state.legs.extend([{"from": "HTL-1", "to": other.id}, {"from": other.id, "to": "other"},
+                           {"from": "APT-1", "to": "CAR-1"}])
+    else:
+        state.legs = []
     context = api.gmail_priority.inputs(event, state, {"pass": True})
     assert [row["time"] for row in context["schedule"]] == ["19:00", "20:45", "23:00", "23:05"]
 
