@@ -51,9 +51,10 @@ def _overlap(left, right):
     return left.days[0] <= right.days[1] and right.days[0] <= left.days[1]
 
 
-def _arrivals(s, items):
+def _arrivals(s, items, now):
     """검증된 항공 공지 중 같은 편의 마지막 유효 소식만 보고 현재 일정과 다시 대조한다."""
     state = s["state"]
+    now = as_utc(now)
     seen = set()
     for step in reversed(s["steps"]):
         news = step.get("news")
@@ -66,11 +67,12 @@ def _arrivals(s, items):
             continue
         flight = matches[0]
         seen.add(flight.id)
+        days = _days(state, getattr(flight, "depart", None), getattr(flight, "arrive", None))
         if news.get("cancelled") or flight.id in s.get("cancelled_arrivals", ()):
-            yield Signal("cancelled", "항공편 결항", flight.id, ("airline",))
+            yield Signal("cancelled", "항공편 결항", flight.id, ("airline",), days=days)
             continue
         if news.get("unclear") or flight.id in getattr(s.get("gmail_chains"), "unclear", ()):
-            yield Signal("unclear", "도착 시각 확인 필요", flight.id, ("verify",))
+            yield Signal("unclear", "도착 시각 확인 필요", flight.id, ("verify",), days=days)
             continue
         if not news.get("after") or not getattr(flight, "arrive", None):
             continue
@@ -81,6 +83,8 @@ def _arrivals(s, items):
             continue
         impact = calc.impact_for_flight(state, flight, after)
         targets = gmail_priority._targets(state, flight, booked)
+        arriving = as_utc(after) >= now
+        needs_transfer = arriving
         for item in items.values():
             if item.id not in targets or item.type not in _KIND or item.id == flight.id:
                 continue
@@ -88,18 +92,25 @@ def _arrivals(s, items):
             if not stamp:
                 continue
             at = parse_aware(stamp).astimezone(zone)
+            # 도착 전에는 이미 지난 약속도 알려야 한다. 두 시각이 모두 지나면 제외한다.
+            if not arriving and as_utc(at) < now:
+                continue
+            if at.date() == after.date() or item.id in impact.at_risk:
+                needs_transfer = True
             missed = booked <= at < after
             if missed or item.id in impact.at_risk:
                 label = "맞추기 어려워요" if missed else "늦을 수 있어요"
                 yield Signal("risk_" + item.type,
                              f"{after:%m/%d %H:%M} 도착 예정 · {at:%H:%M} {_KIND[item.type]}에 {label}",
                              item.id, ("contact", "verify"), item.id in state.traveler.get("must_keep", []))
-        if impact.transfer_time_unknown or impact.unconfirmed:
+        if needs_transfer and (impact.transfer_time_unknown or impact.unconfirmed):
             yield Signal("transfer", f"{after:%H:%M} 도착 후 이동 시간 미확인", flight.id, ("verify",))
 
 
 def _weather(s, items, now):
     state = s["state"]
+    # 시각 변경 시 모든 항공편의 도착을 기준으로 영향 계산을 다시 한다.
+    can_recalculate = all(getattr(i, "arrive", None) for i in items.values() if i.type == "flight")
     for item in items.values():
         if (not getattr(item, "at", None) or not (getattr(item, "outdoor", False) or getattr(item, "weather_area", None))
                 or indoor_chat._end(item) <= now):
@@ -117,7 +128,7 @@ def _weather(s, items, now):
             continue
         choices = ["verify", "indoor"]
         at = advice.get("suggested_start")
-        if at and not notice.get("hazard") and as_utc(at) > now:
+        if at and can_recalculate and not notice.get("hazard") and as_utc(at) > now:
             trial = schedule.edit_item(state, item.id, {"at": at}, now)
             if (trial.ok and not trial.conflicts and item.id not in trial.at_risk
                     and not weather.option_check(state, item, parse_aware(at), now)[1]):
@@ -134,7 +145,7 @@ def collect(s, slack, now):
     state = s["state"]
     all_items = {i.id: i for i in state.items}
     items = {key: i for key, i in all_items.items() if i.status != "cancelled"}
-    rows = [*_weather(s, items, now), *_arrivals(s, items)]
+    rows = [*_weather(s, items, now), *_arrivals(s, items, now)]
     for cid, suggestion in s.get("booking_suggestions", {}).items():
         if cid not in s.get("cards", {}) or not suggestion.needs_card:
             continue
@@ -219,14 +230,23 @@ def _only_review_tools(request, handler):
     return handler(request)
 
 
-def run(rows, limit, reserve=None):
+def run(rows, limit=None, reserve=None):
     """모델은 순서와 확인할 대안을 고른다. 자유 문장이나 모델이 만든 근거는 표시하지 않는다."""
     result = {"status": "hold", "calls": 0, "actions": [], "tools": []}
-    if not rows or len(rows) > MAX_SIGNALS or limit < 2:
+    if not rows or len(rows) > MAX_SIGNALS or limit is None:  # 캐시 전용은 재시도하지 않는다.
         return result
+    if limit < 2:
+        return {**result, "status": "retry"}
+
+    def reserve_call():
+        if reserve():
+            return True
+        result["status"] = "retry"
+        return False
+
     inspected = set()
-    disrupted = any(r.kind in ("unclear", "cancelled") for r in rows)
     restrictions = [r for r in rows if r.kind == "restricted"]
+    blockers = restrictions + [r for r in rows if r.kind in ("unclear", "cancelled")]
     travel = [r for r in rows if r.kind in ("pending", "weather")]
     required = {n for n, r in enumerate(rows, 1) if r.kind == "restricted"
                 and (not travel or any(_overlap(r, other) for other in travel))}
@@ -241,7 +261,7 @@ def run(rows, limit, reserve=None):
 
     def option(n):
         row = rows[n - 1]
-        blocked = disrupted or any(_overlap(row, risk) for risk in restrictions)
+        blocked = any(_overlap(row, risk) for risk in blockers)
         forbidden = {"time", "indoor", "transport"} if blocked else set()
         if any(r.target == row.target and r.kind in ("slack", "booking", "vendor") for r in rows):
             forbidden.update(("time", "indoor", "contact"))
@@ -263,13 +283,17 @@ def run(rows, limit, reserve=None):
             model = agent.make_model("replay", cache=False, timeout=8, max_retries=0)
             allowed = {t.name for t in tools} | {ResponsePlan.__name__}
             graph = agent.build_agent(tools, response_format=ResponsePlan, model=model,
-                                      system_prompt=_PROMPT, max_calls=min(limit, MAX_CALLS), reserve=reserve,
+                                      system_prompt=_PROMPT, max_calls=min(limit, MAX_CALLS),
+                                      reserve=reserve_call if reserve else None,
                                       extra_middleware=(routie._tool_filter(allowed), _only_review_tools))
             output = graph.invoke({"messages": [{"role": "user", "content": "이번 여행의 대응 순서를 검토해 주세요."}]},
                                   config={"callbacks": [counter]})
         result["tools"] = [m.name for m in output["messages"] if m.type == "tool"
                            and m.name in {"read_changes", "inspect_options"} and getattr(m, "status", "success") == "success"]
         plan = output.get("structured_response")
+        # 유효하지 않은 답과 검토당 상한은 보류한다. 하루 잔여량 때문에 중단된 경우만 다시 연다.
+        if plan is None and counter.n == limit < MAX_CALLS:
+            result["status"] = "retry"
         if not isinstance(plan, ResponsePlan) or not plan.picks or len(set(result["tools"])) != 2:
             return result
         verified = []

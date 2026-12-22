@@ -994,7 +994,7 @@ def _review_changes(rows, demo_key, request):
         # 공개 화면은 시연 키를 보내지 않는다. 로그인한 여행만 기존 루티 한도를 함께 쓴다.
         if (os.getenv("REROUTE_CHAT_LIVE") != "1" or resolve_mode().mode == "cached"
                 or not (store := trip_memory.connect(request))):
-            return change_response.run(rows, 0)
+            return change_response.run(rows)
         reserve = store.reserve_chat_call
     with _budget_lock:
         limit = max(0, min(change_response.MAX_CALLS, DAILY_LLM_CALLS - _used_today()))

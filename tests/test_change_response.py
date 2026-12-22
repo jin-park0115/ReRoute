@@ -1,4 +1,5 @@
 """#354 실제 Deep Agent 그래프와 각본 모델. 승인·업체 요청은 실행하지 않는다."""
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -18,6 +19,7 @@ from test_trip_memory import (  # noqa: F401
 from reroute import api, trip_memory
 from reroute.agent import change_response as response
 from reroute.pipeline.booking_sync import Notice, Suggestion
+from reroute.tools.loader import load_scenario_inputs
 
 
 @pytest.fixture(autouse=True)
@@ -95,7 +97,7 @@ def test_allowed_tool_loop_stops_at_lower_limit(monkeypatch, quota):
     monkeypatch.setattr(api.agent, "make_model", lambda *a, **kw: ScriptedModel(messages=iter(script)))
     result = response.run([response.Signal("weather", "비", "a", ("verify",))], 10, reserve)
     assert result["calls"] == len(reserved) == min(quota, 5)
-    assert result["status"] == "hold"
+    assert result["status"] == ("retry" if quota == 2 else "hold")
 
 
 def test_booking_pair_changes_key_while_reviewing(monkeypatch):
@@ -139,10 +141,6 @@ def test_only_current_restore_card_includes_cancelled_item(monkeypatch):
 
 @pytest.mark.parametrize("kind", ["flight_cancelled", "flight_change_unclear"])
 def test_repeated_flight_numbers_keep_resolved_booking(kind):
-    from datetime import timedelta
-
-    from reroute.tools.loader import load_scenario_inputs
-
     state, (event, *_) = load_scenario_inputs("S1")
     flight = next(i for i in state.items if i.type == "flight")
     state.items.append(flight.model_copy(update={"id": "next", "arrive": event.before + timedelta(days=1)}))
@@ -151,6 +149,40 @@ def test_repeated_flight_numbers_keep_resolved_booking(kind):
     s = {"state": state, "steps": [{"news": news, "decision": "hold"}]}
     row, = response.collect(s, None, event.occurred_at)
     assert row.target == flight.id and row.kind == ("cancelled" if kind == "flight_cancelled" else "unclear")
+
+
+@pytest.mark.parametrize("kind", ["cancelled", "unclear"])
+@pytest.mark.parametrize("depart,arrive,expected", [
+    (None, "2027-05-28T10:00:00+09:00", "ready"),
+    (None, "2027-05-24T23:30:00+00:00", "hold"),  # 제주에서는 25일
+    ("2027-05-25T23:30:00+09:00", "2027-05-26T00:30:00+09:00", "hold"),
+    (None, None, "hold"),
+])
+def test_disruption_only_blocks_overlapping_weather(monkeypatch, kind, depart, arrive, expected):
+    _, watch = _storm_room(monkeypatch, "S25")
+    watch.changes.clear()
+    s = api._S
+    flight = next(i for i in s["state"].items if i.type == "flight")
+    flight.arrive, flight.depart = arrive, depart
+    s["steps"].append({"decision": "hold", "news": {"flight_id": flight.id, kind: True}})
+    rows = response.collect(s, None, api._now(s))
+    assert [r.kind for r in rows] == ["weather", kind]
+    scripted(monkeypatch, [(1, "weather", "indoor")])
+    assert response.run(rows, 5)["status"] == expected
+
+
+def test_delayed_arrival_only_expires_stops_when_both_times_pass():
+    state, (delay, *_) = load_scenario_inputs("S1")
+    news = {"flight": delay.flight, "after": delay.after.isoformat()}
+    session = {"state": state, "steps": [{"news": news, "decision": "intervene"}]}
+
+    def risks(now):
+        return {r.kind for r in response.collect(session, None, now)}
+
+    # 19시 픽업, 20:30 도착, 20:45 저녁. 도착 후에도 저녁에 늦을 위험은 남는다.
+    assert risks(delay.after) == {"risk_rental", "risk_appointment"}
+    assert risks(delay.after + timedelta(minutes=1)) == {"risk_appointment"}
+    assert not risks(delay.after + timedelta(minutes=16))
 
 
 @pytest.mark.parametrize("day,expected", [(24, "hold"), (27, "ready")])
@@ -179,6 +211,14 @@ def test_compare_transport_and_contact_are_independent_suggestions(monkeypatch):
     assert response.run(rows, 5)["actions"] == [(1, "contact"), (2, "transport")]
 
 
+@pytest.mark.parametrize("day,expected", [("2027-05-25", "hold"), ("2027-05-28", "ready")])
+def test_transport_crossing_midnight_checks_both_days(monkeypatch, day, expected):
+    rows = [response.Signal("pending", "택시 비교", "P", ("transport",), days=("2027-05-24", "2027-05-25")),
+            response.Signal("cancelled", "결항", "F", ("airline",), days=(day, day))]
+    scripted(monkeypatch, [(1, "pending", "transport")])
+    assert response.run(rows, 5)["status"] == expected
+
+
 def test_storm_alone_and_slack_hold(monkeypatch):
     c, _ = _storm_room(monkeypatch, "S28")
     view = trip(c)
@@ -202,12 +242,13 @@ def test_joint_flight_vendor_weather_and_slack(monkeypatch):
     c, _ = _storm_room(monkeypatch, "S25")
     s = api._S
     state = s["state"]
-    from reroute.tools.loader import load_scenario_inputs
-
     flight_state, (delay, *_) = load_scenario_inputs("S1")
     flight, rental = [next(i for i in flight_state.items if i.type == kind) for kind in ("flight", "rental")]
+    # S25의 비 소식과 같은 날 도착·인수하는 예약으로 맞춘다.
+    flight.arrive = (delay.before + timedelta(days=1)).isoformat()
+    rental.pickup_at = (datetime.fromisoformat(rental.pickup_at) + timedelta(days=1)).isoformat()
     state.items = [i for i in state.items if i.id not in (flight.id, rental.id)] + [flight, rental]
-    s["steps"].append({"news": {"flight": flight.flight, "after": delay.after.isoformat()},
+    s["steps"].append({"news": {"flight": flight.flight, "after": (delay.after + timedelta(days=1)).isoformat()},
                        "after_event": delay.event_id, "decision": "intervene", "shown": {}})
     notice = Notice("change", "rental", "비공개 업체 회신", api._now(s), "원문번호", source="vendor_reply")
     s["booking_suggestions"] = {"card": Suggestion("update", "변경", item_id=rental.id, notice=notice)}
@@ -279,7 +320,7 @@ def test_fallback_never_writes(monkeypatch, mode):
 
     monkeypatch.setattr(api.agent, "make_model", fail)
     result = request(c, panel).json()
-    assert result["response_review"]["status"] == ("retry" if mode == "failure" else "hold")
+    assert result["response_review"]["status"] == ("hold" if mode == "cached" else "retry")
     assert result["response_review"]["entries"] == panel["entries"]
     assert result["schedule_log"] == [] and api._used_today() == 0
     if mode == "failure":
@@ -314,6 +355,7 @@ def test_disabled_and_no_changes(monkeypatch):
 
 
 def test_personal_gmail_delay_from_actual_pipeline(background_mail, db, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(api, "_now", lambda s: datetime.fromisoformat("2027-01-15T09:00:00+09:00"))
     c = background_mail.client
     _add_gmail_appointment(c, db)
     assert "response_review" not in trip(c)
@@ -325,6 +367,13 @@ def test_personal_gmail_delay_from_actual_pipeline(background_mail, db, monkeypa
     result = request(c, panel).json()["response_review"]
     assert result["status"] == "ready" and "문의" in result["entries"][0]["action"]
     assert all(v not in str(history) for v in ("점심", "RR901", "12:10", "12:40", "fake-A"))
+
+    # 약속이 지났어도 도착 전이면 남기고, 둘 다 지나면 재검토 대상에서 뺀다.
+    monkeypatch.setattr(api, "_now", lambda s: datetime.fromisoformat("2027-01-15T12:20:00+09:00"))
+    assert trip(c)["response_review"]["key"] == panel["key"]
+    monkeypatch.setattr(api, "_now", lambda s: datetime.fromisoformat("2027-01-17T09:00:00+09:00"))
+    assert "response_review" not in trip(c)
+    assert request(c, panel).status_code == 412
 
 
 def test_slack_alone_and_decline(monkeypatch):
@@ -383,14 +432,40 @@ def test_public_chat_quota_per_call(db, monkeypatch, enabled, missing, calls):  
     monkeypatch.setenv("REROUTE_CHAT_LIVE", "1" if enabled else "0")
     db[1]["no_budget_table"] = missing
     result = request(c, panel).json()["response_review"]
-    assert result["status"] == ("ready" if calls else "hold")
+    assert result["status"] == ("ready" if calls else "retry" if missing else "hold")
     assert len(history) == api._used_today() == db[1].get("budget", 0) == calls
 
 
-def test_gap_closed_at_same_time_clears_old_check(background_mail, db):  # noqa: F811
+@pytest.mark.parametrize("budget,remaining", [("daily", 0), ("daily", 2), ("db", 0), ("db", 2)])
+def test_retry_same_changes_after_budget_reset(db, monkeypatch, budget, remaining):  # noqa: F811
+    c = start(scenario="S28")
+    panel = trip(c)["response_review"]
+    history = scripted(monkeypatch, [(1, "restricted", "pause")])
+    monkeypatch.setattr(api, "_mode", lambda _: "cached")
+    monkeypatch.setattr(api, "resolve_mode", lambda: SimpleNamespace(mode="replay"))
+    monkeypatch.setenv("REROUTE_CHAT_LIVE", "1")
+    api._used_today()
+    if budget == "daily":
+        api._USED["calls"] = api.DAILY_LLM_CALLS - remaining
+    else:
+        db[1]["budget"] = api.DAILY_LLM_CALLS - remaining
+    first = request(c, panel).json()["response_review"]
+    assert first["status"] == "retry" and first["entries"] == panel["entries"]
+    assert len(history) == remaining
+    assert api._used_today() == (api.DAILY_LLM_CALLS if budget == "daily" else remaining)
+    assert db[1].get("budget", 0) == (api.DAILY_LLM_CALLS if budget == "db" else remaining)
+    api._USED["calls"] = db[1]["budget"] = 0
+    assert request(c, panel, consent=False).status_code == 422
+    assert trip(c)["response_review"]["status"] == "retry" and len(history) == remaining
+    assert request(c, panel).json()["response_review"]["status"] == "ready"
+    assert len(history) == remaining + 3 and api._used_today() == db[1]["budget"] == 3
+
+
+def test_gap_closed_at_same_time_clears_old_check(background_mail, db, monkeypatch):  # noqa: F811
     """#355 앞 공지로 연결이 완성돼도 마지막 도착 시각 자체는 같을 수 있다."""
     from reroute import gmail_watch as watch
 
+    monkeypatch.setattr(api, "_now", lambda s: datetime.fromisoformat("2027-01-15T09:00:00+09:00"))
     g = background_mail
     _add_gmail_appointment(g.client, db)
     trip(g.client)
