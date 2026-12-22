@@ -1,3 +1,4 @@
+import { Fragment } from 'react'
 import { itemKind, VENDOR, rejectionSummary } from '../components/common/labels'
 import { BottomBar, Evidence, Line, type LineProps, type PageProps } from '../components/common/ui'
 import { HeroCarousel } from '../components/home/HeroCarousel'
@@ -5,6 +6,7 @@ import { deriveAlerts, itemTime, missedItems, needsNewTime, nextItem, openAlerts
 import { activeWeather, allMissCheckin, altName, dayKey, dayLabel, delayWarning, hhmm, minutesBetween, when, type Trip, type TripView } from '../services/tripView'
 import type { Item } from '../types/records'
 import { WeatherNotice } from '../components/common/WeatherNotice'
+import { WeatherRecommendation } from '../components/common/WeatherRecommendation'
 
 const HEAD: Record<TripView['stage'], (v: TripView, trip: Trip) => [string, string]> = {
   normal: (v) => v.impact?.at_risk.length  // 위험이 남았는데 제안 없이 보류된 경우: "예정대로"라고 하지 않는다
@@ -133,7 +135,13 @@ export function HomePage({ r, trip, go, demo }: PageProps) {
       <div className="fade-in">
         <h1 className="whitespace-pre-line">{title}</h1>
         <p className="sub">{sub}</p>
-        {weather.map((w) => <WeatherNotice key={w.item_id} advice={w} tz={v.tz} />)}
+        {weather.map((w) => {
+          const watch = live?.watches.find((x) => x.item_id === w.item_id)
+          return <Fragment key={w.item_id}>
+            {watch && <WeatherRecommendation watch={watch} weather={r.weather} onTrip={r.sync} />}
+            <WeatherNotice advice={w} tz={v.tz} recommended={watch?.recommend?.status === 'ready'} />
+          </Fragment>
+        })}
         {missing.length > 0 && <p className="box">{missing.join(', ')} 일정은 예보가 부족해 이동 추천을 보류해요.</p>}
         <HeroCarousel alerts={alerts} next={nextItem(v.items, now, v.arrivals, [...adjusting, ...Object.keys(missed)])} v={v} base={now} go={go} />
 

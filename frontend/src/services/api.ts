@@ -124,6 +124,9 @@ export async function getBookings(legacyId?: string) {
   return data
 }
 
+/** 늦게 온 응답이 지금 열린 여행의 것인지. 계정 없는 로컬 여행은 번호가 없다 */
+export const isOpenTrip = (trip: { instance_id?: string }) => !trip.instance_id || trip.instance_id === active?.id
+
 /** 고른 예약 카드로 새 여행(#166). selected: 카드 ID → 고친 값 */
 export async function createTrip(selected: Record<string, Record<string, string>>, legacyId?: string): Promise<OnboardingTrip> {
   if (!API_URL) throw new Error('여행 생성 서버가 연결되지 않았어요.')
@@ -404,6 +407,13 @@ export async function chooseTrip(target: TripSummary | string) {
 export const readWeather = () => call<WeatherPanelStatus>('/weather/watch')
 export const watchWeather = (action: 'start' | 'stop', item_id: string, area: string, trip_key: string) =>
   call<WeatherPanelStatus>('/weather/watch', postBody({ action, item_id, area, trip_key }))
+export type WeatherAsk = 'initial' | 'retry' | 'dismiss'
+/** 추천 계산은 20~40초 걸릴 수 있어 60초를 기다린다. 409 본문에는 상태가 없어 오류로 알린다 */
+export async function recommendWeather(body: { trip_key: string; item_id: string; key: string; action: WeatherAsk; feedback?: string; card_id?: string }) {
+  const res = await send<WeatherPanelStatus & { detail?: string }>('/weather/recommend', postBody(body), 60000)
+  if (res.held) throw new ApiError(409, res.body.detail ?? '추천을 처리하지 못했어요.')
+  return res.body
+}
 
 let lastOpen = 0
 const opening = new Map<string, Promise<OnboardingTrip>>()

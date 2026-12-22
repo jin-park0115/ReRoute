@@ -101,6 +101,8 @@ def test_search_again(client, monkeypatch, missing):
 
     def get(url, **kwargs):
         assert kwargs["headers"]["Authorization"] == "KakaoAK fake"
+        if "dapi.kakao.com" in url:  # 휴관 표시 확인
+            return httpx.Response(200, request=httpx.Request("GET", url), json={"documents": []})
         legs.append(kwargs["params"])
         return httpx.Response(
             200,
