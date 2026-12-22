@@ -23,9 +23,10 @@ from langchain.agents.middleware import (
     TodoListMiddleware,
     before_model,
     wrap_model_call,
+    wrap_tool_call,
 )
 from langchain_core.callbacks import BaseCallbackHandler
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 
@@ -147,7 +148,8 @@ def make_tools(ctx: TurnContext) -> list[StructuredTool]:
         return ctx.add("list_transport_options", out, "lookup")
 
     def get_lodging_transport(modes: list[TransportMode] | None = None, include_margin: bool = False) -> dict:
-        """숙소까지 가는 방법·시간·요금을 묻는 질문에 쓴다. modes로 특정 수단만, include_margin이면 체크인 여유까지."""
+        """숙소까지 가는 방법·시간·요금을 묻거나 비교해 달라는 질문에 쓴다. modes로 특정 수단만(전부 비교하면 비운다),
+        include_margin이면 체크인 시간에 맞는지까지."""
         out = travel_choices.lodging_transport(ctx.s, modes=modes, include_margin=include_margin)
         if not out:
             return {"error": "숙소 이동 정보를 계산할 수 없어요."}
@@ -265,6 +267,18 @@ def _tool_filter(allowed: set[str]):
     return _only
 
 
+def _tool_guard(allowed: set[str]):
+    """목록에서 숨긴 도구(task·파일)를 모델이 지어내 불러도 실행하지 않는다. task는 호출 한도 밖에서 모델을 또 부른다."""
+
+    @wrap_tool_call
+    def _block(request, handler):
+        if (name := request.tool_call["name"]) in allowed:
+            return handler(request)
+        return ToolMessage("쓸 수 없는 도구예요.", name=name, tool_call_id=request.tool_call["id"], status="error")
+
+    return _block
+
+
 class _Count(BaseCallbackHandler):
     """모델 호출 수와 걸린 시간(다음 호출이 시간 예산 안에 끝날지 어림하는 데 쓴다)."""
 
@@ -303,15 +317,16 @@ class _Budget:
         return _check
 
 
-def build_chat_agent(tools: list[StructuredTool], model, budget: _Budget, prompt=None, reply=None):
+def build_chat_agent(tools: list[StructuredTool], model, budget: _Budget, prompt=None, reply=None, calls=None):
     allowed = {t.name for t in tools} | _ALLOWED_EXTRA
     return create_deep_agent(
         model=model, tools=tools, system_prompt=prompt or PROMPT, response_format=reply or RoutieReply,
         middleware=[
             TodoListMiddleware(),
-            ModelCallLimitMiddleware(run_limit=MAX_MODEL_CALLS, exit_behavior="end"),
+            ModelCallLimitMiddleware(run_limit=calls or MAX_MODEL_CALLS, exit_behavior="end"),
             budget.middleware(),
             _tool_filter(allowed),
+            _tool_guard(allowed),
         ],
     )
 

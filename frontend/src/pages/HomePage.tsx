@@ -1,20 +1,19 @@
-import { Fragment } from 'react'
+import { CloudRain } from 'lucide-react'
 import { itemKind, VENDOR, rejectionSummary } from '../components/common/labels'
 import { BottomBar, Evidence, Line, type LineProps, type PageProps } from '../components/common/ui'
 import { HeroCarousel } from '../components/home/HeroCarousel'
+import { flightNotices, flightStatus } from '../components/bookings/GmailNotice'
 import { deriveAlerts, itemTime, missedItems, needsNewTime, nextItem, openAlerts } from '../services/alerts'
 import { activeWeather, allMissCheckin, altName, dayKey, dayLabel, delayWarning, hhmm, minutesBetween, when, type Trip, type TripView } from '../services/tripView'
 import type { Item } from '../types/records'
-import { WeatherNotice } from '../components/common/WeatherNotice'
-import { WeatherRecommendation } from '../components/common/WeatherRecommendation'
 
 const HEAD: Record<TripView['stage'], (v: TripView, trip: Trip) => [string, string]> = {
   normal: (v) => v.impact?.at_risk.length  // 위험이 남았는데 제안 없이 보류된 경우: "예정대로"라고 하지 않는다
     ? ['확인이 필요한\n일정이 있어요', '변경 소식을 반영했지만 추천할 이동편을 정하지 못했어요. 루티에게 물어보세요.']
-    : ['오늘 일정은\n예정대로예요', v.impact ? '다시 계산해 보니 오늘 일정을 모두 지킬 수 있어요.' : '변경 소식이 오면 영향을 바로 확인해 드릴게요.'],
-  question: () => ['확인할 정보가\n하나 있어요', '답에 따라 오늘 일정에 미치는 영향이 달라져요.'],
+    : ['여행 일정은\n예정대로예요', v.impact ? '다시 계산해 보니 일정을 모두 지킬 수 있어요.' : '변경 소식이 오면 영향을 바로 확인해 드릴게요.'],
+  question: () => ['확인할 정보가\n하나 있어요', '답에 따라 일정에 미치는 영향이 달라져요.'],
   intervene: (v) => [
-    v.openRisks.length ? `오늘 일정 ${v.openRisks.length}건을\n조정해야 해요` : '이동 방법을\n확인해 주세요',
+    v.openRisks.length ? `일정 ${v.openRisks.length}건을\n조정해야 해요` : '이동 방법을\n확인해 주세요',
     v.impact?.at_risk.some((id) => v.items.find((i) => i.id === id)?.type === 'hotel')
       ? '숙소 체크인 마감도 지키기 어려워요.' : '숙소 체크인은 시간 안에 가능해요.',
   ],
@@ -25,19 +24,29 @@ const HEAD: Record<TripView['stage'], (v: TripView, trip: Trip) => [string, stri
   rejected: (v, trip) => ['추천을 거절했어요',
     `${v.chosen ? `${altName(trip, v.chosen)} 선호를 기록했어요. ` : ''}${rejectionSummary(v)}`],
   withdrawn: (v) => v.last?.decision === 'correct'
-    ? ['도착 시각이\n정정됐어요', '다시 계산해 보니 오늘 일정을 모두 지킬 수 있어요. 앞선 변경 제안은 철회했어요.']
+    ? ['도착 시각이\n정정됐어요', '다시 계산해 보니 일정을 모두 지킬 수 있어요. 앞선 변경 제안은 철회했어요.']
     : ['앞선 제안을\n철회했어요', v.last?.reason ?? '최신 일정 기준으로 다시 확인해 주세요.'],
 }
 
 /** 오늘 일정 한 줄. 시각은 기록 값, 상태 배지는 기록의 위험 항목·업체 상태 */
-function itemLine(i: Item, v: TripView, trip: Trip, base: string, missed: string[]): LineProps | null {
+function itemLine(i: Item, v: TripView, trip: Trip, base: string, missed: string[], mailWarning?: string): LineProps | null {
+  if (i.status === 'cancelled') return null
   const t = v.impact?.new_times ?? {}
   const risk = v.openRisks.includes(i.id) || missed.includes(i.id)
   const icon = itemKind(i.type, i.name).icon
   const warning = delayWarning(v, i)
   const at = i.at ?? i.pickup_at ?? i.checkin_until
+  if (!warning && mailWarning && at) return { icon, time: when(at, v.tz, base || at), title: i.name,
+    detail: mailWarning, badge: { text: '확인 필요', tone: 'warn' } }
   if (warning && at) return { icon, time: when(at, v.tz, base || at), title: i.name, detail: i.location,
     badge: { text: warning, tone: 'warn' } }
+  // 도착이 픽업보다 늦는데 공항에서 업체까지 걸리는 시간을 몰라 계산하지 못한 렌터카: 아무 표시가 없으면 괜찮은 줄 안다
+  const landing = missedItems([i, ...v.items.filter((x) => x.type === 'flight')], v.arrivals)[i.id]
+  if (i.type === 'rental' && i.pickup_at && landing && !risk && !i.vendor_status && v.impact
+    && !Object.keys(t).some((k) => k.startsWith('rental_counter')))
+    return { icon, time: when(i.pickup_at, v.tz, base), title: '렌터카 픽업',
+      detail: `비행기 도착 ${when(landing, v.tz, i.pickup_at)} · ${i.closes ? `${i.closes} 마감 전에` : '영업시간 안에'} 갈 수 있는지 업체에 확인해 주세요`,
+      badge: { text: '확인 필요', tone: 'warn' } }
   if (i.type === 'rental' && i.pickup_at) {
     const card = i.home_card ? { text: i.home_card, tone: i.vendor_status ? VENDOR[i.vendor_status].tone : 'neutral' as const } : undefined
     const detail = i.vendor_status === 'waiting' && t[i.id]
@@ -46,7 +55,7 @@ function itemLine(i: Item, v: TripView, trip: Trip, base: string, missed: string
         : `${i.name} · ${i.closes ? `${i.closes} 마감` : '마감 시각 확인 필요'}${t.pickup_done && !i.vendor_status ? ` · ${hhmm(t.pickup_done, v.tz)} 인수 완료 예상` : ''}`
     return { icon, time: when(i.pickup_at, v.tz, base), title: '렌터카 픽업', detail, badge: missed.includes(i.id) ? { text: '변경 필요', tone: 'warn' } : card ?? (risk ? { text: '변경 필요', tone: 'warn' } : undefined) }
   }
-  if (i.type === 'appointment' && i.at && i.status !== 'cancelled') {
+  if (i.type === 'appointment' && i.at) {
     const detail = `${i.location ?? '장소 미정'}${risk && t.airport_exit ? ` · 공항 출발은 ${hhmm(t.airport_exit, v.tz)}` : ''}`
     const late = i.chat_edited && v.impact?.at_risk.includes(i.id) // 옛 시각 기준 위험: 새 시각의 판단은 챗봇 답에만 있다
     return { icon, time: when(i.at, v.tz, base || i.at), title: i.name, detail: late ? '지각 여부는 루티에게 확인해 주세요' : detail,
@@ -79,51 +88,75 @@ export function HomePage({ r, trip, go, demo }: PageProps) {
   const v = r.view!
   const base = v.flight?.arrive ?? ''
   const live = r.weather.linked ? r.weather.data : undefined
+  // 추천과 버튼은 루티에만 둔다. '그대로 둘게요'를 고른 예보는 다시 알리지 않는다
   const weather = activeWeather(v.items, live, v.weather)
+    .filter((w) => live?.watches.find((x) => x.item_id === w.item_id)?.recommend?.status !== 'dismissed')
   const missing = live?.watches.length ? [] : v.weatherMissing ?? []
-  const weatherOnly = v.stage === 'normal' && (weather.length > 0 || missing.length > 0)
+  const hasWeather = weather.length > 0 || missing.length > 0
+  const weatherLine = weather.length
+    ? `${weather[0].name}${weather.length > 1 ? ` 외 ${weather.length - 1}건` : ''} · ${weather.some((w) => w.restrict_travel) ? '이동 추천을 보류하고 있어요.' : '루티에서 확인해 보세요.'}`
+    : `${missing.join(', ')} · 예보가 부족해 이동 추천을 보류해요.`
   const noMeetingRoute = v.stage === 'intervene' && v.offer?.alternatives.some((a) => a.kind !== 'flight' && a.kept != null)
     && !v.offer.alternatives.some((a) => a.pass)
   const needsDelayFollowup = !!(v.delayImpact?.at_risk.length || v.delayImpact?.unconfirmed.length)
-  const taxiHelp = v.stage === 'normal' && !weatherOnly && v.impact?.at_risk.length && Object.keys(r.personalTrip?.taxi_airports ?? {}).length
   // 개인 Gmail 항공사 메일: 영향 계산을 보류해도 지연·결항 자체는 '예정대로'로 덮지 않는다
-  const mail = r.personalTrip?.gmail_monitor?.notice
-  const mailChange = v.stage === 'normal' && !v.impact?.at_risk.length && mail && !mail.unclear
+  const monitor = r.personalTrip?.gmail_monitor
+  const notices = flightNotices(monitor)
+  const mail = notices.find(n => n.cancelled || n.unclear || n.after !== n.before) ?? monitor?.notice
+  const status = flightStatus(monitor, mail)
+  const mailChange = v.stage === 'normal' && mail && !mail.unclear
     && (mail.cancelled || (!!mail.after && !!mail.before && Date.parse(mail.after) !== Date.parse(mail.before))) ? mail : null
+  // 위험 계산 뒤에도 항공편 소식은 제목에 남기고, 대응 안내만 상황에 맞춰 바꾼다.
+  const mailTitle = !mailChange ? null : mailChange.cancelled ? `${mailChange.flight} 결항\n안내를 받았어요`
+    : `${mailChange.flight} 도착이\n${hhmm(mailChange.after!, v.tz)}으로 ${Date.parse(mailChange.after!) > Date.parse(mailChange.before!) ? '늦어졌어요' : '앞당겨졌어요'}`
+  const hasRisk = !!v.impact?.at_risk.length
+  const weatherOnly = hasWeather && v.stage === 'normal' && !hasRisk && !needsDelayFollowup && !mailChange && !mail?.unclear
+  const taxiHelp = v.stage === 'normal' && hasRisk && !mail?.cancelled && Object.keys(r.personalTrip?.taxi_airports ?? {}).length
   const [title, sub] = needsDelayFollowup
-    ? ['지각 영향으로\n확인할 일정이 있어요', '루티에서 남은 일정과 다음 조치를 확인해 주세요.']
+    ? [mailTitle ?? '지각 영향으로\n확인할 일정이 있어요', '루티에서 남은 일정과 다음 조치를 확인해 주세요.']
     : noMeetingRoute
       ? ['약속에 맞는 이동편을\n찾지 못했어요', '이동 방법별 도착 시각과 제외 이유를 확인해 주세요.']
     : weatherOnly
-      ? ['야외 일정에\n기상 변수가 있어요', '일정별 예보와 이동 시 주의할 점을 확인해 주세요.']
+      ? [weather.length ? `일정 시간에\n${[...new Set(weather.flatMap((w) => w.hazards?.length ? w.hazards : ['비']))].join('·')} 예보가 있어요` : '예보를 확인하지\n못한 일정이 있어요', weatherLine]
     : taxiHelp
-      ? ['확인이 필요한\n일정이 있어요', v.items.some((i) => ['hotel', 'appointment'].includes(i.type) && i.status !== 'cancelled')
+      ? [mailTitle ?? '확인이 필요한\n일정이 있어요', v.items.some((i) => ['hotel', 'appointment'].includes(i.type) && i.status !== 'cancelled')
         ? '루티에게 “공항 택시 견적 보여줘”라고 물어보세요. 숙소나 약속에 맞춰 도착할 수 있는지 확인해요.'
         // 견적에는 목적지(숙소·약속)와 수하물 여부가 필요하다: 없으면 그것부터 안내
         : '추천할 이동편을 정하지 못했어요. 루티에게 “서울역에서 경복궁까지 택시비 얼마야?”처럼 출발지와 목적지를 알려 주세요.']
-    : mailChange
-      ? [mailChange.cancelled ? `${mailChange.flight} 결항\n안내를 받았어요`
-        : `${mailChange.flight} 도착이\n${hhmm(mailChange.after!, v.tz)}으로 ${Date.parse(mailChange.after!) > Date.parse(mailChange.before!) ? '늦어졌어요' : '앞당겨졌어요'}`,
-        mailChange.priority ?? '바뀐 시각 기준으로 남은 일정을 루티에서 확인해 주세요.']
+    : mailChange && mailTitle
+      ? [mailTitle, hasRisk || Object.keys(monitor?.notice?.warnings ?? {}).length
+          ? '기존 예약은 그대로예요. 아래에서 확인이 필요한 일정을 살펴보세요.'
+          : mailChange.priority ?? '바뀐 시각 기준으로 남은 일정을 루티에서 확인해 주세요.']
+    : status && v.stage === 'normal' && !hasRisk
+      ? [status, '예약은 그대로예요. 최신 항공사 안내를 확인해 주세요.']
     : HEAD[v.stage](v, trip)
   const run = r.run!
   const alerts = openAlerts(deriveAlerts(run, r.pos, v.tz))
   // 시연의 '지금'은 마지막으로 받은 소식의 시각(처음이면 첫 소식 직전)
   const now = (r.pos ? run.record.steps[r.pos - 1] : run.record.steps[0])?.event.occurred_at ?? live?.now ?? base
-  const missed = missedItems(v.items, v.arrivals)
+  const flight = mail && v.items.find(i => i.type === 'flight' && i.status !== 'cancelled'
+    && (mail.flight_id ? i.id === mail.flight_id : i.flight === mail.flight))
+  const arrivals = { ...v.arrivals }
+  for (const n of notices) {
+    if (n.flight_id && n.after) arrivals[n.flight_id] = n.after
+  }
+  const hero = flight && mail?.after && !status
+    ? { ...v, flight, arrival: mail.after, arrivals: { ...arrivals, [flight.id]: mail.after } } : { ...v, arrivals }
+  const missed = missedItems(v.items, hero.arrivals)
   const unchecked = needsNewTime(v.items, missed, !!v.impact, mail?.after)
   const adjusting = v.items.filter((i) => v.impact?.at_risk.includes(i.id) && i.status !== 'rescheduled').map((i) => i.id)
   const shown = homeDay(v.items, demo ? now : live?.now ?? new Date().toISOString(), v.tz)
   const onDay = (i: Item) => { const at = i.at ?? i.pickup_at ?? i.checkin_until; return !!at && dayKey(at, v.tz) === shown.day }
-  const lines = (weatherOnly ? v.items : v.items.filter(onDay))
-    .map((i) => itemLine(i, v, trip, weatherOnly ? base : shown.anchor, unchecked)).filter((l): l is LineProps => !!l)
+  const lines = v.items.filter(onDay)
+    .map((i) => itemLine(i, v, trip, shown.anchor, unchecked, monitor?.notice?.warnings?.[i.id]))
+    .filter((l): l is LineProps => !!l)
   const q = v.question
   const answers = [true, false].map((value) => ({
     value, action: r.actions.find((a) => a.event.type === 'user_answer' && a.event.field === q?.field && a.event.value === value),
   }))
   const offer = v.offer
   const canCompare = offer?.proposal?.status === 'pending_approval' && offer.alternatives.some((a) => a.pass)
-  const cta = needsDelayFollowup || taxiHelp || mailChange ? { label: '루티에서 확인하기', to: 'chat' as const }
+  const cta = needsDelayFollowup || taxiHelp || mailChange || weatherOnly ? { label: '루티에서 확인하기', to: 'chat' as const }
     : v.stage === 'question' ? null
     : noMeetingRoute ? { label: '이동 방법별 제외 이유 보기', to: 'alternatives' as const }
     : canCompare ? { label: offer.alternatives.some((a) => a.kind === 'flight') ? '항공편과 이동 방법 비교하기' : '숙소까지 이동 방법 비교하기', to: 'alternatives' as const }
@@ -135,15 +168,10 @@ export function HomePage({ r, trip, go, demo }: PageProps) {
       <div className="fade-in">
         <h1 className="whitespace-pre-line">{title}</h1>
         <p className="sub">{sub}</p>
-        {weather.map((w) => {
-          const watch = live?.watches.find((x) => x.item_id === w.item_id)
-          return <Fragment key={w.item_id}>
-            {watch && <WeatherRecommendation watch={watch} weather={r.weather} onTrip={r.sync} />}
-            <WeatherNotice advice={w} tz={v.tz} recommended={watch?.recommend?.status === 'ready'} />
-          </Fragment>
-        })}
-        {missing.length > 0 && <p className="box">{missing.join(', ')} 일정은 예보가 부족해 이동 추천을 보류해요.</p>}
-        <HeroCarousel alerts={alerts} next={nextItem(v.items, now, v.arrivals, [...adjusting, ...Object.keys(missed)])} v={v} base={now} go={go} />
+        {!weatherOnly && hasWeather && <button type="button" onClick={() => go('chat')}
+          className="box flex min-h-11 w-full items-center gap-2 text-left text-sm font-semibold text-primary">
+          <CloudRain size={18} className="shrink-0" aria-hidden /><span className="min-w-0 flex-1">{weatherLine}</span>→</button>}
+        <HeroCarousel alerts={alerts} next={nextItem(v.items, now, hero.arrivals, [...adjusting, ...Object.keys(missed)])} status={status} v={hero} base={now} go={go} />
 
         {q && (
           <div className="box">
@@ -161,8 +189,8 @@ export function HomePage({ r, trip, go, demo }: PageProps) {
         )}
 
         <div className="flex items-end justify-between gap-2.5">
-          <h2>{weatherOnly ? '여행 일정' : shown.upcoming ? '다가오는 일정' : '오늘의 일정'}</h2>
-          {!weatherOnly && <small className="mb-1.5 text-[13px] text-sub">{dayLabel(shown.anchor, v.tz)}</small>}
+          <h2>{shown.upcoming ? '다가오는 일정' : '오늘의 일정'}</h2>
+          <small className="mb-1.5 text-[13px] text-sub">{dayLabel(shown.anchor, v.tz)}</small>
         </div>
         {lines.map((l, k) => <Line key={k} {...l} />)}
         {!lines.length && <p className="sub">{shown.upcoming ? '이날' : '오늘'}은 예정된 일정이 없어요. 전체 일정은 내 일정에서 볼 수 있어요.</p>}

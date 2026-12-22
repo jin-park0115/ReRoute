@@ -17,6 +17,7 @@ from reroute.pipeline.airport_taxi import (
     capture_arrival,
 )
 from reroute.pipeline.normalize import ChangeKey, normalize
+from reroute.pipeline.vendor_replies import Link
 from reroute.tools.flight_match import resolve_flight
 from reroute.tools.indoor import place_coords as checked_place_coords
 from reroute.tools.place_recommendations import is_kakao, saved_label
@@ -42,10 +43,10 @@ ITEM_FIELDS = {
     "revision",
     "name",
     "location",
+    "relocated",
     "at",
     "duration_min",
     "weather_area",
-    "weather_off",
     "outdoor",
     "place_coords",
     "opens",
@@ -66,6 +67,7 @@ ITEM_FIELDS = {
     "destination",
     "baggage_min_checked",
     "baggage_min_none",
+    "baggage_assumed",
     "pickup_at",
     "checkin_at",
     "checkin_until",
@@ -186,6 +188,7 @@ class ApprovedRide(BaseModel, extra="forbid"):
     transfers: int
     meeting_ids: list[str] = []
     pickup: dict[str, AwareDatetime] = {}
+    name: str | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 def approved_ride(session) -> ApprovedRide | None:
@@ -214,7 +217,7 @@ def approved_ride(session) -> ApprovedRide | None:
                 proposal_id=p.proposal_id, alternative_id=p.alternative_id, hotel_id=hotels[0].id,
                 flight_id=flights[0].id, airport_arrive=times[flights[0].id], depart=times["airport_exit"],
                 arrive=ride["arrive"], cost=ride["cost"], transfers=ride["transfers"],
-                meeting_ids=ride.get("kept") or [],
+                meeting_ids=ride.get("kept") or [], name=ride.get("name"),
                 pickup={i.id: times[i.id] for i in state.items if i.type == "rental" and i.id in times
                         and getattr(i, "vendor_proposal_id", None) == p.proposal_id},
             )
@@ -271,6 +274,7 @@ class Itinerary(BaseModel, extra="forbid"):
     ride: ApprovedRide | None = Field(default=None, exclude_if=lambda v: v is None)
     schedule_log: list[Change] = []
     vendor_requests: list[RequestRecord] = []
+    vendor_links: dict[str, Link] = Field(default_factory=dict, exclude_if=lambda v: not v)
     delay: Delay | None = None
     airport_taxi: Receipt | None = Field(default=None, exclude_if=lambda v: v is None)
     place_taxi: PlaceReceipt | None = Field(default=None, exclude_if=lambda v: v is None)
@@ -325,6 +329,7 @@ class Itinerary(BaseModel, extra="forbid"):
             changes.append(row)
         return cls(
             schedule_log=changes,
+            vendor_links={} if session.get("finish") or session.get("finished_at") else session.get("vendor_links", {}),
             ride=approved_ride(session),
             vendor_requests=[{"item_id": r["item_id"], "at": r["at"]} for r in getattr(state, "vendor_requests", [])],
             delay=session.get("active_delay"),

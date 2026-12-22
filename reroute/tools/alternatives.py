@@ -192,6 +192,12 @@ def approved_meeting_note(state: TripState, item_id: str, depart: datetime, sour
     return f" 승인한 {ride.get('name') or '이동편'} 기준 숙소 도착은 {arrival:%H:%M}입니다. {details[0]}.", risks
 
 
+def no_last_ride(option: dict[str, Any], depart: datetime, tz: str) -> bool:
+    """시간표를 모르는 대중교통이 밤에 출발하는지. 22~6시는 실제 막차 시각이 아니라 안전하게 잡은 기준이다."""
+    hour = depart.astimezone(ZoneInfo(tz)).hour
+    return bool(option.get("no_timetable")) and (hour >= 22 or hour < 6)
+
+
 def no_meeting_route(options: list[Alternative]) -> bool:
     """약속까지 검사한 지상 후보가 모두 탈락하면 이동편 없이 독립적인 문의만 준비한다."""
     return any(a.kept is not None for a in options) and not any(a.passed or a.kind == "flight" for a in options)
@@ -231,16 +237,22 @@ def find_alternatives(
         meetings = [(direct_meeting, parse_aware(direct_meeting.at).astimezone(ZoneInfo(state.tz)), 0)]
     candidates = []
     for option in state.alternatives:
+        if option.get("flight_id") and option["flight_id"] not in impact.new_times:
+            continue  # 다른 항공편으로 조회한 이동편
         arrival = add_minutes(depart, option["travel_min"])
         cost = option["cost"]
         changes = option["transfers"]
         reasons = []
-        if budget is not None and cost > budget:
+        if cost is None:
+            reasons.append("요금 미확인")
+        elif budget is not None and cost > budget:
             reasons.append(f"예산 초과({cost:,}원 > {budget:,}원)")
         if transfers is not None and changes > transfers:
             reasons.append(f"환승 한도 초과({changes}회 > {transfers}회)")
         if rules.get("heavy_luggage") and option.get("mode") == "public":
             reasons.append("짐이 무거워 대중교통 제외")
+        if no_last_ride(option, depart, state.tz):
+            reasons.append("밤 10시~새벽 6시 출발이라 막차 확인 필요")
         missed_checkin = deadline is not None and as_utc(arrival) > as_utc(deadline)
         if missed_checkin:
             reasons.append(f"체크인 마감 초과({arrival:%m/%d %H:%M} 도착, {deadline:%m/%d %H:%M} 마감)")
@@ -253,6 +265,8 @@ def find_alternatives(
         elif meetings and not missed_checkin:
             target = "약속 장소" if direct_meeting else "숙소"
             reasons.append(f"{target} {arrival:%m/%d %H:%M} 도착")
+        if option.get("basis"):
+            details.append(option["basis"])
         candidates.append(Alternative(
             id=option["id"], cost=cost, transfers=changes, arrive=arrival, passed=passed,
             reason=", ".join(reasons + details),
@@ -267,7 +281,8 @@ def find_alternatives(
 
     def rank(candidate: Alternative):
         arrival = as_utc(candidate.arrive)
-        order = (arrival, candidate.cost) if priority == "fastest" else (candidate.cost, arrival)
+        cost = float("inf") if candidate.cost is None else candidate.cost
+        order = (arrival, cost) if priority == "fastest" else (cost, arrival)
         wanted = want == "any" or modes.get(candidate.id) == want
         return not candidate.passed, not wanted, candidate.id != preferred, order, candidate.transfers, candidate.id
 

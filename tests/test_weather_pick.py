@@ -1,7 +1,7 @@
 """날씨 추천: 외부 예보·지도·모델은 모두 가짜다."""
 
 from datetime import UTC, datetime, timedelta
-from threading import Thread
+from threading import Barrier, Thread
 
 import httpx
 import pytest
@@ -11,11 +11,11 @@ from langchain_core.messages import AIMessage
 from reroute import api, external
 from reroute import weather_monitor as wm
 from reroute.agent import chat_undo, indoor_chat, routie, weather_pick
-from reroute.pipeline import indoor_search
+from reroute.pipeline import booking_sync, indoor_search
 from reroute.pipeline import open_meteo as meteo
-from reroute.tools.weather import Forecast
+from reroute.tools.weather import Forecast, option_check
 from reroute.types import Item
-from tests.test_routie import _call, _model
+from tests.test_routie import _call, _calls, _model
 
 NOW = datetime(2027, 5, 25, 0, tzinfo=UTC)  # 서울 09시
 AT = "2027-05-25T11:00:00+09:00"
@@ -86,6 +86,7 @@ def test_outdoor_plan_is_watched_and_recommended_without_asking(trip):
     c = trip["client"]
     first = row(c)
     assert first["area"] == "서귀포" and first["recommend"]["status"] == "needed" and not trip["searches"]
+    assert not api._S["chat"]  # 추천 카드와 같은 내용을 대화 글로 또 남기지 않는다
     rec = recommend(c)
     card = rec["card"]
     assert rec["status"] == "ready" and card["kind"] == "place" and "감귤 박물관" in card["title"]
@@ -114,11 +115,161 @@ def test_auto_watch_only_when_clear(trip, name, extra, watched):
     assert [r["area"] for r in rows] == ([watched] if watched else [])
 
 
-def test_stopped_watch_stays_off(trip):
+def test_watch_cannot_be_turned_off(trip):
     c = trip["client"]
     row(c)
-    assert c.post("/weather/watch", json={"action": "stop", "item_id": "WALK"}).json()["watches"] == []
+    assert c.post("/weather/watch", json={"action": "stop", "item_id": "WALK", "area": ""}).status_code == 422
+    walk().weather_off = True  # 예전에 끈 일정도 다시 살펴본다
+    api.weather_monitor.stop(api._S, "WALK")
+    assert [w["item_id"] for w in c.get("/weather/watch").json()["watches"]] == ["WALK"]
+
+
+@pytest.mark.parametrize(("extra", "ask"), [
+    ({"name": "해변 산책"}, True), ({"name": "서울에서 부산 해변 산책"}, True),
+    ({"name": "서귀포 해변 산책"}, False),  # 묻지 않고 감시한다
+    ({"name": "저녁 약속"}, False), ({"name": "부산 박물관", "type": "ticket"}, False),
+    ({"name": "해변 산책", "coords": {"latitude": 37.8, "longitude": 128.9}}, False),  # 예보하지 않는 지역
+    ({"name": "해변 산책", "status": "cancelled"}, False), ({"name": "해변 산책", "at": NOW - timedelta(hours=1)}, False),
+])
+def test_asks_only_unknown_area(trip, extra, ask):
+    api._S["state"].items[:] = [Item(**{"id": "X", "type": "appointment", "at": AT, "status": "booked", **extra})]
+    c = trip["client"]
+    assert c.get("/weather/watch").json()["asks"] == (["X"] if ask else [])
+    if ask:
+        data = c.post("/weather/watch", json={"action": "start", "item_id": "X", "area": "부산"}).json()
+        assert data["asks"] == [] and [w["area"] for w in data["watches"]] == ["부산"]
+
+
+def test_fixed_date_example_never_asks(trip):
+    api._S["state"].items[:] = [Item(id="X", type="appointment", name="해변 산책", at=AT, status="booked")]
+    api._S.update(scenario_id="S25", clock="demo")  # 고정 날짜 예제에는 실제 예보를 붙이지 않는다
+    assert trip["client"].get("/weather/watch").json()["asks"] == []
+
+
+FLIGHT = {"type": "flight", "name": None, "at": None}
+MEET = {"id": "X", "type": "appointment", "name": "친구와 약속", "at": AT, "status": "booked"}
+
+
+def test_unclear_plan_is_asked_only_when_risky(trip, monkeypatch):
+    c = trip["client"]
+    api._S["state"].items[:] = [Item(**MEET, location="서귀포")]
+    trip["rain"] = lambda hour: 10
+    assert row(c)["advice"] is None  # 비가 안 오면 물을 것이 없다
+    api._S["weather_watches"].clear()
+    api._weather.cache = meteo.Cache()
+    trip["rain"] = lambda hour: 90
+    asked = row(c)
+    assert asked["unclear"] and asked["advice"] and asked["recommend"]["status"] == "none"  # 답하기 전에는 추천하지 않는다
+    # 답하기 전에는 이동 보류나 다른 추천에 쓰지 않는다
+    item = api._S["state"].items[0]
+    assert not hasattr(item, "weather_area") and not api._S["state"].notified and not api._S.get("weather_log")
+    assert option_check(api._S["state"], item, datetime.fromisoformat(item.at), NOW) == ("", False)
+    assert c.post("/weather/watch", json={"action": "outdoor", "item_id": "X"}).is_success
+    answered = row(c)
+    assert not answered["unclear"] and answered["recommend"]["status"] == "needed" and answered["area"] == "서귀포"
+    assert api.trip_history.ITEM_FIELDS >= {"outdoor", "weather_area"}  # 답은 여행과 함께 저장된다
+
+
+@pytest.mark.parametrize("action", ["outdoor", "indoor"])
+def test_answer_keeps_other_recommendation(trip, action):
+    c = trip["client"]
+    api._S["state"].items.append(Item(**{**MEET, "at": "2027-05-25T15:00:00+09:00"}, location="서귀포"))
+    row(c)
+    card = recommend(c)["card"]
+    c.post("/weather/watch", json={"action": action, "item_id": "X"})
+    row(c)
+    kept = c.get("/weather/watch").json()["watches"][0]["recommend"]
+    assert kept["status"] == "ready" and kept["card"] == card
+    assert c.post("/chat/confirm", json={"card_id": card["card_id"], "ok": True}).is_success
+
+
+def test_indoor_answer_ends_the_question(trip):
+    c = trip["client"]
+    api._S["state"].items[:] = [Item(**MEET, location="서귀포")]
+    row(c)
+    assert c.post("/weather/watch", json={"action": "indoor", "item_id": "X"}).json()["watches"] == []
     assert c.get("/weather/watch").json()["watches"] == []
+    assert c.post("/weather/watch", json={"action": "indoor", "item_id": "없음"}).status_code == 422
+
+
+@pytest.mark.parametrize(("others", "area"), [
+    ([], None), ([{"location": "서귀포"}], "서귀포"), ([{"location": "서귀포"}, {"location": "부산"}], None),
+    ([{"location": "서귀포"}, {"coords": {"latitude": 37.8, "longitude": 128.9}}], None),  # 예보하지 않는 곳에도 간다
+    ([{"location": "서귀포"}, {"location": "강릉 경포대"}], None),  # 모르는 곳이 적혀 있으면 한 지역이라고 보지 않는다
+    ([{"location": "서귀포"}, {"location": "서울 또는 부산"}], None), ([{"location": "서귀포"}, {"name": "강릉 해변 산책"}], None),
+    ([{"location": "서귀포"}, {**FLIGHT, "arrive": AT}], None),  # 두 도시에 걸친 날
+    # 자정을 넘기는 항공편은 출발일과 도착일 모두 막는다
+    ([{"location": "서귀포"}, {**FLIGHT, "depart": "2027-05-25T23:30:00+09:00", "arrive": "2027-05-26T01:00:00+09:00"}], None),
+    ([{"location": "서귀포"}, {**FLIGHT, "depart": "2027-05-24T23:30:00+09:00", "arrive": "2027-05-25T01:00:00+09:00"}], None),
+    ([{"location": "서귀포"}, {**FLIGHT, "depart": "2027-05-25T23:30:00+09:00"}], None),
+    ([{"location": "서귀포"}, {**FLIGHT, "operating_date": "2027-05-25"}], None),  # 시각을 모르고 날짜만 안다
+    ([{"location": "서귀포"}, {**FLIGHT, "depart": "2027-05-26T09:00:00+09:00", "arrive": "2027-05-26T10:00:00+09:00"}], "서귀포"),
+    ([{"location": "서귀포"}, {**FLIGHT, "depart": "2027-05-25T23:30:00+09:00", "status": "cancelled"}], "서귀포"),
+    ([{"location": "서귀포"}, {}], "서귀포"),  # 장소가 없는 일정은 방해하지 않는다
+    ([{"location": "서귀포", "at": NOW + timedelta(days=2)}], None), ([{"location": "서귀포", "status": "cancelled"}], None),
+])
+def test_plan_without_place_uses_the_only_area_of_that_day(trip, others, area):
+    items = [Item(**{"id": f"O{n}", "type": "ticket", "name": "박물관", "at": AT, "status": "booked", **o}) for n, o in enumerate(others)]
+    api._S["state"].items[:] = [Item(**MEET), *items]
+    c = trip["client"]
+    assert [w["area"] for w in c.get("/weather/watch").json()["watches"]] == ([area] if area else [])
+    if area:  # 그날의 지역이 바뀌면 예보 지역도 바꾼다
+        api._S["state"].items[1].location = "부산"
+        assert [w["area"] for w in c.get("/weather/watch").json()["watches"]] == ["부산"]
+
+
+@pytest.mark.parametrize("place", [
+    {"location": "강릉 경포대"}, {"location": "서울 또는 부산"}, {"name": "서울이나 부산에서 친구와 약속"},
+    {"coords": {"latitude": 37.8, "longitude": 128.9}},
+])
+def test_plan_with_unknown_place_never_borrows_an_area(trip, place):
+    museum = Item(id="O", type="ticket", name="박물관", at=AT, status="booked", location="서귀포")
+    api._S["state"].items[:] = [Item(**{**MEET, **place}), museum]
+    assert trip["client"].get("/weather/watch").json()["watches"] == []
+
+
+def _relocate(item_id, place):
+    state = api._S["state"]
+    notice = booking_sync.update_notice(f"장소가 '{place}'으로 변경되었습니다", state, {}, NOW, "EVT-P", item_id=item_id)
+    api._S["state"], _ = booking_sync.apply(state, {}, booking_sync.plan(notice, state, {}, NOW), NOW)
+    assert next(i for i in api._S["state"].items if i.id == item_id).location == place
+
+
+@pytest.mark.parametrize(("place", "area"), [("부산 해운대", "부산"), ("제주 애월", "제주 애월"), ("강릉 경포대", None)])
+@pytest.mark.parametrize("before", ["outdoor", "answered", "picked", "reopened", "named", "named_reopened"])
+def test_forecast_area_follows_a_moved_plan(trip, before, place, area):
+    """장소가 바뀌면 예전 지역 예보를 버린다. 예보하지 않는 곳이면 확인하지 않는다."""
+    c, item = trip["client"], api._S["state"].items[-1]
+    if before == "answered":
+        item.name = "친구와 약속"
+        row(c)
+        c.post("/weather/watch", json={"action": "outdoor", "item_id": "WALK"})
+    if before.startswith("named"):
+        item.name = "서귀포 해안 산책"  # 이름에 예전 지역이 남는다
+    if before == "picked":
+        item.location = None
+        c.post("/weather/watch", json={"action": "start", "item_id": "WALK", "area": "서귀포"})
+    assert row(c)["area"] == "서귀포"
+    recommend(c)
+    _relocate("WALK", place)
+    if before == "named_reopened":  # 저장했다 다시 열어도 예전 이름으로 돌아가지 않는다
+        moved = api._S["state"].items[-1]
+        api._S["state"].items[-1] = Item(**moved.model_dump(mode="json", include=api.trip_history.ITEM_FIELDS))
+    if before.endswith("reopened"):
+        api._S["weather_watches"], api._S["state"].notified = {}, []  # 저장된 여행에는 감시와 지난 예보가 없다
+        wm.restore(api._S)
+    data = c.get("/weather/watch").json()
+    assert [w["area"] for w in data["watches"]] == ([area] if area else [])
+    assert all(w["recommend"]["status"] != "ready" for w in data["watches"])  # 예전 지역으로 만든 추천은 쓰지 않는다
+    assert not [r for r in api._S["state"].notified if r.get("weather_item") == "WALK"]
+
+
+def test_background_check_drops_the_old_area_before_the_screen_opens(trip):
+    c = trip["client"]
+    row(c)
+    _relocate("WALK", "강릉 경포대")
+    api._weather.tick()
+    assert api._S["weather_watches"] == {} and not api._S["state"].notified
 
 
 def test_time_change_when_rain_stops(trip):
@@ -257,31 +408,127 @@ def _pick(trip, model, **kw):
     return weather_pick.pick(api._S, walk(), advice, NOW, mode="replay", model=model, **kw)["view"]
 
 
+READ = _call("read_situation")  # 1=제외, 2=그대로. 다음 도구 결과부터 3번
+CULTURE = _call("search_indoor_places", {"kind": "culture"}, "2")
+
+
+def _answer(choice, *evidence, i="9"):
+    return _call("WeatherChoice", {"choice": choice, "evidence": list(evidence)}, i)
+
+
 def test_agent_choice_and_reasons_are_used(trip):
-    model = _model(_call("read_situation"), _call("compare_options", i="2"),
-                   _call("WeatherChoice", {"choice": 2, "evidence": ["fare", "travel"]}, "3"))
-    view = _pick(trip, model)
+    view = _pick(trip, _model(READ, CULTURE, _answer(4, "fare", "travel")))
     assert view["selection"] == "agent" and "바다 갤러리" in view["title"]
     assert view["reasons"] == ["오가는 택시 비용은 약 8,600원이에요.", "택시로 가는 데 5분, 돌아오는 데 6분 걸려요."]
 
 
-def test_evidence_can_only_be_an_id():
-    options = [{"facts": {"fare": "약 8,600원"}}, {"facts": {"avoid": "피할 수 있어요."}}]
-    schema = weather_pick.answer_schema(options)
-    assert schema.model_json_schema()["properties"]["evidence"]["items"]["enum"] == ["fare", "avoid"]
+def test_agent_decides_what_to_look_up(trip):
+    """규칙은 박물관부터 찾지만, 에이전트가 카페만 알아보면 지도도 카페만 부른다."""
+    view = _pick(trip, _model(READ, _call("search_indoor_places", {"kind": "cafe"}, "2"), _answer(3, "indoor")))
+    assert view["selection"] == "agent" and "언덕 카페" in view["title"] and trip["searches"] == ["cafe"]
+
+
+def test_agent_keeps_looking_without_repeating_a_search(trip):
+    trip["museum"] = []
+    view = _pick(trip, _model(READ, _call("check_time_change", i="1"), CULTURE, CULTURE,
+                              _call("search_indoor_places", {"kind": "cafe"}, "4"), _answer(3, "travel")))
+    assert "언덕 카페" in view["title"] and trip["searches"] == ["museum", "cafe"]
+
+
+def test_skip_says_nothing_found_only_after_looking_everywhere(trip):
+    trip["museum"] = trip["cafe"] = []
+    lost = "조건에 맞는 다른 시간이나 실내 장소를 찾지 못했어요."
+    view = _pick(trip, _model(READ, CULTURE, _answer(1, "avoid")))
+    assert view["kind"] == "skip" and lost not in view["reasons"] and view["can_retry"]
+    view = _pick(trip, _model(READ, _call("check_time_change", i="1"), CULTURE,
+                              _call("search_indoor_places", {"kind": "cafe"}, "4"), _answer(1, "avoid")))
+    assert view["selection"] == "agent" and lost in view["reasons"]
+
+
+def test_rejected_kind_is_not_searched(trip):
+    view = _pick(trip, _model(READ, _call("search_indoor_places", {"kind": "cafe"}, "2"), CULTURE, _answer(3, "indoor")),
+                 feedback=["카페는 싫어"])
+    assert view["selection"] == "agent" and trip["searches"] == ["museum"]
+
+
+def test_answer_sent_with_a_search_is_not_trusted(trip):
+    """검색 결과를 보기 전에 찍은 번호는 우연히 맞아도 버린다."""
+    view = _pick(trip, _model(READ, _calls(("search_indoor_places", {"kind": "culture"}),
+                                           ("WeatherChoice", {"choice": 4, "evidence": ["travel"]}))))
+    assert view["selection"] == "rule" and "감귤 박물관" in view["title"]
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_refused_or_failed_search_does_not_count_as_looking(trip, failed):
+    if failed:
+        trip["cafe"] = None
+    view = _pick(trip, _model(READ, _call("search_indoor_places", {"kind": "cafe"}, "2"), _answer(1, "avoid")),
+                 feedback=[] if failed else ["카페는 싫어"])
+    assert view["selection"] == "rule" and view["kind"] == "place" and trip["searches"][-1] == "museum"
+
+
+def test_searches_asked_together_run_together(trip, monkeypatch):
+    both, real = Barrier(2, timeout=5), indoor_chat._records
+
+    def slow(*a, **k):
+        both.wait()  # 하나씩 돌면 여기서 시간이 초과돼 추천이 규칙으로 바뀐다
+        return real(*a, **k)
+
+    monkeypatch.setattr(indoor_chat, "_records", slow)
+    view = _pick(trip, _model(READ, _calls(("search_indoor_places", {"kind": "culture"}), ("search_indoor_places", {"kind": "cafe"})),
+                              _answer(3, "indoor")))
+    assert view["selection"] == "agent" and sorted(trip["searches"]) == ["cafe", "museum"]
+
+
+def test_hidden_subagent_cannot_pass_the_model_limit(trip, monkeypatch):
+    calls = [_call("task", {"description": "x", "subagent_type": "general-purpose"}),
+             *(_call("check_time_change", i=str(n)) for n in range(2, 13)), AIMessage(content="끝")]
+    model, left = _model(*calls), [True]
+    monkeypatch.setattr(routie, "make_model", lambda mode: model)
+    advice = row(trip["client"])["advice"]
+    view = weather_pick.pick(api._S, walk(), advice, NOW, mode="replay", reserve=lambda: bool(left and left.pop()))["view"]
+    assert view["selection"] == "rule" and len(list(model.messages)) == len(calls) - 1
+
+
+@pytest.mark.parametrize("reason", ["", "feedback", "interests", "next"])
+def test_agent_is_asked_only_when_there_is_something_to_weigh(trip, monkeypatch, reason):
+    trip["rain"] = lambda hour: 90 if hour < 13 else 10
+    if reason == "interests":
+        api._S["state"].traveler["interests"] = ["미술"]
+    if reason == "next":
+        api._S["state"].items.append(Item(id="NEXT", type="appointment", name="점심", at="2027-05-25T17:00:00+09:00",
+                                          duration_min=60, status="booked"))
+    asked = []
+    monkeypatch.setattr(weather_pick, "_ask", lambda *a, **k: asked.append(1))
+    view = _pick(trip, _model(), feedback=["늦추기 싫어"] if reason == "feedback" else [])
+    assert bool(asked) == bool(reason) and view["kind"] == "time"
+
+
+def test_rule_does_not_search_places_when_time_works(trip):
+    trip["rain"] = lambda hour: 90 if hour < 13 else 10
+    c = trip["client"]
+    row(c)
+    card = recommend(c)["card"]
+    assert card["kind"] == "time" and card["can_retry"] and not trip["searches"]
+    assert recommend(c, "retry")["card"]["kind"] == "place" and trip["searches"] == ["museum"]
+
+
+def test_evidence_can_only_be_a_known_id():
     with pytest.raises(ValueError):
-        schema(choice=1, evidence=["약 8,600원"])  # 실제 모델이 id 대신 문장을 적던 답
+        weather_pick.WeatherChoice(choice=1, evidence=["약 8,600원"])  # 실제 모델이 id 대신 문장을 적던 답
 
 
 @pytest.mark.parametrize("calls", [
-    [_call("read_situation"), _call("compare_options", i="2"), _call("WeatherChoice", {"choice": 9, "evidence": ["fare"]}, "3")],
-    [_call("read_situation"), _call("compare_options", i="2"), _call("WeatherChoice", {"choice": 1, "evidence": ["ocean_view"]}, "3")],
-    [_call("WeatherChoice", {"choice": 2, "evidence": ["fare"]})],  # 선택지를 읽지 않음
+    [READ, CULTURE, _answer(99, "fare")],
+    [READ, CULTURE, _answer(5, "fare")],  # 알아보지 않은 카페
+    [READ, CULTURE, _answer(3, "less_rain")],  # 그 선택지에 없는 근거
+    [READ, _answer(1, "avoid")],  # 아무것도 알아보지 않음
+    [_answer(3, "fare")],
     [AIMessage(content="갤러리로 가세요")],
 ])
 def test_unverified_answer_falls_back_to_rule(trip, calls):
     view = _pick(trip, _model(*calls))
-    assert view["selection"] == "rule" and "감귤 박물관" in view["title"]
+    assert view["selection"] == "rule" and "감귤 박물관" in view["title"] and trip["searches"] == ["museum"]
 
 
 def test_daily_limit_stops_the_model(trip, monkeypatch):

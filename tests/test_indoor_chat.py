@@ -391,7 +391,8 @@ def test_live_missing_and_duplicate(client):
     count = len(api._S["chat"])
     api._process(api._S, event)
     api._process(api._S, event)
-    assert len(api._S["chat"]) == count + 1
+    assert len(api._S["chat"]) == count  # 추천 카드가 대신한다
+    assert len(api._S["weather_log"]) == 1  # 같은 예보는 한 번만 기록한다
     card = ask(client)
     weather_monitor._clear_forecast(state, item.id)
     assert confirm(client, card, ok=True).status_code == 409

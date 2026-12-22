@@ -142,7 +142,9 @@ export interface FlightBookingCard {
 /** kind가 없으면 'ground'(기존 이동 수단). 'flight'는 대체 항공편(#105) */
 export interface Alternative {
   id: string
-  cost: number
+  name?: string // 실제로 조회한 이동편(Gmail 여행)의 이름과 소요 시간. 없으면 예제 값을 쓴다
+  travel_min?: number
+  cost: number | null // null이면 요금 미확인
   transfers: number
   arrive: IsoTime // 숙소 도착 예상. 항공편은 공항에서 택시 직행 기준.
   pass: boolean
@@ -165,7 +167,7 @@ export interface Snapshot {
   approved_ride?: {
     proposal_id: string; alternative_id: string; flight_id: string; hotel_id: string
     airport_arrive: IsoTime; depart: IsoTime; arrive: IsoTime; cost: number; transfers: number
-    pickup: Record<string, IsoTime>; meeting_ids: string[]
+    pickup: Record<string, IsoTime>; meeting_ids: string[]; name?: string
   }
   delay_impact?: DelayImpact
   proposals: Proposal[]
@@ -242,8 +244,10 @@ export interface WeatherPanelStatus {
     next_check: string | null
     peak_pct: number | null
     advice: WeatherAdvice | null
+    unclear?: boolean // 야외인지 몰라 루티가 물을 일정
     recommend?: WeatherRecommend // 구버전 서버에는 없다
   }[]
+  asks?: string[] // 야외인데 지역을 몰라 루티가 물을 일정. 구버전 서버에는 없다
   history: { event_id: string; at: string; reason: string; body: string }[]
 }
 export interface TaxiEstimate {
@@ -266,18 +270,34 @@ export interface TaxiEstimate {
 
 export interface GmailWatch { status: 'off' | 'active' | 'retry' | 'reconnect' | 'unavailable'; version?: string; until?: number }
 
+interface GmailFlightNotice {
+  flight: string; flight_id?: string; priority?: string; cancelled?: boolean; unclear?: boolean
+  before?: string; after?: string; warnings?: Record<string, string>
+}
+
 export interface ServerTrip extends Snapshot {
-  gmail_monitor?: { missing: string[]; watch?: GmailWatch; notice?: { flight: string; priority?: string; cancelled?: boolean; unclear?: boolean; before?: string; after?: string }; error?: 'reconnect' | 'unavailable' }
+  gmail_monitor?: {
+    missing: string[]; watch?: GmailWatch; checking?: boolean; error?: 'reconnect' | 'unavailable'
+    notice?: GmailFlightNotice
+    notices?: GmailFlightNotice[]
+  }
   taxi_airports?: Record<string, string>
   has_place_taxi?: boolean
+  vendor_replies?: { item_id: string; name: string; received: string; messages: string[] }[]
   airport_taxi?: TaxiEstimate
   airport_taxi_notice?: string
   label?: string
   expires_at?: string | null
   weather?: WeatherPanelStatus
+  response_review?: {
+    key: string
+    status: 'available' | 'running' | 'ready' | 'hold' | 'retry' | 'dismissed'
+    entries: { reason: string; action: string | null }[]
+  }
   trip_id?: string
   instance_id?: string
   options?: Partial<UserOptions>
+  traveler?: Partial<UserOptions>
   scenario_id: string
   mode: Mode
   tz: string
@@ -293,7 +313,8 @@ export interface Step extends Snapshot {
   personalized?: { budget: number | null; decide_style: 'pick' | 'compare' } // 고른 취향으로 다시 계산함(#167)
   after_event: string
   event: TripEvent
-  shown: { impact: Impact | null; alternatives: Alternative[]; drafts: Draft[]; weather_area?: string; weather_missing?: string[]; weather?: WeatherAdvice[] }
+  shown: { impact: Impact | null; alternatives: Alternative[]; drafts: Draft[]; weather_area?: string; weather_missing?: string[]; weather?: WeatherAdvice[]
+    proposal_id?: string | null; why?: { title: string; detail: string } } // 취향과 추천의 관계. 문장은 서버가 만든다
 }
 
 export interface StateRecord { scenario_id: string; budget: number | null; initial: Snapshot; steps: Step[] }

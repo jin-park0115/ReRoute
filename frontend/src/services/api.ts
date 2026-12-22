@@ -185,12 +185,12 @@ export async function processOnServer(run: Run, pos: number, event: TripEvent): 
 
 // ---- 서버 응답 → 기록 형식 ----
 const toStep = (trip: ServerTrip, s: ServerStep, event: TripEvent): Step => ({
-  after_event: s.after_event, event: { ...event, event_id: s.after_event }, shown: s.shown,
+  after_event: s.after_event, event: { ...event, event_id: s.after_event }, shown: s.shown, personalized: s.personalized,
   proposals: trip.proposals, items: trip.items, notified: trip.notified, delay_impact: trip.delay_impact,
 })
 
 const toLog = (run: Run, trip: ServerTrip, s: ServerStep, recordedId?: string, proposalRef?: string): RunLogLine => ({
-  scenario_id: trip.scenario_id, at_risk: [], tool_calls: [], citations: [], ...run.log.find((l) => l.event_id === recordedId),
+  scenario_id: trip.scenario_id, at_risk: s.shown.impact?.at_risk ?? [], tool_calls: [], citations: [], ...run.log.find((l) => l.event_id === recordedId),
   event_id: s.after_event, mode: trip.mode, decision: s.decision, reason: s.reason,
   proposal_status: (trip.proposals.find((p) => p.proposal_id === proposalRef) ?? trip.proposals.at(-1))?.status ?? null, llm_calls: s.llm_calls, ts: new Date().toISOString(),
 })
@@ -234,8 +234,11 @@ export function mergeTrip(run: Run, pos: number, trip: ServerTrip, serverSchedul
       trip_id: served.find((x) => x.event)?.event?.trip_id ?? '', tz: trip.tz, occurred_at: new Date().toISOString(),
     }))
     if (steps.length) steps[steps.length - 1].approved_ride = trip.approved_ride
-    const record = { scenario_id: trip.scenario_id, budget: trip.options?.max_extra_cost ?? null, initial, steps }
-    return { run: { ...run, record, log: served.map((s) => toLog(run, trip, s)) }, pos: steps.length }
+    // 예산과 환승 한도는 예제 기록이 아니라 이 여행의 설정을 보여 준다
+    const options = trip.options ?? trip.traveler
+    const record = { scenario_id: trip.scenario_id, budget: options?.max_extra_cost ?? null, initial, steps }
+    const entry = run.entry.options && options ? { ...run.entry, options: { ...run.entry.options, ...options } } : run.entry
+    return { run: { ...run, entry, record, log: served.map((s) => toLog(run, trip, s)) }, pos: steps.length }
   }
   if (run.entry.id !== run.record.scenario_id || trip.scenario_id !== run.entry.id) return null
   // 적용되지 않은 사용자 행동(hold)은 바뀐 것이 없어 단계로 세지 않는다. 다시 묻는 질문은 남긴다
@@ -257,7 +260,8 @@ export function mergeTrip(run: Run, pos: number, trip: ServerTrip, serverSchedul
     const decision = run.log.find((l) => l.event_id === rec?.after_event)?.decision
     if (!s.after_event.startsWith('API-')) {
       if (rec?.after_event !== s.after_event || (!trip.instance_id && !s.personalized && decision !== s.decision)) return null
-      if (trip.instance_id || s.personalized) {
+      // 추천 이유는 녹화에 없어 서버 화면 값을 써야 보인다
+      if (trip.instance_id || s.personalized || s.shown.why) {
         const proposals = rec.proposals.map(bindProposal)
         const previous = log.findIndex((row) => row.event_id === s.after_event)
         if (previous >= 0) log[previous] = { ...log[previous], reason: s.reason, decision: s.decision, llm_calls: s.llm_calls }
@@ -405,7 +409,8 @@ export async function chooseTrip(target: TripSummary | string) {
 }
 
 export const readWeather = () => call<WeatherPanelStatus>('/weather/watch')
-export const watchWeather = (action: 'start' | 'stop', item_id: string, area: string, trip_key: string) =>
+export type WeatherAnswer = 'start' | 'outdoor' | 'indoor'
+export const watchWeather = (action: WeatherAnswer, item_id: string, area: string, trip_key: string) =>
   call<WeatherPanelStatus>('/weather/watch', postBody({ action, item_id, area, trip_key }))
 export type WeatherAsk = 'initial' | 'retry' | 'dismiss'
 /** 추천 계산은 20~40초 걸릴 수 있어 60초를 기다린다. 409 본문에는 상태가 없어 오류로 알린다 */
@@ -496,6 +501,16 @@ export const roadPaths = (points: [number, number][]) =>
 export const deleteItem = (id: string) => call<{ message: string; trip: OnboardingTrip }>(`/items/${encodeURIComponent(id)}`, { method: 'DELETE' })
 
 export interface ChatResult { reply: string; trip: OnboardingTrip; held: boolean }
+export async function reviewChanges(trip: OnboardingTrip, action: 'review' | 'dismiss') {
+  const scope = active
+  if (!trip.response_review || (personal && scope?.id !== trip.instance_id))
+    throw new ApiError(412, '최신 여행을 다시 확인해 주세요.')
+  const { body } = await send<OnboardingTrip>('/trip/response',
+    postBody({ key: trip.response_review.key, action, consent: action === 'review' }), 50000, scope)
+  if (active?.owner !== scope?.owner || active?.id !== scope?.id || body.instance_id !== trip.instance_id)
+    throw new ApiError(412, '여행이 바뀌었어요.')
+  return body
+}
 /** 409(바뀌지 않음)도 이유가 reply에 담겨 온다. held로 구분한다 */
 async function chat(path: string, body: object): Promise<ChatResult> {
   const res = await send<Omit<ChatResult, 'held'>>(path, postBody(body))

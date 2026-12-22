@@ -15,7 +15,8 @@ from reroute.tools.timeutil import add_minutes, as_utc
 from reroute.types import Item, TripState
 
 # 내 일정 지도와 같은 공항 지점이다. 지역 중심이나 예약 예제의 location으로 대체하지 않는다.
-AIRPORTS = {"CJU": (33.5104, 126.4914), "GMP": (37.5583, 126.7906), "ICN": (37.4602, 126.4407)}
+# shortcut: 인천은 1터미널 앞이다(공항 중심점은 도로가 없어 조회 실패). 도착 터미널을 알게 되면 나눈다
+AIRPORTS = {"CJU": (33.5104, 126.4914), "GMP": (37.5583, 126.7906), "ICN": (37.4478, 126.4515)}
 VALID_FOR = timedelta(minutes=5)
 
 

@@ -20,6 +20,9 @@ log = logging.getLogger(__name__)
 _BASE = "https://gmail.googleapis.com/gmail/v1/users/me/"
 _BOOKING = "in:inbox smaller:5M newer_than:1y {예약 예매 확정 이티켓 e-ticket reservation booking confirmation itinerary}"
 _NEWS = "in:inbox smaller:5M newer_than:30d {지연 결항 변경 정정 취소 delayed cancelled canceled rescheduled}"
+_REPLIES = ('in:inbox smaller:5M newer_than:30d '
+            '{subject:회신 subject:답변 subject:입실 subject:체크인 subject:인수 subject:픽업 '
+            'subject:저녁 "마지막 주문" "픽업 가능" "입실 가능" "인수 가능"}')
 _RECONNECT = "로그인한 계정으로 Gmail 읽기를 다시 허용해 주세요."
 NEWS_BATCH = 8
 
@@ -29,11 +32,12 @@ class NewsPoll:
     """여행별 조회 시점의 처리 기록. 원문이나 Gmail 원본 ID는 남기지 않는다."""
     seen: frozenset[str]
     skipped: set[str] = field(default_factory=set)
+    vendors: bool = False
 
 
-def news_ids(fetch, added=None) -> list[str]:
+def news_ids(fetch, added=None, *, query=_NEWS) -> list[str]:
     """검색 결과의 ID만 페이지 끝까지 모아 오래된 순으로 반환한다."""
-    args = {"q": _NEWS, "maxResults": 100}
+    args = {"q": query, "maxResults": 100}
     ids = {}
     tokens = set()
     while True:
@@ -53,6 +57,33 @@ def news_ids(fetch, added=None) -> list[str]:
 
 def record_id(owner, mid):
     return "mail-" + hashlib.sha256(f"{owner}:{mid}".encode()).hexdigest()[:24]
+
+
+def _batches(page, owner, news, senders):
+    """변경 메일을 먼저 읽고, 남은 자리에만 최근 업체 회신을 채운다."""
+    if news is None:
+        for row in page(q=_BOOKING, maxResults=25).get("messages", []):
+            yield row["id"], False
+        return
+    batch = set()
+    queries = [_NEWS]
+    if news.vendors and senders:
+        # 업체 외의 답장은 본문을 받기 전 검색 단계에서 먼저 거른다.
+        queries.append(_REPLIES + " {" + " ".join(f"from:{address}" for address in senders) + "}")
+    for query in queries:
+        try:
+            ids = news_ids(page, query=query)
+        except (HTTPException, httpx.HTTPError, ValueError, KeyError):
+            if query != _NEWS and batch:
+                return  # 이미 읽은 공지는 전달한다. 회신은 다음 조회에서 재시도한다.
+            raise
+        for mid in reversed(ids):
+            if mid in batch or record_id(owner, mid) in news.seen:
+                continue
+            batch.add(mid)
+            yield mid, query != _NEWS
+            if len(batch) >= NEWS_BATCH:
+                return
 
 
 def _get(client, path, **params):
@@ -87,15 +118,9 @@ def inbox(request: Request, store, *, news: NewsPoll | None = None) -> list[gmai
                     raise HTTPException(503, "Gmail 조회가 지연되고 있어요. 다시 시도해 주세요.")
                 return _get(client, "messages", **params)
 
-            if news:
-                # 최신 미처리 공지부터 가져오고, 묶음 안에서는 수신 시각 순으로 판정한다.
-                ids = [mid for mid in reversed(news_ids(page))
-                       if record_id(store.owner, mid) not in news.seen][:NEWS_BATCH]
-            else:
-                ids = [row["id"] for row in page(q=_BOOKING, maxResults=25).get("messages", [])]
             senders = gmail.load_senders()
             mails = []
-            for mid in ids:
+            for mid, reply_only in _batches(page, store.owner, news, senders):
                 if monotonic() >= deadline:
                     if news and (mails or news.skipped):
                         break  # 읽은 것부터 판정하고 나머지는 다음 조회에서 이어 간다.
@@ -107,9 +132,15 @@ def inbox(request: Request, store, *, news: NewsPoll | None = None) -> list[gmai
                     message = _get(client, "messages/" + quote(mid, safe=""), format="raw")
                 except httpx.HTTPStatusError as exc:
                     if not news or exc.response.status_code != 404:
+                        if reply_only and mails:
+                            break
                         raise
                     news.skipped.add(rid)
                     continue
+                except (httpx.HTTPError, HTTPException):
+                    if reply_only and mails:
+                        break
+                    raise
                 try:
                     mail = gmail.parse_mail(base64.urlsafe_b64decode(message["raw"]), senders)
                     mail.received_at = datetime.fromtimestamp(int(message["internalDate"]) / 1000, UTC)
@@ -119,6 +150,9 @@ def inbox(request: Request, store, *, news: NewsPoll | None = None) -> list[gmai
                     continue
                 # 메일 헤더의 Message-ID가 같아도 다른 계정의 선택과 섞지 않는다.
                 mail.record_id = rid
+                mail.reply_only = reply_only
+                if message.get("threadId"):
+                    mail.thread_key = record_id(store.owner, message["threadId"])
                 if mail.signed and (not news or mail.verified):
                     mails.append(mail)
                 elif news:
@@ -246,6 +280,7 @@ def missing_info(state) -> list[str]:
     flights = [i for i in items if i.type == "flight"]
     missing = []
     if any(getattr(i, "baggage_min_checked", None) is None or getattr(i, "baggage_min_none", None) is None
+           or getattr(i, "baggage_assumed", False)
            for i in flights):
         missing.append("공항 수하물 소요 시간")
     if any(not getattr(i, "closes", None) and not getattr(i, "open_24h", False) for i in cars):
