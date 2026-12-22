@@ -15,7 +15,7 @@ from httplib2 import HttpLib2Error
 from reroute import flight_monitor as monitor
 from reroute import personal_gmail
 from reroute.agent import agent, booking_extract
-from reroute.pipeline import booking_sync, gmail
+from reroute.pipeline import booking_sync, gmail, vendor_replies
 from reroute.tools import schedule
 from reroute.tools.flight_match import departure_day, matching_flights, resolve_flight
 from reroute.tools.loader import load_trip_state
@@ -134,12 +134,22 @@ def news(s: dict, *, mails: list[gmail.Mail] | None = None) -> Iterator[Event]:
     for mail in received() if mails is None else mails:
         if mail.record_id in seen:
             continue
+        if mails is not None and mail.reply_only:
+            vendor_replies.consume(s, mail)
+            seen.add(mail.record_id)
+            continue
+        original = mail
         if mail.item:
             mail = mail.model_copy(update={"text": gmail.reply_text(mail.text)})
         try:
             event, why = gmail.to_event(mail, state, read=_read if mails is None else None)
         except (ValueError, OverflowError):
             event, why = None, ""
+        # 항공 공지와 이미 문의 중인 업체는 기존 관문을 거친다. 추가 검색 결과는 새 예약으로 해석하지 않는다.
+        if (mails is not None and (event is None or event.type == "vendor_reply" and not accept(event, state))
+                and vendor_replies.consume(s, original)):
+            seen.add(mail.record_id)
+            continue
         if event is None and mail.verified:
             _booking_mail(s, mail, why, personal=mails is not None)
         elif event is not None and event.type == "flight_rebooked" and (notice := _rebooked(mail, state)):
@@ -172,8 +182,12 @@ def news(s: dict, *, mails: list[gmail.Mail] | None = None) -> Iterator[Event]:
 def _booking_mail(s: dict, mail: gmail.Mail, why: str, source: str = "email", *, personal: bool) -> None:
     """확인된 메일 중 일정 맞추기 대상: 예약 변경·취소·철회·장소 변경 메일(규칙)을 먼저 보고, 아니면 새 예약 메일(나중에 모델로 읽음).
     취소 메일에도 '예약'이란 말이 있어 새 예약으로 읽히지 않게 변경 규칙을 먼저 본다."""
-    notice = booking_sync.update_notice(f"{mail.subject}\n{mail.text}", s["state"], s.setdefault("provenance", {}),
+    body = vendor_replies.body_text(mail) if personal and s.get("vendor_links") else mail.text
+    text = f"{mail.subject}\n{body}"
+    notice = booking_sync.update_notice(text, s["state"], s.setdefault("provenance", {}),
                                         mail.received_at, "EVT-" + mail.record_id.upper(), item_id=mail.item, source=source)
+    if personal and notice and notice.kind in ("time_change", "place_change") and vendor_replies.change_request(text):
+        return
     if notice is not None:
         s.setdefault("booking_notices", []).append(notice)
     elif why.startswith("예약 메일"):

@@ -76,6 +76,7 @@ from reroute.pipeline import (
     slack_oauth,
     slack_source,
     slack_watch,
+    vendor_replies,
 )
 from reroute.pipeline.gmail import read_folder
 from reroute.pipeline.gmail_flow import _unrecorded, decide
@@ -532,7 +533,8 @@ def _gmail_news(s: dict, demo_key: str | None, mails=None, *, detected=(), plans
             # 업체 회신의 확정 시각·대안 시각·취소는 일정 맞추기로도 본다(문의 카드 판단은 위에서 그대로)
             notice = booking_sync.update_notice(event.body, s["state"], s.setdefault("provenance", {}), event.occurred_at,
                                                 event.event_id, item_id=event.item, source="vendor_reply")
-            if notice is not None:
+            if notice is not None and not (notice.kind in ("time_change", "place_change")
+                                           and vendor_replies.change_request(event.body)):
                 s.setdefault("booking_notices", []).append(notice)
     for flight_id in sorted(chains.unclear - waiting - s.get("cancelled_arrivals", set())):
         # 이번에 읽은 메일을 모두 이어 봐도 시각을 정하지 못했다: 이전 시각으로 안심시키지 않고 확인을 요청한다
@@ -561,11 +563,21 @@ def _booking_sync(s: dict, notices: list) -> None:
         s["cards"].pop(card_id, None)
         return pending.pop(card_id)
 
+    for cid, old in list(pending.items()):
+        if vendor_replies.invalidated(s, old):
+            close(cid)
+            for msg in s["chat"]:
+                if (msg.get("card") or {}).get("card_id") == cid:
+                    msg.pop("card")
+                    msg["text"] = "업체가 해당 시각은 불가능하다고 알려와 변경 제안을 닫았어요. 일정은 그대로예요."
+
     for notice in notices:
         if notice.event_id in seen:
             continue
         seen.add(notice.event_id)
         suggestion = booking_sync.plan(notice, state, provenance, _now(s))
+        if vendor_replies.invalidated(s, suggestion):
+            continue
         if suggestion.action == "merge":
             booking_sync.settle(provenance, suggestion)
             continue
@@ -665,6 +677,7 @@ def _initialize(s: dict, scenario_id: str, demo_key: str | None, memory: trip_me
                 s["saved_question"] = question
         if clock == "gmail" and not s["finished_at"]:
             s["gmail"] = True
+            s["vendor_links"] = archive.vendor_links
             # 복원 중에는 공용 수신함을 열지 않는다. 저장한 항공편으로 공항 감시를 이어간다.
             s["gmail_booking"] = personal_gmail.restored_booking(state)
         if not s.get("restoring") and scenario_id != "custom" and not archive.approved:
@@ -972,6 +985,8 @@ def _chat_news(s):
 def _trip(s: dict) -> dict:
     state = s["state"]
     extra = {}
+    if s.get("vendor_links") and not s.get("finished_at") and (replies := vendor_replies.summary(s, _now(s))):
+        extra["vendor_replies"] = replies
     if ride := trip_history.approved_ride(s):
         extra["approved_ride"] = ride.model_dump(mode="json")
     if _weather is not None and not s.get("finished_at") and weather_monitor.enabled():
@@ -2109,6 +2124,8 @@ def _confirm_booking(s: dict, body) -> JSONResponse:
     s["cards"].pop(body.card_id, None)
     if suggestion is None:
         raise HTTPException(404, "더 새 소식이 있어 이 카드는 닫혔어요. 최신 알림을 확인해 주세요.")
+    if body.ok and vendor_replies.invalidated(s, suggestion):
+        raise HTTPException(409, "업체가 해당 시각은 불가능하다고 알려왔어요. 최신 회신을 확인해 주세요.")
     status, next_card = 200, None
     if not body.ok:
         text = "취소했어요. 바뀐 것은 없어요."
@@ -2125,6 +2142,7 @@ def _confirm_booking(s: dict, body) -> JSONResponse:
         if new is None:
             status = 409
         else:
+            vendor_replies.record_approval(s, suggestion)
             s["state"] = new
             revised = _recalculate_after_chat_edit(s, before)
             if revised:
@@ -2555,6 +2573,7 @@ def create_trip(request: Request, body: CreateTripIn, demo_key: str | None = Dem
         s.update(gmail=True, clock="gmail", created_at=datetime.now(ZoneInfo(state.tz)))
         s["gmail_booking"] = gmail_api.trip_booking([m for m in mails if m.record_id in body.selected], state)
         if store:
+            s["vendor_links"] = vendor_replies.links(state, body.selected, mails)
             request.state.trip_revision = 0
             reviews = []
             for card in cards:
