@@ -11,6 +11,7 @@ export function ChangeReview({ review, busy, onAction }: Props) {
   const { status, entries } = review
   if (status === 'dismissed' || !entries.length) return null
   const firstNote = entries.findIndex(entry => !entry.action)
+  const canReview = status === 'available' || status === 'retry'
   return (
     <section className="box mt-4 space-y-3 break-keep" aria-label="변경 소식 함께 검토">
       <h3 className="text-base font-bold">{status === 'ready' ? '루티가 제안하는 확인 순서' : '확인이 필요한 변경 소식'}</h3>
@@ -23,13 +24,14 @@ export function ChangeReview({ review, busy, onAction }: Props) {
           </li>
         ))}
       </ol>
-      {status === 'available' && <p className="sub">이번 검토에만 변경 종류, 같은 일정인지 여부, 필수 여부와 가능한 조치를 외부 AI(OpenAI 또는 Anthropic)에 보내요. 메일과 대화 원문은 보내지 않아요.</p>}
+      {status === 'retry' && <p role="status">검토를 마치지 못했어요. 잠시 후 다시 시도해 주세요.</p>}
+      {canReview && <p className="sub">이번 검토에만 변경 종류, 같은 일정인지 여부, 필수 여부와 가능한 조치를 외부 AI(OpenAI 또는 Anthropic)에 보내요. 메일과 대화 원문은 보내지 않아요.</p>}
       {status === 'hold' && <p className="sub">대응 순서를 정하지 못했어요. 위 내용을 직접 확인해 주세요.</p>}
       {status === 'running' && <p role="status">변경 소식을 함께 검토하고 있어요.</p>}
       {status === 'ready' && <p className="sub">일정은 그대로예요. 변경할 때는 각 카드에서 최신 내용을 확인하고 승인해 주세요.</p>}
       <div className="flex flex-wrap items-center gap-x-3">
-        {status === 'available' && <button type="button" className="min-h-11 rounded-xl bg-primary px-4 text-sm font-bold text-white" disabled={busy}
-          onClick={() => onAction('review')}>동의하고 대응 순서 보기</button>}
+        {canReview && <button type="button" className="min-h-11 rounded-xl bg-primary px-4 text-sm font-bold text-white" disabled={busy}
+          onClick={() => onAction('review')}>{status === 'retry' ? '동의하고 다시 검토하기' : '동의하고 대응 순서 보기'}</button>}
         <button type="button" className="min-h-11 text-sm text-sub underline underline-offset-4" disabled={busy} onClick={() => onAction('dismiss')}>이번 안내 닫기</button>
       </div>
     </section>

@@ -1,12 +1,14 @@
 """#354 여러 출처의 변경을 함께 검토한다. 모델에는 분류와 선택 번호만 보낸다."""
+import json
 from dataclasses import asdict, dataclass
 from zoneinfo import ZoneInfo
 
+from langchain.agents.middleware import wrap_tool_call
 from langchain_core.tools import StructuredTool
 from langsmith import tracing_context
 from pydantic import BaseModel, ConfigDict, Field
 
-from reroute.agent import agent, gmail_priority, indoor_chat
+from reroute.agent import agent, gmail_priority, indoor_chat, routie
 from reroute.pipeline import slack_cards
 from reroute.tools import calc, schedule, weather
 from reroute.tools.timeutil import as_utc, parse_aware
@@ -34,6 +36,19 @@ class Signal:
     target: str
     choices: tuple[str, ...]
     essential: bool = False
+    days: tuple[str, str] | None = None  # 현지 날짜 범위는 서버에서만 비교한다.
+
+
+def _days(state, *stamps):
+    zone = ZoneInfo(state.tz)
+    dates = [parse_aware(t).astimezone(zone).date().isoformat() for t in stamps if t]
+    return (min(dates), max(dates)) if dates else None
+
+
+def _overlap(left, right):
+    if not left.days or not right.days:
+        return True  # 날짜를 모르면 이동 보류를 유지한다.
+    return left.days[0] <= right.days[1] and right.days[0] <= left.days[1]
 
 
 def _arrivals(s, items):
@@ -92,7 +107,8 @@ def _weather(s, items, now):
         notice = indoor_chat._notice(state, item)
         note, blocked = weather.option_check(state, item, parse_aware(item.at), now)
         if blocked:
-            yield Signal("restricted", f"{item.display_name} · {note}", item.id, ("pause",))
+            yield Signal("restricted", f"{item.display_name} · {note}", item.id, ("pause",),
+                         days=_days(state, item.at, indoor_chat._end(item)))
             continue
         advice = s.get("rain_advice", {}).get(item.id)
         if not (notice and item.id in notice.get("weather_items", ()) and advice and note
@@ -107,7 +123,8 @@ def _weather(s, items, now):
                     and not weather.option_check(state, item, parse_aware(at), now)[1]):
                 choices.append("time")
                 note += f" · {at[11:16]} 후보"
-        yield Signal("weather", f"{item.display_name} · {note}", item.id, tuple(choices))
+        yield Signal("weather", f"{item.display_name} · {note}", item.id, tuple(choices),
+                     days=_days(state, item.at, indoor_chat._end(item), at if "time" in choices else None))
 
 
 def collect(s, slack, now):
@@ -115,17 +132,19 @@ def collect(s, slack, now):
     if s.get("finished_at"):
         return []
     state = s["state"]
-    items = {i.id: i for i in state.items if i.status != "cancelled"}
+    all_items = {i.id: i for i in state.items}
+    items = {key: i for key, i in all_items.items() if i.status != "cancelled"}
     rows = [*_weather(s, items, now), *_arrivals(s, items)]
     for cid, suggestion in s.get("booking_suggestions", {}).items():
         if cid not in s.get("cards", {}) or not suggestion.needs_card:
             continue
-        item = items.get(suggestion.item_id)
+        item = (all_items if suggestion.action == "restore" else items).get(suggestion.item_id)
         if suggestion.revision is not None and (not item or item.revision != suggestion.revision):
             continue
         kind = "vendor" if suggestion.notice and suggestion.notice.source == "vendor_reply" else "booking"
         source = "업체 회신" if kind == "vendor" else "예약 메일"
-        rows.append(Signal(kind, f"{source} · {item.display_name if item else '예약'} 변경 확인",
+        label = "복원 확인" if suggestion.action == "restore" else "변경 확인"
+        rows.append(Signal(kind, f"{source} · {item.display_name if item else '예약'} {label}",
                            suggestion.item_id or cid, ("booking", "verify")))
     for item in items.values():
         status = getattr(item, "vendor_status", None)
@@ -141,12 +160,19 @@ def collect(s, slack, now):
     for proposal in state.proposals:
         if proposal.status != "pending_approval":
             continue
-        options = [a for step in s["steps"] if step["shown"].get("proposal_id") == proposal.proposal_id
-                   for a in step["shown"].get("alternatives", []) if a.get("pass") and a.get("id") == proposal.alternative_id]
-        if options:
-            option = options[0]
+        for step in s["steps"]:
+            shown = step["shown"]
+            if shown.get("proposal_id") != proposal.proposal_id:
+                continue
+            option = next((a for a in shown.get("alternatives", [])
+                           if a.get("pass") and a.get("id") == proposal.alternative_id), None)
+            if not option:
+                continue
+            start = option.get("depart") or (step.get("news") or {}).get("after")
             rows.append(Signal("pending", f"승인 대기 중인 이동 대안 · {option['cost']:,}원 · 환승 {option['transfers']}회",
-                               proposal.proposal_id, ("transport", "verify")))
+                               proposal.proposal_id, ("transport", "verify"),
+                               days=_days(state, start, option.get("arrive"))))
+            break
     return list(dict.fromkeys(rows))
 
 
@@ -157,7 +183,9 @@ def fingerprint(s, rows):
         "rows": [asdict(row) for row in rows],
         "items": [(i.id, i.status, i.revision) for i in state.items],
         "options": state.traveler,
-        "bookings": sorted(s.get("booking_suggestions", {})),
+        # 기존 카드에 취소 메일이 합쳐져도 ID는 그대로다. 내용은 서버에서 해시에만 사용한다.
+        "bookings": {cid: json.dumps(asdict(card), sort_keys=True, default=str)
+                     for cid, card in s.get("booking_suggestions", {}).items()},
         "slack": sorted(s.get("slack_pending", {}).values()),
         "proposals": [(p.proposal_id, p.status) for p in state.proposals],
     })
@@ -178,9 +206,17 @@ class ResponsePlan(BaseModel):
 _PROMPT = """여행 변경에 어떻게 대응할지 우선순위대로 한 묶음으로 제안한다.
 read_changes로 전체 변경 종류와 필수 일정을 확인한다. 필요에 따라 inspect_options로 각 번호의
 허용 조치를 조사한다. 선택하는 번호는 반드시 직접 조사하고 evidence와 action을 그대로 쓴다.
-restricted는 모두 맨 앞에서 pause로 보류한다. 같은 group의 일정은 조치를 하나만 고른다.
+pause_first가 참인 제한은 모두 맨 앞에서 pause로 보류한다. 같은 group의 일정은 조치를 하나만 고른다.
 시간 충돌이 있는 예약과 필수 일정을 우선한다. 예약 변경이나 발송은 하지 않는다.
 ResponsePlan의 picks에 우선할 서로 다른 번호와 조치를 담는다. 근거가 부족하면 빈 목록으로 보류한다."""
+
+
+@wrap_tool_call
+def _only_review_tools(request, handler):
+    """도구 목록에 없어도 모델이 임의로 생성한 task·파일 호출은 실행하지 않는다."""
+    if request.tool_call["name"] not in {"read_changes", "inspect_options"}:
+        raise RuntimeError("검토에 허용되지 않은 도구예요.")
+    return handler(request)
 
 
 def run(rows, limit, reserve=None):
@@ -189,18 +225,24 @@ def run(rows, limit, reserve=None):
     if not rows or len(rows) > MAX_SIGNALS or limit < 2:
         return result
     inspected = set()
-    restricted = any(r.kind in ("restricted", "unclear", "cancelled") for r in rows)
+    disrupted = any(r.kind in ("unclear", "cancelled") for r in rows)
+    restrictions = [r for r in rows if r.kind == "restricted"]
+    travel = [r for r in rows if r.kind in ("pending", "weather")]
+    required = {n for n, r in enumerate(rows, 1) if r.kind == "restricted"
+                and (not travel or any(_overlap(r, other) for other in travel))}
 
     targets = list(dict.fromkeys(r.target for r in rows))
 
     def read_changes() -> list:
         """변경 번호와 종류, 필수 여부를 확인한다."""
-        return [{"number": i, "kind": row.kind, "essential": row.essential, "group": targets.index(row.target) + 1}
+        return [{"number": i, "kind": row.kind, "essential": row.essential, "group": targets.index(row.target) + 1,
+                 "pause_first": i in required}
                 for i, row in enumerate(rows, 1)]
 
     def option(n):
         row = rows[n - 1]
-        forbidden = {"time", "indoor", "transport"} if restricted else set()
+        blocked = disrupted or any(_overlap(row, risk) for risk in restrictions)
+        forbidden = {"time", "indoor", "transport"} if blocked else set()
         if any(r.target == row.target and r.kind in ("slack", "booking", "vendor") for r in rows):
             forbidden.update(("time", "indoor", "contact"))
         return {"number": n, "evidence": f"{n}-{row.kind}", "actions": [a for a in row.choices if a not in forbidden]}
@@ -219,8 +261,10 @@ def run(rows, limit, reserve=None):
     try:
         with tracing_context(enabled=False):
             model = agent.make_model("replay", cache=False, timeout=8, max_retries=0)
+            allowed = {t.name for t in tools} | {ResponsePlan.__name__}
             graph = agent.build_agent(tools, response_format=ResponsePlan, model=model,
-                                      system_prompt=_PROMPT, max_calls=limit, reserve=reserve)
+                                      system_prompt=_PROMPT, max_calls=min(limit, MAX_CALLS), reserve=reserve,
+                                      extra_middleware=(routie._tool_filter(allowed), _only_review_tools))
             output = graph.invoke({"messages": [{"role": "user", "content": "이번 여행의 대응 순서를 검토해 주세요."}]},
                                   config={"callbacks": [counter]})
         result["tools"] = [m.name for m in output["messages"] if m.type == "tool"
@@ -230,7 +274,7 @@ def run(rows, limit, reserve=None):
             return result
         verified = []
         selected = set()
-        holds = {n for n, row in enumerate(rows, 1) if row.kind == "restricted"}
+        holds = required.copy()
         for pick in plan.picks:
             if pick.number not in inspected or (holds and pick.number not in holds):
                 return result
@@ -244,7 +288,9 @@ def run(rows, limit, reserve=None):
         if holds:
             return result
         result.update(status="ready", actions=verified)
-    except (agent.StructuredOutputError, ValueError, RuntimeError, StopIteration, TimeoutError, *agent.provider_errors()):
+    except agent.provider_errors():
+        result["status"] = "retry"
+    except (agent.StructuredOutputError, ValueError, RuntimeError, StopIteration):
         pass
     finally:
         result["calls"] = counter.n

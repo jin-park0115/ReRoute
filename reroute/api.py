@@ -256,23 +256,25 @@ def _news(state: TripState, event: Event, d: Decision) -> dict | None:
     '영향 없음'은 관문이 계산만 하고 impact를 넘기지 않아 같은 계산(_impacts)으로 다시 센다(AI 호출 0회).
     확인된 결항 소식은 앞선 지연 소식을 덮는다(결항 뒤에 "도착이 바뀌었어요"라고 하지 않게)."""
     if event.type == "flight_cancelled":
-        ok = event.sender_verified and d.decision != "silent_duplicate" and resolve_flight(state, event)
-        return {"flight": event.flight, "cancelled": True} if ok else None
+        flight = event.sender_verified and d.decision != "silent_duplicate" and resolve_flight(state, event)
+        return {"flight": event.flight, "flight_id": flight.id, "cancelled": True} if flight else None
     if event.type == "flight_change_unclear":  # 확인된 같은 편의 새 변경인데 시각을 못 읽음: 이전 소식으로 안심시키지 않는다
-        return {"flight": event.flight, "unclear": True} if event.sender_verified and resolve_flight(state, event) else None
+        flight = event.sender_verified and resolve_flight(state, event)
+        return {"flight": event.flight, "flight_id": flight.id, "unclear": True} if flight else None
     if (event.type != "flight_arrival_changed" or not (event.before and event.after) or d.decision == "silent_duplicate"
-            or not resolve_flight(state, event)):
+            or not (flight := resolve_flight(state, event))):
         return None
     if d.decision == "hold" and not d.impact:
         # 확인된 최신 변경인데 영향 판단을 못 했으면 '확인 중'으로 남긴다: 이전 소식의 '다 지킬 수 있어요'로 안심시키지 않게.
         # 확인 안 된 발신자는 관문에서 막힌 소식이라 남기지 않는다
-        return ({"flight": event.flight, "before": event.before.isoformat(), "after": event.after.isoformat(),
+        return ({"flight": event.flight, "flight_id": flight.id,
+                 "before": event.before.isoformat(), "after": event.after.isoformat(),
                  "at_risk": [], "unknown": True} if event.sender_verified else None)
     impacts = [d.impact] if d.impact else _impacts(event, state)
     common = set.intersection(*(set(i.at_risk) for i in impacts))  # 수하물을 모르면 두 갈래 모두 위험한 것만
     unknown = (len({frozenset(i.at_risk) for i in impacts}) > 1
                or any(i.transfer_time_unknown or i.unconfirmed for i in impacts))
-    return {"flight": event.flight, "flight_id": resolve_flight(state, event).id,
+    return {"flight": event.flight, "flight_id": flight.id,
             "before": event.before.isoformat(), "after": event.after.isoformat(),
             "at_risk": [i for i in impacts[0].at_risk if i in common], "unknown": unknown}
 
@@ -847,6 +849,9 @@ def _trip(s: dict) -> dict:
                             # 모델을 부르지 않았거나(시연·한도) 실패해도 이미 지나는 일정은 알린다
                             if context := gmail_priority.inputs(event, state, {"pass": True}):
                                 notice["priority"] = gmail_priority.advice(context, plan)
+                        # 단일 편명의 확인 필요 응답은 기존 클라이언트 형식을 유지한다.
+                        if notice.get("unclear") and sum(getattr(i, "flight", None) == notice["flight"] for i in state.items) == 1:
+                            notice.pop("flight_id", None)
                         extra["gmail_monitor"]["notice"] = notice
                     break
         extra.update(instance_id=s["instance_id"], options=trip_memory.Memory.capture(state).options,
@@ -1023,7 +1028,8 @@ def review_changes(request: Request, body: ReviewIn, demo_key: str | None = Demo
         if body.action == "dismiss":
             s["change_response"] = {"key": body.key, "status": "dismissed"}
             return _trip(s)
-        if saved.get("key") == body.key and (saved["status"] != "running" or monotonic() < saved["until"]):
+        if (saved.get("key") == body.key and saved["status"] != "retry"
+                and (saved["status"] != "running" or monotonic() < saved["until"])):
             return _trip(s)
         token = uuid.uuid4().hex
         s["change_response"] = {"key": body.key, "status": "running", "token": token, "until": monotonic() + 60}

@@ -248,7 +248,7 @@ export interface GmailWatch { status: 'off' | 'active' | 'retry' | 'reconnect' |
 export interface ServerTrip extends Snapshot {
   response_review?: {
     key: string
-    status: 'available' | 'running' | 'ready' | 'hold' | 'dismissed'
+    status: 'available' | 'running' | 'ready' | 'hold' | 'retry' | 'dismissed'
     entries: { reason: string; action: string | null }[]
   }
   gmail_monitor?: { missing: string[]; watch?: GmailWatch; notice?: { flight: string; priority?: string; cancelled?: boolean; unclear?: boolean; before?: string; after?: string }; error?: 'reconnect' | 'unavailable' }

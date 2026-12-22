@@ -54,6 +54,131 @@ def request(c, panel, action="review", consent=True):
     return c.post("/trip/response", json={"key": panel["key"], "action": action, "consent": consent})
 
 
+@pytest.mark.parametrize("quota", [2, 5])
+def test_default_tools_cannot_start_unmetered_work(monkeypatch, quota):
+    from reroute.agent import routie
+
+    offered = set()
+    reserved = []
+
+    class Model(ScriptedModel):
+        def bind_tools(self, tools, **kwargs):
+            offered.update(routie._tool_name(t) for t in tools)
+            return self
+
+    def reserve():
+        if len(reserved) >= quota:
+            return False
+        reserved.append(1)
+        return True
+
+    script = [_call("task", {"description": "확인", "subagent_type": "general-purpose"})]
+    script.extend(_call("read_changes", i=str(i)) for i in range(2, 12))
+    monkeypatch.setattr(api.agent, "make_model", lambda *a, **kw: Model(messages=iter(script)))
+    result = response.run([response.Signal("weather", "비", "a", ("verify",))], 5, reserve)
+    assert result["calls"] == len(reserved) <= quota
+    assert offered == {"read_changes", "inspect_options", "ResponsePlan"}
+    assert result["status"] == "hold"
+
+
+@pytest.mark.parametrize("quota", [2, 8])
+def test_allowed_tool_loop_stops_at_lower_limit(monkeypatch, quota):
+    reserved = []
+
+    def reserve():
+        if len(reserved) >= quota:
+            return False
+        reserved.append(1)
+        return True
+
+    script = [_call("read_changes", i=str(i)) for i in range(10)]
+    monkeypatch.setattr(api.agent, "make_model", lambda *a, **kw: ScriptedModel(messages=iter(script)))
+    result = response.run([response.Signal("weather", "비", "a", ("verify",))], 10, reserve)
+    assert result["calls"] == len(reserved) == min(quota, 5)
+    assert result["status"] == "hold"
+
+
+def test_booking_pair_changes_key_while_reviewing(monkeypatch):
+    from reroute.pipeline import booking_sync
+
+    c, watch = _storm_room(monkeypatch, "S25")
+    watch.changes.clear()
+    s = api._S
+    item = next(i for i in s["state"].items if i.id == "APT-1")
+    notice = Notice("booking", "appointment", "예약", api._now(s), "new", reservation_id="private-new")
+    old = Suggestion("update", "시각 변경", item.id, item.revision, notice=notice)
+    s["booking_suggestions"] = {"same": old}
+    s["cards"]["same"] = api._booking_card(old)
+    panel = trip(c)["response_review"]
+
+    def combine():
+        cancel = Notice("cancel", "appointment", "취소", api._now(s), "old", reservation_id="private-old")
+        assert booking_sync.pair(old, Suggestion("cancel", "취소", notice=cancel), s["state"].tz)[0] == "keep"
+
+    history = scripted(monkeypatch, [(2, "booking", "booking")], before=combine)
+    assert request(c, panel).status_code == 412
+    latest = trip(c)["response_review"]
+    assert latest["key"] != panel["key"] and latest["status"] == "available"
+    assert "private-" not in str((history, latest))
+
+
+def test_only_current_restore_card_includes_cancelled_item(monkeypatch):
+    _, watch = _storm_room(monkeypatch, "S25")
+    watch.changes.clear()
+    s = api._S
+    item = next(i for i in s["state"].items if i.id == "APT-1")
+    item.status = "cancelled"
+    restore = Suggestion("restore", "대체 예약", item.id, item.revision)
+    s["booking_suggestions"] = {"restore": restore}
+    s["cards"]["restore"] = api._booking_card(restore)
+    rows = response.collect(s, None, api._now(s))
+    assert [(r.kind, r.target) for r in rows] == [("booking", item.id)]
+    item.revision += 1
+    assert not response.collect(s, None, api._now(s))
+
+
+@pytest.mark.parametrize("kind", ["flight_cancelled", "flight_change_unclear"])
+def test_repeated_flight_numbers_keep_resolved_booking(kind):
+    from datetime import timedelta
+
+    from reroute.tools.loader import load_scenario_inputs
+
+    state, (event, *_) = load_scenario_inputs("S1")
+    flight = next(i for i in state.items if i.type == "flight")
+    state.items.append(flight.model_copy(update={"id": "next", "arrive": event.before + timedelta(days=1)}))
+    event = event.model_copy(update={"type": kind, "after": None, "source": "email", "sender_verified": True})
+    news = api._news(state, event, SimpleNamespace(decision="hold"))
+    s = {"state": state, "steps": [{"news": news, "decision": "hold"}]}
+    row, = response.collect(s, None, event.occurred_at)
+    assert row.target == flight.id and row.kind == ("cancelled" if kind == "flight_cancelled" else "unclear")
+
+
+@pytest.mark.parametrize("day,expected", [(24, "hold"), (27, "ready")])
+def test_unrelated_day_does_not_block_transport(monkeypatch, day, expected):
+    _, watch = _storm_room(monkeypatch, "S1")
+    watch.changes.clear()
+    s = api._S
+    appt = next(i for i in s["state"].items if i.type == "appointment")
+    outdoor = appt.model_copy(update={"id": "walk", "weather_area": "애월", "outdoor": True,
+                                      "at": f"2027-05-{day}T21:30:00+09:00"})
+    s["state"].items.append(outdoor)
+    rows = response.collect(s, None, api._now(s))
+    kinds = [r.kind for r in rows]
+    picks = [(kinds.index("pending") + 1, "pending", "transport")]
+    if day == 24:
+        picks.insert(0, (kinds.index("restricted") + 1, "restricted", "pause"))
+    assert "restricted" in kinds
+    scripted(monkeypatch, picks)
+    assert response.run(rows, 5)["status"] == expected
+
+
+def test_compare_transport_and_contact_are_independent_suggestions(monkeypatch):
+    rows = [response.Signal("risk_appointment", "지각", "APT", ("contact", "verify")),
+            response.Signal("pending", "택시 비교", "proposal", ("transport", "verify"))]
+    scripted(monkeypatch, [(1, "risk_appointment", "contact"), (2, "pending", "transport")])
+    assert response.run(rows, 5)["actions"] == [(1, "contact"), (2, "transport")]
+
+
 def test_storm_alone_and_slack_hold(monkeypatch):
     c, _ = _storm_room(monkeypatch, "S28")
     view = trip(c)
@@ -154,9 +279,14 @@ def test_fallback_never_writes(monkeypatch, mode):
 
     monkeypatch.setattr(api.agent, "make_model", fail)
     result = request(c, panel).json()
-    assert result["response_review"]["status"] == "hold"
+    assert result["response_review"]["status"] == ("retry" if mode == "failure" else "hold")
     assert result["response_review"]["entries"] == panel["entries"]
     assert result["schedule_log"] == [] and api._used_today() == 0
+    if mode == "failure":
+        history = scripted(monkeypatch, [(1, "restricted", "pause")])
+        assert request(c, panel, consent=False).status_code == 422
+        assert trip(c)["response_review"]["status"] == "retry" and not history
+        assert request(c, panel).json()["response_review"]["status"] == "ready"
 
 
 def test_account_scope_and_revision(db, monkeypatch):  # noqa: F811

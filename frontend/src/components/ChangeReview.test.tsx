@@ -28,3 +28,9 @@ it('판단 보류 시 근거는 남기고 재호출하지 않는다', () => {
   expect(render('hold')).toContain('정하지 못했어요')
   expect(render('running')).not.toContain('동의하고')
 })
+
+it('호출이 실패한 경우에만 재동의 버튼을 보여 준다', () => {
+  expect(render('retry')).toContain('동의하고 다시 검토하기')
+  expect(render('retry')).toContain('외부 AI')
+  expect(render('hold')).not.toContain('다시 검토하기')
+})
