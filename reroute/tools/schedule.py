@@ -212,9 +212,16 @@ def _risk_note(before: TripState, after: TripState, item_id: str) -> tuple[str, 
     item = next((i for i in after.items if i.id == item_id), None)
     # 공항에서 바로 가면 맞지만 앞 일정을 거치면 늦는 경우는 이어지는 일정 안내(knock_on)가 까닭을 말한다
     # 공항에서 나오는 시각을 모를 때도 마찬가지다
-    direct = bool(exit_at) and not (getattr(item, "at", None) and as_utc(exit_at) <= as_utc(_local(item.at, after)))
+    at = getattr(item, "at", None) and _local(item.at, after)
+    direct = bool(exit_at) and not (at and as_utc(exit_at) <= as_utc(at))
     if item_id in new.at_risk and direct:
-        return f" 공항 출발 {_local(exit_at, after):%H:%M}보다 이르러{LATE_NOTE}", new.at_risk
+        depart = _local(exit_at, after)
+        # 비행기를 타기 전 약속은 도착 지연 때문에 못 간다고 단정하지 않는다
+        if not at or any(as_utc(at) < as_utc(getattr(f, "depart", None) or f.arrive) for f in _plan_flights(after)):
+            return f" 공항 출발 {depart:%H:%M}보다 이르러{LATE_NOTE}", new.at_risk
+        day = "" if at.date() == depart.date() else "%m/%d "
+        return (f" {at:%H:%M}에는 갈 수 없어요. 공항에서 {depart:{day}%H:%M}에 나올 예정이에요. "
+                "그 뒤 시각으로 다시 정해 주세요."), new.at_risk
     if exit_at and item and item.type == "appointment" and getattr(item, "at", None):
         depart = _local(exit_at, after)
         at = _local(item.at, after)
@@ -236,6 +243,11 @@ def _risk_note(before: TripState, after: TripState, item_id: str) -> tuple[str, 
     if old and item_id in old.at_risk and item_id not in new.at_risk:
         return " 지각 위험이 사라져요.", new.at_risk
     return "", new.at_risk
+
+
+def confirm_ask(r: Result, item_id: str, verb: str = "바꿀까요") -> str:
+    """확인 카드의 마지막 질문. 지킬 수 없는 시각이면 권하는 말로 들리지 않게 '그래도'를 붙인다."""
+    return f"{'그래도 ' if item_id in r.at_risk else ''}이렇게 {verb}?"
 
 
 def edit_item(state: TripState, item_id: str, changes: dict[str, Any], now: datetime,
@@ -309,7 +321,8 @@ def add_item(state: TripState, fields: dict[str, Any], now: datetime) -> Result:
     n = 1 + sum(1 for i in state.items if i.id.startswith("USR-"))
     item = Item(id=f"USR-{n}", type="appointment", name=fields["name"], at=_local(fields["at"], state).isoformat(),
                 duration_min=fields.get("duration_min") or DEFAULT_MIN, location=fields.get("location"),
-                added_by="chat", **{k: fields[k] for k in ("opens", "closes") if fields.get(k)})
+                added_by="chat", **{k: fields[k] for k in ("opens", "closes", "place_id", "place_category", "place_near",
+                                                                "kakao", "coords", "place_coords") if fields.get(k)})
     copy = state.model_copy(deep=True)
     copy.items.append(item)
     found = conflicts(copy, item, now)

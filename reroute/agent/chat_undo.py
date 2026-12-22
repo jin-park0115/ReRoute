@@ -72,6 +72,8 @@ def confirm(state: TripState, action: dict, now: datetime) -> schedule.Result:
         target.weather_area = place["weather_area"]
         target.place_coords = place["place_coords"]
         target.coords = place["coords"] or target.place_coords
+        for key, value in (place.get("picked") or {}).items():
+            setattr(target, key, value)
         if "duration_min" in place:  # 예전 기록에는 없다
             target.duration_min = place["duration_min"]
             if target.duration_min is None:

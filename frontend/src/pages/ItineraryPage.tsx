@@ -16,6 +16,12 @@ import { Timeline, type TimelineDay, type TimelineRow } from '../components/itin
 import { missedItems, needsNewTime } from '../services/alerts'
 import { API_URL, ApiError, deleteItem, roadPaths, type RoadLeg } from '../services/api'
 import { allMissCheckin, altCost, altName, altTravelMin, dayKey, dayLabel, delayWarning, hhmm, minutesBetween, won } from '../services/tripView'
+import type { Item } from '../types/records'
+
+/** 다시 연 여행에는 카카오 장소 ID만 남는다. 다시 찾지 못했으면 카카오맵에서 확인하게 한다 */
+const kakaoLink = (i: Item) => i.place_id?.startsWith('KAKAO-')
+  ? <a className="link" target="_blank" rel="noopener noreferrer" href={`https://place.map.kakao.com/${i.place_id.slice(6)}`}>카카오맵에서 장소 보기 ↗</a>
+  : undefined
 
 type Row = LineProps & { at: string; key: string; delayed?: boolean }
 
@@ -35,6 +41,19 @@ export function tripDates(first: string, last: string, tz: string) {
 
 export function selectDay(days: TimelineDay[], key: string | null) {
   return days.find((day) => day.key === key) ?? days[0]
+}
+
+const OUT = '-out' // '숙소에서 출발' 줄의 key: 숙소 ID + OUT
+
+/** 그날 아침 떠나는 숙소. 전날 체크인한 곳만 본다(며칠 더 묵는지는 모른다).
+ *  그날 첫 일정이 비행기이거나 그 숙소에 그날 도착하면 거기서 자지 않은 것이다 */
+export function morningHotel(items: Item[], day: TimelineDay, tz: string) {
+  const first = day.rows.find((x) => !x.muted)?.key
+  const next = items.find((i) => first === i.id || first?.startsWith(i.id + '-'))
+  if (!next || next.type === 'flight') return
+  const before = new Date(Date.parse(day.key) - 86_400_000).toISOString().slice(0, 10)
+  return items.find((i) => i.type === 'hotel' && i.status !== 'cancelled' && i.checkin_until
+    && dayKey(i.checkin_until, tz) === before && !day.rows.some((x) => x.key === i.id))
 }
 
 export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & { toast: (t: string) => void; onAdd?: () => void }) {
@@ -211,7 +230,7 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
       })
     } else if (i.type === 'appointment' && i.at) {
       rows.push({ key: i.id, at: i.at, icon, time: late ? old(i.at) : hhmm(i.at, tz), title: i.name,
-        detail: risk ? '새 시간 정하기 · 약속 상대에게 연락' : i.location === i.name ? undefined : i.location || (placePoint(i) ? '지도에서 위치 보기' : '장소 미정'),
+        detail: risk ? '새 시간 정하기 · 약속 상대에게 연락' : i.location === i.name ? undefined : i.location || (placePoint(i) ? '지도에서 위치 보기' : kakaoLink(i) ?? '장소 미정'),
         badge: risk || late ? { text: '연락 필요', tone: 'warn' } : i.schedule_change ? { text: i.schedule_change, tone: 'neutral' }
           : i.chat_edited && !i.added_by ? { text: '루티가 변경', tone: 'neutral' } : undefined,
         action: deleteAction })
@@ -273,29 +292,30 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
     return { key: d, date: `${month}.${day}/${weekday?.[0] ?? ''}`, // 5.24/월
       label: d === today ? '오늘' : d === tomorrow ? '내일' : '', rows: dayRows }
   })
-  const day = selectDay(days, selectedKey)
-  if (selectedKey !== (day?.key ?? null)) setSelectedKey(day?.key ?? null)
-  const dayNumber = day ? days.indexOf(day) + 1 : 0
+  const picked = selectDay(days, selectedKey)
+  if (selectedKey !== (picked?.key ?? null)) setSelectedKey(picked?.key ?? null)
+  const dayNumber = picked ? days.indexOf(picked) + 1 : 0
+  // 둘째 날은 전날 묵은 숙소에서 나선다. 출발 시각은 아래에서 도로 시간을 알 때만 적는다
+  const stay = picked && morningHotel(v.items, picked, tz)
+  const day: TimelineDay | undefined = picked && stay ? { ...picked, rows: [{
+    key: stay.id + OUT, at: picked.rows[0].at, icon: itemKind('hotel').icon, category: '숙소', time: '', title: '숙소에서 출발', detail: stay.name,
+  }, ...picked.rows] } : picked
   const mapTrip = canDelete && !grid && r.personalTrip?.scenario_id === 'custom' ? r.personalTrip.instance_id : undefined
   const missing = v.items.filter(i => i.type !== 'flight' && i.status !== 'cancelled' && !placePoint(i)
-    && day?.rows.some(row => !row.muted && row.key === i.id))
+    && day?.rows.some(row => !row.muted && (row.key === i.id || row.key === i.id + OUT)))
   const locating = !!mapTrip && missing.length > 0
   const lookup = useMapLocations(mapTrip, day?.key, missing)
   // 지도에만 쓸 사본이다. 일정·택시 견적·경로 요청에 실시간 좌표를 넘기지 않는다.
   const mapItems = v.items.map(i => lookup.picked[i.id] ? { ...i, place_coords: lookup.picked[i.id].point } : i)
-  const shownDay = day && { ...day, rows: day.rows.map(row => {
-    const place = lookup.picked[row.key]?.label ?? lookup.results[row.key]?.maps_query
-    return place && row.detail === '장소 미정' ? { ...row, detail: place === row.title ? undefined : place } : row
-  }) }
   const pins: Pin[] = (day?.rows ?? []).flatMap((x, k) => {
     if (x.muted || x.key === 'move') return []
-    const item = mapItems.find((i) => x.key === i.id) ?? v.items.find((i) => x.key === i.id + '-depart')
+    const item = mapItems.find((i) => x.key === i.id || x.key === i.id + OUT) ?? v.items.find((i) => x.key === i.id + '-depart')
     const ll = item?.type === 'flight' ? AIRPORTS[(x.key === item.id + '-depart' ? c?.booking_card?.origin : item.location) ?? ''] : placePoint(item)
     if (!ll) return []
     return [{ n: k + 1, key: x.key, label: typeof x.title === 'string' ? x.title : '', lat: ll[0], lng: ll[1], tone: x.delayed || x.badge?.tone === 'warn' ? 'warn' as const : undefined }]
   })
   // 일정 사이 선은 실제 도로 경로. 서버가 길을 못 찾은 구간은 선을 긋지 않는다
-  const knownPins = pins.filter(p => !lookup.picked[p.key]).slice(0, 12)
+  const knownPins = pins.filter(p => !lookup.picked[itemOf(p.key)?.id ?? p.key]).slice(0, 12)
   const pathKey = JSON.stringify(roadGroups(knownPins))
   const [road, setRoad] = useState<{ key: string; paths: MapProps['paths']; legs?: (RoadLeg | null)[] }>()
   useEffect(() => {
@@ -312,11 +332,20 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
       const a = knownPins[i], b = knownPins[i + 1]
       if (!leg || !a || !b || b.n !== a.n + 1) return
       const from = itemOf(a.key), to = itemOf(b.key)
-      if (!from || !to || from.type === 'flight' || to.type === 'flight' || from.type === 'hotel') return
+      if (!from || !to || from.type === 'flight' || to.type === 'flight' || (from.type === 'hotel' && !a.key.endsWith(OUT))) return
       if (ride?.meeting_ids.includes(a.key) || ride?.meeting_ids.includes(b.key)) return
       legs.set(a.key, leg)
     })
   }
+  const shownDay = day && { ...day, rows: day.rows.map((row, k) => {
+    const leg = row.key.endsWith(OUT) && legs.get(row.key)
+    if (leg) {
+      const at = new Date(Date.parse(day.rows[k + 1].at) - leg.minutes * 60_000).toISOString()
+      return { ...row, at, time: hhmm(at, tz) }
+    }
+    const place = lookup.picked[row.key]?.label ?? lookup.results[row.key]?.maps_query
+    return place && row.detail === '장소 미정' ? { ...row, detail: place === row.title ? undefined : place } : row
+  }) }
   const plan = status === 'approved' ? '변경한 이동 계획' : status === 'pending_approval' ? '이동편 승인 전' : '내 일정'
   const route = day && !grid ? groundRoute({ ...v, items: mapItems }, day, trip) : undefined
   const showMap = !grid && (pins.length > 0 || !!(route?.origin.point || route?.pickup?.point || route?.destination.point))

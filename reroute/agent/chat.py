@@ -1080,7 +1080,7 @@ def respond(intent: Intent, state: TripState, now: datetime | None = None,
                     out["reply"] = f"{note}. 시간 변경을 보류했어요."
                     return out
                 message = f"{r.message} {note}." if note else r.message
-                out["card"] = {"text": f"{message} 이렇게 바꿀까요?",
+                out["card"] = {"text": f"{message} {schedule.confirm_ask(r, intent.item_id)}",
                                "action": {"type": "edit_item", "item_id": intent.item_id, "changes": {"at": shown.at},
                                           "revision": seen.revision}}
                 if offer_options:
@@ -1091,7 +1091,8 @@ def respond(intent: Intent, state: TripState, now: datetime | None = None,
             if not r.ok:
                 out["reply"] = r.message
             else:
-                out["card"] = {"text": f"{r.message} 이렇게 추가할까요?", "action": {"type": "add_item", "item": item}}
+                out["card"] = {"text": f"{r.message} {schedule.confirm_ask(r, r.state.items[-1].id, '추가할까요')}",
+                               "action": {"type": "add_item", "item": item}}
         case "unclear" if pending and text is not None and not _about_pending(text, state):
             out["reply"] = HELP + "\n승인을 기다리는 제안도 있어요. 정하셨으면 '승인해줘' 또는 '거절할게'라고 말씀해 주세요."
         case "unclear" if pending:

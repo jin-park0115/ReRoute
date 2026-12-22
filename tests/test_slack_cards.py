@@ -402,7 +402,7 @@ def test_overlap_and_late_risk(room):
     change(w, after=ticket.at)
     assert "겹쳐" in notice(c)["blocked"] and "card" not in notice(c)
     change(w, "b", after=AT)
-    assert "지각 위험" in notice(c)["card"]["impact"]
+    assert "에는 갈 수 없어요" in notice(c)["card"]["impact"]
 
 
 MORNING = "2027-05-24T08:00:00+09:00"
