@@ -16,9 +16,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
+  pytest:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [schedule, trip, rest]
     env:
       LANGSMITH_TRACING: "false"
     steps:
@@ -30,7 +34,35 @@ jobs:
           cache-dependency-path: requirements*.txt
       - run: pip install -r requirements-dev.txt
       - run: ruff check .
-      - run: pytest
+        if: matrix.group == 'rest'
+      - name: Run pytest
+        shell: python
+        env:
+          GROUP: ${{ matrix.group }}
+        run: |
+          import os
+          import subprocess
+
+          # 오래 걸리는 파일만 따로 실행한다. 새 테스트는 기본 수집 대상인 rest에 포함된다.
+          groups = {
+              "schedule": ["tests/test_schedule_table.py"],
+              "trip": ["tests/test_chat.py", "tests/test_place_recommendations.py", "tests/test_trip_memory.py"],
+          }
+          group = os.environ["GROUP"]
+          if group == "rest":
+              args = [f"--ignore={path}" for paths in groups.values() for path in paths]
+          else:
+              args = groups[group]
+          subprocess.run(["pytest", *args], check=True)
+
+  # 기존 test 검사 이름을 유지하고 어느 묶음이든 실패하면 병합 검사에 반영한다.
+  test:
+    needs: pytest
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: test "${{ needs.pytest.result }}" = success
 
   # 키 유출 검사(#40): 공개 저장소라 한 번 올라간 키는 바로 도용된다. 외부 계정·유료 라이선스 없이 도는 공식 gitleaks 액션
   # (개인 계정 저장소는 라이선스 불필요). 오탐 허용 목록은 deploy/gitleaks.toml(이유는 그 파일 주석). 액션이 키 값을 가려서 찍는다.
