@@ -1239,6 +1239,50 @@ def test_personal_gmail_monitor_error_stays_in_request(db, personal_inbox, accou
     assert "gmail_monitor" not in str(db[0])
 
 
+def test_delay_mails_before_the_trip_stay_one_flight_with_the_latest_time(db, personal_inbox, monkeypatch):
+    """여행을 만들기 전에 받은 지연 공지 6통과 정정 1통. 항공편은 한 편이고 도착은 마지막 정정 시각이다."""
+    from reroute.agent import booking_extract as bx
+    from reroute.pipeline import gmail as mailbox
+
+    def moved(before, after):
+        return f"2027년 1월 15일 RR901편 제주 도착 예정 시각이 {before}에서 {after}으로 변경되었습니다."
+
+    rows = [("리루트항공 예약이 확정되었습니다 (RR901)", ("편명: RR901 김포(GMP) → 제주(CJU)\n"
+             "출발: 2027년 1월 15일 09:30\n도착: 2027년 1월 15일 10:40"), "10:40"),
+            ("RR901 추가 지연 안내 · 제주공항 강풍", moved("10:50", "13:10"), "13:10"),
+            ("RR901 flight delay update",
+             "Flight RR901 arrival in Jeju on January 15, 2027 has changed from 10:50 to 13:10.", "13:10"),
+            ("RR901 출발 지연 안내 (+10분)", moved("10:40", "10:50"), "10:50"),
+            ("RR901 장시간 지연 및 대체편 안내", moved("13:10", "20:40"), "20:40"),
+            ("RR901 추가 지연 안내 · 재발송", moved("10:50", "13:10"), "13:10"),
+            ("RR901 추가 지연 · 야간 도착 안내", moved("20:40", "22:30"), "22:30"),
+            ("RR901 운항 시각 정정 · 제주 20:40 도착", moved("22:30", "20:40"), "20:40")]
+    mails = [mailbox.Mail(record_id=f"mail-late-{i}", sender="항공사", verified=True, signed=True, subject=subject,
+                          text=text, received_at=datetime.fromisoformat(f"2026-12-21T14:0{i}:00+09:00"))
+             for i, (subject, text, _) in enumerate(rows)]
+
+    def ai(mail):  # 실제로 있었던 오독: 공지의 새 도착 시각을 항공권으로 읽는다
+        def v(value):
+            return bx.Value(value=value, quote=next(line for line in mail.text.splitlines() if value in line))
+        return bx.Reading(kind="flight", flight=v("RR901"), title=v("RR901"), time=v(rows[mails.index(mail)][2]),
+                          date=v("January 15, 2027" if "Flight" in mail.text else "2027년 1월 15일"),
+                          location=v("제주(CJU)" if "CJU" in mail.text else "Jeju" if "Jeju" in mail.text else "제주"))
+
+    monkeypatch.setattr(api, "_booking_ai", lambda: ai)
+    monkeypatch.setattr(api.personal_gmail, "_AI_READ", {})
+    monkeypatch.setattr(api.personal_gmail, "inbox", lambda request, store, news=None: [
+        m for m in mails if not news or m.record_id not in news.seen])
+    c, period = start(), {"start": "2027-01-15", "end": "2027-01-16"}
+    gmail(c, "fake-A")
+    card, = c.get("/bookings", params=period).json()["cards"]
+    made = c.post("/trip", json={"selected": {card["id"]: {}}, **period})
+    assert made.is_success, made.text
+    c.headers["X-Trip-Id"] = made.json()["instance_id"]
+    opened = trip(c)
+    assert [i["arrive"][11:16] for i in opened["items"] if i["type"] == "flight"] == ["10:40"]
+    assert opened["gmail_monitor"]["notice"]["after"] == "2027-01-15T20:40:00+09:00"
+
+
 def test_gmail_token_stays_on_server_behind_httponly_cookie(db, personal_inbox, monkeypatch):
     from reroute import gmail_session
 

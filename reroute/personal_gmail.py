@@ -166,9 +166,13 @@ _AI_READ: dict[str, bx.Reading | None] = {}  # ponytail: 프로세스 메모리(
 
 
 def not_new_booking(mail: gmail.Mail) -> bool:
-    """회신·취소·변경 메일은 새 예약으로 읽지 않는다(변경은 일정 맞추기가 따로 본다)."""
-    return bool(re.match(r"^\s*(re|답장|회신)\s*:", mail.subject, re.IGNORECASE)
-                or re.search(r"취소|결항|변경|정정|cancel|reschedul", mail.subject, re.IGNORECASE))
+    """회신·취소·변경·지연 메일은 새 예약으로 읽지 않는다(변경은 일정 맞추기가 따로 본다).
+    지연 공지를 예약으로 읽으면 같은 편이 여러 장이 되어 어느 예약의 소식인지 정하지 못한다."""
+    if (re.match(r"^\s*(re|답장|회신)\s*:", mail.subject, re.IGNORECASE)
+            or re.search(r"취소|결항|변경|정정|지연|cancel|reschedul|delay", mail.subject, re.IGNORECASE)):
+        return True
+    event, _ = gmail.to_event(mail, load_trip_state())  # 제목이 평범해도 본문이 항공편 시각 변경·결항이면 공지다
+    return event is not None and event.type.startswith("flight_")
 
 
 def reading(mail: gmail.Mail, ai=None) -> bx.Reading | None:
