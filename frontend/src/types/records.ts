@@ -269,10 +269,20 @@ export interface TaxiEstimate {
 
 export interface GmailWatch { status: 'off' | 'active' | 'retry' | 'reconnect' | 'unavailable'; version?: string; until?: number }
 
+interface GmailFlightNotice {
+  flight: string; flight_id?: string; priority?: string; cancelled?: boolean; unclear?: boolean
+  before?: string; after?: string; warnings?: Record<string, string>
+}
+
 export interface ServerTrip extends Snapshot {
-  gmail_monitor?: { missing: string[]; watch?: GmailWatch; notice?: { flight: string; priority?: string; cancelled?: boolean; unclear?: boolean; before?: string; after?: string }; error?: 'reconnect' | 'unavailable' }
+  gmail_monitor?: {
+    missing: string[]; watch?: GmailWatch; checking?: boolean; error?: 'reconnect' | 'unavailable'
+    notice?: GmailFlightNotice
+    notices?: GmailFlightNotice[]
+  }
   taxi_airports?: Record<string, string>
   has_place_taxi?: boolean
+  vendor_replies?: { item_id: string; name: string; received: string; messages: string[] }[]
   airport_taxi?: TaxiEstimate
   airport_taxi_notice?: string
   label?: string

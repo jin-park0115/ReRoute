@@ -21,7 +21,7 @@ from email.utils import parseaddr, parsedate_to_datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from reroute.tools import clock
 from reroute.tools.loader import DATA, ROOT, load_trip_state
@@ -65,6 +65,9 @@ class Mail(BaseModel):
     subject: str
     text: str
     received_at: datetime
+    sender_key: str = Field(default="", exclude=True)
+    thread_key: str = Field(default="", exclude=True)
+    reply_only: bool = Field(default=False, exclude=True)
 
 
 def load_senders() -> dict[str, dict]:
@@ -90,6 +93,7 @@ def parse_mail(raw: bytes, senders: dict[str, dict]) -> Mail:
         record_id="mail-" + hashlib.sha256(str(msg["Message-ID"] or raw[:500]).encode()).hexdigest()[:12],
         sender=info["label"] if info and signed else "미확인 발신자",  # 사칭 메일에 업체 이름을 붙이지 않는다
         verified=bool(info) and signed,
+        sender_key=hashlib.sha256(addr.encode()).hexdigest() if info and signed else "",
         signed=signed,
         item=item,
         subject=subject,

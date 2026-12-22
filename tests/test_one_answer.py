@@ -641,3 +641,14 @@ def test_rental_closing_time_after_midnight_is_not_already_closed(deadline, clos
     car, = state.items
     assert (car.pickup_at[8:16], car.closes) == ("15T14:30", closes)
     assert local_time(date(2027, 1, 15), car.closes, "Asia/Seoul") > datetime.fromisoformat(car.pickup_at)
+
+
+def test_a_late_item_outside_the_mail_window_is_still_said():
+    """항공사 메일 경고는 새 도착 무렵까지만 본다. 다음 날 일정이 계산에서 늦으면 답에서 빠지지 않는다."""
+    state = _state()
+    flight = next(i for i in state.items if i.type == "flight")
+    next(i for i in state.items if i.id == "APT-1").at = "2027-05-25T10:00:00+09:00"
+    news = {"flight": flight.flight, "flight_id": flight.id, "before": "2027-05-24T18:00:00+09:00", "after": "2027-05-24T20:30:00+09:00",
+            "at_risk": ["CAR-1", "APT-1"], "warnings": {"CAR-1": "픽업 시각 초과"}, "revisions": {}}
+    head = chat.status_text(state, None, news).split("\n")[0]
+    assert "(픽업 시각 초과), 친구와 저녁 약속이에요" in head

@@ -1,6 +1,7 @@
 import { ChevronRight, LoaderCircle, RotateCcw, ArrowUp, ArrowDown, CarTaxiFront, CalendarClock, BedDouble, CarFront, Route, Undo2 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { FlightNotice } from '../components/bookings/GmailNotice'
+import { VendorReplies as GmailReplies } from '../components/bookings/VendorReplies'
 import { createPortal } from 'react-dom'
 import { ChatLog, UserBubble } from '../components/chat/ChatLog'
 import { chooseRoutie, myRoutie, Routie, ROUTIE_NAMES, type RoutieSheet } from '../components/chat/Routie'
@@ -251,6 +252,7 @@ export function ChatPage({ headerSlot, r, go, askBooking, onReselect, onConnect,
         </div>}
         {trip?.expires_at && <p className="sub text-center">종료된 여행이에요. {new Date(trip.expires_at).toLocaleDateString('ko-KR')}에 삭제돼요.</p>}
         {trip?.gmail_monitor && <FlightNotice monitor={trip.gmail_monitor} />}
+        <GmailReplies replies={trip?.vendor_replies} />
 
         {!API_URL && <div className="box"><b>지금은 루티와 대화할 수 없어요</b><p className="sub">서버에 연결되어 있지 않아요. 다른 화면은 그대로 볼 수 있어요.</p></div>}
         {trip && !linked && <p className="box text-sm">다른 화면과 서버의 진행 단계가 달라요. 여기서 바꾼 내용은 다른 화면에 반영되지 않아요.</p>}

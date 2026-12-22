@@ -1,7 +1,7 @@
 // 홈 화면 알림. 서버 reroute/alerts.py와 같은 규칙으로 기록(steps)에서 만든다: 녹화 재생에도 서버가 없어서.
 // 규칙을 바꾸면 둘 다 고친다. 알릴 일이 생기면 열고, 대안을 고르거나(승인·거절) 답하면 닫는다.
 import type { Item, Run, Step } from '../types/records'
-import { hhmm, type TripView } from './tripView'
+import { duration, hhmm, minutesBetween, type TripView } from './tripView'
 
 export type AlertKind = 'risk' | 'question' | 'unresolved'
 export type AlertTarget = 'alternatives' | 'messages' | 'chat' | 'home'
@@ -28,9 +28,13 @@ const names = (items: Item[], ids: string[]) =>
 function flightDetail(step: Step, tz: string) {
   const e = step.event
   if (e.type !== 'flight_arrival_changed' || !e.before || !e.after) return ''
-  const min = Math.round((Date.parse(e.after) - Date.parse(e.before)) / 60000)
-  const change = min > 0 ? `${min}분 지연` : min < 0 ? `${-min}분 당겨짐` : '시각 변경'
-  return `${e.flight ?? '항공편'} ${change} · 도착 ${hhmm(e.before, tz)} → ${hhmm(e.after, tz)}`
+  // 바로 앞 소식이 아니라 예약한 도착과 비교한다: 22:30 지연이 20:40으로 줄어도 10:40 예약보다는 늦은 것이다
+  const booked = step.items.find((i) => i.type === 'flight' && i.flight === e.flight && i.arrive
+    && Math.abs(Date.parse(i.arrive) - Date.parse(e.before!)) < 86_400_000)?.arrive
+  const from = booked && Date.parse(booked) !== Date.parse(e.after) ? booked : e.before
+  const min = minutesBetween(from, e.after)
+  const change = min ? `${duration(min)} ${min > 0 ? '지연' : '당겨짐'}` : '시각 변경'
+  return `${e.flight ?? '항공편'} ${change} · 도착 ${hhmm(from, tz)} → ${hhmm(e.after, tz)}`
 }
 
 /** pos번째 이벤트까지 처리한 뒤의 알림 기록 전체(닫힌 것 포함), 먼저 연 순서 */

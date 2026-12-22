@@ -76,6 +76,7 @@ from reroute.pipeline import (
     slack_oauth,
     slack_source,
     slack_watch,
+    vendor_replies,
 )
 from reroute.pipeline.gmail import read_folder
 from reroute.pipeline.gmail_flow import _unrecorded, decide
@@ -150,6 +151,7 @@ async def trip_revision(request: Request, call_next):
 _ORIGINS = ("http://localhost:5173", "http://127.0.0.1:5173", "https://reroute-demo.vercel.app")
 app.add_middleware(CORSMiddleware, allow_origins=list(_ORIGINS),
                    allow_methods=["*"], allow_headers=["*"], expose_headers=["X-Trip-Revision"])
+DEMO_REPLY_SCENARIOS = ("S1", "S5", "S34")  # 렌터카 회신을 시연 기록으로 재생하는 예제
 _S: dict[str, Any] = {}  # scenario_id, mode, state, steps, seq, scenario_time, started
 _weather: weather_monitor.Monitor | None = None
 
@@ -521,7 +523,8 @@ def _gmail_news(s: dict, demo_key: str | None, mails=None, *, detected=(), plans
         plan = (plans or {}).get(event.source_record_id)
         if plan and (saved := s.get("gmail_priorities", {}).get(event.source_record_id)) and not saved[1]:
             s["gmail_priorities"][event.source_record_id] = (saved[0], plan)
-        if event.event_id in closed or event.source_record_id in seen:
+        # 끝난 제안의 공지도 이어 보기에는 넣는다. 빼면 뒤 공지가 끊겨 지금 추천까지 사라진다
+        if event.source_record_id in seen or event.event_id in closed and not notice_chain.linkable(event):
             seen.add(event.source_record_id)
             continue
         if (mails is not None and event.type in ("flight_arrival_changed", "flight_cancelled") and event.before
@@ -549,7 +552,8 @@ def _gmail_news(s: dict, demo_key: str | None, mails=None, *, detected=(), plans
             # 업체 회신의 확정 시각·대안 시각·취소는 일정 맞추기로도 본다(문의 카드 판단은 위에서 그대로)
             notice = booking_sync.update_notice(event.body, s["state"], s.setdefault("provenance", {}), event.occurred_at,
                                                 event.event_id, item_id=event.item, source="vendor_reply")
-            if notice is not None:
+            if notice is not None and not (notice.kind in ("time_change", "place_change")
+                                           and vendor_replies.change_request(event.body)):
                 s.setdefault("booking_notices", []).append(notice)
     for flight_id in sorted(chains.unclear - waiting - s.get("cancelled_arrivals", set())):
         # 이번에 읽은 메일을 모두 이어 봐도 시각을 정하지 못했다: 이전 시각으로 안심시키지 않고 확인을 요청한다
@@ -578,11 +582,21 @@ def _booking_sync(s: dict, notices: list) -> None:
         s["cards"].pop(card_id, None)
         return pending.pop(card_id)
 
+    for cid, old in list(pending.items()):
+        if vendor_replies.invalidated(s, old):
+            close(cid)
+            for msg in s["chat"]:
+                if (msg.get("card") or {}).get("card_id") == cid:
+                    msg.pop("card")
+                    msg["text"] = "업체가 해당 시각은 불가능하다고 알려와 변경 제안을 닫았어요. 일정은 그대로예요."
+
     for notice in notices:
         if notice.event_id in seen:
             continue
         seen.add(notice.event_id)
         suggestion = booking_sync.plan(notice, state, provenance, _now(s))
+        if vendor_replies.invalidated(s, suggestion):
+            continue
         if suggestion.action == "merge":
             booking_sync.settle(provenance, suggestion)
             continue
@@ -654,6 +668,9 @@ def _initialize(s: dict, scenario_id: str, demo_key: str | None, memory: trip_me
         state.traveler.pop("food_taste", None)
     else:
         state, events = load_scenario_inputs(scenario_id)
+        # 승인 뒤의 Slack 대화는 여기서 처리하지 않고, 화면에서 예제 채널 감지를 시작하면 차례로 들려준다(S34)
+        answered = next((i for i, e in enumerate(events) if e.source == "user"), len(events))
+        s["slack_talk"] = tuple(e for e in events[answered:] if e.source == "slack")
     if archive:
         try:
             archive.restore(state)
@@ -680,6 +697,7 @@ def _initialize(s: dict, scenario_id: str, demo_key: str | None, memory: trip_me
                 s["saved_question"] = question
         if clock == "gmail" and not s["finished_at"]:
             s["gmail"] = True
+            s["vendor_links"] = archive.vendor_links
             # 복원 중에는 공용 수신함을 열지 않는다. 저장한 항공편으로 공항 감시를 이어간다.
             s["gmail_booking"] = personal_gmail.restored_booking(state)
         if not s.get("restoring") and scenario_id != "custom" and not archive.approved:
@@ -827,6 +845,8 @@ def _session_body(request: Request, demo_key: str | None, reset_id: str | None =
             if s.pop("refresh_preferences", False):
                 _refresh_preferences(s)
             if s.get("gmail") and not s.get("finished_at"):
+                if poll:
+                    s["gmail_checked"] = not getattr(request.state, "gmail_error", None)
                 if watch:
                     s["gmail_watch"] = watch
                 else:
@@ -864,10 +884,11 @@ def _user_event(s: dict, type_: str, **fields) -> Decision:
     if (type_ == "user_answer" and fields.get("field") == "traveler.checked_bag" and "instance_id" in s
             and previous_bag is None and s["state"].traveler.get("checked_bag") is not None):
         s["overrides"].add("checked_bag")
-    if decision.decision == "apply_approved" and s["scenario_id"] in ("S1", "S5"):
+    if decision.decision == "apply_approved" and s["scenario_id"] in DEMO_REPLY_SCENARIOS:
+        proposal = find_proposal(s["state"], event.proposal_ref)  # 화면은 "first_proposal"을 보낸다
         for item in s["state"].items:
             if (item.id == "CAR-1" and getattr(item, "vendor_status", None) == "waiting"
-                    and item.vendor_proposal_id == fields.get("proposal_ref") and not getattr(item, "vendor_history", None)):
+                    and item.vendor_proposal_id == proposal.proposal_id and not getattr(item, "vendor_history", None)):
                 # 로컬 시연은 초기화 뒤 제안 ID가 같을 수 있어 요청마다 별도 ID를 쓴다.
                 item.demo_request_id = uuid.uuid4().hex
     return decision
@@ -919,9 +940,70 @@ def _unclear_flight(s: dict, event: Event) -> bool:
     return bool(flight and "gmail_chains" in s and flight.id in s["gmail_chains"].unclear)
 
 
+def _flight_updates(s):
+    """같은 예약의 최신 유효 소식만 남긴다. 공항 공지도 해당 편의 메일만 대체한다."""
+    seen = set()
+    for step in reversed(s["steps"]):
+        if not step.get("news") or step["decision"] == "silent_duplicate":
+            continue
+        e = step.get("event", {})
+        if e.get("source") not in ("email", "kac"):
+            continue
+        event = Event.model_validate(e)
+        if event.event_id.endswith(_CHECK) and not _unclear_flight(s, event):
+            continue
+        flight = resolve_flight(s["state"], event)
+        if not flight or flight.id in seen:
+            continue
+        seen.add(flight.id)
+        news = dict(step["news"])
+        if event.source == "email" and not news.get("unclear"):
+            news["flight_id"] = flight.id
+            if news.get("before"):
+                news["before"] = parse_aware(flight.arrive).isoformat()
+            news["warnings"] = gmail_priority.warnings(s["state"], flight, news)
+        elif sum(getattr(i, "flight", None) == event.flight for i in s["state"].items) > 1:
+            news["flight_id"] = flight.id
+        elif news.get("unclear"):
+            # 복원한 내부 기록에 ID가 있어도 단일 편명의 확인 필요 응답 형식은 유지한다.
+            news.pop("flight_id", None)
+        yield event, news
+
+
+def _gmail_notices(s, monitor):
+    notices = []
+    for event, notice in _flight_updates(s):
+        if event.source != "email":
+            continue
+        if saved := s.get("gmail_priorities", {}).get(event.source_record_id):
+            summary, plan = saved
+            if context := gmail_priority.inputs(summary, s["state"], {"pass": True}):
+                notice["priority"] = gmail_priority.advice(context, plan)
+        notices.append(notice)
+    if notices:
+        monitor["notice"] = notices[0]
+    if len(notices) > 1:
+        # 기존 화면에는 모든 일정 경고를, 편별 안내에는 그 편의 근거만 준다.
+        warnings = {k: v for n in reversed(notices) for k, v in n.get("warnings", {}).items()}
+        monitor.update(notices=notices, notice={**notices[0], "warnings": warnings})
+
+
+def _chat_news(s):
+    if s.get("gmail") and "instance_id" in s:
+        updates = [news for _, news in _flight_updates(s)]
+        if len(updates) > 1:
+            return {**updates[0], "flights": updates}
+        return updates[0] if updates else None
+    return next((step["news"] for step in reversed(s["steps"]) if "news" in step
+                 and (not step.get("event", {}).get("event_id", "").endswith(_CHECK)
+                      or _unclear_flight(s, Event.model_validate(step["event"])))), None)
+
+
 def _trip(s: dict) -> dict:
     state = s["state"]
     extra = {}
+    if s.get("vendor_links") and not s.get("finished_at") and (replies := vendor_replies.summary(s, _now(s))):
+        extra["vendor_replies"] = replies
     if ride := trip_history.approved_ride(s):
         extra["approved_ride"] = ride.model_dump(mode="json")
     if _weather is not None and not s.get("finished_at") and weather_monitor.enabled():
@@ -930,25 +1012,13 @@ def _trip(s: dict) -> dict:
         end = s.get("finished_at")
         if s.get("gmail") and not end:
             extra["gmail_monitor"] = {"missing": personal_gmail.missing_info(state)}
-            if gmail_watch.enabled() and any(i.type == "flight" and i.status != "cancelled" for i in state.items):
+            watch = s.get("gmail_watch", {})
+            has_flight = any(i.type == "flight" and i.status != "cancelled" for i in state.items)
+            if has_flight and not s.get("gmail_checked") and not watch.get("checked"):
+                extra["gmail_monitor"]["checking"] = True
+            if has_flight and gmail_watch.enabled():
                 extra["gmail_monitor"]["watch"] = s.get("gmail_watch", {"status": "off"})
-            for step in reversed(s["steps"]):
-                e = step.get("event", {})
-                if e.get("event_id", "").endswith(_CHECK) and not _unclear_flight(s, Event.model_validate(e)):
-                    continue
-                if e.get("source") in ("email", "kac") and step.get("news"):
-                    if e["source"] == "email" and step["decision"] != "silent_duplicate":
-                        notice = dict(step["news"])
-                        # 연속 공지의 before는 직전 공지 시각이다. 화면은 예약한 도착 시각과 비교한다
-                        if notice.get("before") and (flight := resolve_flight(state, Event.model_validate(e))):
-                            notice["before"] = parse_aware(flight.arrive).isoformat()
-                        if saved := s.get("gmail_priorities", {}).get(e["source_record_id"]):
-                            event, plan = saved
-                            # 모델을 부르지 않았거나(시연·한도) 실패해도 이미 지나는 일정은 알린다
-                            if context := gmail_priority.inputs(event, state, {"pass": True}):
-                                notice["priority"] = gmail_priority.advice(context, plan)
-                        extra["gmail_monitor"]["notice"] = notice
-                    break
+            _gmail_notices(s, extra["gmail_monitor"])
         extra.update(instance_id=s["instance_id"], options=trip_memory.Memory.capture(state).options,
                      label=trip_history.Itinerary.capture(s).label,
                      expires_at=(end + trip_history.RETENTION).isoformat() if end else None,
@@ -1155,7 +1225,7 @@ def get_trip(request: Request, demo_key: str | None = DemoKey) -> dict:
 def _fallback_transport(s: dict, proposal, at: datetime) -> str:
     state = s["state"]
     notice = s["events"].get(proposal.source_event_id)
-    if not notice and s["scenario_id"] in ("S1", "S5"):
+    if not notice and s["scenario_id"] in DEMO_REPLY_SCENARIOS:
         _, events = load_scenario_inputs(s["scenario_id"])
         notice = next((e for e in events if e.event_id == proposal.source_event_id), None)
     if notice:
@@ -1178,7 +1248,7 @@ def demo_reply(request: Request, body: DemoReplyIn) -> JSONResponse:
         state = s["state"]
         car = next((i for i in state.items if i.id == "CAR-1" and i.type == "rental"
                     and getattr(i, "demo_request_id", None) == body.request_id), None)
-        if (s["scenario_id"] not in ("S1", "S5") or not car or getattr(car, "vendor_status", None) != "waiting"
+        if (s["scenario_id"] not in DEMO_REPLY_SCENARIOS or not car or getattr(car, "vendor_status", None) != "waiting"
                 or getattr(car, "vendor_history", None) or car.status == "cancelled"):
             raise HTTPException(404, "현재 대기 중인 시연 요청이 없어요.")
         proposal = next((p for p in state.proposals if p.proposal_id == car.vendor_proposal_id
@@ -1877,7 +1947,7 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
         # 근처 추천 목록은 규칙 처리기가 매 턴 먼저 지운다. 에이전트가 '첫 번째 거로' 같은 고르기를 처리하게 따로 쥔다
         held = {k: s[k] for k in ("nearby_pending",) if k in s}
         if half and half["intent"]:  # 무엇을 바꿀지는 이미 읽었으니 모델을 다시 부르지 않는다
-            news = next((step["news"] for step in reversed(s["steps"]) if "news" in step), None)
+            news = _chat_news(s)
             out = chat.reply(body.text, s["state"], None, _now(s), options=s["chat_options"], news=news)
         if not out:
             # 루티 에이전트가 켜져 있으면 이동·숙소 길 안내는 에이전트 도구(list_transport_options 등)가 고른다(#317)
@@ -1902,7 +1972,7 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
             last_id = s["chat"][-1]["id"] if s["chat"] else None
             context = previous[1] if previous and previous[0] == last_id else None
             query = chat.preview_followup(said, context, s["state"])
-            news = next((step["news"] for step in reversed(s["steps"]) if "news" in step), None)
+            news = _chat_news(s)
             cards = active_booking_cards(s["state"], s["steps"])
             tried = (routie.turn(s, query, _now(s), mode, reserve, news, cards, held=held)
                      if use_agent else None)
@@ -2118,6 +2188,8 @@ def _confirm_booking(s: dict, body) -> JSONResponse:
     s["cards"].pop(body.card_id, None)
     if suggestion is None:
         raise HTTPException(404, "더 새 소식이 있어 이 카드는 닫혔어요. 최신 알림을 확인해 주세요.")
+    if body.ok and vendor_replies.invalidated(s, suggestion):
+        raise HTTPException(409, "업체가 해당 시각은 불가능하다고 알려왔어요. 최신 회신을 확인해 주세요.")
     status, next_card = 200, None
     if not body.ok:
         text = "취소했어요. 바뀐 것은 없어요."
@@ -2134,6 +2206,7 @@ def _confirm_booking(s: dict, body) -> JSONResponse:
         if new is None:
             status = 409
         else:
+            vendor_replies.record_approval(s, suggestion)
             s["state"] = new
             revised = _after_change(s, before)
             if revised:
@@ -2212,12 +2285,7 @@ def _shown(s: dict, state: TripState, event: Event, d: Decision) -> dict:
     explicit = ({*s["shared"], *s["overrides"]} if "shared" in s  # 불러오는 중에는 instance_id가 아직 없다
                 else {row["name"] for row in getattr(state, "options_log", [])})
     why = first_pick.explain(state, d, explicit)
-    data = shown(state, event, d)
-    rides = {a["id"]: a for a in state.alternatives if a.get("route")}
-    for row in data["alternatives"]:
-        if ride := rides.get(row["id"]):  # 화면이 예제 이름과 소요 시간으로 채우지 않게
-            row.update(name=ride["name"], travel_min=ride["travel_min"])
-    return {**data, **({"why": why} if why else {})}
+    return {**shown(state, event, d), **({"why": why} if why else {})}
 
 
 def _taste(state) -> dict:
@@ -2482,11 +2550,11 @@ class GmailIn(BaseModel):
     token: GmailToken
 
 
-def _gmail_owner(request: Request) -> uuid.UUID:
+def _gmail_store(request: Request) -> trip_memory.Store:
     store = trip_memory.connect(request)
     if not store:
         raise HTTPException(404, "개인 여행에서만 Gmail을 연결해요.")
-    return store.owner
+    return store
 
 
 @app.post("/gmail/session")
@@ -2494,7 +2562,10 @@ def open_gmail(request: Request, body: GmailIn, response: Response) -> dict:
     """Google 동의 직후 화면이 한 번 넘긴 토큰을 서버에 두고, 브라우저에는 세션 쿠키만 준다.
     메일함 주인 확인은 Gmail을 읽을 때마다 한다(personal_gmail.inbox)."""
     gmail_session.close(request.cookies.get(gmail_session.COOKIE))
-    sid, until = gmail_session.open_session(_gmail_owner(request), body.token)
+    store = _gmail_store(request)
+    sid, until = gmail_session.open_session(store.owner, body.token)
+    with _LOCK:
+        trip_memory.reset_gmail_poll(store)
     response.set_cookie(gmail_session.COOKIE, sid, max_age=gmail_session.TTL, httponly=True, secure=True,
                         samesite="strict", path="/")
     return {"expires_at": int(until * 1000)}
@@ -2503,7 +2574,7 @@ def open_gmail(request: Request, body: GmailIn, response: Response) -> dict:
 @app.get("/gmail/session")
 def gmail_status(request: Request) -> dict:
     """연결돼 있으면 끝나는 시각(ms). 새로고침해도 늘리지 않는다"""
-    found = gmail_session.lookup(request.cookies.get(gmail_session.COOKIE), _gmail_owner(request))
+    found = gmail_session.lookup(request.cookies.get(gmail_session.COOKIE), _gmail_store(request).owner)
     return {"expires_at": int(found[1] * 1000) if found else 0}
 
 
@@ -2597,6 +2668,7 @@ def create_trip(request: Request, body: CreateTripIn, demo_key: str | None = Dem
         s.update(gmail=True, clock="gmail", created_at=datetime.now(ZoneInfo(state.tz)))
         s["gmail_booking"] = gmail_api.trip_booking([m for m in mails if m.record_id in body.selected], state)
         if store:
+            s["vendor_links"] = vendor_replies.links(state, body.selected, mails)
             request.state.trip_revision = 0
             reviews = []
             for card in cards:

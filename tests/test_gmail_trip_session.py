@@ -290,6 +290,19 @@ def test_status_reply_names_risk_from_latest_delay():
     assert chat.status_text(state, None, overnight).startswith("RR901 도착이 01/15 10:40에서 01/16 01:10(으)로")
 
 
+def test_changed_flight_is_not_called_as_booked():
+    """'20:40으로 바뀌었어요' 바로 아래에 'RR901: 예약대로'가 붙지 않는다."""
+    from reroute.agent import chat
+
+    state = build_trip(load_trip_state(), cards(), {c.id: {} for c in cards()})
+    flight = next(i for i in state.items if i.type == "flight" and i.flight == "RR901")
+    news = {"flight": "RR901", "before": "2027-01-15T10:40:00+09:00", "after": "2027-01-15T20:40:00+09:00", "at_risk": []}
+    for told in (news, {**news, "flight_id": flight.id}):
+        reply = chat.status_text(state, flight.id, told)
+        assert "바뀌었어요" in reply and "예약대로" not in reply and reply.endswith("RR901 예약은 취소되지 않았어요.")
+    assert chat.status_text(state, flight.id) == "RR901: 예약대로"  # 소식이 없으면 그대로
+
+
 def test_rejected_news_is_not_told_as_a_change(monkeypatch):
     # 관문에서 막힌 소식(확인 안 된 발신자)은 영향 계산이 없다: 챗봇에 "바뀌었어요"로 남기지 않는다
     monkeypatch.setenv("REROUTE_MODE", "cached")

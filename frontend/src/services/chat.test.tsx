@@ -9,6 +9,7 @@ import type { PageProps } from '../components/common/ui'
 import { ItineraryPage } from '../pages/ItineraryPage'
 import type { Replay } from '../hooks/useReplay'
 import { HomePage } from '../pages/HomePage'
+import { FlightNotice } from '../components/bookings/GmailNotice'
 import { AlternativesPage } from '../pages/AlternativesPage'
 import { decisionToast } from '../components/common/labels'
 import type { WeatherPanelStatus } from '../types/records'
@@ -773,6 +774,99 @@ describe('루티 답변 가독성(1단계)', () => {
   })
 })
 
+describe('개인 Gmail 항공편 상태', () => {
+  function screens(monitor: NonNullable<ServerTrip['gmail_monitor']>) {
+    const run = load('S1')
+    const view = deriveView(run, 0, index.trip)
+    const r = { view, run, pos: 0, actions: [], weather: { linked: false },
+      personalTrip: { gmail_monitor: monitor } } as unknown as Replay
+    const props = { r, go: () => {}, trip: index.trip, demo: true }
+    return {
+      home: renderToStaticMarkup(<HomePage {...props} />),
+      plan: renderToStaticMarkup(<ItineraryPage {...props} toast={() => {}} />),
+      chat: renderToStaticMarkup(<FlightNotice monitor={monitor} />),
+    }
+  }
+
+  it.each([
+    [{ checking: true }, '조회 중'],
+    [{ error: 'unavailable' as const }, '확인 지연'],
+    [{ notice: { flight: 'KE1207', unclear: true } }, '확인 필요'],
+    [{ notice: { flight: 'KE1207', cancelled: true } }, '결항'],
+  ] as const)('아직 안심할 수 없는 상태 %s', (monitor, label) => {
+    const result = screens({ missing: [], ...monitor })
+    for (const html of Object.values(result)) expect(html).toContain(label)
+    expect(result.home).not.toContain('예정대로')
+  })
+
+  it.each([
+    { calculated: false, cancelled: false, taxi: false },
+    { calculated: true, cancelled: false, taxi: false },
+    { calculated: true, cancelled: false, taxi: true },
+    { calculated: true, cancelled: true, taxi: true },
+  ])('비 예보와 Gmail 변경이 겹쳐도 홈에 항공편 제목, 당일 위험, 날씨 안내가 함께 나온다 %o', ({ calculated, cancelled, taxi }) => {
+    const run = load('S1')
+    const view = deriveView(run, 0, index.trip)
+    const car = view.items.find(i => i.type === 'rental')!
+    const next = { ...car, id: 'next-day', pickup_at: '2027-05-25T10:00:00+09:00' }
+    const advice = load('S25').record.steps[0].shown.weather![0]
+    if (calculated) view.impact = { at_risk: [car.id], calc_steps: [], new_times: {} }
+    const warning = cancelled ? '픽업 재확인' : '픽업 시각 초과'
+    const notice = { flight: 'KE1207', flight_id: view.flight!.id, before: view.flight!.arrive!,
+      cancelled, after: cancelled ? undefined : '2027-05-24T20:40:00+09:00', warnings: { [car.id]: warning, [next.id]: '다음 날 픽업 확인' } }
+    const r = { view: { ...view, items: [...view.items, next], weather: [advice] }, run, pos: 0, actions: [],
+      weather: { linked: false }, personalTrip: { gmail_monitor: { missing: [], notice },
+        taxi_airports: taxi ? { [view.flight!.id]: 'CJU' } : {} } } as unknown as Replay
+    const html = renderToStaticMarkup(<HomePage r={r} go={() => {}} trip={index.trip} demo />)
+    const title = html.match(/<h1[^>]*>(.*?)<\/h1>/s)?.[1]
+    expect(title).toContain(cancelled ? 'KE1207 결항' : '20:40으로 늦어졌어요')
+    expect(html).toContain(warning)
+    if (taxi && !cancelled) expect(html).toContain('공항 택시 견적')
+    if (cancelled) expect(html).not.toContain('공항 택시 견적')
+    expect(html).toContain(`${advice.name} · 루티에서 확인해 보세요.`)
+    expect(html).not.toContain('다음 날 픽업 확인')
+  })
+
+  it('귀국편 정시 복귀 뒤에도 출국편 경고를 유지하고 각 편의 근거를 구분한다', () => {
+    const view = deriveView(load('S1'), 0, index.trip)
+    const warnings = { [view.items.find(i => i.type === 'rental')!.id]: '픽업 시각 초과' }
+    const outbound = { flight: 'KE1207', flight_id: view.flight!.id, before: view.flight!.arrive!,
+      after: '2027-05-24T20:40:00+09:00', warnings }
+    const back = { flight: 'KE1208', flight_id: 'return', before: '2027-05-27T14:00:00+09:00', after: '2027-05-27T14:00:00+09:00' }
+    const result = screens({ missing: [], notice: { ...back, warnings }, notices: [back, outbound] })
+    for (const html of Object.values(result)) expect(html).toContain('픽업 시각 초과')
+    expect(result.plan).toContain('20:40')
+    expect(result.home).not.toContain('예정대로')
+    expect(result.chat).toContain('KE1208')
+    expect(result.chat).toContain('KE1207')
+    expect(result.chat.match(/픽업 시각 초과/g)).toHaveLength(1)
+  })
+
+  it('이동시간 미확정 시 같은 경고를 표시하고 정시 복귀 후 해제한다', () => {
+    const run = load('S1')
+    const view = deriveView(run, 0, index.trip)
+    const car = view.items.find(i => i.type === 'rental')!
+    const hotel = view.items.find(i => i.type === 'hotel')!
+    const before = view.flight!.arrive!
+    const warnings = { [car.id]: '픽업 시각 초과', [hotel.id]: '마감까지 80분 · 이동 확인' }
+    const notice = { flight: 'KE1207', before, after: '2027-05-24T20:40:00+09:00', warnings, priority: '렌터카 업체에 먼저 문의하세요.' }
+    const result = screens({ missing: [], notice })
+    for (const html of [result.plan, result.home]) {
+      expect(html).toContain('픽업 시각 초과')
+      expect(html).toContain('19:00')
+      expect(html).toContain('마감까지 80분')
+    }
+    expect(result.chat).toContain('마감까지 80분')
+    expect(result.chat).toContain(notice.priority)
+    expect(result.home).toContain('기존 예약은 그대로예요')
+    expect(result.home).not.toContain(notice.priority)
+    expect(result.home).not.toContain('예정대로')
+    const onTime = screens({ missing: [], notice: { ...notice, after: before, warnings: {} } })
+    expect(onTime.home).toContain('예정대로예요')
+    expect(onTime.plan).not.toContain('픽업 시각 초과')
+  })
+})
+
 it('Gmail 여행은 조회한 이름과 요금을 보여 주고 서버 제안을 승인할 수 있다', () => {
   const taxi = { ...first.shown.alternatives.find((a) => a.id === 'ALT-TAXI')!, name: '택시', travel_min: 17, cost: 9500, pass: true }
   const bus = { ...taxi, id: 'ALT-BUS', name: '대중교통', travel_min: 40, cost: null, pass: false, reason: '요금 미확인' }
@@ -835,7 +929,8 @@ it('개인 Gmail 지연 메일은 영향 계산을 보류해도 홈에서 예정
     weather: { linked: false }, personalTrip: { taxi_airports: { CJU: '제주' }, gmail_monitor: { missing: [], notice: { flight: 'RR901',
       before: '2027-01-15T10:40:00+09:00', after: '2027-01-15T20:40:00+09:00', priority: '11:40 렌터카를 먼저 문의하세요.' } } } } as unknown as Replay} />)
   expect(html).toContain('20:40으로 늦어졌어요')
-  expect(html).toContain('11:40 렌터카를 먼저')
+  expect(html).toContain('아래에서 확인이 필요한 일정을 살펴보세요')
+  expect(html).not.toContain('공항 택시 견적')
   expect(html).toContain('픽업 위험')
   // 도착이 다시 앞당겨져 확실히 늦는 일정이 없어지면(계산 없이 보류) 이전 위험 표시를 거둔다
   const back = structuredClone(sure)
@@ -919,6 +1014,29 @@ it('내 일정은 늦어진 비행기 도착을 먼저 보이고, 도착 전에 
   const fixed = plan({ status: 'rescheduled', vendor_status: 'confirmed', pickup_at: day('21:00') })
   expect(order(fixed)).toEqual(['FLT-1', 'USR-1', 'CAR-1', 'HTL-1'])
   expect(fixed).not.toContain('변경 필요')
+})
+
+it('업체까지 걸리는 시간을 몰라 계산하지 못한 렌터카는 홈에서 확인이 필요하다고 표시한다', () => {
+  const day = (t: string) => `2027-01-15T${t}:00+09:00`
+  const s1 = load('S1')
+  const [step] = s1.record.steps
+  const home = (after: string, extra: Record<string, string> = {}, car: Partial<Item> = {}) => {
+    const items = [
+      { id: 'FLT-1', type: 'flight', status: 'booked', flight: 'RR901', location: 'CJU', arrive: day('10:40') },
+      { id: 'CAR-1', type: 'rental', status: 'booked', name: '한라렌터카 노형점', pickup_at: day('14:30'), closes: '21:00', ...car },
+    ] as Item[]
+    const run = { ...s1, record: { ...s1.record, steps: [{ ...step, items, proposals: [],
+      shown: { impact: { at_risk: [], calc_steps: ['렌터카 셔틀 소요 시간 확인 필요'], new_times: { 'FLT-1': after, ...extra } }, alternatives: [], drafts: [] },
+      event: { ...step.event, flight: 'RR901', before: day('10:40'), after, occurred_at: day('08:00') } }] },
+      log: [{ ...s1.log[0], decision: 'hold', reason: '확인 필요' }] } as unknown as Run
+    const r = { view: deriveView(run, 1, index.trip), run, pos: 1, actions: [], weather: { linked: false } } as unknown as Replay
+    return renderToStaticMarkup(<HomePage r={r} go={() => {}} trip={index.trip} demo />)
+  }
+  const text = '비행기 도착 20:40 · 21:00 마감 전에 갈 수 있는지 업체에 확인해 주세요'
+  expect(home(day('20:40'))).toContain(text)
+  expect(home(day('12:40'))).not.toContain('갈 수 있는지') // 도착이 픽업보다 이르면 그대로
+  expect(home(day('20:40'), { rental_counter: day('20:55') })).not.toContain('갈 수 있는지') // 계산했으면 그 결과를 따른다
+  expect(home(day('20:40'), {}, { vendor_status: 'waiting' })).not.toContain('갈 수 있는지') // 이미 업체에 물어봤다
 })
 
 it('왕복이면 늦어진 편에만 새 도착 시각을 쓴다', () => {

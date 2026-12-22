@@ -137,7 +137,9 @@ def area_for(item) -> str | None:
                                     (center[1] - at["longitude"]) * math.cos(math.radians(center[0])))
         area = min(open_meteo.AREAS, key=lambda a: km(open_meteo.AREAS[a]))
         return area if km(open_meteo.AREAS[area]) <= NEAR_KM else None
-    text = f"{getattr(item, 'location', None) or ''} {getattr(item, 'name', None) or ''}"
+    text = getattr(item, "location", None) or ""
+    if not getattr(item, "relocated", False):  # 메일로 장소가 바뀐 일정은 이름에 예전 지명이 남아 있을 수 있다
+        text += f" {getattr(item, 'name', None) or ''}"
     found = [a for a in open_meteo.AREAS if _named(a, text)]
     if len({"제주" if a in JEJU else a for a in found}) != 1:
         return None  # 적힌 곳이 없거나 서로 다른 도시다. 짐작하지 않는다
@@ -186,6 +188,7 @@ def auto(session) -> bool:
     if session.get("finished_at") or not _real(session) or not enabled():
         return False
     now, added = clock(), False
+    list(_active(session, now))  # 지났거나 장소가 바뀐 일정의 예전 확인을 먼저 지운다
     for item in session["state"].items:
         watch = session.get("weather_watches", {}).get(item.id)
         if not _item(session, item.id) or watch and not watch.ask:
@@ -226,7 +229,8 @@ def _active(session, now):
     watches = session.get("weather_watches", {})
     for item_id, watch in list(watches.items()):
         item = _item(session, item_id)
-        if not item or as_utc(item.at) <= now:
+        moved = item and not watch.ask and getattr(item, "weather_area", None) != watch.area  # 장소가 바뀌었다
+        if not item or as_utc(item.at) <= now or moved:
             stop(session, item_id)
             continue
         yield item, watch

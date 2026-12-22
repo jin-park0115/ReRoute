@@ -3,8 +3,10 @@
 좌표만 보낸다. 일정 이름과 사용자 정보는 보내지 않는다.
 """
 
+import logging
 import math
 import os
+import re
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -104,8 +106,10 @@ def _kakao_route(route: dict, detail: bool) -> dict:
 def _kakao_transit(origin: dict, destination: dict, detail: bool) -> dict | None:
     """카카오맵 대중교통(국내). 출발 시각을 넣을 수 없어 막차가 끊긴 시각에도 경로가 나온다. 탈 시각도 없다."""
     key = os.getenv("REROUTE_KAKAO_REST_KEY")
-    if not key or not key.strip() or not allowed() or not external.spend():
+    if not key or not key.strip() or not allowed():
         return None
+    if not external.spend():
+        return _kakao_failed("하루 조회 상한")
     try:
         data = httpx.get(
             KAKAO_TRANSIT, headers={"Authorization": "KakaoAK " + key}, timeout=3,
@@ -113,15 +117,24 @@ def _kakao_transit(origin: dict, destination: dict, detail: bool) -> dict | None
                     "end_x": destination["longitude"], "end_y": destination["latitude"]},
         ).raise_for_status().json()
         if data["status"] != "OK":
-            return None
+            return _kakao_failed(f"status {str(data['status'])[:40]}")
         first, *rest = [_kakao_route(route, detail) for route in data["routes"]]
         # 첫 경로가 비싼 공항버스면 예산에 맞는 지하철이 있어도 빠지므로, 가장 싼 경로를 함께 넘긴다
         cheaper = [r for r in rest if r["fare"] is not None and (first["fare"] is None or r["fare"] < first["fare"])]
         if detail and cheaper:
             first["cheaper"] = min(cheaper, key=lambda r: (r["fare"], r["minutes"]))
         return first
-    except ERRORS:
-        return None
+    except httpx.HTTPStatusError as exc:
+        # 카카오는 사용 한도를 넘겨도 400을 준다: 본문의 코드로만 구분된다(-10이 한도 초과, 12/22 실측)
+        code = re.search(r'"code"\s*:\s*(-?\d+)', exc.response.text)
+        return _kakao_failed(f"HTTP {exc.response.status_code}" + (f", 코드 {code[1]}" if code else ""))
+    except ERRORS as exc:
+        return _kakao_failed(type(exc).__name__)
+
+
+def _kakao_failed(reason: str) -> None:
+    """Google로 넘어간 이유를 서버 로그에 남긴다. 오류 메시지에는 좌표가 든 주소가 섞여 있어 종류만 쓴다."""
+    logging.getLogger(__name__).warning("카카오맵 대중교통 실패, Google Routes로 조회 (%s)", reason)
 
 
 def transit(origin: dict, destination: dict, departure: datetime, detail: bool = False) -> dict | None:

@@ -557,7 +557,8 @@ def _apply(state: TripState, provenance: dict, s: Suggestion, now: datetime) -> 
             row["old_refs"] = [*row.get("old_refs", []), old_ref][-5:]
     if s.action == "relocate":
         item.location, item.revision = s.extra["location"], item.revision + 1
-        for name in ("coords", "place_coords", "lat", "lng"):  # 예전 장소 좌표로 경로를 계산하지 않게
+        item.relocated = True  # 날씨 지역을 예전 이름에서 찾지 않게
+        for name in ("coords", "place_coords", "lat", "lng", "weather_area"):  # 예전 장소로 경로·날씨를 보지 않게
             if getattr(item, name, None) is not None:
                 setattr(item, name, None)
         for leg in copy.legs:  # 예전 장소로 잰 이동 시간도 쓰지 않는다
