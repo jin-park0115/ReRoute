@@ -1,6 +1,7 @@
 """사용자가 말한 시각 읽기. 채팅 수정·추가, "이미 바꿨어", 오전·오후 되묻기가 모두 이 파일을 쓴다.
 
 같은 말을 자리마다 다르게 읽지 않게 하려고 모았다. 새 표현은 plain에 넣으면 모든 자리가 함께 읽는다.
+업체·예약·항공 메일은 hhmm을 쓴다(pipeline/gmail·booking_sync, agent/booking_extract, personal_gmail).
 동행 채널(gates/schedule_change·local_slack)은 말투가 달라 고르는 규칙은 따로 두고, 숫자 바꾸기(digits)와
 짐작할 것이 없는 시각(hour24·on)을 같이 쓴다. 비교는 tests/test_one_answer.py.
 """
@@ -26,6 +27,7 @@ _AMPM_AFTER = re.compile(r"(?<![\d:])(\d{1,2}(?:\s*시(?:\s*(?:반|\d{1,2}\s*분
 _HALF = re.compile(r"(?:오전|오후|저녁|밤|새벽|아침)\s*$")
 _DAYTIME = re.compile(r"(?<![가-힣])낮\s*(?=(\d{1,2})\s*시(?!간))")
 _BEFORE = re.compile(r"(?:(오전|오후|저녁|밤|새벽)\s*)?(?<!\d)(\d{1,2})시\s*(\d{1,2})\s*분\s*전(?=(?:에|으로|까지)?(?![가-힣]))")
+_MAIL = re.compile(r"(?:(오전|오후|저녁|밤|새벽|아침|점심|낮)\s*)?(?<![\d:])(\d{1,2})(?::([0-5]\d)(?![\d:])|\s*시(?!간)(?:\s*(반|(\d{1,2})\s*분))?)")
 _SHARP = re.compile(r"(시|분|반)\s*정각")
 
 
@@ -61,6 +63,22 @@ def plain(text: str) -> str:
     text = _NOON.sub(lambda m: "오후 12시" if m[1] == "정오" else "밤 12시", text)
     text = _DAYTIME.sub(lambda m: "오전 " if int(m[1]) in (10, 11) else "오후 ", text)
     return _SHARP.sub(r"\1", _BEFORE.sub(_before, text))
+
+
+def hhmm(text: str) -> str:
+    """메일 글의 분명한 시각을 "20:30"으로 쓴다: "오후 8시 30분"·"8:30 PM"·"20시 30분"·"정오". 메일을 읽는 자리는 모두 이 함수를 쓴다.
+    오전·오후를 모르는 "8시"·"8:30"은 그대로 둔다. "밤 12시"·"자정"은 그날 밤이 지난 "24:00"이다(local_time이 다음 날로). "밤 1시"는 "01:00"이고 날짜는 부르는 쪽이 정한다."""
+    def write(m: re.Match) -> str:
+        part, hour, minute = m[1], int(m[2]), 30 if m[4] == "반" else int(m[3] or m[5] or 0)
+        if minute > 59 or hour > 24 or not part and (m[3] or hour < 13):
+            return m[0]
+        if part == "밤" and hour in (12, 1, 2, 3, 4):
+            hour = hour % 12 if minute or hour < 12 else 24
+        elif part and hour <= 12 and not (part in ("낮", "점심") and hour in (10, 11)):
+            hour = hour % 12 + (0 if part in ("오전", "새벽", "아침") else 12)
+        return f"{hour:02d}:{minute:02d}"
+
+    return _MAIL.sub(write, _NOON.sub(lambda m: "낮 12시" if m[1] == "정오" else "밤 12시", digits(text)))
 
 
 def find(text: str, hour: int | None = None) -> re.Match | None:

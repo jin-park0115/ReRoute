@@ -20,6 +20,8 @@ def local_time(day: date, hhmm: str, tz: str) -> datetime:
     """현지 영업일과 HH:MM을 결합한다. DST 전환으로 불분명한 시각은 추정하지 않는다."""
     if not re.fullmatch(r"[0-9]{2}:[0-9]{2}", hhmm):
         raise ValueError(f"HH:MM 형식 필요: {hhmm}")
+    if hhmm == "24:00":  # 그날 밤이 지난 다음 날 0시
+        day, hhmm = day + timedelta(days=1), "00:00"
     instant = datetime.combine(day, time.fromisoformat(hhmm), ZoneInfo(tz))
     if instant.utcoffset() != instant.replace(fold=1).utcoffset():
         raise ValueError(f"시간대 전환으로 확정할 수 없는 현지 시각: {instant}")

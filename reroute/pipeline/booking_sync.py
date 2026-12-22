@@ -209,6 +209,7 @@ def plan(notice: Notice, state: TripState, provenance: dict, now: datetime) -> S
         if notice.kind == "offer":
             text = (f"업체가 {_name(item)}을(를) {_hm(notice.at, tz)}에는 할 수 있다고 해요. "
                     f"{_hm(notice.at, tz)}로 다시 요청할까요? 예약은 업체가 확정할 때까지 그대로예요.")
+            text = _with_note(text, notice)
             return Suggestion("offer", "업체가 다른 시각을 제안", item.id, item.revision, text, notice.at.isoformat(), notice)
         return _changed(item, notice, provenance, tz, label)
 
@@ -596,8 +597,12 @@ def _apply(state: TripState, provenance: dict, s: Suggestion, now: datetime) -> 
 
 
 # 업체 회신·예약 변경 메일 문장 → 소식 (규칙만)
-_TIME = r"(\d{1,2})(?::(\d{2})|\s*시(?:\s*(\d{1,2})\s*분|\s*반)?)"
+_TIME = r"(\d{1,2})(?::(\d{2})|\s*시(?!간)(?:\s*(\d{1,2})\s*분|\s*반)?)"  # clock.hhmm을 거친 글에서 찾는다
 _DONE = re.compile(_TIME + r"\s*(?:으로|로)\s*(?:변경|연장|조정|확정)\s*(?:완료|됐|되었|해\s*드렸|처리|합니다|드립니다)?")
+# "14:30으로 변경" 뒤에 이런 말이 오면 끝난 변경이 아니다: 변경 가능, 변경했는지 확인 중, 변경 완료 전, 변경됐다는 안내는 오류
+_NOT_DONE = re.compile(
+    r"[^\s.!?]* *(?:가능|원하|희망|문의|요청(?!하신)|신청|하려면|하시려면|할까요|드릴까요|완료 *전|전입니다|안 |못|(?:해 *)?(?:드릴|할) *수 *있)"
+    r"|[^\s.!?]*(?:는지|다[는고]|습니다만|(?:면|다가|을 *때|지만)(?=[ ,]))")
 _NO = re.compile(r"불가|어렵|안\s*되|안됩|곤란")
 _CAN = re.compile(_TIME + r"\s*(?:은|는|에는|이면|으로는|로는)?\s*(?:가능|됩니다|돼요|괜찮)")
 _WITHDRAWN = re.compile(r"취소\s*(?:가|를|요청(?:이|을)?)?\s*(?:철회|취소\s*(?:되었|됐|처리))|예약\s*(?:이|은)?\s*(?:다시\s*)?(?:정상\s*)?유지")
@@ -619,6 +624,14 @@ def multi_note(text: str) -> str | None:
 
 def _clock(m: re.Match) -> tuple[int, int]:
     return int(m[1]), int(m[2] or m[3] or (30 if "반" in m[0] else 0))
+
+
+def _half(text: str, m: re.Match) -> bool:
+    """오전인지 오후인지 모르는 시각인지: "8시"·"8:30". 같은 줄에 "14:30"·"09:00"이 있으면 24시간제로 쓴 메일이다."""
+    if not 1 <= int(m[1]) <= 12 or (m[2] and len(m[1]) == 2):
+        return False
+    line = text[text.rfind("\n", 0, m.start()) + 1:].split("\n")[0]
+    return not re.search(r"(?<![\d:])(?:0\d|1[3-9]|2[0-4])(?::[0-5]\d|\s*시(?!간))", line)
 
 
 def _target(text: str, state: TripState, provenance: dict, item_id: str | None) -> Item | None:
@@ -651,23 +664,41 @@ def update_notice(text: str, state: TripState, provenance: dict, observed_at: da
         return None
     local = base.astimezone(ZoneInfo(state.tz))
 
-    def at(m: re.Match) -> datetime:
-        hour, minute = _clock(m)
-        return local.replace(hour=hour % 24, minute=minute, second=0, microsecond=0)
+    raw, text = text, clock.hhmm(text)
 
-    if m := _PLACE.search(text):
+    def at(m: re.Match, day: datetime | None = None) -> datetime:
+        """새 시각. 날짜(day)를 말하지 않았으면 원래 예약일이고, 밤 예약을 새벽으로 옮기면 다음 날(새벽 예약을 밤으로는 전날)이다.
+        오전·오후를 모르면 원래 시각에 가까운 쪽으로 읽고 카드에 적는다."""
+        hour, minute = _clock(m)
+
+        def on(hour):
+            moved = (day or local).replace(hour=hour % 24, minute=minute, second=0, microsecond=0) + timedelta(days=hour // 24)
+            if day is None and hour < 24:
+                moved += timedelta(days=(local.hour >= 18 and hour < 6) - (local.hour < 6 and hour >= 18))
+            return moved
+        if not _half(text, m):
+            return on(hour)
+        both = [on(hour % 12), on(hour % 12 + 12)]
+        both = [t for t in both if t > observed_at] or both
+        near = local if day is None else day.replace(hour=local.hour, minute=local.minute)
+        found = min(reversed(both), key=lambda t: abs(t - near))
+        if len(both) > 1:
+            common["note"] = f"메일에 오전·오후가 없어 {'오전' if found.hour < 12 else '오후'}로 읽었어요. 맞을 때만 승인해 주세요."
+        return found
+
+    if m := _PLACE.search(raw):
         return Notice("place_change", location=m[1].strip(), **common)
-    if not _NO.search(text) and (m := _DATE_DONE.search(text)):
-        month, day = int(m[1] or local.month), int(m[2])
-        hour, minute = _clock(m.group(0, 3, 4, 5)) if m[3] else (local.hour, local.minute)
+    if not _NO.search(text) and (m := _DATE_DONE.search(text)) and not _NOT_DONE.match(text, m.end()):
         try:
-            moved = local.replace(month=month, day=day, hour=hour % 24, minute=minute, second=0, microsecond=0)
+            moved = local.replace(month=int(m[1] or local.month), day=int(m[2]))
         except ValueError:
             return None
+        if m[3]:
+            moved = at(re.compile(_TIME).search(text, m.start(3)), moved)
         return Notice("time_change", at=moved, **common)
     if _NO.search(text) and (m := _CAN.search(text)):
         return Notice("offer", at=at(m), **common)
-    if not _NO.search(text) and (m := _DONE.search(text)):
+    if not _NO.search(text) and (m := _DONE.search(text)) and not _NOT_DONE.match(text, m.end()):
         return Notice("time_change", at=at(m), **common)
     return None
 

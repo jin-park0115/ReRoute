@@ -3,10 +3,11 @@
 리뷰에서 거듭 나온 오류는 대부분 한 자리만 고치고 같은 일을 하는 다른 자리를 두고 온 것이었다. 기능을 하나씩 보는
 테스트로는 잡히지 않아, 여기서는 자리끼리 비교한다.
 - 시각: 같은 말을 채팅 수정·채팅 추가·"바꿨어"·동행 채널에 넣어 같은 시각으로 읽는지. 새 표현은 WORDS에 한 줄 넣는다.
+- 메일: 업체 변경 메일·예약 메일·항공 공지가 같은 시각을 읽는지. 새 표현은 MAIL_WORDS에 넣는다.
 - 위험: 일정을 바꾸는 길마다 화면·채팅·알림·지각 신고가 새로 계산한 값과 같은지. 새 길은 PATHS에 넣는다.
 """
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -21,13 +22,15 @@ from test_trip_memory import (  # noqa: F401
     trip,
 )
 
-from reroute import api, trip_memory
-from reroute.agent import chat, chat_sequence
+from reroute import api, personal_gmail, trip_memory
+from reroute.agent import booking_extract, chat, chat_sequence
 from reroute.gates import channel_filter, local_slack, schedule_change
-from reroute.pipeline import booking_sync
+from reroute.pipeline import booking_sync, gmail
 from reroute.tools import calc, clock
+from reroute.tools.booking_trip import build_trip
 from reroute.tools.loader import load_trip_state
-from reroute.types import Event
+from reroute.tools.timeutil import local_time
+from reroute.types import Event, Item
 
 SEOUL = ZoneInfo("Asia/Seoul")
 NOW = datetime(2027, 5, 24, 12, tzinfo=SEOUL)
@@ -301,3 +304,119 @@ def test_channel_agreement_updates_a_reported_delay(room):  # noqa: F811
     want = calc.person_delay(s["state"], told, 140, arrival=told + timedelta(minutes=140)).at_risk
     assert api._trip(s)["delay_impact"]["at_risk"] == want
     assert "APT-1" in before and "APT-1" not in want
+
+
+# ---- 메일: 업체 변경 메일, 규칙이 읽은 예약 메일, 모델이 옮긴 예약 값, 항공 공지가 같은 시각을 읽는다 ----
+MAIL_WORDS = {
+    "14:30": "15 14:30", "오후 2:30": "15 14:30", "오후 2시 30분": "15 14:30", "2:30 PM": "15 14:30", "14시 30분": "15 14:30",
+    "저녁 8:30": "15 20:30", "저녁 8시 반": "15 20:30", "밤 10시": "15 22:00", "오전 11시": "15 11:00", "아침 11시": "15 11:00",
+    "낮 12시 30분": "15 12:30", "오후 12:10": "15 12:10", "정오": "15 12:00", "점심 1시": "15 13:00",
+    "밤 12시": "16 00:00", "자정": "16 00:00", "24:00": "16 00:00",
+}
+YEAR = (date(2027, 1, 1), date(2027, 1, 30))
+
+
+def _mail(subject, body):
+    return gmail.Mail(record_id="m", sender="업체", verified=True, signed=True, item=None, subject=subject, text=body,
+                      received_at=datetime(2026, 12, 21, 9, tzinfo=SEOUL))
+
+
+def _booked(kind="appointment", at="19:00"):
+    state = load_trip_state()
+    field = {"rental": "pickup_at", "hotel": "checkin_until"}.get(kind, "at")
+    state.items = [Item(id="X", type=kind, name="바다상점", **{field: f"2027-01-15T{at}:00+09:00"}),
+                   Item(id="F", type="flight", flight="RR901", arrive="2027-01-15T10:40:00+09:00")]
+    return state
+
+
+def _notice(said, kind="appointment", at="19:00"):
+    return booking_sync.update_notice(f"바다상점 안내\n{said}", _booked(kind, at), {}, datetime(2026, 12, 21, 9, tzinfo=SEOUL), "EVT-1")
+
+
+def _day_hm(at):
+    return f"{at:%d %H:%M}"
+
+
+def _mail_change(word):
+    return _day_hm(_notice(f"예약 시간을 {word}로 변경했습니다.").at)
+
+
+def _mail_rule(word):
+    mail = _mail("숙소 예약 확정", f"숙소: 바다상점\n체크인: 2027년 1월 15일 {word}\n체크인 마감: 23:50")
+    return _day_hm(datetime.fromisoformat(booking_extract.classify(mail, personal_gmail.read_booking(mail), _booked(), YEAR).at))
+
+
+def _mail_deadline(word):
+    mail = _mail("숙소 예약 확정", f"숙소: 바다상점\n체크인: 2027년 1월 15일 10:00\n체크인 마감: {word}")
+    return _day_hm(datetime.fromisoformat(booking_extract.classify(mail, personal_gmail.read_booking(mail), _booked(), YEAR).deadline))
+
+
+def _mail_model(word):
+    v = booking_extract.Value
+    reading = booking_extract.Reading(kind="event", title=v(value="예약", quote="예약"), date=v(value="1월 15일", quote="1월 15일"),
+                                      time=v(value=word, quote=word))
+    return _day_hm(datetime.fromisoformat(booking_extract.classify(_mail("예약", f"1월 15일 {word}"), reading, _booked(), YEAR).at))
+
+
+def _mail_flight(word):
+    event, _ = gmail.to_event(_mail("운항 안내", f"1월 15일 RR901편 도착 시각 10:40에서 {word}로 변경"), _booked())
+    return _day_hm(event.after)
+
+
+@pytest.mark.parametrize("word", MAIL_WORDS)
+def test_every_mail_reader_reads_the_same_clock(word):
+    read = {f.__name__: f(word) for f in (_mail_change, _mail_rule, _mail_deadline, _mail_model, _mail_flight)}
+    assert read == dict.fromkeys(read, MAIL_WORDS[word])
+
+
+@pytest.mark.parametrize("said,kind,at,want,asks", [
+    ("2시로 변경했습니다.", "rental", "11:40", "15 14:00", True), ("8시로 변경했습니다.", "appointment", "19:00", "15 20:00", True),
+    ("체크인 마감을 11시로 변경했습니다.", "hotel", "22:00", "15 23:00", True),
+    ("14:30에서 10시로 변경했습니다.", "rental", "14:30", "15 10:00", False),  # 같은 줄이 24시간제다
+    ("10:30으로 변경했습니다.", "rental", "11:40", "15 10:30", False), ("08:30으로 변경했습니다.", "rental", "11:40", "15 08:30", False),
+    ("체크인 마감을 새벽 1시로 연장했습니다.", "hotel", "22:00", "16 01:00", False),
+    ("체크인 마감을 밤 12시 30분으로 변경했습니다.", "hotel", "22:00", "16 00:30", False),
+    ("체크인 마감을 00:30으로 변경했습니다.", "hotel", "22:00", "16 00:30", False),
+    ("체크인 마감을 23:00으로 변경했습니다.", "hotel", "00:30", "14 23:00", False),
+    ("1월 16일 오후 2시로 변경했습니다.", "rental", "11:40", "16 14:00", False),
+    ("16일 14:00으로 변경했습니다.", "rental", "11:40", "16 14:00", False),
+    ("19:00은 어렵습니다. 오후 8시 30분은 가능합니다.", "appointment", "19:00", "15 20:30", False),
+])
+def test_vendor_mail_time_lands_on_the_right_half_and_day(said, kind, at, want, asks):
+    notice = _notice(said, kind, at)
+    assert _day_hm(notice.at) == want
+    assert bool(notice.note) == asks  # 오전·오후를 몰라 고른 것이면 카드에 적는다
+    if asks:
+        card = booking_sync.plan(notice, _booked(kind, at), {}, datetime(2026, 12, 21, 9, tzinfo=SEOUL))
+        assert "맞을 때만 승인" in card.text
+
+
+@pytest.mark.parametrize("said", [
+    "14:30으로 변경 가능합니다.", "14:30으로 변경했는지 확인 중입니다.", "14:30으로 변경 완료 전입니다.", "14:30으로 변경 완료하려면 회신해 주세요.",
+    "14:30으로 변경됐다는 안내는 잘못 나간 것입니다.", "14:30으로 변경해 드릴 수 있습니다.", "14:30으로 변경을 원하시면 회신해 주세요.",
+    "14:30으로 변경해 드릴까요?", "14:30으로 변경 요청이 접수되었습니다.", "14:30으로 변경했습니다만 확정은 아닙니다.",
+    "14:30으로 변경하시려면 전화 주세요.", "14:30으로 변경했으면 합니다.", "14:30으로 변경되면 알려 드리겠습니다.", "1월 16일 14:30으로 변경 가능합니다.",
+])
+def test_unfinished_change_is_not_a_change(said):
+    assert _notice(said, "rental", "11:40") is None
+
+
+@pytest.mark.parametrize("said", [
+    "14:30으로 변경했습니다.", "14:30으로 변경하였습니다.", "14:30으로 변경되었습니다.", "14:30으로 변경 처리되었습니다.", "14:30으로 변경 완료되었습니다.",
+    "14:30으로 변경해 드렸습니다.", "14:30으로 변경됩니다.", "14:30으로 변경되었으니 시간에 맞춰 와 주세요.", "14:30으로 변경했으며 취소 가능합니다.",
+    "14:30으로 변경되었음을 알려 드립니다.", "14:30으로 변경합니다.", "요청하신 14:30으로 변경했습니다. 문의는 전화 주세요.", "14:30으로 확정되었습니다.",
+    "11:40에서 14:30으로 변경되어 안내드립니다.", "14:30으로 변경 안내드립니다.",
+])
+def test_finished_change_is_still_read(said):
+    notice = _notice(said, "rental", "11:40")
+    assert (notice.kind, _day_hm(notice.at)) == ("time_change", "15 14:30")
+
+
+@pytest.mark.parametrize("deadline,closes", [("오후 9시", "21:00"), ("9:00 PM", "21:00"), ("자정", "24:00"), ("24:00", "24:00"), ("새벽 1시", "24:00")])
+def test_rental_closing_time_after_midnight_is_not_already_closed(deadline, closes):
+    mail = _mail("렌터카 예약 확정", f"업체: 바다렌터카\n픽업: 2027년 1월 15일 오후 2:30\n인수 마감: {deadline}")
+    card = booking_extract.classify(mail, personal_gmail.read_booking(mail), _booked(), YEAR)
+    state = build_trip(_booked(), [card], {card.id: {}}, personal=True)
+    car, = state.items
+    assert (car.pickup_at[8:16], car.closes) == ("15T14:30", closes)
+    assert local_time(date(2027, 1, 15), car.closes, "Asia/Seoul") > datetime.fromisoformat(car.pickup_at)

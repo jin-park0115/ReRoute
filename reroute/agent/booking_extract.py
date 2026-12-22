@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 from reroute.gates.citations import verify_citations
 from reroute.pipeline.gmail import Mail, read_folder, to_event
 from reroute.pipeline.gmail import _date as mail_date
+from reroute.tools import clock
 from reroute.tools.loader import load_trip_state
 from reroute.tools.timeutil import local_time
 from reroute.types import TripState
@@ -108,9 +109,16 @@ def _period(state: TripState) -> tuple[date, date]:
 
 
 def hhmm(text: str | None) -> str | None:
-    """읽어낸 시각 글("2027년 1월 17일 17:40" 등)에서 HH:MM만 뽑는다."""
-    m = re.search(r"\b(\d{1,2}):(\d{2})\b", text) if text else None
+    """읽어낸 시각 글("2027년 1월 17일 17:40", "오후 5시 40분" 등)에서 HH:MM만 뽑는다."""
+    m = re.search(r"\b(\d{1,2}):(\d{2})\b", clock.hhmm(text)) if text else None
     return f"{int(m[1]):02d}:{m[2]}" if m else None
+
+
+def times(day: date | None, start: str | None, end: str | None, tz: str) -> tuple[datetime | None, datetime | None]:
+    """예약일과 HH:MM 둘 → (시각, 마감). 마감이 새벽이면("15:00~01:00") 그날 밤이 지난 다음 날이다."""
+    at = local_time(day, start, tz) if day and start else None
+    late = bool(end and end < "06:00" and (not start or end <= start))
+    return at, local_time(day + timedelta(days=late), end, tz) if day and end else None
 
 
 def classify(mail: Mail, reading: Reading, state: TripState, period: tuple[date, date] | None = None) -> Card:
@@ -119,8 +127,7 @@ def classify(mail: Mail, reading: Reading, state: TripState, period: tuple[date,
     received = mail.received_at.astimezone(ZoneInfo(state.tz))
     day = mail_date(values["date"].value, received) if "date" in values else None
     start, end = (hhmm(values[k].value) if k in values else None for k in ("time", "deadline"))
-    at = local_time(day, start, state.tz) if day and start else None
-    deadline = local_time(day, end, state.tz) if day and end else None
+    at, deadline = times(day, start, end, state.tz)
 
     first, last = period or _period(state)
     if day is None:
