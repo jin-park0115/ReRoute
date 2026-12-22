@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ApiError, readWeather, recommendWeather, watchWeather, type WeatherAsk } from '../services/api'
+import { ApiError, readWeather, recommendWeather, watchWeather, type WeatherAnswer, type WeatherAsk } from '../services/api'
 import type { WeatherPanelStatus } from '../types/records'
 
 interface State { data?: WeatherPanelStatus; linked?: boolean; saving?: boolean; error?: string }
@@ -38,18 +38,18 @@ export function useWeather() {
     return () => window.clearTimeout(timer)
   }, [state, waiting, syncWeather])
 
-  async function change(itemId: string, area: string) {
+  async function change(action: WeatherAnswer, itemId: string, area = '') {
     const { data } = state
     if (!data || state.saving) return false
     const ticket = ++version.current
     setState({ data, linked: state.linked, saving: true })
     try {
-      const latest = await watchWeather(itemId, area, data.trip_key)
+      const latest = await watchWeather(action, itemId, area, data.trip_key)
       if (version.current !== ticket) return false
       syncWeather(latest.trip_key === data.trip_key ? latest : undefined, state.linked)
       return latest.trip_key === data.trip_key
     } catch (e) {
-      if (version.current === ticket) setState({ data, linked: state.linked, error: e instanceof Error ? e.message : '지역을 저장하지 못했어요.' })
+      if (version.current === ticket) setState({ data, linked: state.linked, error: e instanceof Error ? e.message : '답을 저장하지 못했어요.' })
       return false
     }
   }

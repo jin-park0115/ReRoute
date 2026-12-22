@@ -83,7 +83,7 @@ export function HomePage({ r, trip, go, demo }: PageProps) {
   const missing = live?.watches.length ? [] : v.weatherMissing ?? []
   const weatherOnly = v.stage === 'normal' && (weather.length > 0 || missing.length > 0)
   const weatherLine = weather.length
-    ? `${weather[0].name}${weather.length > 1 ? ` 외 ${weather.length - 1}건` : ''} · ${weather.some((w) => w.restrict_travel) ? '이동 추천을 보류하고 있어요.' : '루티에서 대안을 확인해 보세요.'}`
+    ? `${weather[0].name}${weather.length > 1 ? ` 외 ${weather.length - 1}건` : ''} · ${weather.some((w) => w.restrict_travel) ? '이동 추천을 보류하고 있어요.' : '루티에서 확인해 보세요.'}`
     : `${missing.join(', ')} · 예보가 부족해 이동 추천을 보류해요.`
   const noMeetingRoute = v.stage === 'intervene' && v.offer?.alternatives.some((a) => a.kind !== 'flight' && a.kept != null)
     && !v.offer.alternatives.some((a) => a.pass)
@@ -98,7 +98,7 @@ export function HomePage({ r, trip, go, demo }: PageProps) {
     : noMeetingRoute
       ? ['약속에 맞는 이동편을\n찾지 못했어요', '이동 방법별 도착 시각과 제외 이유를 확인해 주세요.']
     : weatherOnly
-      ? [weather.length ? `야외 일정에\n${[...new Set(weather.flatMap((w) => w.hazards?.length ? w.hazards : ['비']))].join('·')} 예보가 있어요` : '예보를 확인하지\n못한 일정이 있어요', weatherLine]
+      ? [weather.length ? `일정 시간에\n${[...new Set(weather.flatMap((w) => w.hazards?.length ? w.hazards : ['비']))].join('·')} 예보가 있어요` : '예보를 확인하지\n못한 일정이 있어요', weatherLine]
     : taxiHelp
       ? ['확인이 필요한\n일정이 있어요', v.items.some((i) => ['hotel', 'appointment'].includes(i.type) && i.status !== 'cancelled')
         ? '루티에게 “공항 택시 견적 보여줘”라고 물어보세요. 숙소나 약속에 맞춰 도착할 수 있는지 확인해요.'

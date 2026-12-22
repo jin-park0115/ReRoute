@@ -291,7 +291,8 @@ def _card(context, index):
 def _schedule_snapshot(state):
     # 예약과 항공 도착 정보가 바뀌면 승인 전에 새 제안을 받아야 한다.
     return (
-        [item.model_dump(mode="json") for item in state.items],
+        # 날씨 질문에 답한 것은 일정 변경이 아니다. 그 일정의 예보가 달라졌는지는 _same_forecast가 본다
+        [item.model_dump(mode="json", exclude={"weather_area", "outdoor"}) for item in state.items],
         [
             (flight.id, schedule._latest_after(state, flight))
             for flight in schedule._plan_flights(state)

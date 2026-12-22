@@ -155,6 +155,10 @@ it('실시간 예보는 조회 출처와 대안을 보이고 오류가 나면 �
   for (const part of ['일정은 빼는 걸 추천해요', '첫 이유', '첫 주의', '일정에서 빼기', '70%']) expect(open).toContain(part)
   for (const part of ['둘째 이유', '둘째 주의', '기본 규칙', '내부 판단']) { expect(open).not.toContain(part); expect(folded).toContain(part) }
   expect(withCard('ready')).not.toContain('시작해 보는 건 어때요?')
+  const asked = renderToStaticMarkup(<WeatherPanel onChange={async () => true} items={items} tz="Asia/Tokyo" busy={false}
+    data={{ trip_key: 'example', now: advice.issued_at, areas: [], history: [], watches: [{ ...row, status: 'ok', unclear: true, recommend: { key: '', status: 'none', card: null } }] }} />).split('<details')[0]
+  for (const part of ['야외 일정인가요?', '일본 도쿄 예보 기준', '네, 야외예요', '아니요, 실내예요', '70%']) expect(asked).toContain(part)
+  expect(asked).not.toMatch(/추천|어때요/) // 답하기 전에는 권하지 않는다
   expect(withCard('dismissed')).toBe('')
 })
 

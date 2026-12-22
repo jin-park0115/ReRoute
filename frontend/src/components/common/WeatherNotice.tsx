@@ -13,7 +13,7 @@ export function WeatherNotice({ advice: w, tz, pick, children }: {
   const rain = hazards.some(h => h === '비' || h === '폭우')
   const Icon = w.restrict_travel ? TriangleAlert : hazards.some(h => h === '강풍' || h === '돌풍') ? Wind : CloudRain
   return (
-    <section className="box" aria-label="야외 일정 기상 예보">
+    <section className="box" aria-label="일정 기상 예보">
       <p className="flex items-center gap-2 text-sm font-semibold text-primary">
         <Icon size={18} className="shrink-0" aria-hidden />
         <span className="min-w-0 flex-1">{dayLabel(w.start, tz).split(' · ')[0]} {hhmm(w.start, tz)} · {hazards.join('·')} 예보{rain && ` ${w.peak_pct}%`}</span>
