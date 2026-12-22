@@ -7,7 +7,7 @@
 """
 
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from reroute.types import Alternative, Citation, Draft, Event, Impact, TripState
@@ -22,13 +22,16 @@ def build_drafts(event: Event, state: TripState, impact: Impact,
     if any(f"confirmed_pickup.{key}" in impact.new_times for key in impact.at_risk):
         # 추가 지연으로 도착일이 바뀌면 '오늘'과 '내일'의 기준이 모호하다.
         base = event.occurred_at.astimezone(tz).date()
+    # 도착 당일에 받은 소식만 '오늘·내일'로 쓴다. 여행 며칠 전에 받은 소식은 언제 읽어도 맞게 날짜로 쓴다
+    same_day = base == event.occurred_at.astimezone(tz).date()
     event_cite = _event_citation(event, sources, tz)
     if event_cite is None:  # 변경을 알린 원문을 인용할 수 없으면 어떤 초안도 근거가 없다
         return []
 
     def hm(dt: datetime) -> str:
         local = dt.astimezone(tz)
-        day = {0: "오늘 ", 1: "내일 "}.get((local.date() - base).days, f"{local:%m/%d} ") if base else ""
+        date = f"{local:%m/%d} "
+        day = ({0: "오늘 ", 1: "내일 "}.get((local.date() - base).days, date) if same_day else date) if base else ""
         return f"{day}{local:%H:%M}"
 
     if alternative and alternative.kind == "flight":
@@ -62,7 +65,10 @@ def build_drafts(event: Event, state: TripState, impact: Impact,
     alt_name = _alt_name(state, alternative)
     def pickup_text(car):
         candidate = impact.new_times.get(car.id)
-        return hm(candidate) if candidate else f"내일 영업 시작({car.opens}) 이후"
+        if candidate:
+            return hm(candidate)
+        next_day = "내일" if same_day or not base else f"{base + timedelta(days=1):%m/%d}"
+        return f"{next_day} 영업 시작({car.opens}) 이후"
 
     def needs_time(car):
         return f"confirmed_pickup.{car.id}" in impact.new_times and car.id not in impact.new_times

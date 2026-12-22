@@ -11,10 +11,10 @@ import { WeatherRecommendation } from '../components/common/WeatherRecommendatio
 const HEAD: Record<TripView['stage'], (v: TripView, trip: Trip) => [string, string]> = {
   normal: (v) => v.impact?.at_risk.length  // 위험이 남았는데 제안 없이 보류된 경우: "예정대로"라고 하지 않는다
     ? ['확인이 필요한\n일정이 있어요', '변경 소식을 반영했지만 추천할 이동편을 정하지 못했어요. 루티에게 물어보세요.']
-    : ['오늘 일정은\n예정대로예요', v.impact ? '다시 계산해 보니 오늘 일정을 모두 지킬 수 있어요.' : '변경 소식이 오면 영향을 바로 확인해 드릴게요.'],
-  question: () => ['확인할 정보가\n하나 있어요', '답에 따라 오늘 일정에 미치는 영향이 달라져요.'],
+    : ['여행 일정은\n예정대로예요', v.impact ? '다시 계산해 보니 일정을 모두 지킬 수 있어요.' : '변경 소식이 오면 영향을 바로 확인해 드릴게요.'],
+  question: () => ['확인할 정보가\n하나 있어요', '답에 따라 일정에 미치는 영향이 달라져요.'],
   intervene: (v) => [
-    v.openRisks.length ? `오늘 일정 ${v.openRisks.length}건을\n조정해야 해요` : '이동 방법을\n확인해 주세요',
+    v.openRisks.length ? `일정 ${v.openRisks.length}건을\n조정해야 해요` : '이동 방법을\n확인해 주세요',
     v.impact?.at_risk.some((id) => v.items.find((i) => i.id === id)?.type === 'hotel')
       ? '숙소 체크인 마감도 지키기 어려워요.' : '숙소 체크인은 시간 안에 가능해요.',
   ],
@@ -25,7 +25,7 @@ const HEAD: Record<TripView['stage'], (v: TripView, trip: Trip) => [string, stri
   rejected: (v, trip) => ['추천을 거절했어요',
     `${v.chosen ? `${altName(trip, v.chosen)} 선호를 기록했어요. ` : ''}${rejectionSummary(v)}`],
   withdrawn: (v) => v.last?.decision === 'correct'
-    ? ['도착 시각이\n정정됐어요', '다시 계산해 보니 오늘 일정을 모두 지킬 수 있어요. 앞선 변경 제안은 철회했어요.']
+    ? ['도착 시각이\n정정됐어요', '다시 계산해 보니 일정을 모두 지킬 수 있어요. 앞선 변경 제안은 철회했어요.']
     : ['앞선 제안을\n철회했어요', v.last?.reason ?? '최신 일정 기준으로 다시 확인해 주세요.'],
 }
 
@@ -38,6 +38,13 @@ function itemLine(i: Item, v: TripView, trip: Trip, base: string, missed: string
   const at = i.at ?? i.pickup_at ?? i.checkin_until
   if (warning && at) return { icon, time: when(at, v.tz, base || at), title: i.name, detail: i.location,
     badge: { text: warning, tone: 'warn' } }
+  // 도착이 픽업보다 늦는데 공항에서 업체까지 걸리는 시간을 몰라 계산하지 못한 렌터카: 아무 표시가 없으면 괜찮은 줄 안다
+  const landing = missedItems([i, ...v.items.filter((x) => x.type === 'flight')], v.arrivals)[i.id]
+  if (i.type === 'rental' && i.pickup_at && landing && !risk && !i.vendor_status && v.impact
+    && !Object.keys(t).some((k) => k.startsWith('rental_counter')))
+    return { icon, time: when(i.pickup_at, v.tz, base), title: '렌터카 픽업',
+      detail: `비행기 도착 ${when(landing, v.tz, i.pickup_at)} · ${i.closes ? `${i.closes} 마감 전에` : '영업시간 안에'} 갈 수 있는지 업체에 확인해 주세요`,
+      badge: { text: '확인 필요', tone: 'warn' } }
   if (i.type === 'rental' && i.pickup_at) {
     const card = i.home_card ? { text: i.home_card, tone: i.vendor_status ? VENDOR[i.vendor_status].tone : 'neutral' as const } : undefined
     const detail = i.vendor_status === 'waiting' && t[i.id]

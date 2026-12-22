@@ -49,7 +49,7 @@ def test_risk_alert_names_items_and_flight_change():
     (row,) = c.post("/reset", json={"scenario_id": "S1"}).json()["alerts"]
     assert (row["kind"], row["status"], row["cta"]) == ("risk", "open", "alternatives")
     assert (row["title"], row["item_names"]) == ("일정 2건을 조정해야 해요", "바른렌터카 제주공항점, 친구와 저녁 약속")
-    assert row["detail"] == "KE1207 150분 지연 · 도착 18:00 → 20:30"
+    assert row["detail"] == "KE1207 2시간 30분 지연 · 도착 18:00 → 20:30"
 
 
 def _no_option(event_id: str, at: str, decision: str = "intervene", at_risk=("CAR-1",)):
@@ -62,12 +62,24 @@ def _no_option(event_id: str, at: str, decision: str = "intervene", at_risk=("CA
     return event, Decision(decision=decision, reason="대안 없음", at_risk=list(at_risk) if decision == "intervene" else [])
 
 
+def test_shorter_delay_is_still_a_delay_from_the_booking():
+    """22:30으로 늦어졌다가 20:40으로 줄면 '110분 당겨짐'이 아니라 예약보다 늦은 것이다."""
+    from datetime import datetime
+
+    state, _ = load_scenario_inputs("S1")
+    event, _ = _no_option("E1", "2027-05-24T20:40:00+09:00")
+    event = event.model_copy(update={"before": datetime.fromisoformat("2027-05-24T22:30:00+09:00")})
+    assert alerts._detail(event, state) == "KE1207 2시간 40분 지연 · 도착 18:00 → 20:40"
+    back = event.model_copy(update={"after": datetime.fromisoformat("2027-05-24T18:00:00+09:00")})
+    assert alerts._detail(back, state) == "KE1207 4시간 30분 당겨짐 · 도착 22:30 → 18:00"  # 예약한 시각으로 돌아온 정정
+
+
 def test_risk_without_option_is_cleared_by_next_notice():
     state, _ = load_scenario_inputs("S1")
     rows: list[dict] = []
     alerts.update(rows, state, *_no_option("E1", "2027-05-24T22:30:00+09:00"))
     assert _brief(rows) == [("risk", "open", None)] and rows[0]["cta"] == "chat"
-    assert rows[0]["detail"] == "KE1207 180분 지연 · 도착 19:30 → 22:30"
+    assert rows[0]["detail"] == "KE1207 4시간 30분 지연 · 도착 18:00 → 22:30"  # 앞 소식(19:30)이 아니라 예약한 도착 기준
     alerts.update(rows, state, *_no_option("E2", "2027-05-24T19:40:00+09:00", "silent_duplicate"))
     assert rows[0]["status"] == "open"  # 같은 통지가 또 와도 그대로
     alerts.update(rows, state, *_no_option("E3", "2027-05-24T19:40:00+09:00", "resume_resolved"))
