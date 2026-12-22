@@ -222,6 +222,7 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
     const before = offerIdx ? steps[offerIdx - 1].proposals : run.record.initial.proposals
     const created = offerStep.proposals.findLast((p) => (p.source_event_id ?? p.proposal_id.replace(/^PRP-/, '')) === offerStep.after_event)
       ?? offerStep.proposals.findLast((p) => !before.some((q) => q.proposal_id === p.proposal_id))
+      ?? offerStep.proposals.find((p) => p.proposal_id === offerStep.shown.proposal_id) // 질문에 답한 단계의 제안은 원래 소식을 가리킨다
     const proposal = (created && snap.proposals.find((p) => p.proposal_id === created.proposal_id)) ?? null
     if (proposal?.status !== 'withdrawn' && proposal?.status !== 'expired') {
       offer = {

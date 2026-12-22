@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from reroute import api, gmail_api
-from reroute.agent import agent
+from reroute.agent import agent, travel_choices
 from reroute.agent.cache import CacheMiss
 from reroute.pipeline import ground_rides, routes
 from reroute.types import Event, Item, TripState
@@ -217,11 +217,24 @@ def test_departed_ride_is_not_recommended_again(rides, monkeypatch, clock, left)
     assert len(rides[1]) == 2
 
 
+def asked_trip():
+    """수하물이 있으면 20:50, 없으면 20:40 출발이라 20:45 약속 때문에 수하물을 묻는다."""
+    state = trip(checked_bag=None)
+    state.items[1].at = "2027-01-15T20:45:00+09:00"
+    return state
+
+
+def answer_bag(s):
+    assert api._process(s, delay()).reason.startswith("질문:")
+    return api._user_event(s, "user_answer", field="traveler.checked_bag", value=True)
+
+
+@pytest.mark.parametrize("asked", [False, True])
 @pytest.mark.parametrize("path", ["approve", "chat", "other"])
 @pytest.mark.parametrize(("clock", "ok"), [("20:50", True), ("20:51", False), ("21:55", False)])
-def test_departed_ride_cannot_be_approved(rides, monkeypatch, path, clock, ok):
-    s = session(trip())
-    api._process(s, delay())
+def test_departed_ride_cannot_be_approved(rides, monkeypatch, path, clock, ok, asked):
+    s = session(asked_trip() if asked else trip())
+    answer_bag(s) if asked else api._process(s, delay())
     proposal = s["state"].proposals[-1]
     ref = proposal.proposal_id
     s["alerts"] = [{"status": "open", "kind": "risk", "proposal_id": ref, "event_id": "EVT-mail"}]
@@ -242,6 +255,37 @@ def test_departed_ride_cannot_be_approved(rides, monkeypatch, path, clock, ok):
         assert not s["state"].preferences_log and len(rides[1]) == 2
         again = client.post("/approve", json={"proposal_id": ref})
         assert again.status_code == 409 and "출발 예상 시각이 지나" in again.text
+
+
+def test_answered_bag_question_keeps_the_original_notice(rides):
+    """답을 들은 제안도 원래 지연 소식에 이어져 채팅에서 고르고, 취향·예산을 바꾸면 다시 계산한다."""
+    s = session(asked_trip())
+    d = answer_bag(s)
+    assert (d.proposal.source_event_id, d.proposal.alternative_id) == ("EVT-mail", "ALT-BUS")
+    assert [c["id"] for c in travel_choices._options(s)[1]] == ["ALT-BUS", "ALT-TAXI"]
+    s["state"].traveler["preferred_transport"] = "taxi"
+    api._recalculate(s)
+    question, answer = s["steps"]
+    assert question["reason"].startswith("질문:") and answer["shown"]["alternatives"][0]["id"] == "ALT-TAXI"
+    assert [(p.alternative_id, p.source_event_id) for p in s["state"].proposals] == [("ALT-TAXI", "EVT-mail")]
+    s["state"].traveler["max_extra_cost"] = 100
+    api._recalculate(s)
+    assert not s["state"].proposals
+    s["state"].traveler["max_extra_cost"] = 50000
+    api._recalculate(s)
+    assert [p.alternative_id for p in s["state"].proposals] == ["ALT-TAXI"]
+
+
+def test_schedule_edit_after_bag_answer_replaces_the_alert(rides):
+    s = session(asked_trip())
+    first = answer_bag(s).proposal.proposal_id
+    before = s["state"].model_copy(deep=True)
+    s["state"].items[1].at = "2027-01-15T20:30:00+09:00"
+    s["state"].schedule_log = [{"item_id": "A"}]
+    api._recalculate_after_chat_edit(s, before)
+    old, new = s["state"].proposals
+    assert (old.proposal_id, old.status, new.status) == (first, "withdrawn", "pending_approval")
+    assert [a["proposal_id"] for a in s["alerts"] if a["status"] == "open"] == [new.proposal_id]
 
 
 def test_departed_recommendation_can_still_be_rejected(rides, monkeypatch):

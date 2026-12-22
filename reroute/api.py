@@ -328,6 +328,13 @@ def _expired_ride(s: dict, event: Event) -> Decision | None:
     return Decision(decision="hold", reason=ground_rides.DEPARTED)
 
 
+def _judged_steps(s: dict) -> list[tuple[dict, str]]:
+    """판단 단계와 그 근거 소식의 id. 답을 듣고 다시 판단했으면 질문 단계 대신 답 단계를 원래 소식에 잇는다."""
+    resumed = s.get("resumed", {})
+    return [(step, resumed.get(step["after_event"], step["after_event"])) for step in s["steps"]
+            if step["after_event"] not in resumed.values()]
+
+
 def _process(s: dict, event: Event, *, personal=False, saved_plan=None) -> Decision:
     """runner.replay의 이벤트 한 건 처리와 같은 순서: 동행 채널 필터 / 관문 → 에이전트."""
     # shortcut: runner.replay 루프 안의 분기를 옮겨 둠, runner에 '이벤트 한 건 처리' 함수가 생기면 그걸 부른다
@@ -412,14 +419,20 @@ def _process(s: dict, event: Event, *, personal=False, saved_plan=None) -> Decis
         if not saved_plan:
             d.llm_calls += plan["calls"]
             d.tool_calls.extend(plan["tools"])
+    source = event  # 제안의 근거 소식. 질문에 답해 다시 판단했으면 답이 아니라 원래 지연 소식이다
+    if event.type == "user_answer":
+        asked = next((n for n in reversed(state.notified) if n.get("question") == getattr(event, "field", None)), {})
+        if asked.get("event") and d.decision == "intervene":
+            source = Event.model_validate(asked["event"])
+            s.setdefault("resumed", {})[event.event_id] = source.event_id
     if d.decision == "intervene" and not d.proposal and no_meeting_route(d.alternatives):
-        s.setdefault("unavailable", set()).add(event.event_id)
-        s.setdefault("events", {})[event.event_id] = event
+        s.setdefault("unavailable", set()).add(source.event_id)
+        s.setdefault("events", {})[source.event_id] = source
     if d.proposal:
         if "records" in s:
             # 같은 예제의 같은 이벤트라도 새 제안은 이전 승인·거절 요청과 구분한다.
             d.proposal.proposal_id = f"PRP-{uuid.uuid4().hex}"
-            s["events"][event.event_id] = event
+            s["events"][source.event_id] = source
         state.proposals.append(d.proposal)
     s["steps"].append({
         "after_event": event.event_id, "decision": d.decision, "reason": d.reason,
@@ -2002,17 +2015,17 @@ def _recalculate_after_chat_edit(s: dict, before) -> list[str]:
             affected.add(source)
     if not affected:
         return []
-    steps = [step for step in s["steps"] if step["after_event"] in affected]
+    steps = [(step, source) for step, source in _judged_steps(s) if source in affected]
     # 공항 출발 시각에는 여유가 있어도 개별 이동편은 약속에 늦을 수 있다.
-    prior = {step["after_event"]: {a["id"] for a in step["shown"]["alternatives"] if a["pass"]}
-             for step in steps}
+    prior = {source: {a["id"] for a in step["shown"]["alternatives"] if a["pass"]}
+             for step, source in steps}
     _recalculate(s, affected)
     names = {a["id"]: a.get("name", a["id"]) for a in after.alternatives}
     messages = []
-    for step in steps:
+    for step, source in steps:
         data = step["shown"]
         added = [a for a in data["alternatives"] if a["pass"] and edited in (a.get("kept") or [])
-                 and a["id"] not in prior[step["after_event"]]]
+                 and a["id"] not in prior[source]]
         if added and data.get("proposal_id"):
             for option in added:
                 name = names.get(option["id"], option["id"])
@@ -2032,8 +2045,7 @@ def _recalculate(s: dict, affected: set[str] | None = None) -> None:
     sources = set(pending) | s.get("unavailable", set())
     if affected is not None:
         sources &= affected
-    for step in s["steps"]:
-        source = step["after_event"]
+    for step, source in _judged_steps(s):
         event = s["events"].get(source)
         if source not in sources or not event:
             continue
@@ -2088,7 +2100,9 @@ def _recalculate(s: dict, affected: set[str] | None = None) -> None:
         else:
             unavailable.add(source)
         if affected is not None and "alerts" in s:
-            alerts.update(s["alerts"], state, event, d, recalculated_at=_now(s))
+            # 알림은 그 판단 단계의 id로 열려 있다(답을 듣고 다시 판단했으면 답의 id)
+            alerts.update(s["alerts"], state, event.model_copy(update={"event_id": step["after_event"]}), d,
+                          recalculated_at=_now(s))
         step.update(reason=d.reason, decision=d.decision, proposal_status=d.proposal.status if d.proposal else None,
                     shown=_shown(s, state, event, d), personalized=_taste(state))
     s["state"] = state

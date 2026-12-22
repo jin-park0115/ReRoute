@@ -61,6 +61,7 @@ export function deriveAlerts(run: Run, pos: number, tz: string): HomeAlert[] {
     // 이 이벤트로 새로 생긴 제안. 기록의 proposal_status는 처리 직후 상태다
     const before = new Set((k ? steps[k - 1] : run.record.initial).proposals.map((p) => p.proposal_id))
     const created = step.proposals.find((p) => !before.has(p.proposal_id))
+      ?? step.proposals.find((p) => p.proposal_id === step.shown.proposal_id)
     const n = log.at_risk.length
     if (log.decision === 'intervene' && created && log.proposal_status === 'pending_approval') {
       open('risk', { proposal_id: created.proposal_id, title: `일정 ${n}건을 조정해야 해요`, detail: flightDetail(step, tz) || log.reason, cta: 'alternatives' })

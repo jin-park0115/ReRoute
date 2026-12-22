@@ -276,7 +276,7 @@ export interface Step extends Snapshot {
   after_event: string
   event: TripEvent
   shown: { impact: Impact | null; alternatives: Alternative[]; drafts: Draft[]; weather_area?: string; weather_missing?: string[]; weather?: WeatherAdvice[]
-    why?: { title: string; detail: string } } // 취향과 추천의 관계. 문장은 서버가 만든다
+    proposal_id?: string | null; why?: { title: string; detail: string } } // 취향과 추천의 관계. 문장은 서버가 만든다
 }
 
 export interface StateRecord { scenario_id: string; budget: number | null; initial: Snapshot; steps: Step[] }

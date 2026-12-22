@@ -16,6 +16,7 @@ import { ChatLog } from '../components/chat/ChatLog'
 import { splitReply } from './chatText'
 import { WeatherPanel } from '../components/chat/WeatherPanel'
 import type { ChatMessage, RecordIndex, Run, ServerTrip, StateRecord } from '../types/records'
+import { deriveAlerts, openAlerts } from './alerts'
 import { ApiError, confirmCard, mergeTrip } from './api'
 import { parseLog } from './records'
 import { deriveView, servedApproval } from './tripView'
@@ -752,6 +753,13 @@ it('Gmail 여행은 조회한 이름과 요금을 보여 주고 서버 제안을
   const expired = deriveView(gone.run, gone.pos, index.trip)
   expect(expired).toMatchObject({ stage: 'withdrawn', offer: null })
   expect(expired.last?.reason).toContain('출발 예상 시각이 지나')
+  // 수하물 질문에 답한 뒤 나온 제안은 원래 소식을 가리켜도 승인할 수 있다
+  const [step] = trip.steps
+  const question = { ...step, decision: 'hold', reason: '질문: 위탁 수하물이 있으신가요?', shown: last.shown }
+  const answered = { ...step, after_event: 'API-1', event: undefined, shown: { ...step.shown, proposal_id: 'PRP-mail' } }
+  const asked = mergeTrip(s1, 0, { ...trip, steps: [question, answered] } as unknown as ServerTrip, true)!
+  expect(deriveView(asked.run, asked.pos, index.trip).offer?.proposal?.proposal_id).toBe('PRP-mail')
+  expect(openAlerts(deriveAlerts(asked.run, asked.pos, index.trip.tz)).map((a) => a.proposal_id)).toEqual(['PRP-mail'])
 })
 
 it('개인 Gmail 지연 메일은 영향 계산을 보류해도 홈에서 예정대로라고 하지 않는다', () => {
