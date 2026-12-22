@@ -55,6 +55,23 @@ def accept(state, n):
 
 # ---------- 계산 ----------
 
+def _after_dinner(stay, gap):
+    """20:45 저녁 약속(길이 stay) 뒤 gap분에 야시장. 앞 일정은 제시간이다."""
+    state = load_trip_state()
+    item(state, "APT-1").duration_min = stay
+    market = Item(id="USR-9", type="appointment", name="야시장", at=t("20:45").replace(hour=20).isoformat(), duration_min=30)
+    market.at = calc.add_minutes(t("20:45"), gap).isoformat()
+    state.items.append(market)
+    return {p.item_id: p for p in knock_on.find(state, state, ["APT-1"])}.get("USR-9")
+
+
+def test_assumed_stay_is_worded_as_an_estimate():
+    assert _after_dinner(None, 30).text.startswith("야시장(시작 21:15): 앞 일정에 60분 머문다고 보면 21:45(이동 시간 제외)이라 30분 늦을 것으로 예상")
+    assert not _after_dinner(None, 30).sure
+    known = _after_dinner(50, 30)
+    assert known.sure and "마치면 빨라야 21:35" in known.text and "20분 늦어요" in known.text
+    assert _after_dinner(None, 60) is None
+
 def test_unchanged_trip_has_no_problem():
     state = load_trip_state()
     assert found(state, state, "FLT-1") == {} and knock_on.text(state, state, {"FLT-1"}) == ""
@@ -236,15 +253,17 @@ def booked_trip(closes=None):
     ("23:00", "19:30", []),  # 영업 중이면 받을 수 있다
     ("20:00", "20:10", ["BOOK-2"]),
     (None, "21:00", ["BOOK-2", "BOOK-3"]),
-    (None, "22:30", ["BOOK-2", "BOOK-3", "BOOK-4"]),  # 22:30 도착 자체는 체크인 전이지만 공연(60분)을 보고 가면 23:30
+    # 숙소는 공연에 60분 머문다고 봐야 늦으므로 확정이 아니다
+    (None, "22:30", ["BOOK-2", "BOOK-3"]),  # 22:30 도착 자체는 체크인 전이지만 공연(60분)을 보고 가면 23:30
 ])
 def test_unknown_baggage_time_still_reports_what_is_surely_late(closes, arrive, risks, bag):
     state = booked_trip(closes)
     state.traveler["checked_bag"] = bag
     impact = calc.propagate_delay(state, delay(state, arrive))
-    assert impact.at_risk == risks and impact.unconfirmed == ["BOOK-1"]  # 나머지는 '괜찮다'가 아니라 확인 필요
+    maybe = ["BOOK-4"] if arrive == "22:30" else []
+    assert impact.at_risk == risks and impact.unconfirmed == ["BOOK-1", *maybe]  # 나머지는 '괜찮다'가 아니라 확인 필요
     gate = gate_in(delay(state, arrive), state)
-    assert not gate["pass"] and gate["decision"] == "hold" and bool(gate.get("impact")) == bool(risks)
+    assert not gate["pass"] and gate["decision"] == "hold" and gate["impact"].at_risk == risks
 
 
 def test_edit_explains_lateness_when_baggage_time_is_unknown():
@@ -257,6 +276,18 @@ def test_edit_explains_lateness_when_baggage_time_is_unknown():
     assert "사라져요" not in late.message
     fine = schedule.edit_item(late.state, "USR-1", {"at": t("21:30").isoformat()}, NOW)
     assert fine.ok and fine.knock_on == ""
+
+
+@pytest.mark.parametrize("minutes,ok", [(30, False), (10, True)])
+def test_late_for_a_confirmed_pickup_needs_the_vendor_even_before_closing(minutes, ok):
+    """업체가 19:00으로 확정했으면 21:00 마감 전이라도 늦으면 업체에 확인해야 한다."""
+    state = booked_trip("21:00")
+    car = item(state, "BOOK-2")
+    car.status, car.vendor_status, car.pickup_at = "rescheduled", "confirmed", t("19:00").isoformat()
+    state.items, state.plan = [car], []
+    now, arrive = t("18:45"), calc.add_minutes(t("18:45"), minutes)
+    out = chat.delay_followup(state, now, minutes, {"reply": "", "card": None, "action": None}, arrival=arrive, now=now)
+    assert ("괜찮아요" in out["reply"]) == ok and ("업체 확인 필요" in out["reply"]) == (not ok), out["reply"]
 
 
 # ---------- 바꾸는 길마다 ----------

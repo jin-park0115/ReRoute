@@ -20,7 +20,7 @@ from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from reroute.gates import resolver
-from reroute.tools import knock_on
+from reroute.tools import clock, knock_on
 from reroute.tools.timeutil import parse_aware
 from reroute.types import Item, TripState
 
@@ -424,7 +424,8 @@ _SAID = re.compile(r"바꿨|변경했|옮겼|미뤘|당겼|연장했|조정했|�
 
 
 def user_claim(text: str, state: TripState, provenance: dict, now: datetime) -> str | None:
-    if not _SAID.search(text) or not (m := re.search(_TIME, text)):
+    said = clock.plain(text)
+    if not _SAID.search(said) or not re.search(clock.CLOCK, said):
         return None
     items = [i for i in state.items if i.type in ("rental", "hotel", "ticket") and i.status != "cancelled"]
     hit = [i for i in items if (_norm(_name(i)) and _norm(_name(i)) in _norm(text))
@@ -432,10 +433,12 @@ def user_claim(text: str, state: TripState, provenance: dict, now: datetime) -> 
     if len(hit) != 1 or (base := _value(hit[0])) is None:
         return None
     item = hit[0]
-    hour, minute = _clock(m)
-    if hour < 12 and re.search(r"오후|저녁|밤", text):
-        hour += 12
-    value = base.astimezone(ZoneInfo(state.tz)).replace(hour=hour % 24, minute=minute, second=0, microsecond=0)
+    if (m := clock.target(said)) is None:
+        return f"{_name(item)}을(를) 몇 시로 바꾸셨는지 다시 알려 주세요. 예: '렌터카 오후 8시로 바꿨어'"
+    if (read := clock.hour24(m)) is None:
+        return None
+    # 오전·오후를 말하지 않았으면 여기서 고르지 않는다: 부르는 쪽(api._booking_said)이 chat.settle_half로 정하거나 묻는다
+    value = clock.on(base.astimezone(ZoneInfo(state.tz)), read, named=False)
     if value == base:
         return f"{_name(item)}은(는) 이미 {_hm(base, state.tz)}로 되어 있어요."
     provenance.setdefault(item.id, {})["claimed"] = {"value": value.isoformat(), "at": now.isoformat()}

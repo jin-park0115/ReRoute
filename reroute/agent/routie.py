@@ -375,6 +375,14 @@ def assemble(ctx: TurnContext, reply: RoutieReply) -> dict | None:
     proposal = ctx.results.get(reply.proposal_result_id or "")
     if proposal and proposal not in chosen:
         chosen.append(proposal)
+    if asking := next((r for r in sorted(chosen, key=lambda r: int(r.rid[1:])) if chat.asks_half(r.out)), None):
+        # 시각이 오전인지 오후인지 먼저 묻는다. 다른 변경 카드와 섞으면 '오후'가 어느 일정의 답인지 알 수 없다
+        rest = [r for r in chosen if not (r.out.get("card") or r.out.get("action") or chat.asks_half(r.out))]
+        more = len(rest) + 1 < len(chosen)
+        lines = list(dict.fromkeys(line for r in [*rest, asking] for line in (r.out.get("reply") or "").split("\n") if line))
+        if more:
+            lines.append("다른 변경은 이 확인이 끝난 뒤 다시 말씀해 주세요.")
+        return {**asking.out, "card": None, "action": None, "reply": "\n".join(lines)}
     if not proposal:  # 지정하지 않았으면 먼저 만든(사용자가 먼저 말한) 변경 카드 하나
         cards = [r for r in chosen if r.out.get("card") or r.out.get("action")]
         proposal = min(cards, key=lambda r: int(r.rid[1:]), default=None)

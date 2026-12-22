@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 from korean_datetime import Ambiguity, Grain, Kind, parse_all
 
 from reroute.gates import utterance
+from reroute.tools import clock
 from reroute.tools.timeutil import parse_aware
 from reroute.types import Event, Item, ScheduleChange, TripState
 
@@ -151,18 +152,10 @@ PM = ("오후", "저녁", "밤")
 LATER = re.compile(r"미루|미뤄|미룰|늦게|늦추|늦춰|뒤로")
 EARLIER = re.compile(r"당기|당겨|당길|일찍|앞당|먼저")
 PART_OF_DAY = {"저녁": (17, 24), "밤": (17, 24), "점심": (11, 15), "아침": (5, 11), "오전": (0, 12), "오후": (12, 24)}
-# 한글 숫자: "여덟 시", "한 시간", "삼십 분" → 숫자로 바꿔 같은 규칙으로 읽는다
-KOR_HOURS = {"열두": 12, "열한": 11, "열": 10, "아홉": 9, "여덟": 8, "일곱": 7, "여섯": 6, "다섯": 5,
-             "네": 4, "세": 3, "두": 2, "한": 1}
-KOR_MINUTES = {"오십": 50, "사십": 40, "삼십": 30, "이십": 20, "십오": 15, "십": 10, "오": 5}
-_KOR_HOUR = re.compile(r"(?<![가-힣])(" + "|".join(KOR_HOURS) + r")\s*(?=시(?:간|반|에|로|까지|쯤|부터|정도|\s|$|[?!.,~]))")
-_KOR_MIN = re.compile(r"(?<![가-힣])(" + "|".join(KOR_MINUTES) + r")\s*(?=분)")
 _LONG_NUMBER = re.compile(r"\d[\d\s.\-]{4,}\d")  # 인용 발췌에 긴 숫자(번호·계좌)가 섞이면 가린다
 
 
-def _digits(text: str) -> str:
-    text = _KOR_HOUR.sub(lambda m: str(KOR_HOURS[m.group(1)]), text)
-    return _KOR_MIN.sub(lambda m: str(KOR_MINUTES[m.group(1)]), text)
+_digits = clock.digits
 
 
 def _past(text: str) -> bool:
@@ -736,7 +729,29 @@ def _about_other_booking(text: str, pos: int) -> bool:
     return other > ours
 
 
+def _fixed(m: re.Match, day, zone, part: str | None, sent: datetime) -> datetime | None:
+    """오전·오후를 짐작할 것이 없는 시각은 채팅과 같은 규칙(tools/clock)으로 읽는다: 밤 12시·24시·0시·밤 1시·"09:30". 아니면 None."""
+    if m.group(4) and MINUTES_BEFORE.match(m.string, m.end()):
+        return None  # "7시 10분 전"
+    text = clock.plain(m.group(0)).strip()
+    if m.group(1) is None and part == "밤":
+        text = f"밤 {text}"
+    said = re.fullmatch(clock.CLOCK, text)
+    if said is None or (read := clock.hour24(said)) is None:
+        return None
+    at = datetime(day.year, day.month, day.day, sent.hour if day == sent.date() else 12, tzinfo=zone)
+    named = (word := _day(m.string, sent)) is not None and word > sent.date()
+    if read[0] >= 24 or read[0] == 0:
+        return clock.on(at, read, named)
+    if said[2][0] == "0" and m.group(1) is None and part not in (*PM, "점심"):
+        when = clock.on(at, read)
+        return when if when > sent else None  # 이미 지난 "09:30"은 저녁을 뜻했을 수 있다
+    return None
+
+
 def _clock_rules(m: re.Match, day, zone, reference: datetime | None, part: str | None, sent: datetime) -> datetime | None:
+    if (fixed := _fixed(m, day, zone, part, sent)) is not None:
+        return fixed
     if m.group(7):  # 정오 12:00, 자정은 그날 밤이 지난 00:00
         hour, minute, part = (12, 0, "오후") if m.group(7) == "정오" else (24, 0, None)
     elif m.group(5):  # "7:30"
@@ -894,6 +909,8 @@ def _day(text: str, sent: datetime, *, single: bool = False):
 
 def _clock_time(m: re.Match, day, zone, reference: datetime | None, part: str | None, sent: datetime) -> datetime | None:
     """CLOCK 위치의 시각. 날짜(day)는 우리가 정한 날짜, 시·분은 라이브러리 해석."""
+    if (fixed := _fixed(m, day, zone, part, sent)) is not None:
+        return fixed
     hit = next((r for r in _kdt(m.string, sent)
                 if r.kind in (Kind.TIME, Kind.DATETIME) and r.span[0] <= m.start(2) < r.span[1]), None) \
         if m.group(2) else None

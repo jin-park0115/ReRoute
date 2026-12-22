@@ -66,6 +66,37 @@ def client():
     return c
 
 
+def test_second_request_keeps_its_own_words(client):
+    """'저녁'은 둘째 요청의 말이라 7시는 19:00이고, 첫 요청의 '오후'를 빌리지 않는다."""
+    first = client.post("/chat", json={"text": "내일 오후 3시 카페 추가하고 내일 7시 저녁 추가해줘"}).json()["card"]
+    assert first["action"]["item"]["at"] == "2027-05-25T15:00:00+09:00"
+    then = client.post("/chat/confirm", json={"card_id": first["card_id"], "ok": True}).json()["trip"]["chat"][-1]["card"]
+    assert then["action"]["item"]["at"] == "2027-05-25T19:00:00+09:00"
+
+
+def test_both_unclear_hours_in_a_sequence_are_asked_in_turn(client):
+    reply = client.post("/chat", json={"text": "내일 10시 카페 추가하고 내일 5시 산책 추가해줘"}).json()
+    assert reply["card"] is None and "카페, 05/25 오전 10시인가요, 오후 10시인가요?" in reply["reply"]
+    reply = client.post("/chat", json={"text": "오전"}).json()
+    assert reply["card"] is None and "산책, 05/25 오전 5시인가요, 오후 5시인가요?" in reply["reply"]
+    first = client.post("/chat", json={"text": "오후"}).json()["card"]
+    assert first["action"]["item"]["at"] == "2027-05-25T10:00:00+09:00"
+    then = client.post("/chat/confirm", json={"card_id": first["card_id"], "ok": True}).json()["trip"]["chat"][-1]["card"]
+    assert then["action"]["item"]["at"] == "2027-05-25T17:00:00+09:00"
+
+
+@pytest.mark.parametrize("text,asked,name", [
+    ("내일 오전 10시 카페 추가하고 내일 5시 산책 추가해줘", "산책", "카페"),
+    ("내일 10시 카페 추가하고 내일 오후 5시 산책 추가해줘", "카페", "카페"),
+    ("약속 내일 9시로 바꾸고 내일 17시 산책 추가해줘", "약속", None),
+])
+def test_only_the_unclear_hour_of_a_sequence_is_asked(client, text, asked, name):
+    reply = client.post("/chat", json={"text": text}).json()
+    assert reply["card"] is None and asked in reply["reply"].split(",")[0] and "인가요?" in reply["reply"]
+    card = client.post("/chat", json={"text": "오전"}).json()["card"]
+    assert card and (name is None or card["action"]["item"]["name"] == name)
+
+
 def test_unclear_hour_in_a_sequence_is_asked_first(client):
     text = "저녁 약속 30분 늦추고 내일 8시 카페 추가해줘"  # '저녁'은 앞 요청의 말이라 카페 시각을 정하지 못한다
     asked = client.post("/chat", json={"text": text}).json()

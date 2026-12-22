@@ -40,6 +40,12 @@ def _span(item: Item, state: TripState) -> tuple[datetime, datetime]:
     return start, add_minutes(start, getattr(item, "duration_min", None) or DEFAULT_MIN)
 
 
+def assumed_stay(item: Item) -> bool:
+    """머무는 시간을 사용자나 예약이 정한 적이 없어 60분으로 본 일정인지. 채팅·화면으로 추가하면 60분이 저장된다."""
+    stay = getattr(item, "duration_min", None)
+    return item.type in TIMED and (not stay or (getattr(item, "added_by", None) == "chat" and stay == DEFAULT_MIN))
+
+
 @dataclass
 class Conflict:
     """바뀐 일정 하나가 다른 일정·영업시간과 부딪히는 것. blocking이면 바꾸지 않고, 아니면 경고만 한다(#164)."""
@@ -67,6 +73,7 @@ def _next_hotels(state: TripState, item: Item, start: datetime) -> list[Item]:
 
 def _hotel_conflicts(state: TripState, item: Item, start: datetime, end: datetime) -> list[Conflict]:
     out = []
+    guess = f"{DEFAULT_MIN}분 머문다고 보면 " if assumed_stay(item) else ""
     for hotel in _next_hotels(state, item, start):
         name, deadline = getattr(hotel, "name", hotel.id), _local(hotel.checkin_until, state)
         leg = next((leg for leg in state.legs if leg.get("from") == item.id and leg.get("to") == hotel.id), None)
@@ -75,7 +82,7 @@ def _hotel_conflicts(state: TripState, item: Item, start: datetime, end: datetim
             if as_utc(end) > as_utc(deadline):
                 over = _mins(end, deadline)
                 out.append(Conflict("hotel_deadline", hotel.id, over,
-                                    f"{name} 체크인 마감({deadline:%H:%M})보다 {over}분 늦게 끝나요.", False))
+                                    f"{guess}{name} 체크인 마감({deadline:%H:%M})보다 {over}분 늦게 끝나요.", False))
             else:
                 out.append(Conflict("travel_unknown", hotel.id, 0,
                                     f"{name}까지 이동 시간을 몰라 체크인 마감({deadline:%H:%M})에 맞는지는 확인이 필요해요.", False))
@@ -84,7 +91,7 @@ def _hotel_conflicts(state: TripState, item: Item, start: datetime, end: datetim
         if as_utc(arrive) > as_utc(deadline):
             over = _mins(arrive, deadline)
             out.append(Conflict("hotel_deadline", hotel.id, over,
-                                f"{end:%H:%M}에 끝나고 {name}까지 {travel}분이라 체크인 마감({deadline:%H:%M})보다 {over}분 늦어요.",
+                                f"{guess}{end:%H:%M}에 끝나고 {name}까지 {travel}분이라 체크인 마감({deadline:%H:%M})보다 {over}분 늦어요.",
                                 False))
     return out
 

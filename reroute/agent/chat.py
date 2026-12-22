@@ -21,7 +21,7 @@ from reroute.agent.chat_extract_fix import checked_bag, delay_minutes
 from reroute.agent.chat_impact import baggage_pickup, hotel_slack, rental_status
 from reroute.gates.citations import verify_citations
 from reroute.knowledge.search import is_knowledge_question, search_failure_knowledge
-from reroute.tools import calc, policy, resolve, schedule, weather
+from reroute.tools import calc, clock, policy, resolve, schedule, weather
 from reroute.tools.timeutil import add_minutes, as_utc, parse_aware
 from reroute.types import Item, TripState
 
@@ -79,43 +79,33 @@ STOP = r"지\s*(마|말(?!고))"  # 금지 명령(하지 마·바꾸지 말아)�
 UNSURE = rf"안\s*(하|해|함|돼|될)|못|없|(으|다|되|하)면|{STOP}"  # 승인처럼 끝나도 이 말이 있으면 애매하다
 # 대체편을 말해도 이 말이 있으면 카드 조회가 아니라 승인·거절·근거 질문·상태 조회다(상재 리뷰 #146)
 NOT_BOOKING_CARD = r"승인|거절|싫|별로|안\s*할|비싸|수수료|규정|요금|비용|얼마|됐어|됐나|됐니|상태"
-CLOCK = r"(오전|오후|저녁|밤|새벽)?\s*(\d{1,2})\s*시(?!간)\s*(반|(\d{1,2})\s*분)?"  # '1시간'은 시각이 아니다
+CLOCK = clock.CLOCK
 
 
-def _clock(text: str) -> re.Match | None:
-    """말한 시각. 여럿이면 바꿀 시각("8시 약속을 9시로"의 9시), 그런 말이 없으면 처음 시각."""
-    clocks = list(re.finditer(CLOCK, text))
-    return next((m for m in reversed(clocks) if re.match(r"\s*(?:으로|로)", text[m.end():])), clocks[0] if clocks else None)
-
-
-def _clock_at(text: str, base: datetime) -> str | None:
-    """'내일 오후 3시', '21시 30분' → 여행 시간대 ISO. 날짜 말이 없으면 base의 날짜."""
-    m = _clock(text)
-    if not m:
-        return None
-    hour = int(m[2])
-    if m[1] and hour > 12:  # '오후 13시'처럼 맞지 않는 말은 읽지 않는다
-        return None
-    if m[1]:  # 12시간제: 오전 12시 = 00시, 오후 12시 = 12시
-        hour = hour % 12 + (12 if m[1] in ("오후", "저녁", "밤") and not (m[1] == "밤" and hour == 12) else 0)
-    minute = 30 if m[3] == "반" else int(m[4] or 0)
-    if hour > 23 or minute > 59:
+def _clock_at(text: str, base: datetime, m: re.Match | None = None) -> str | None:
+    """'내일 오후 3시', '21시 30분' → 여행 시간대 ISO. 날짜 말이 없으면 base의 날짜. m: 이미 고른 시각."""
+    m = m or clock.find(text)
+    if not m or (said := clock.hour24(m)) is None:
         return None
     day = next((d for w, d in DAYS.items() if w in text), 0)
-    return (base.replace(hour=hour, minute=minute, second=0, microsecond=0) + timedelta(days=day)).isoformat()
+    return clock.on((base.replace(hour=12) if day else base) + timedelta(days=day), said, named=day > 0).isoformat()
 
 
 def halves(text: str, at: str, state: TripState, item: Item | None, now: datetime | None) -> list[datetime]:
     """오전·오후를 말하지 않은 '1시 30분'이 될 수 있는 시각들. 하나면 그 시각이고, 둘이면 물어봐야 한다.
-    '13시'·'01시'처럼 분명하면 빈 목록(읽은 그대로 쓴다)."""
-    m = _clock(text)
-    if not m or m[1] or m[2][0] == "0" or not 1 <= int(m[2]) <= 11:
+    '13시'·앞으로 올 '09:30'처럼 분명하면 빈 목록(읽은 그대로 쓴다)."""
+    text, said = clock.plain(text), parse_aware(at).astimezone(ZoneInfo(state.tz))
+    m = clock.find(text, said.hour)
+    if not m or m[1] or not 1 <= int(m[2]) <= 11:
         return []
-    hour, said = int(m[2]), parse_aware(at).astimezone(ZoneInfo(state.tz))
+    hour = int(m[2])
     if said.hour % 12 != hour:
         return []
     both = [said.replace(hour=hour), said.replace(hour=hour + 12)]
-    words = re.sub(CLOCK, " ", text)  # "오전 10시에서 2시로"의 오전은 옛 시각의 말이다
+    # "오전 10시에서 2시로"의 오전은 옛 시각의 말이다: 다른 시각과 거기 붙은 말은 빼고 본다
+    words = re.sub(rf"(?:아침|점심|낮)?\s*{CLOCK}", lambda c: c[0] if c.end() == m.end() else " ", text)
+    if m[2][0] == "0" and as_utc(both[0]) > as_utc(_today(state, now)) and not re.search(r"오후|저녁|밤|점심", words):
+        return []  # "09:30"은 오전이다. 이미 지났거나 저녁이라고 했으면 아래에서 21:30을 본다
     if re.search(r"오전|새벽|아침", words):
         return both[:1]
     if re.search(r"오후", words) or ("저녁" in words and 5 <= hour <= 9) or (re.search(r"점심|낮", words) and hour <= 3):
@@ -128,12 +118,12 @@ def halves(text: str, at: str, state: TripState, item: Item | None, now: datetim
     return [x for x in ahead if (not opens or f"{x:%H:%M}" >= opens) and (not closes or f"{x:%H:%M}" <= closes)] or ahead
 
 
-def ask_half(text: str, name: str, both: list[datetime], intent: Intent | None = None) -> dict[str, Any]:
+def ask_half(text: str, name: str, both: list[datetime], intent: Intent | None = None, pos: int | None = None) -> dict[str, Any]:
     """'오전인가요, 오후인가요?' 답을 들으면(half_answer) 읽어 둔 요청(intent)에 시각만 채워 잇는다.
     읽어 둔 요청이 없으면 원래 말(said)에 오전·오후를 넣어 처음부터 다시 처리한다."""
-    pos = _clock(text).start(2)
-    clock = f"{both[0].hour}시" + (f" {both[0].minute}분" if both[0].minute else "")
-    options = [{"id": f"HALF-{n}", "label": f"{half} {clock}", "passed": False, "card": None, "reason": "'오전'이나 '오후'라고 말씀해 주세요.",
+    pos = clock.find(text, both[0].hour).start(2) if pos is None else pos
+    said = f"{both[0].hour}시" + (f" {both[0].minute}분" if both[0].minute else "")
+    options = [{"id": f"HALF-{n}", "label": f"{half} {said}", "passed": False, "card": None, "reason": "'오전'이나 '오후'라고 말씀해 주세요.",
                 "said": f"{text[:pos]}{half} {text[pos:]}", "at": at.strftime("%H:%M"),
                 "intent": intent.model_copy(update={"at": at.isoformat()}).model_dump(exclude_none=True) if intent else None}
                for n, (half, at) in enumerate(zip(("오전", "오후"), both, strict=True), 1)]
@@ -141,10 +131,21 @@ def ask_half(text: str, name: str, both: list[datetime], intent: Intent | None =
             "card": None, "action": None, "options": options}
 
 
-def unclear_half(text: str, at: str, state: TripState, item: Item) -> dict[str, Any] | None:
-    """이미 바꿨다는 말의 시각이 오전인지 오후인지 모르면 되묻는 답."""
-    both = halves(text, at, state, item, None)
-    return ask_half(text, item.display_name, both) if len(both) > 1 else None
+def settle_half(text: str, at: str, state: TripState, item: Item, now: datetime | None) -> tuple[str, dict[str, Any] | None]:
+    """이미 바꿨다는 말의 시각이 오전인지 오후인지: (오전·오후를 채운 말, 물어야 하면 되묻는 답)."""
+    text = clock.plain(text)
+    both = halves(text, at, state, item, now)
+    if len(both) > 1:
+        return text, ask_half(text, item.display_name, both)
+    if not both:
+        return text, None
+    pos = clock.find(text, both[0].hour).start(2)
+    return f"{text[:pos]}{'오전' if both[0].hour < 12 else '오후'} {text[pos:]}", None
+
+
+def asks_half(out: dict) -> bool:
+    """오전·오후를 되묻는 답인지."""
+    return bool(out.get("options")) and "said" in out["options"][0]
 
 
 def half_answer(text: str, options: list[dict] | None) -> dict | None:
@@ -152,7 +153,7 @@ def half_answer(text: str, options: list[dict] | None) -> dict | None:
     if not options or "said" not in options[0]:
         return None
     end = r"\s*(?:이에요|이예요|예요|에요|이요|요|이야|야|이지|으로|로|에|걸로|거로|거)?\s*(?:해\s*줘|해\s*주세요|할게|할게요|부탁해|바꿔\s*줘|추가해\s*줘)?\s*[.!~]*"
-    t = re.sub(r"^(?:네|응|어|아)[,\s]+", "", text.strip())
+    t = clock.plain(re.sub(r"^(?:네|응|어|아)[,\s]+", "", text.strip()))
     t = re.sub(r"^(?:오전|오후|새벽|아침|저녁|밤)\s*말고\s*", "", t)
     if m := re.fullmatch(ORDINAL + r"\s*(?:거|걸)?" + end, t):
         n = "첫두세".find(m[1]) if m[1] in "첫두세" else int(m[1]) - 1
@@ -163,8 +164,8 @@ def half_answer(text: str, options: list[dict] | None) -> dict | None:
         same = not m[2] or (int(m[2]) == int(options[0]["at"][:2]) and minute == int(pick["at"][3:]))
         return pick if same else None
     if m := re.fullmatch(rf"(\d{{1,2}})\s*시\s*(반|(\d{{1,2}})\s*분)?{end}", t):
-        clock = f"{int(m[1]):02d}:{30 if m[2] == '반' else int(m[3] or 0):02d}"
-        return next((o for o in options if o["at"] == clock and int(m[1]) > 12), None)
+        at = f"{int(m[1]):02d}:{30 if m[2] == '반' else int(m[3] or 0):02d}"
+        return next((o for o in options if o["at"] == at and int(m[1]) > 12), None)
     return None
 
 
@@ -190,6 +191,9 @@ def _unconfirmed_add(text: str) -> bool:
 def _read_intent(t: str, state: TripState) -> Intent | None:
     """명시적인 조회와 여행 밖 요청을 실행 해석 전에 분리한다."""
     travel = re.search(r"항공|비행|렌터카|렌트카|택시|리무진|시내버스|셔틀|숙소|호텔|체크인|수하물|입장권|박물관|약속|스테이|KE[0-9]|예약|일정|제안|차가 없", t)
+    # 사용자가 넣은 일정은 이름이 '점심'·'카페'여도 여행 이야기다. 새로 추천해 달라는 말은 아니다
+    travel = travel or (not re.search(r"추천|맛집", t) and any(
+        i.status != "cancelled" and len(name := getattr(i, "name", None) or "") > 1 and name in t for i in state.items))
     request = re.search(r"추천|알려|방법|어떻게|만드는 법|써\s*줄|써\s*줘|지어\s*줘|골라\s*줘|주의할|궁금", t)
     if request and not travel and not re.search(r"추가|승인|거절|바꿔|옮겨", t):
         return Intent(kind="out_of_scope")
@@ -258,6 +262,7 @@ def by_rules(text: str, state: TripState, now: datetime | None = None) -> Intent
         return revision[0]
     if read := _read_intent(t, state):
         return read
+    t = clock.plain(t)
     if _unconfirmed_add(t):
         return Intent(kind="unclear")
     if _is_booking_card(t, state):
@@ -276,7 +281,9 @@ def by_rules(text: str, state: TripState, now: datetime | None = None) -> Intent
     if explicit := _setting_request(t):
         return explicit
     if "추가" in t and not re.search(r"추가\s*(비용|예산|요금)", t):
-        title = re.sub(rf"(?:오전|오후|저녁|밤|새벽|아침|점심|낮)에(?=\s)|{CLOCK}(?:\s*까지|(?:에|부터|쯤|쯤에|경|경에)(?=\s))?|오늘|내일|모레|추가.*$|약속|일정", " ", t).split()
+        # "점심 1시 카페"의 점심은 시각의 말이고, "점심 1시"뿐이면 일정 이름이다
+        named = re.sub(rf"(?:아침|점심)\s*(?={CLOCK}[에부터쯤경까지]*\s+(?!추가|일정|약속)[가-힣A-Za-z])", "", t)
+        title = re.sub(rf"(?:오전|오후|저녁|밤|새벽|아침|점심|낮)에(?=\s)|{CLOCK}(?:\s*까지|(?:에|부터|쯤|쯤에|경|경에)(?=\s))?|오늘|내일|모레|추가.*$|약속|일정|[~\-]\s*(?={CLOCK})", " ", named).split()
         return Intent(kind="add", title=" ".join(title) or None, at=_clock_at(t, _today(state, now)))
     if re.search(r"늦춰|당겨|미뤄|바꿔|옮겨", t) and (re.search(r"\d+\s*(분|시간)|[한두세네]\s*시간", t) or re.search(CLOCK, t)):
         item = _item_by_words(t, state)
@@ -286,7 +293,8 @@ def by_rules(text: str, state: TripState, now: datetime | None = None) -> Intent
             minutes = (delay_minutes(m[0]) or 0) * (-1 if m[3] == "당겨" else 1)
             return Intent(kind="edit", item_id=item, minutes=minutes)
         base = _today(state, now) if any(w in t for w in DAYS) else _when_base(item, state, now)
-        return Intent(kind="edit", item_id=item, at=_clock_at(t, base))
+        new = clock.target(t)
+        return Intent(kind="edit", item_id=item, at=_clock_at(t, base, new) if new else None)
     # '늦잠 자서 1시간 늦어': 일정 수정(늦춰줘)·상태 질문 뒤에 본다. 주어가 일정이면('비행기 놓쳤어', '반납 늦어도 돼?') 신고가 아니다(희주 #178 리뷰)
     if re.search(SELF_DELAY, t) and not re.search(rf"({FLIGHT}|항공|렌터카|반납).*({SELF_DELAY})", t):
         return Intent(kind="self_delay", minutes=delay_minutes(t))
@@ -298,7 +306,7 @@ def by_rules(text: str, state: TripState, now: datetime | None = None) -> Intent
     if re.search(r"수하물|짐", t) and re.search(r"있|없", t) and not re.search(r"얼마나|몇 분|걸려|걸리", t):
         return Intent(kind="answer", field="traveler.checked_bag", value="없" not in t)
     if re.search(r"\?$|나요|까$|되나|돼$|어떡|어떻게 (돼|해|하)|뭐야|얼마|언제|몇", t) and find_sources(t, state):
-        return Intent(kind="ask", query=t)
+        return Intent(kind="ask", query=text.strip())
     if re.search(r"승인|그걸로|바꿔|할게", t) or (_last_alternative(t, state) and re.search(r"해\s*줘|해 주세요|좋아|갈게|선택할래|선택해", t)):
         alt = _last_alternative(t, state)
         # 부정·조건이 섞이거나 '말고' 뒤에 고른 게 없으면 승인으로 넘기지 않고 되묻는다: 틀려도 실행 쪽으로 틀리지 않게
@@ -526,6 +534,7 @@ def _direct_intent(text: str, state: TripState, now: datetime | None) -> Intent 
     t = text.strip().rstrip(".!")
     if read := _read_intent(t, state):
         return read
+    t = clock.plain(t)
     if _unconfirmed_add(t):
         return Intent(kind="unclear")
     if (bag := checked_bag(t)) is not None:
@@ -633,7 +642,8 @@ def status_text(state: TripState, item_id: str | None, news: dict | None = None)
     fmt ="%H:%M" if _hm(news["before"], state, "%d") == _hm(news["after"], state, "%d") else "%m/%d %H:%M"  # 날을 넘기면 날짜도
     before, after = (_hm(news[k], state, fmt) for k in ("before", "after"))
     head = f"{news['flight']} 도착이 {before}에서 {after}(으)로 바뀌었어요."
-    live = {i.id: i for i in state.items if i.status in ("booked", "at_risk") and not getattr(i, "chat_edited", False)}
+    live = {i.id: i for i in state.items if i.status in ("booked", "at_risk")
+            and (not getattr(i, "chat_edited", False) or news.get("revisions", {}).get(i.id) == i.revision)}
     risk = [live[i] for i in news["at_risk"] if i in live]
     pickup = rental_status(state, item, news) if item and item.type == "rental" and item.id in live else None
     if pickup:
@@ -651,6 +661,9 @@ def status_text(state: TripState, item_id: str | None, news: dict | None = None)
     if not pickup and item in risk and not pending and getattr(item, "vendor_status", "not_requested") == "not_requested":
         base = f"{item.display_name}: 예약은 그대로지만 바뀐 도착 시각으로는 지키기 어려워요."
     tail = "" if pending else " 늦는 일정은 업체나 약속 상대에게 먼저 연락해 주세요." if _no_ride_yet(state, news) else " 추천할 이동편은 아직 정하지 못했어요. 이동 대안을 물어봐 주세요."
+    maybe = ", ".join(live[i].display_name for i in news.get("maybe", ()) if i in live)
+    if maybe:
+        tail = f" 앞 일정에 {schedule.DEFAULT_MIN}분 머문다고 보면 {maybe}도 늦을 수 있어요.{tail}"
     rest = " 나머지 일정은 아직 확인하지 못했어요." if news.get("unknown") else ""
     return f"{head} 영향 있는 일정: {', '.join(i.display_name for i in risk)}.{rest}{tail}\n{base}"
 
@@ -939,7 +952,7 @@ def respond(intent: Intent, state: TripState, now: datetime | None = None,
         target = next((i for i in state.items if i.id == intent.item_id), None) if intent.kind == "edit" else None
         if both := halves(text, intent.at, state, target, now):
             if len(both) > 1:
-                return ask_half(text, target.display_name if target else intent.title or "새 일정", both, intent)
+                return ask_half(clock.plain(text), target.display_name if target else intent.title or "새 일정", both, intent)
             intent.at = both[0].isoformat()
     match intent.kind:
         case "status":
@@ -959,11 +972,15 @@ def respond(intent: Intent, state: TripState, now: datetime | None = None,
             out["reply"] = _source_reply(out["citations"])
             # 자료만 보여 주면 도착이 바뀌었다거나 결항됐다는 말과 늦는다는 말이 빠진다
             asked = _item_by_words(text or intent.query or "", state)
-            if _no_ride_yet(state, news) and (asked or "일정" in (text or "")):
+            untold = _no_ride_yet(state, news) or bool(news and news.get("at_risk") and not pending)  # 카드로 알리지 못한 소식
+            if untold and (asked or "일정" in (text or "")):
                 out["reply"] = f"{status_text(state, asked, news)}\n\n{out['reply']}"
         case "edit" if not intent.item_id:
             out["reply"] = "어떤 일정을 바꿀까요? 일정 이름과 함께 말씀해 주세요. 예: '약속 30분 늦춰줘'"
         case "edit":
+            if not (intent.minutes or intent.at) and len(re.findall(CLOCK, clock.plain(text or ""))) > 1:
+                out["reply"] = "몇 시로 바꿀지 다시 알려 주세요. 예: '약속 오후 9시로 바꿔줘'"
+                return out
             changes = {"shift_min": intent.minutes} if intent.minutes else {"at": intent.at} if intent.at else {}
             r = schedule.edit_item(state, intent.item_id, changes, now or datetime.now(UTC))
             if r.vendor:

@@ -274,7 +274,11 @@ def _news(state: TripState, event: Event, d: Decision) -> dict | None:
                or any(i.transfer_time_unknown or i.unconfirmed for i in impacts))
     return {"flight": event.flight, "flight_id": resolve_flight(state, event).id,
             "before": event.before.isoformat(), "after": event.after.isoformat(),
-            "at_risk": [i for i in impacts[0].at_risk if i in common], "unknown": unknown}
+            "at_risk": [i for i in impacts[0].at_risk if i in common], "unknown": unknown,
+            # 앞 일정에 60분 머문다고 볼 때만 늦는 일정
+            "maybe": [i.id for i in state.items if i.type != "flight" and any(i.id in x.unconfirmed for x in impacts)],
+            # 계산에 쓴 일정의 판. 채팅으로 옮긴 일정도 그 뒤에 다시 계산했으면 위험으로 답한다
+            "revisions": {i.id: i.revision for i in state.items if i.id in common}}
 
 
 def _assess_weather(s: dict, event: Event) -> Decision:
@@ -298,7 +302,8 @@ def _decide(s: dict, event: Event, state: TripState, gate: dict) -> Decision:
             # 일정을 바꾸면 남은 위험을 다시 본다(_recalculate)
             s.setdefault("unavailable", set()).add(event.event_id)
             s.setdefault("events", {})[event.event_id] = event
-            return _certain_risk(gate["impact"])
+            if gate["impact"].at_risk:
+                return _certain_risk(gate["impact"])
         return Decision(decision=gate["decision"], reason=gate["reason"])
     if event.type == "user_answer" and s["mode"] == "cached":
         return agent.run(event, state, "cached", fallback_ground=True)
@@ -425,6 +430,10 @@ def _process(s: dict, event: Event, *, personal=False, saved_plan=None) -> Decis
                                                              "flight", "before", "after", "tz", "occurred_at", "item"})}
            if s.get("gmail") and event.source != "user" else {}),
     })
+    if d.decision == "silent_no_impact" and news and news.get("after"):
+        # 지금은 늦는 일정이 없어도, 나중에 추가하거나 옮긴 일정은 늦을 수 있다(_recalculate_after_chat_edit)
+        s.setdefault("quiet", set()).add(event.event_id)
+        s.setdefault("events", {})[event.event_id] = event
     alerts.update(s.setdefault("alerts", []), state, event, d)
     return d
 
@@ -685,10 +694,7 @@ def _initialize(s: dict, scenario_id: str, demo_key: str | None, memory: trip_me
     s["started"] = monotonic()
 
     if archive and archive.delay:
-        delay = archive.delay
-        s["active_delay"] = delay.model_dump()
-        impact = calc.person_delay(state, delay.reported_at, delay.minutes, arrival=delay.arrival)
-        s["delay_impact"] = {"at_risk": impact.at_risk, "unconfirmed": impact.unconfirmed}
+        s["active_delay"] = archive.delay.model_dump()
 
 
 def reset(scenario_id: str = DEFAULT_SCENARIO, demo_key: str | None = None) -> None:
@@ -862,8 +868,9 @@ def _trip(s: dict) -> dict:
         extra["taxi_airports"] = airport_taxi.airports(s)
         if s.get("place_taxi"):
             extra["has_place_taxi"] = True
-    if "delay_impact" in s:
-        extra["delay_impact"] = s["delay_impact"]
+    if delay := s.get("active_delay"):  # 저장해 두지 않고 지금 일정으로 계산한다: 어느 길로 바뀌어도 옛 위험이 남지 않는다
+        impact = _delay_impact(state, delay)
+        extra["delay_impact"] = {"at_risk": impact.at_risk, "unconfirmed": impact.unconfirmed}
     if "slack_watch" in s or "slack_replay" in s or s.get("slack_plans"):
         extra["slack"] = slack_cards.panel(s, _now(s))  # 채팅 질문은 /slack/watch 조회 때만 올린다(대화 순서가 섞이지 않게)
         extra["slack"]["asked"] = len(s.get("slack_asked", []))
@@ -1321,6 +1328,10 @@ def _save_chat_card(s: dict, card: dict | None, delay: dict | None) -> None:
         card.pop("_context", None)
 
 
+def _delay_impact(state, delay: dict):
+    return calc.person_delay(state, delay["reported_at"], delay["minutes"], arrival=delay["arrival"])
+
+
 def _clear_delay_cards(s: dict) -> None:
     s["cards"] = {key: card for key, card in s["cards"].items() if not card.get("_delay")}
 
@@ -1530,8 +1541,13 @@ def _booking_said(s: dict, text: str) -> dict | None:
     if reply is None:
         return None
     item = next((i for i in s["state"].items if trial.get(i.id) != provenance.get(i.id)), None)
-    if item and (ask := chat.unclear_half(text, trial[item.id]["claimed"]["value"], s["state"], item)):
-        return {**said, **ask}  # 답을 들은 뒤에 적는다
+    if item:
+        full, ask = chat.settle_half(text, trial[item.id]["claimed"]["value"], s["state"], item, _now(s))
+        if ask:
+            return {**said, **ask}  # 답을 들은 뒤에 적는다
+        if full != text:  # 한쪽만 될 수 있다(영업시간 등): 그 시각으로 적는다
+            trial = deepcopy(provenance)
+            reply = booking_sync.user_claim(full, s["state"], trial, _now(s))
     s["provenance"] = trial
     return {**said, "reply": reply}
 
@@ -1661,7 +1677,6 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
         if out.pop("_delay_impact", None) is not None:
             # 새 지각 신고가 이전 신고의 대기 카드와 표시를 대체한다.
             s.pop("active_delay", None)
-            s.pop("delay_impact", None)
             _clear_delay_cards(s)
             s["chat_options"] = []
         _save_chat_card(s, out["card"], out.pop("_delay", None))
@@ -1702,7 +1717,7 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
             next_card = None
             if status == 200 and body.ok and s["state"] is not previous_state:
                 _touch(s, previous_state)  # 사용자가 승인한 Slack 합의
-                revised = _recalculate_after_chat_edit(s, previous_state)
+                revised = _after_change(s, previous_state)
                 if revised:
                     text += "\n" + "\n".join(revised)
                     if next_card := travel_choices.meeting_card(s, previous_state):
@@ -1793,7 +1808,7 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
                     if context["options"][action["index"]]["kind"] != "time":
                         weather_monitor.stop(s, context["item_id"])
                     s.get("rain_advice", {}).pop(context["item_id"], None)
-                revised = _recalculate_after_chat_edit(s, before)
+                revised = _after_change(s, before, retell=False)  # 지각 신고는 아래에서 새 카드와 함께 다시 말한다
                 if note:
                     where = "연락 초안에서 복사해" if _attach_appointment_draft(s, action["item_id"], note) else "복사해서"
                     text += f"\n[상대에게 보낼 문구 초안 · {where} 직접 보내세요] \"{note}\""
@@ -1806,7 +1821,6 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
                                               {"reply": "", "card": None, "action": None},
                                               arrival=delay["arrival"], now=now)
                     s["active_delay"] = delay
-                    s["delay_impact"] = out["_delay_impact"]
                     text += "\n" + out["reply"]
                     next_card = out["card"]
                     _save_chat_card(s, next_card, out.get("_delay"))
@@ -1860,7 +1874,7 @@ def _confirm_booking(s: dict, body) -> JSONResponse:
             status = 409
         else:
             s["state"] = new
-            revised = _recalculate_after_chat_edit(s, before)
+            revised = _after_change(s, before)
             if revised:
                 text += "\n" + "\n".join(revised)
     _say(s, "assistant", text, **({"card": next_card} if next_card else {}))
@@ -1905,7 +1919,7 @@ def post_items(request: Request, body: ItemIn, demo_key: str | None = DemoKey) -
         before, s["state"] = s["state"], r.state
         _touch(s, before)
         # 채팅으로 추가할 때와 같이 대기 중인 이동 제안도 새 일정에 맞춰 다시 본다
-        message = "\n".join([r.message, *_recalculate_after_chat_edit(s, before)])
+        message = "\n".join([r.message, *_after_change(s, before)])
         return JSONResponse({"message": message, "trip": _trip(s)})
 
 
@@ -1918,9 +1932,7 @@ def delete_item(request: Request, item_id: str, demo_key: str | None = DemoKey) 
             return JSONResponse({"error": r.message}, status_code=400)
         before, s["state"] = s["state"], r.state
         _touch(s, before)
-        if any(item_id in (step["shown"]["impact"] or {}).get("at_risk", []) for step in s["steps"]):
-            _recalculate(s)
-        return JSONResponse({"message": r.message, "trip": _trip(s)})
+        return JSONResponse({"message": "\n".join([r.message, *_after_change(s, before)]), "trip": _trip(s)})
 
 
 # 예제 대안의 이동 수단 종류(sample-data/scenarios/options.json과 같은 값). 기본 상태에 넣으면 녹화와 달라져 취향을 쓸 때만 채운다
@@ -1964,10 +1976,23 @@ def _attach_appointment_draft(s: dict, item_id: str, text: str) -> bool:
     return True
 
 
+def _after_change(s: dict, before, *, retell: bool = True) -> list[str]:
+    """일정이 바뀐 뒤 할 일. 채팅 카드·예약 메일·Slack 합의·화면 추가와 삭제가 모두 여기를 거친다(tests/test_one_answer.py)."""
+    messages = _recalculate_after_chat_edit(s, before)
+    if delay := s.get("active_delay"):
+        _clear_delay_cards(s)  # 옛 일정으로 만든 제안
+        old, new = _delay_impact(before, delay), _delay_impact(s["state"], delay)
+        names = [i.display_name for i in s["state"].items if i.id in set(new.at_risk) - set(old.at_risk)]
+        if names and retell:
+            messages.append(f"{delay['minutes']}분 늦는다고 하신 것을 넣으면 {', '.join(names)}에도 늦을 수 있어요.")
+    return messages
+
+
 def _recalculate_after_chat_edit(s: dict, before) -> list[str]:
     """이미 평가한 운항 변경 중 일정 수정으로 영향이 바뀐 것만 다시 판단한다."""
     pending = {p.source_event_id for p in before.proposals if p.status == "pending_approval"}
-    candidates = pending | s.get("unavailable", set())
+    quiet = s.get("quiet", set()) - pending - s.get("unavailable", set())
+    candidates = pending | s.get("unavailable", set()) | quiet
     after, affected = s["state"], set()
     edited = after.schedule_log[-1]["item_id"]
     required = set(after.traveler.get("must_keep", []))
@@ -1985,11 +2010,16 @@ def _recalculate_after_chat_edit(s: dict, before) -> list[str]:
         base = next((n for n in before.notified if n["event_id"] == source), None)
         if base and base.get("key") and superseded_question(event, base, before):
             s.get("unavailable", set()).discard(source)
+            quiet.discard(source)
             continue
         old, new = calc.propagate_delay(before, event), calc.propagate_delay(after, event)
+        if source in quiet:  # 조용히 넘긴 소식은 늦는 일정이 새로 생길 때만 꺼낸다
+            if set(new.at_risk) - set(old.at_risk):
+                affected.add(source)
+            continue
         # 무관한 장소 미정 안내는 기존 제안을 교체할 근거가 아니다.
         if (edited in old.at_risk or edited in new.at_risk or old.at_risk != new.at_risk
-                or old.new_times != new.new_times or old.transfer_time_unknown != new.transfer_time_unknown
+                or old.unconfirmed != new.unconfirmed or old.new_times != new.new_times or old.transfer_time_unknown != new.transfer_time_unknown
                 or candidate_terms(before, old, event) != candidate_terms(after, new, event)):
             affected.add(source)
     if not affected:
@@ -2012,7 +2042,7 @@ def _recalculate_after_chat_edit(s: dict, before) -> list[str]:
             messages.append("이동편은 아직 확정되지 않았어요. 원하는 이동편을 별도로 승인해 주세요.")
         else:
             # 공항에서 나오는 시간을 모르면 거둘 이동 제안도 없었다
-            head = "바뀐 도착 시각으로 다시 확인했어요" if (data["impact"] or {}).get("unconfirmed") else "기존 이동 제안 재계산"
+            head = "바뀐 도착 시각으로 다시 확인했어요" if (data["impact"] or {}).get("unconfirmed") or step["after_event"] in quiet else "기존 이동 제안 재계산"
             messages.append(f"{head}: {step['reason']}")
     return messages
 
@@ -2023,9 +2053,7 @@ def _recalculate(s: dict, affected: set[str] | None = None) -> None:
     _transport_modes(state)
     pending = {p.source_event_id: p for p in state.proposals if p.status == "pending_approval"}
     # 저장된 예산으로 처음부터 추천이 없었어도 조건을 풀면 다시 비교한다.
-    sources = set(pending) | s.get("unavailable", set())
-    if affected is not None:
-        sources &= affected
+    sources = set(pending) | s.get("unavailable", set()) if affected is None else affected
     for step in s["steps"]:
         source = step["after_event"]
         event = s["events"].get(source)
@@ -2045,7 +2073,7 @@ def _recalculate(s: dict, affected: set[str] | None = None) -> None:
         if base:
             base.pop("flight_offer", None)
         impact = calc.propagate_delay(state, event)
-        if affected is None and not impact.unconfirmed:
+        if affected is None and not impact.unconfirmed and (previous or not no_impact("flight_change", event, state)):
             impact = None  # 취향만 바뀌었다: 위험은 그대로이고 이동편만 다시 고른다
         if impact is not None and event.flight and resolve_flight(state, event) is None:
             # 다른 편으로 바꾸거나 취소한 항공편: 계산할 편이 없는 것이지 위험이 없는 것이 아니다
@@ -2088,6 +2116,8 @@ def _recalculate(s: dict, affected: set[str] | None = None) -> None:
             alerts.update(s["alerts"], state, event, d, recalculated_at=_now(s))
         step.update(reason=d.reason, decision=d.decision, proposal_status=d.proposal.status if d.proposal else None,
                     shown=shown(state, event, d), personalized=_taste(state))
+        if step.get("news") and d.impact and (news := _news(state, event, d)):
+            step["news"] = news  # 채팅 답도 다시 계산한 위험을 쓴다
     s["state"] = state
 
 

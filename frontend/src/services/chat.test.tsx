@@ -18,7 +18,7 @@ import { WeatherPanel } from '../components/chat/WeatherPanel'
 import type { ChatMessage, Item, RecordIndex, Run, ServerTrip, StateRecord } from '../types/records'
 import { ApiError, confirmCard, mergeTrip } from './api'
 import { parseLog } from './records'
-import { deriveView } from './tripView'
+import { delayWarning, deriveView } from './tripView'
 
 const DIR = fileURLToPath(new URL('../../public/records', import.meta.url))
 const read = (f: string) => readFileSync(join(DIR, f), 'utf-8')
@@ -315,6 +315,14 @@ describe('mergeTrip: 챗봇이 바꾼 것을 다른 화면에', () => {
     const unknownHotel = render({ at_risk: [], unconfirmed: ['HTL-1'] })
     expect(unknownHotel).toContain('이동 시간 확인 필요')
     expect(unknownHotel).not.toContain('분 여유')
+  })
+
+  it('앞 일정에 60분 머문다고 볼 때만 늦는 일정은 확정된 위험과 다르게 보여 준다', () => {
+    const v = viewOf(server({ items: moved, schedule_log: [late] }))
+    const impact = { at_risk: ['CAR-1'], calc_steps: [], new_times: {}, unconfirmed: ['FLT-1', 'APT-1'] }
+    const of = (id: string) => delayWarning({ ...v, impact, openRisks: ['CAR-1'] }, v.items.find((i) => i.id === id)!)
+    expect([of('CAR-1'), of('APT-1'), of('FLT-1'), of('HTL-1')])
+      .toEqual(['픽업 위험', '지각 가능 · 앞 일정 60분 가정', undefined, undefined])
   })
 
   it('승인하면 다음 소식(업체 회신)도 이어지고, 바꾼 약속은 그대로 남는다', () => {

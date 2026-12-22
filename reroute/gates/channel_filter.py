@@ -685,8 +685,12 @@ def _same_clock(text: str, at: datetime | None, now: datetime | None = None) -> 
         hour, extra = int(last.group(1)), last.group(2)
         minute = (int(last.group(3)) if last.group(3) else 30 if extra == "반"
                   else int(re.sub(r"\D", "", extra)) if extra else 0)
-        # "21:00"처럼 24시간으로 쓰면 그대로, "9시"처럼 쓰면 오전·오후를 가리지 않는다
-        if (hour != at.hour if last.group(3) and hour > 12 else hour % 12 != at.hour % 12) or minute != at.minute:
+        # "21:00"·"09:00"처럼 24시간으로 쓰면 그대로, "9시"처럼 쓰면 오전·오후를 가리지 않는다
+        lead = re.search(r"(오전|아침|새벽|오후|낮|저녁|밤)\s*$", digits[:last.start()])
+        if lead and (at.hour >= 12 if lead[1] in ("오전", "아침", "새벽") else 6 <= at.hour < 18 if lead[1] == "밤" else 1 <= at.hour < 12):
+            return False  # "오전 9시 좋아"는 21시 제안에 대한 동의가 아니다
+        exact = last.group(1)[0] == "0" or (last.group(3) and hour > 12)
+        if (hour != at.hour if exact else hour % 12 != at.hour % 12) or minute != at.minute:
             return False
     if days and now is not None:
         word = days[-1]

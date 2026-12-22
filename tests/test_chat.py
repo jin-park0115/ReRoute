@@ -335,8 +335,24 @@ def test_full_clock_answers_and_other_replies_after_the_question(s1):
     ("내일 15시에서 17시로 약속 바꿔줘", "2027-05-25T17:00:00+09:00"),
     ("약속 8시에서 9시로 바꿔줘", "2027-05-24T21:00:00+09:00"),
 ])
+def test_edit_reads_the_time_after_ro(s1, text, at):
+    assert chat.reply(text, s1["state"], None, NOW)["card"]["action"]["changes"]["at"] == at
+
+
+@pytest.mark.parametrize("text,at", [
+    ("내일 오전 8시 약속을 오후 9시까지 미뤄줘", "2027-05-25T21:00:00+09:00"),
+    ("내일 오전 8시 약속을 오후 9시로 미뤄줘", "2027-05-25T21:00:00+09:00"),
+    ("내일 오전 8시 약속 오후 9시 바꿔줘", "2027-05-25T21:00:00+09:00"),
+    ("내일 오전 8시에서 오후 9시 30분까지 약속 늦춰줘", "2027-05-25T21:30:00+09:00"),
+    ("약속 21시까지 미뤄줘", "2027-05-24T21:00:00+09:00"),
+])
 def test_edit_reads_the_new_time_not_the_old_one(s1, text, at):
     assert chat.reply(text, s1["state"], None, NOW)["card"]["action"]["changes"]["at"] == at
+
+
+def test_edit_asks_when_the_new_time_is_not_clear(s1):
+    out = chat.reply("약속 20시 21시 바꿔줘", s1["state"], None, NOW)
+    assert out["card"] is None and "몇 시로 바꿀지" in out["reply"]
 
 
 def test_old_time_does_not_settle_the_new_half_day(s1):

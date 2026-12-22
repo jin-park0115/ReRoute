@@ -361,3 +361,17 @@ def test_two_requests_with_an_unclear_hour_are_asked_with_the_agent_on(monkeypat
     asked = c.post("/chat", json={"text": "저녁 약속 30분 늦추고 내일 8시 카페 추가해줘"}).json()
     assert asked["card"] is None and "오전 8시인가요, 오후 8시인가요?" in asked["reply"]
     assert c.post("/chat", json={"text": "오전이요"}).json()["card"]["action"]["type"] == "edit_item"
+
+
+@pytest.mark.parametrize("second", ["2027-05-25T17:00:00+09:00", "2027-05-25T05:00:00+09:00"])
+def test_agent_with_two_additions_asks_one_half_and_keeps_the_answer(monkeypatch, second):
+    """모델이 두 일정을 한꺼번에 만들어도 먼저 말한 시각부터 묻고, 답은 그 일정에 쓴다."""
+    c = _server(monkeypatch, "replay",
+                _call("propose_add", {"title": "카페", "at": "2027-05-25T10:00:00+09:00"}),
+                _call("propose_add", {"title": "산책", "at": second}, "2"),
+                _call("RoutieReply", {"result_ids": ["R1", "R2"], "proposal_result_id": "R2"}, "3"))
+    asked = c.post("/chat", json={"text": "내일 10시에는 카페, 5시에는 산책 넣어줘"}).json()
+    assert asked["card"] is None and "카페, 05/25 오전 10시인가요, 오후 10시인가요?" in asked["reply"]
+    assert "산책" not in asked["reply"] and "다른 변경은" in asked["reply"]
+    card = c.post("/chat", json={"text": "오전"}).json()["card"]
+    assert card["action"]["item"] == {"name": "카페", "at": "2027-05-25T10:00:00+09:00"}

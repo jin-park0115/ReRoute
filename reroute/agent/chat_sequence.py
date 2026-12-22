@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from reroute.agent import chat
-from reroute.tools import schedule
+from reroute.tools import clock, schedule
 from reroute.types import TripState
 
 _ENDINGS = {"늦추고": "늦춰", "미루고": "미뤄", "당기고": "당겨", "바꾸고": "바꿔",
@@ -14,7 +14,7 @@ _JOIN = re.compile(r"(늦추고|미루고|당기고|바꾸고|옮기고|추가�
 _CONTACT = re.compile(r"(호텔|숙소)(에도|에|도)?\s*(연락|문의)\s*(해야\s*할지|이?\s*필요한지)\s*(확인해|알려)\s*(줘|주세요)")
 _STATUS = re.compile(r"(호텔|숙소|렌터카|약속|항공편|비행기|입장권)(은|는|도)?\s*(상태(도|를)?\s*(확인해|알려)\s*(줘|주세요)|어떻게\s*됐어|어때)")
 _ADD = re.compile(rf"(오늘|내일|모레)?\s*{chat.CLOCK}\s*[가-힣A-Za-z][가-힣A-Za-z ]*추가해\s*(줘|주세요)")
-_EDIT = re.compile(rf"(저녁\s*|점심\s*|아침\s*)?약속(을|은)?\s*(((?:\d{{1,3}}|한|두|세|네)\s*시간\s*)?(\d{{1,3}}\s*분\s*)?(늦춰|미뤄|당겨)|{chat.CLOCK}(으)?로\s*(바꿔|옮겨))\s*(줘|주세요)")
+_EDIT = re.compile(rf"(저녁\s*|점심\s*|아침\s*)?약속(을|은)?\s*(((?:\d{{1,3}}|한|두|세|네)\s*시간\s*)?(\d{{1,3}}\s*분\s*)?(늦춰|미뤄|당겨)|((오늘|내일|모레)\s*)?{chat.CLOCK}(으)?로\s*(바꿔|옮겨))\s*(줘|주세요)")
 
 
 def _unique(intent: chat.Intent, state: TripState) -> bool:
@@ -24,7 +24,7 @@ def _unique(intent: chat.Intent, state: TripState) -> bool:
 
 def split_request(text: str, state: TripState, now: datetime | None = None) -> tuple[chat.Intent, chat.Intent] | None:
     """단일 요청은 None, 모호한 복합 요청은 한쪽만 실행되지 않도록 둘 다 unclear."""
-    parts = _JOIN.split(text.strip().rstrip(".!?"))
+    parts = _JOIN.split(clock.plain(text).strip().rstrip(".!?"))
     if len(parts) == 1:
         return None
     unclear = chat.Intent(kind="unclear"), chat.Intent(kind="unclear")
@@ -57,19 +57,20 @@ def split_request(text: str, state: TripState, now: datetime | None = None) -> t
 
 
 def unclear_half(text: str, pair: tuple[chat.Intent, chat.Intent], state: TripState, now: datetime | None) -> dict[str, Any] | None:
-    """두 요청 중 시각을 말한 쪽이 오전인지 오후인지 모르면 되묻는 답. 하나로 정해지면 그 시각으로 고친다."""
-    parts = [p for p in _JOIN.split(text) if re.search(chat.CLOCK, p)]
-    if len(parts) != 1:
-        return None
-    intent = next((i for i in pair if i.kind in ("add", "edit") and i.at), None)
-    if intent is None:
-        return None
-    item = next((i for i in state.items if i.id == intent.item_id), None)
-    both = chat.halves(parts[0], intent.at, state, item, now)
-    if len(both) > 1:
-        return chat.ask_half(text, item.display_name if item else intent.title or "새 일정", both)
-    if both:
-        intent.at = both[0].isoformat()
+    """두 요청의 시각을 말한 순서대로 보고, 오전인지 오후인지 모르는 첫 시각을 되묻는다. 답을 들으면 다음 시각을 본다.
+    하나로 정해지는 시각은 그 시각으로 고친다."""
+    text = clock.plain(text).strip()
+    head, _, tail = _JOIN.split(text)
+    for part, start, intent in ((head, 0, pair[0]), (tail, len(head) + text[len(head):].index(tail), pair[1])):
+        if intent.kind not in ("add", "edit") or not intent.at:
+            continue
+        item = next((i for i in state.items if i.id == intent.item_id), None)
+        both = chat.halves(part, intent.at, state, item, now)
+        if len(both) > 1:
+            pos = start + clock.find(part, both[0].hour).start(2)
+            return chat.ask_half(text, item.display_name if item else intent.title or "새 일정", both, pos=pos)
+        if both:
+            intent.at = both[0].isoformat()
     return None
 
 

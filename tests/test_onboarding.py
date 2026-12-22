@@ -174,4 +174,6 @@ def test_delete_risky_appointment_updates_proposal(client):
     shown = trip["steps"][0]["shown"]
     assert "APT-1" not in shown["impact"]["at_risk"] and "CAR-1" in shown["impact"]["at_risk"]
     assert "late_notice" not in [d["kind"] for d in shown["drafts"]]
-    assert [(p["alternative_id"], p["status"]) for p in trip["proposals"]] == [("ALT-TAXI", "pending_approval")]
+    # 다른 일정 변경과 같이 옛 제안은 거둔 기록으로 남고, 새로 계산한 추천만 승인할 수 있다
+    assert [p["alternative_id"] for p in trip["proposals"] if p["status"] == "pending_approval"] == ["ALT-TAXI"]
+    assert [p["status"] for p in trip["proposals"]] == ["withdrawn", "pending_approval"]

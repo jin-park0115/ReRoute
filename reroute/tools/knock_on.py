@@ -1,6 +1,7 @@
 """일정 하나를 바꾸면 뒤 일정까지 이어서 무엇이 어긋나는지 계산한다(모델 호출 없음). docs/schedule-change-llm-rules.md 차트 N.
 
 앞 일정이 끝나는 시각 + 아는 이동 시간 = 다음 일정에 가장 빨리 닿는 시각. 그래도 늦으면 확실히 늦는다.
+머무는 시간을 모르는 일정은 60분으로 보되, 그 가정 때문에 늦으면 '늦어요'가 아니라 '늦을 것으로 예상돼요'라고 한다.
 이동 시간을 모르면 0분으로 두므로 '늦어요'는 틀리지 않지만 '괜찮아요'는 말할 수 없다: 문제가 있을 때만 말한다.
 일정은 바꾸지 않는다. 고치는 일은 사용자가 하나씩 말하고 승인하며, 그때마다 다시 계산한다.
 """
@@ -26,6 +27,7 @@ class Problem:
     minutes: int  # 늦는 정도. 바꾸기 전보다 나빠졌는지 비교한다
     text: str
     shut: bool = False  # 영업 종료 전에 받지 못하는 렌터카
+    sure: bool = True  # 앞 일정에 머무는 시간을 0분으로 봐도 늦는다. 아니면 60분 가정일 때만 늦는다
 
 
 def _when(item: Item, state: TripState) -> datetime | None:
@@ -72,9 +74,10 @@ def _object(name: str) -> str:
     return f"{name}을(를)" if not 0 <= code < 11172 else name + ("을" if code % 28 else "를")
 
 
-def _late(item: Item, limit: datetime, label: str, reach: datetime | None, prev: Item | None, untimed: bool,
-          closed: str | None = None) -> list[Problem]:
+def _late(item: Item, limit: datetime, label: str, reach: datetime | None, low: datetime | None, prev: Item | None,
+          untimed: bool, closed: str | None = None) -> list[Problem]:
     """reach(가장 빨리 닿는 시각)가 limit을 넘으면 문제 한 건. untimed: 바로 앞 구간의 이동 시간을 모름.
+    low: 머무는 시간을 모르는 앞 일정을 0분으로 봤을 때 닿는 시각. reach와 다르면 60분 가정이 들어간 값이다.
     closed: 그때 가면 이미 닫는 렌터카의 영업 종료 시각."""
     if reach is None or as_utc(reach) <= as_utc(limit):
         return []
@@ -82,6 +85,13 @@ def _late(item: Item, limit: datetime, label: str, reach: datetime | None, prev:
     cause = "공항에서 나오면" if prev.type == "flight" else f"{_object(prev.display_name)} 마치면"
     note = ("(이동 시간 제외)" if untimed else "") + ("이라" if reach.minute else "라")
     extra = f" 영업 종료({closed}) 전에 받기 어려워요." if closed else ""
+    if as_utc(low) != as_utc(reach):
+        sure = as_utc(low) > as_utc(limit)
+        extra = " 바로 떠나도 늦어요." if sure else ""
+        return [Problem(item.id, minutes, shut=bool(closed), sure=sure, text=(
+            f"{item.display_name}({label} {limit:%H:%M}): 앞 일정에 {schedule.DEFAULT_MIN}분 머문다고 보면 "
+            f"{_hm(reach, limit)}{note} {_length(minutes)} 늦을 것으로 예상돼요.{extra}"
+            + (f" 영업 종료({closed}) 전에 받기 어려울 수 있어요." if closed else "")))]
     return [Problem(item.id, minutes, shut=bool(closed), text=f"{item.display_name}({label} {limit:%H:%M}): {cause} 빨라야 "
                                       f"{_hm(reach, limit)}{note} {_length(minutes)} 늦어요.{extra}")]
 
@@ -90,46 +100,50 @@ def problems(state: TripState, order: list[Item]) -> list[Problem]:
     """순서대로 따라가며 제때 닿을 수 없는 일정을 모은다. 늦으면 그만큼 뒤도 밀린다."""
     zone, found = ZoneInfo(state.tz), []
     ready = landed = prev = None  # 다음 일정으로 떠날 수 있는 시각, 마지막 항공편 도착, 앞 일정
+    sure = None  # 머무는 시간을 모르는 일정을 0분으로 봤을 때의 ready
     for item in order:
         # 환승은 짐 찾는 시간 없이 도착 시각부터 센다
-        reach = landed if item.type == "flight" and prev is not None and prev.type == "flight" else ready
+        transfer = item.type == "flight" and prev is not None and prev.type == "flight"
+        reach, low = (landed, landed) if transfer else (ready, sure)
         travel = None
         if reach is not None:
             travel = next((leg.get("travel_min") for leg in state.legs
                            if leg.get("from") == prev.id and leg.get("to") == item.id), None)
-            reach = add_minutes(reach, travel or 0).astimezone(zone)
-        come = (reach, prev, travel is None)
+            reach, low = (add_minutes(at, travel or 0).astimezone(zone) for at in (reach, low))
+        come = (reach, low, prev, travel is None)
 
         if item.type == "flight":
             if getattr(item, "depart", None):
                 found += _late(item, schedule._local(item.depart, state), "출발", *come)
             if not getattr(item, "arrive", None):
-                ready = landed = None
+                ready = sure = landed = None
                 continue
             landed = schedule._local(schedule._latest_after(state, item), state)
             bag = "baggage_min_checked" if state.traveler.get("checked_bag") else "baggage_min_none"
-            ready = add_minutes(landed, getattr(item, bag, None) or 0)
+            ready = sure = add_minutes(landed, getattr(item, bag, None) or 0)
         elif item.type == "rental":
             pickup = schedule._local(item.pickup_at, state)
-            start = pickup if reach is None else max(reach, pickup, key=as_utc)
-            done = add_minutes(start, getattr(item, "duration_min", None) or 0)
+            done, done_low = (add_minutes(pickup if at is None else max(at, pickup, key=as_utc),
+                                          getattr(item, "duration_min", None) or 0) for at in (reach, low))
             closes = None if getattr(item, "open_24h", False) else getattr(item, "closes", None)
             shut = bool(closes) and as_utc(done) > as_utc(local_time(pickup.date(), closes, state.tz))
             late = _late(item, pickup, "픽업", *come, closes if shut else None)
             found += late
             if late and shut:
                 continue  # 그날 받지 못한 차는 기다리지 않는다: 뒤 일정은 앞 일정에서 바로 간다
-            ready = done
+            ready, sure = done, done_low
         elif item.type == "hotel":
             found += _late(item, schedule._local(item.checkin_until, state), "체크인 마감", *come)
             if reach is None:
                 continue
-            ready = reach
+            ready, sure = reach, low
         else:
             start, _ = schedule._span(item, state)
             found += _late(item, start, "시작", *come)
-            begin = start if reach is None else max(reach, start, key=as_utc)
-            ready = add_minutes(begin, getattr(item, "duration_min", None) or schedule.DEFAULT_MIN)
+            begin, begin_low = (start if at is None else max(at, start, key=as_utc) for at in (reach, low))
+            stay = getattr(item, "duration_min", None) or schedule.DEFAULT_MIN
+            ready = add_minutes(begin, stay)
+            sure = add_minutes(begin_low, 0 if schedule.assumed_stay(item) else stay)
         prev = item
     return found
 

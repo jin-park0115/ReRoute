@@ -208,7 +208,8 @@ def _without_baggage_time(state: TripState, flight: Item, arrival: datetime) -> 
         if (car.type == "rental" and not confirmed_pickup(car) and not problem.shut
                 and (getattr(car, "open_24h", False) or getattr(car, "closes", None))):
             continue
-        result.at_risk.append(problem.item_id)
+        # 앞 일정에 60분 머문다고 봐야 늦는 일정은 확정된 위험이 아니다. 계산 줄에만 남기고 '확인 필요'로 둔다
+        (result.at_risk if problem.sure else result.unconfirmed).append(problem.item_id)
         result.calc_steps.append(problem.text)
     return result
 
@@ -339,12 +340,13 @@ def person_delay(state: TripState, now: datetime, minutes: int, *, arrival: date
             minutes_in, closes = getattr(item, "duration_min", None), getattr(item, "closes", None)
             done = add_minutes(start, minutes_in or 0)
             step = f"{name} {start:%H:%M} + 인수 {minutes_in}분 = {done:%H:%M}" if minutes_in else f"{name} {start:%H:%M} 인수 시작"
+            missed = as_utc(ready) > as_utc(parse_aware(item.pickup_at))
             if closes and as_utc(done) > as_utc(local_time(start.date(), closes, state.tz)):
                 result.at_risk.append(item.id)
                 step += f" > {closes} 마감 → 당일 픽업 위험" + maybe
-            elif closes:
+            elif closes and not (missed and confirmed_pickup(item)):
                 step += f" ≤ {closes} 마감" + (maybe or " → 픽업 가능")
-            elif as_utc(ready) > as_utc(parse_aware(item.pickup_at)):  # 마감을 모르면 늦는 픽업을 괜찮다고 하지 않는다
+            elif missed:  # 마감을 모르거나 업체가 확정한 시각을 넘기면 괜찮다고 하지 않는다
                 result.at_risk.append(item.id)
                 step += f" > {parse_aware(item.pickup_at).astimezone(zone):%H:%M} 픽업 예약 → 업체 확인 필요" + maybe
             result.new_times[f"pickup_done.{item.id}"] = done

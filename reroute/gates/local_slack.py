@@ -451,12 +451,13 @@ def review(event: Event, state: TripState, change: ScheduleChange | None,
     # 새 시각은 언제나 코드가 원문에서 계산한 값. Gemma가 구절 없이 다른 시각을 말했으면 엇갈린 것이라 확정하지 않는다
     conflict = phrase_at is None and model is not None and new is not None and model != new
     checked = (bool(CANCEL_WORD.search(text)) and not doubted) if cancel else new is not None and not conflict
+    alone = cancel and schedule_change._personal(text)  # "나 저녁 약속 취소했어. 이제 너희랑 놀 수 있어": 자기 약속일 수 있다
     flight_ok = item.type != "flight" or (REBOOKED.search(text) and not NEWS.search(text))
     if (label.decision == "confirmed" and ruled and change.status == "confirmed" and (cancel or new == rule_at)
             and done(text, label.done) and flight_ok and not REVERT.search(text)):
         return change  # 규칙도 Gemma도 확정, 시각도 같다(코드 계산끼리 엇갈려 시각을 모르면 확정을 두지 않는다)
     if (label.decision == "confirmed" and flight_ok and done(text, label.done) and checked and not several(state, text)
-            and not swapped and (not aside or plain(label.when, now)) and not REVERT.search(text)
+            and not swapped and not alone and (not aside or plain(label.when, now)) and not REVERT.search(text)
             and (not context or named(item, text))  # 앞 대화로만 고른 일정("거기 8시로 바꿈")은 확정하지 않는다(제안까지)
             and not from_hint  # 단서로 둔 규칙의 시각만으로는 확정하지 않는다
             and len(TARGET.findall(schedule_change._digits(text))) <= 1):  # "8시로 바꿨었는데 원래대로 7시로 돌림"
@@ -464,7 +465,7 @@ def review(event: Event, state: TripState, change: ScheduleChange | None,
         # 코드가 원문에서 계산한 시각이 있을 때만. 항공편은 본인이 다시 예약했다는 말만(전해 들은 지연은 항공사 정보가 정한다).
         # 확정도 "이렇게 바꿀까요?" 카드로 사람이 승인해야 반영된다
         status = "confirmed"
-    elif ranged or UNDECIDED.search(text) or several(state, text) or (cancel and doubted):
+    elif ranged or UNDECIDED.search(text) or several(state, text) or (cancel and (doubted or alone)):
         status = "clue"  # "2시나 3시로", "바꿀까 말까 고민중", "저녁이랑 숙소 둘 다 한시간씩": 하나로 정할 수 없다
     elif label.decision in ("confirmed", "proposed") and (new is not None or cancel) and not GIVE_UP.search(text):
         status = "proposed"  # 바뀐다는 건 읽었지만 끝난 일인지 코드로 확인 못 함 → 알림(제안)까지
@@ -505,7 +506,8 @@ def from_phrase(item, phrase: str, now: datetime, zone: ZoneInfo, text: str = ""
     하나로 정할 수 없으면 None이고, choices를 주면 거기에 후보 시각을 넣는다(루티가 사용자에게 묻는다). on은 날짜를 정해 계산한다."""
     if (moved := shifted(item, phrase, zone)) is not None:
         return moved
-    m = schedule_change.CLOCK.search(schedule_change._digits(phrase))
+    digits = schedule_change._digits(phrase)
+    m = schedule_change.CLOCK.search(digits)
     if m is None:
         return day_moved(item, phrase, now, zone)  # 시각 없이 날짜만("모레 같은 시간"). 시각이 있으면 시각이 먼저("오늘 4시로")
     now = now.astimezone(zone)
@@ -529,6 +531,8 @@ def from_phrase(item, phrase: str, now: datetime, zone: ZoneInfo, text: str = ""
     else:
         h, minute = ((int(m.group(2)), 30 if m.group(3) == "반" else int(m.group(4) or 0)) if m.group(2)
                      else (int(m.group(5)), int(m.group(6))))
+        if m.group(4) and minute < 60 and schedule_change.MINUTES_BEFORE.match(digits + text[text.find(phrase) + len(phrase):] if phrase in text else digits, m.end()):
+            minute = -minute  # "7시 10분 전"은 7:10이 아니라 6:50
         part = m.group(1) or (told[-1] if told else None)
         if h > 12 or h == 0 or h > 23:
             hours = [h]
@@ -542,6 +546,9 @@ def from_phrase(item, phrase: str, now: datetime, zone: ZoneInfo, text: str = ""
             hours = [h % 12 + 12]
         elif part == "밤":
             hours = [h % 12 + 24]  # 밤 1시 → 그날 밤이 지난 새벽
+        elif (m.group(2) or m.group(5))[0] == "0" and any(
+                datetime(d.year, d.month, d.day, h, minute % 60, tzinfo=zone) > now for d in days):
+            hours = [h]  # "09:30"은 21:30이 아니다. 이미 지났으면 저녁을 뜻했을 수 있다
         else:
             hours = [h % 12, h % 12 + 12]
     options = []
@@ -630,7 +637,7 @@ def plain(phrase: str | None, now: datetime) -> bool:
     if not phrase or schedule_change._day(phrase, now) is None:
         return False
     digits = schedule_change._digits(phrase)
-    return bool(PART_OF_DAY.search(phrase) or re.search(r"\d:\d\d|(?<!\d)(?:1[3-9]|2[0-4])\s*시", digits))
+    return bool(PART_OF_DAY.search(digits) or re.search(r"\d:\d\d|(?<!\d)(?:1[3-9]|2[0-4])\s*시", digits))
 
 
 def other_aspect(item, text: str) -> bool:
@@ -655,11 +662,11 @@ DONE = re.compile(schedule_change.DECLARED.pattern + r"|" + schedule_change.AGRE
                   r"|[가-힣]놨|[가-힣]놓았|밀었|늦췄|[가-힣]졌|바뀜|바뀌었|예약함|예약했|승인\s*(?:남|됨|났|받)|정해짐|정해졌|해\s*둠|해\s*뒀|됐음|그러자고\s*(?:했|함)")
 DEFER = re.compile(r"보고\s*정하|이따|나중에|생각해\s*보|생각해\s*본|일단\s*보류|상황\s*보고")  # 결정을 미루는 말
 REBOOKED = re.compile(r"바꿨|바꿈|재예약|다시\s*예약|예약\s*(?:함|했|완료)|변경\s*(?:함|했|완료)|(?:비행기|비행긔|뱅기|항공편|항공권|항공)\s*(?:은|는|도|을|를)?\s*(?:취소|환불)\s*(?:했|함|하고|받)")  # 항공편을 본인이 다시 예약함
-NEWS = re.compile(r"지연|딜레이|연착|떴|방송|공지|문자|항공사|늦어|당겨졌|늦춰졌|바뀌었|바뀜|[가-힣][대래](?=[\s.!~ㅠㅜㅋ]|$)")  # 전해 들은 말("밀렸대")도 소식  # 항공편 시각은 항공사 소식이 정한다: 전해 들은 지연은 확정하지 않는다
+NEWS = re.compile(r"지연|딜레이|연착|떴|방송|공지|문자|항공사|늦어|당겨졌|늦춰졌|바뀌었|바뀜|[가-힣][대래](?=[\s.!~ㅠㅜㅋ,]|$)")  # 전해 들은 말("밀렸대")도 소식  # 항공편 시각은 항공사 소식이 정한다: 전해 들은 지연은 확정하지 않는다
 
 
 # 아직 안 됐다는 말: 미정, 부정("안 바꿔줬어", "확답 못 받음"), 하려다 만 일, 답을 기다림
-NOT_DONE = re.compile(r"아직|미확정|미정|확정\s*(?:은|이)?\s*(?:아니|안|전)|(?<![가-힣])(?:안|못)\s*(?:바꿔|바꿨|바뀌|해\s*줬|해줬|줬|됐|됨|된대|된다|돼|받|했|옮겼|미뤘|늦췄|당겼|해도)"
+NOT_DONE = re.compile(r"아직|미확정|미정|(?:확정|완료|예약|변경)\S{0,2}\s*(?:거|건|게|것)\s*(?:아니|아냐|아님)|확정\s*(?:은|이)?\s*(?:아니|안|전)|(?<![가-힣])(?:안|못)\s*(?:바꿔|바꿨|바뀌|해\s*줬|해줬|줬|됐|됨|된대|된다|돼|받|했|옮겼|미뤘|늦췄|당겼|해도)"
                       r"|려고\s*했|려다|기다리|답\s*(?:없|안\s*옴|대기)")
 # 하고 싶다·할 수 있다·할 거다·해야 한다·물어봤다·말해 뒀다: 받침이 과거여도 끝난 변경이 아니다
 NOT_YET = re.compile(r"[것거]\s*같|게\s*(?:나음|맞음|좋|낫)|(?!알)[가-힣]겠|싶|수\s*있|예정|거임|[을를ㄹ]\s*거|가능|괜찮음|야\s*(?:함|해|됨|겠|돼)|[가-힣]도\s*(?:됨|돼|되)"

@@ -315,6 +315,8 @@ export function delayWarning(v: TripView, item: Item): string | undefined {
     if (item.type === 'rental') return '픽업 위험'
     return '지각 예상'
   }
+  // 앞 일정에 60분 머문다고 볼 때만 늦는 일정(항공편은 짐 찾는 시간을 모른다는 표시라 뺀다)
+  if (item.type !== 'flight' && v.impact?.unconfirmed?.includes(item.id)) return '지각 가능 · 앞 일정 60분 가정'
   if (v.delayImpact?.unconfirmed.includes(item.id)) return '이동 시간 확인 필요'
 }
 

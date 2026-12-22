@@ -612,3 +612,41 @@ def test_trip_name_survives_odd_times_round_trips_and_reopening():
     named = Itinerary.capture({**session, "label": "가족 여행 · 2026.12.21", "named": True})
     assert named.label == "가족 여행 · 2026.12.21" and named.named
     assert Itinerary.model_validate_json(named.model_dump_json()).named
+
+
+def test_item_added_after_a_quiet_delay_is_calculated(gmail_trip):
+    """늦는 일정이 없어 조용히 넘긴 지연도, 나중에 넣은 일정이 늦으면 화면과 채팅에 나온다."""
+    client, inbox = gmail_trip
+    data = client.get("/bookings").json()
+    client.post("/trip", json={"selected": {c["id"]: {} for c in data["cards"]}})
+    inbox.append(DELAY)
+    assert client.get("/trip").json()["steps"][-1]["decision"] == "silent_no_impact"
+    r = client.post("/items", json={"name": "점심", "at": "2027-01-15T12:10:00+09:00"})
+    assert r.status_code == 200, r.text
+    lunch = r.json()["trip"]["items"][-1]["id"]
+    step = r.json()["trip"]["steps"][-1]
+    assert step["shown"]["impact"]["at_risk"] == [lunch] and step["decision"] == "intervene"
+    assert "기존 이동 제안" not in r.json()["message"]
+    for text in ("점심 상태 알려줘", "내 일정에 문제 있어?"):
+        assert "영향 있는 일정: 점심" in client.post("/chat", json={"text": text}).json()["reply"], text
+    assert client.delete(f"/items/{lunch}").status_code == 200
+    view = client.get("/trip").json()
+    assert not (view["steps"][-1]["shown"]["impact"] or {}).get("at_risk")
+    assert "점심" not in client.post("/chat", json={"text": "내 일정에 문제 있어?"}).json()["reply"]
+    client.post("/options", json={"max_extra_cost": 50000})  # 취향만 바꿔도 사라진 위험이 살아나지 않는다
+    assert client.get("/trip").json()["steps"][-1]["decision"] != "intervene"
+
+
+def test_claim_outside_rental_hours_is_settled_without_asking(gmail_trip):
+    client, _ = gmail_trip
+    data = client.get("/bookings").json()
+    client.post("/trip", json={"selected": {c["id"]: {} for c in data["cards"]}})
+    car = next(i for i in api._S["state"].items if i.type == "rental")
+    car.opens = "08:00"
+    reply = client.post("/chat", json={"text": "렌터카 11시 40분에서 1시 30분으로 바꿨어"}).json()["reply"]
+    assert "13:30" in reply and "인가요" not in reply
+    assert api._S["provenance"][car.id]["claimed"]["value"][11:16] == "13:30"
+    asked = client.post("/chat", json={"text": "렌터카 11시에서 9시로 바꿨어"}).json()["reply"]
+    assert "오전 9시인가요" in asked or "09:00" in asked
+    assert "인가요" not in client.post("/chat", json={"text": "렌터카 2시간 늦게 바꿨어"}).json()["reply"]
+    assert api._S["provenance"][car.id]["claimed"]["value"][11:16] != "02:00"
