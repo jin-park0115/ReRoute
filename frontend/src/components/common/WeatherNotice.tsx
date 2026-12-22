@@ -2,8 +2,8 @@ import { CloudRain, Wind, TriangleAlert } from 'lucide-react'
 import { dayLabel, hhmm } from '../../services/tripView'
 import type { WeatherAdvice } from '../../types/records'
 
-/** 계산과 후보 선택은 서버가 한다. 기록에 있는 실제 비교 결과만 보여 준다. */
-export function WeatherNotice({ advice: w, tz }: { advice: WeatherAdvice; tz: string }) {
+/** 계산과 후보 선택은 서버가 한다. 기록에 있는 실제 비교 결과만 보여 준다. recommended: 루티 추천 카드가 있어 시간 제안은 겹친다 */
+export function WeatherNotice({ advice: w, tz, recommended }: { advice: WeatherAdvice; tz: string; recommended?: boolean }) {
   const live = w.source_record_id.startsWith('OPEN-METEO-')
   const blocked = w.restrict_travel
   const Icon = blocked ? TriangleAlert : w.hazards?.some(h => h === '강풍' || h === '돌풍') ? Wind : CloudRain
@@ -20,7 +20,7 @@ export function WeatherNotice({ advice: w, tz }: { advice: WeatherAdvice; tz: st
         <p className="mt-2">ReRoute의 내부 판단이에요. 공식 기상 특보는 기상 당국에서 확인해 주세요.</p>
       </div> : null}
       {blocked ? <p className="my-3 font-semibold">지금은 다른 시간이나 장소로 이동하는 제안을 보류할게요.</p>
-        : w.suggested_start && w.suggested_pct !== null ? (
+        : recommended ? null : w.suggested_start && w.suggested_pct !== null ? (
         <div className="my-3 rounded-xl bg-sky-50 p-3">
           <b>{hhmm(w.suggested_start, tz)}에 시작해 보는 건 어때요?</b>
           <p className="mt-1 text-sm">강수 확률 최대 {w.suggested_pct}%

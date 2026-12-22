@@ -16,11 +16,13 @@ GOOGLE = "https://routes.googleapis.com/directions/v2:computeRoutes"
 KAKAO = "https://apis-navi.kakaomobility.com/v1/directions"
 GOOGLE_TEXT = "https://places.googleapis.com/v1/places:searchText"
 KAKAO_LOCAL = "https://dapi.kakao.com/v2/local/search/{}.json"
+KAKAO_TRANSIT = "https://dapi.kakao.com/v2/routing/publictraffic"
 KAKAO_FUTURE = "https://apis-navi.kakaomobility.com/v1/future/directions"
 ERRORS = (httpx.HTTPError, KeyError, TypeError, AttributeError, ValueError, IndexError, OverflowError)
 SOON = timedelta(minutes=10)  # 이보다 늦은 출발은 현재 교통이 아니라 출발 시각 예측으로 조회한다
 TIMETABLE = timedelta(days=7)  # 이보다 먼 대중교통은 시간표가 없다(2027 출발은 빈 응답 확인): 같은 요일·시각으로 조회
 SEOUL = ZoneInfo("Asia/Seoul")
+NO_TIMETABLE = "막차·배차 확인 필요"  # 카카오맵 대중교통은 출발 시각을 받지 않는다
 
 
 def allowed() -> bool:
@@ -85,7 +87,51 @@ def _transit_steps(route: dict) -> list[dict]:
     return steps
 
 
+def _kakao_route(route: dict, detail: bool) -> dict:
+    props = route["properties"]
+    fare = (props.get("fare") or {}).get("value")
+    out = {"mode": "대중교통", "minutes": _minutes(props["totalTime"]),
+           "fare": fare if type(fare) is int and fare >= 0 else None, "basis": NO_TIMETABLE, "provider": "카카오맵"}
+    if detail:
+        out["kind"] = {"BUS": "버스", "SUBWAY": "지하철", "BUS_AND_SUBWAY": "버스+지하철"}.get(props.get("type"))
+        out["steps"] = [{"line": (p.get("vehicles") or [{}])[0].get("name"),
+                         "from": (p.get("stops") or [{}])[0].get("name"), "to": (p.get("stops") or [{}])[-1].get("name"),
+                         "depart": None, "arrive": None}
+                        for p in (step["properties"] for step in route["steps"]) if p["type"] != "WALKING"]
+    return out
+
+
+def _kakao_transit(origin: dict, destination: dict, detail: bool) -> dict | None:
+    """카카오맵 대중교통(국내). 출발 시각을 넣을 수 없어 막차가 끊긴 시각에도 경로가 나온다. 탈 시각도 없다."""
+    key = os.getenv("REROUTE_KAKAO_REST_KEY")
+    if not key or not key.strip() or not allowed() or not external.spend():
+        return None
+    try:
+        data = httpx.get(
+            KAKAO_TRANSIT, headers={"Authorization": "KakaoAK " + key}, timeout=3,
+            params={"start_x": origin["longitude"], "start_y": origin["latitude"],
+                    "end_x": destination["longitude"], "end_y": destination["latitude"]},
+        ).raise_for_status().json()
+        if data["status"] != "OK":
+            return None
+        first, *rest = [_kakao_route(route, detail) for route in data["routes"]]
+        # 첫 경로가 비싼 공항버스면 예산에 맞는 지하철이 있어도 빠지므로, 가장 싼 경로를 함께 넘긴다
+        cheaper = [r for r in rest if r["fare"] is not None and (first["fare"] is None or r["fare"] < first["fare"])]
+        if detail and cheaper:
+            first["cheaper"] = min(cheaper, key=lambda r: (r["fare"], r["minutes"]))
+        return first
+    except ERRORS:
+        return None
+
+
 def transit(origin: dict, destination: dict, departure: datetime, detail: bool = False) -> dict | None:
+    """국내는 카카오맵을 먼저, 해외이거나 실패하면 Google Routes로 조회한다."""
+    korea = all(33 <= p["latitude"] <= 39 and 124 <= p["longitude"] <= 132 for p in (origin, destination))
+    return (_kakao_transit(origin, destination, detail) if korea else None) or _google_transit(
+        origin, destination, departure, detail)
+
+
+def _google_transit(origin: dict, destination: dict, departure: datetime, detail: bool) -> dict | None:
     """Google Routes 대중교통. 출발 시각 기준 시간표 예측이고 운임은 1인 KRW 정수일 때만 쓴다.
     detail이면 탈 노선·정류장·시각(steps)도 받는다. 실시간 지연은 반영하지 않는다.
     7일보다 먼 출발은 같은 요일·시각 시간표로 조회하고 기준에 '(추정)'을 밝힌다(steps도 그 날 시간표)."""
@@ -264,7 +310,7 @@ def geocode(text) -> dict | None:
 
 
 def leg(origin: dict, destination: dict, departure: datetime, now: datetime) -> dict | None:
-    """택시(카카오)를 먼저, 실패하거나 키가 없으면 대중교통. 날씨 카드와 일반 챗봇이 같이 쓴다."""
+    """택시(카카오내비)를 먼저, 실패하거나 키가 없으면 대중교통. 날씨 카드와 일반 챗봇이 같이 쓴다."""
     if not allowed():
         return None
     # 조회 기준(현재 교통/예측, 시간표 대체)이 바뀌면 같은 출발이라도 캐시를 다시 쓰지 않는다

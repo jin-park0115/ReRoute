@@ -41,7 +41,7 @@ def _clear(alert: dict, at: datetime, by: str) -> None:
 
 def update(alerts: list[dict], state: TripState, event: Event, d: Decision, *,
            recalculated_at: datetime | None = None) -> None:
-    """일정 수정으로 다시 계산할 때는 그 운항 소식의 알림만 교체한다."""
+    """일정이나 설정을 바꿔 다시 계산할 때는 그 운항 소식의 알림만 교체한다."""
     at = recalculated_at or event.occurred_at
     proposals = {p.proposal_id: p for p in state.proposals}
     for alert in alerts:
@@ -50,6 +50,8 @@ def update(alerts: list[dict], state: TripState, event: Event, d: Decision, *,
         pid = alert.get("proposal_id")
         if pid and pid in proposals and proposals[pid].status != "pending_approval":
             _clear(alert, at, proposals[pid].status)  # 승인·거절(대안 선택) 또는 철회·만료
+        elif pid and recalculated_at and pid not in proposals:
+            _clear(alert, at, "withdrawn")  # 설정을 바꿔 다시 계산하면 이전 제안은 목록에서 빠진다
         elif alert["kind"] == "question" and event.type == "user_answer" and getattr(event, "field", None) == alert.get("field"):
             _clear(alert, at, "answered")
         elif not pid and event.type == "flight_arrival_changed" and d.decision != "silent_duplicate":

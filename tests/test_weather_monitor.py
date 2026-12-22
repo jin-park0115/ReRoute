@@ -54,7 +54,7 @@ def test_restore_skips_inactive_weather_watches(monkeypatch, live, case):
     elif case == "finished":
         s["finished_at"] = NOW
     elif case == "disabled":
-        monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://example.invalid")
+        monkeypatch.delenv("REROUTE_WEATHER_LIVE")
     wm.restore(s)
     assert not s.get("weather_watches")
 
@@ -81,9 +81,10 @@ def test_request_sends_only_public_coordinates_and_hourly_options(monkeypatch, l
     assert result.metrics[NOW + timedelta(hours=3)] == {"precipitation_mm": 11, "wind_ms": 12, "gust_ms": 18}
 
 
-@pytest.mark.parametrize("key", ["CI", "REROUTE_PUBLIC", "RENDER_EXTERNAL_URL"])
-def test_demo_and_ci_never_fetch(monkeypatch, live, key):
-    monkeypatch.setenv(key, "1")
+def test_ci_never_fetches_but_public_server_may(monkeypatch, live):
+    monkeypatch.setenv("REROUTE_PUBLIC", "1")
+    assert wm.enabled()  # 무료 예보만 쓰는 감시는 공개 서버에서도 켤 수 있다
+    monkeypatch.setenv("CI", "1")
     assert not wm.enabled()
     assert TestClient(api.app).post("/weather/watch", json={"action": "start", "item_id": "APT-1",
                                                            "area": JEJU}).status_code == 404

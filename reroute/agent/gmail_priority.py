@@ -10,6 +10,7 @@ from langsmith import tracing_context
 from pydantic import BaseModel, Field
 
 from reroute.agent import agent
+from reroute.tools import calc
 from reroute.tools.flight_match import resolve_flight
 from reroute.tools.timeutil import as_utc, parse_aware
 
@@ -110,23 +111,29 @@ def warnings(state, flight, news):
     if not news.get("cancelled") and (not after or as_utc(after) <= as_utc(arrival)):
         return {}
     result = {}
+    updated_risks = None
     for item, _, at in _stops(state, flight, arrival, after):
-        if item.status == "rescheduled":
-            continue
         if news.get("cancelled"):
             result[item.id] = "결항 · 예약 확인"
         elif as_utc(after) > as_utc(at):
             result[item.id] = {"hotel": "체크인 마감 초과", "rental": "픽업 시각 초과",
                                "ticket": "입장 시각 초과", "flight": "연결편 출발 시각 초과"}.get(item.type, "약속 시각 초과")
-        elif item.id in news["at_risk"]:
-            result[item.id] = "조정 필요"
-        elif as_utc(after) == as_utc(at):
-            result[item.id] = "도착과 동시 · 이동 확인"
-        elif news.get("unknown"):
-            gap = as_utc(at) - as_utc(after)
-            label = {"hotel": "마감", "appointment": "약속", "ticket": "입장"}.get(item.type)
-            if label and (item.type == "hotel" or gap <= _SHORT_GAP):
-                result[item.id] = f"{label}까지 {int(gap.total_seconds() // 60)}분 · 이동 확인"
+        else:
+            # 이전 지연 당시의 위험은 변경 전 픽업 기준일 수 있다. 확정 시각과 현재 이동 조건으로 다시 본다.
+            risks = news["at_risk"]
+            if calc.confirmed_pickup(item):
+                if updated_risks is None:
+                    updated_risks = calc.impact_for_flight(state, flight, after).at_risk
+                risks = updated_risks
+            if item.id in risks:
+                result[item.id] = "조정 필요"
+            elif as_utc(after) == as_utc(at):
+                result[item.id] = "도착과 동시 · 이동 확인"
+            elif news.get("unknown"):
+                gap = as_utc(at) - as_utc(after)
+                label = {"hotel": "마감", "appointment": "약속", "ticket": "입장"}.get(item.type)
+                if label and (item.type == "hotel" or gap <= _SHORT_GAP):
+                    result[item.id] = f"{label}까지 {int(gap.total_seconds() // 60)}분 · 이동 확인"
     return result
 
 

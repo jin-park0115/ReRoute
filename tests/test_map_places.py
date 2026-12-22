@@ -140,7 +140,7 @@ def test_automatic_lookup_charges_each_request_and_reserves_transit(monkeypatch)
     def fake(url, **kwargs):
         calls.append(url)
         return httpx.Response(200, request=httpx.Request("GET", url),
-                              json={"documents": [], "routes": [{"duration": "600s"}]})
+                              json={"documents": [], "status": "OK", "routes": [{"properties": {"totalTime": 600}}]})
 
     monkeypatch.setattr(httpx, "get", fake)
     monkeypatch.setattr(httpx, "post", fake)
@@ -154,4 +154,4 @@ def test_automatic_lookup_charges_each_request_and_reserves_transit(monkeypatch)
     places.lookup(PARK)
     assert len(calls) == 2 and external.usage()["remaining"] == 1
     assert places.routes.transit(POINT, POINT, datetime.now(UTC))
-    assert calls[-1] == places.routes.GOOGLE and external.usage()["remaining"] == 0
+    assert calls[-1] == places.routes.KAKAO_TRANSIT and external.usage()["remaining"] == 0

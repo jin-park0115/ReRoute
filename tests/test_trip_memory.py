@@ -787,6 +787,23 @@ def test_four_preference_upgrade_only_preserves_present_fields(db):
     assert restored["traveler"]["preferred_transport"] == "taxi"
 
 
+def test_first_pick_reason_uses_only_what_the_traveler_chose(db):
+    def why(c):
+        return trip(c)["steps"][0]["shown"].get("why")
+
+    a = start()
+    assert why(a) is None
+    assert onboard(a, {"preferred_transport": "taxi", "max_extra_cost": 10000}).is_success
+    saved = why(a)
+    assert saved["title"] == "택시가 편하다고 하셨지만, 1만 원 한도를 넘어서 리무진 버스를 추천해요."
+    trip_memory._active.clear()
+    assert why(a) == saved  # 다시 열어도 같다
+    assert why(start()) == saved  # 새 여행도 공통 취향을 물려받는다
+    assert why(start("B")) is None
+    assert a.post("/options", json={"preferred_transport": "limousine"}).is_success
+    assert why(a)["title"] == "리무진이 좋다고 하셔서 리무진 버스를 추천해요."
+
+
 def test_unversioned_seven_preference_trip_keeps_its_explicit_list():
     saved = trip_memory.Memory(options={"checked_bag": False, "heavy_luggage": True, "preferred_transport": "taxi"},
                                overrides=["preferred_transport"])
@@ -2745,6 +2762,35 @@ def test_gmail_push_delay_crosses_midnight(background_mail, db, monkeypatch):
     assert "01/16 00:10 약속" in notice["priority"]
 
 
+def test_gmail_rechecks_confirmed_pickup_after_another_delay(background_mail, db, monkeypatch):
+    from reroute import gmail_watch as watch
+
+    monkeypatch.setenv("REROUTE_GMAIL_LIVE", "0")
+    g = background_mail
+    c = g.client
+    archive = db[0][c.headers["X-Trip-Id"]]["itinerary"]
+    archive["items"].append({"id": "CAR-1", "type": "rental", "name": "렌터카",
+                             "status": "rescheduled", "vendor_status": "confirmed",
+                             "pickup_at": "2027-01-15T22:30:00+09:00"})
+    trip_memory._active.clear()
+    assert c.post("/gmail/watch", headers=g.headers).is_success
+
+    def change(mid, before, after):
+        g.add(mid, f"2027년 1월 15일 RR901편 도착 시각 {before}에서 {after}으로 변경")
+        assert g.signal().status_code == 204
+        watch.drain()
+        return trip(c)["gmail_monitor"]["notice"]
+
+    assert not change("first", "10:40", "20:40")["warnings"]
+    late = change("later", "20:40", "23:30")
+    assert late["warnings"] == {"CAR-1": "픽업 시각 초과"}
+    assert "22:30 렌터카" in late["priority"]
+    trip_memory._active.clear()
+    assert trip(c)["gmail_monitor"]["notice"]["warnings"] == late["warnings"]
+    assert change("equal", "23:30", "22:30")["warnings"] == {"CAR-1": "도착과 동시 · 이동 확인"}
+    assert not change("fixed", "22:30", "20:40")["warnings"]
+
+
 def test_offline_gmail_correction_keeps_only_remaining_conflicts(background_mail, db, monkeypatch):
     from reroute import gmail_watch as watch
 
@@ -3043,6 +3089,21 @@ def test_gmail_priority_round_trip_keeps_later_stops(linked):
     context = api.gmail_priority.inputs(event, state, {"pass": True})
     missed = [context["schedule"][i - 1]["kind"] for i in context["options"]]
     assert missed == (["rental"] if linked else []) + ["appointment", "hotel"]
+
+
+def test_confirmed_pickup_uses_current_shuttle_and_ignores_old_risks():
+    state, event = _round_trip_delay()
+    flight = api.resolve_flight(state, event)
+    car = next(i for i in state.items if i.type == "rental")
+    car.status, car.vendor_status, car.open_24h = "rescheduled", "confirmed", True
+    car.pickup_at = "2027-05-24T22:30:00+09:00"
+    news = {"after": "2027-05-24T20:40:00+09:00", "at_risk": [car.id]}
+    assert car.id not in api.gmail_priority.warnings(state, flight, news)
+    # 도착 자체는 픽업 전이어도 셔틀을 타고 가면 확정 시각을 넘긴다.
+    news = {"after": "2027-05-24T22:29:00+09:00", "at_risk": []}
+    assert api.gmail_priority.warnings(state, flight, news)[car.id] == "조정 필요"
+    car.status = "cancelled"
+    assert car.id not in api.gmail_priority.warnings(state, flight, news)
 
 
 def test_gmail_priority_midnight_and_ticket():
