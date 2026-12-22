@@ -1,4 +1,4 @@
-"""온보딩 두 화면에서 선택한 값은 여행별 지정이 없을 때 사용하는 계정 기본값이다."""
+"""설정 화면에서 정한 계정 기본 취향은 여행별 지정이 없을 때 쓴다. 온보딩 답은 그 여행에만 저장한다."""
 
 from fastapi import HTTPException
 
@@ -9,6 +9,9 @@ SHARED = frozenset({
     "max_extra_cost", "buffer_min", "decide_style", "allow_flight_change",
     "checked_bag", "heavy_luggage", "preferred_transport",
 })
+
+
+PLACE_TASTE = ("place_interests", "pace", "place_budget")  # 장소 취향(#297)은 늘 여행별 값이다
 
 
 def defaults(scenario_id):
@@ -27,6 +30,12 @@ def apply_preferences(state, defaults, shared, overrides):
             state.traveler[key] = defaults[key]
         else:
             state.traveler.pop(key, None)
+
+
+def trip_taste(session):
+    """이 여행에만 정해 둔 취향."""
+    traveler = session["state"].traveler
+    return {k: traveler[k] for k in (*session["overrides"], *PLACE_TASTE) if k in traveler}
 
 
 def check_preferences(options):

@@ -46,7 +46,7 @@ function Row({ row, n, past, next, children, onNumber }: {
         <small className={`mt-1.5 text-center text-[13px] font-semibold tabular-nums ${risk ? 'text-warn' : 'text-ink'}`}>{row.time}</small>
       </div>
       {/* 카드를 눌러도 지도로(안의 지우기 단추는 제외). 키보드는 번호 단추로 */}
-      <div onClick={onNumber && ((e) => { if (!(e.target as Element).closest('button')) onNumber() })}
+      <div onClick={onNumber && ((e) => { if (!(e.target as Element).closest('button, a')) onNumber() })}
         className={`flex min-w-0 flex-1 items-center gap-2 rounded-2xl bg-white p-4 shadow-[0_2px_10px_rgb(21_44_54/0.07)] ${row.muted ? 'opacity-55' : ''} ${
           onNumber ? 'cursor-pointer transition-transform active:scale-[0.99]' : ''}`}>
         <div className="min-w-0 flex-1">

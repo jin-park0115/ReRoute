@@ -26,7 +26,7 @@ const QUICK = ['오늘 일정에 변동 있어?', '호텔 체크인 괜찮아?',
 const reason = (e: unknown) => (e instanceof ApiError && (e.status < 500 || e.status === 503) ? e.message : '서버 응답을 받지 못했어요. 잠시 뒤 다시 시도해 주세요.')
 
 /** 여행 비서 루티(Routie, #111). 대화 기록은 서버(trip.chat)에만 있어 새로고침해도 그대로 돌아온다 */
-export function ChatPage({ headerSlot, r, go, askBooking, onReselect, onConnect, onAdd, onRestart, linking, onLinked, restartAsked, onRestartAsked, needsLink, onSlack }: PageProps & {
+export function ChatPage({ headerSlot, r, go, askBooking, onReselect, onConnect, onAdd, onRestart, onOpenTrip, linking, onLinked, restartAsked, onRestartAsked, needsLink, onSlack }: PageProps & {
   linking?: boolean // 메뉴나 다른 화면에서 연결 관리를 눌러 들어옴
   onLinked?: () => void
   headerSlot: HTMLSpanElement | null
@@ -39,6 +39,7 @@ export function ChatPage({ headerSlot, r, go, askBooking, onReselect, onConnect,
   onRestartAsked: () => void
   onSlack?: (seen: { id?: string; status?: OnboardingTrip['slack'] }) => void // 다른 화면의 연결 표시에 쓴다
   needsLink?: boolean // 연결이 빠졌거나 끊겼다: 연결 아이콘에 점을 찍는다
+  onOpenTrip: (t: OnboardingTrip) => void // 새 여행을 만들거나 다른 여행으로 바꿈
 }) {
   const [trip, setTrip] = useState<OnboardingTrip | null>(null)
   const [linked, setLinked] = useState(true)
@@ -149,10 +150,12 @@ export function ChatPage({ headerSlot, r, go, askBooking, onReselect, onConnect,
   async function deliver(t: string, destination: OnboardingTrip, retry = false, pick?: { card_id: string; choice: number }) {
     if (!retry) request.current = { id: crypto.randomUUID(), trip: destination.instance_id, text: t, pick }
     const pending = request.current
-    if (!pending || pending.trip !== destination.instance_id || pending.text !== t) return
+    if (!pending || pending.trip !== destination.instance_id || pending.text !== t) return false
     setSending(t)
     setText('')
-    if (await run(() => sendChat(t, pending.id, pending.trip, pending.pick))) setSending(null)
+    const sent = await run(() => sendChat(t, pending.id, pending.trip, pending.pick))
+    if (sent) setSending(null)
+    return sent
   }
 
   async function say(t: string) {
@@ -178,7 +181,9 @@ export function ChatPage({ headerSlot, r, go, askBooking, onReselect, onConnect,
         setReplies(0)
         show(selected)
       }
-      if (suggestion) await deliver(text, selected)
+      // 못 보낸 말은 이 화면에 남겨 다시 보낼 수 있게 하고, 온보딩은 다음에 열 때 뜬다
+      if (suggestion && !await deliver(text, selected)) return
+      if (target) onOpenTrip(selected)
     } catch (e) {
       setError(reason(e))
     } finally {

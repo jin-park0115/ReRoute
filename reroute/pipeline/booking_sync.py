@@ -20,6 +20,7 @@ from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from reroute.gates import resolver
+from reroute.tools.place_recommendations import CATEGORY_LABELS, kakao_named
 from reroute.tools.timeutil import parse_aware
 from reroute.types import Item, TripState
 
@@ -533,9 +534,16 @@ def apply(state: TripState, provenance: dict, s: Suggestion, now: datetime) -> t
         for name in ("coords", "place_coords", "lat", "lng", "weather_area"):  # 예전 장소로 경로·날씨를 보지 않게
             if getattr(item, name, None) is not None:
                 setattr(item, name, None)
+        named = _name(item)
+        if getattr(item, "place_id", None):  # 더는 추천에서 고른 그 장소가 아니다. item.kakao는 지난 대화를 저장할 때 가리려고 남긴다
+            if kakao_named(item):  # 카카오가 준 이름은 옮긴 곳에 맞지 않고 저장할 수도 없다
+                item.name = CATEGORY_LABELS.get(getattr(item, "place_category", None), "장소")
+            for name in ("place_id", "place_near", "opens", "closes"):
+                if hasattr(item, name):
+                    delattr(item, name)
         _log(copy, item, before)
         remember(provenance, item.id, n.source, n.observed_at, n.event_id, n.reservation_id)
-        return copy, f"{_name(item)}의 장소를 '{item.location}'(으)로 바꿨어요."
+        return copy, f"{named}의 장소를 '{item.location}'(으)로 바꿨어요."
     if s.action in ("update", "same_item"):
         if s.action == "same_item" and item.type == "appointment" and n.item_type in ("hotel", "ticket"):
             item.type = n.item_type

@@ -9,6 +9,7 @@ from reroute.pipeline import airport_taxi as taxi
 from reroute.pipeline import routes
 from reroute.tools import schedule
 from reroute.tools.indoor import place_coords
+from reroute.tools.place_recommendations import unresolved
 
 NAMES = {"CJU": "제주", "GMP": "김포", "ICN": "인천"}
 STALE = "항공편이나 목적지가 바뀌었어요. 공항 택시 견적을 다시 요청해 주세요."
@@ -48,7 +49,7 @@ def _segments(s):
             label = (f"{flight.flight} · {arrival:%m/%d %H:%M} {NAMES[code]}공항 → {item.display_name}"
                      f" · {'체크인 마감' if hotel else '약속'} {at:%m/%d %H:%M}")
             yield {"flight_id": flight.id, "destination_id": item.id, "airport": code, "label": label,
-                   "revision": item.revision, "location": getattr(item, "location", None),
+                   "revision": item.revision, "location": "장소 미정" if unresolved(item) else getattr(item, "location", None),
                    "point": place_coords(getattr(item, "place_coords", None)), "kind": item.type,
                    "name": item.display_name, "number": flight.flight}
 

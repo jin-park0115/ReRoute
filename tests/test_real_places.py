@@ -37,6 +37,21 @@ def test_replay_matches_answers(monkeypatch, tmp_path):
     assert sum(line["llm_calls"] for line in out["log"][1:]) == 0  # Slack 대화는 모델을 부르지 않는다
 
 
+def test_real_names_and_map_positions():
+    state, _ = load_scenario_inputs("S34")
+    places = {i.id: (i.name, i.location) for i in state.items if i.type != "flight"}
+    assert places == {
+        "CAR-1": ("제주다움렌터카", "제주특별자치도 제주시 제성1길 75"),
+        "APT-1": ("친구와 저녁 약속", "삼미흑돼지 중문점"),
+        "HTL-1": ("제주 부영호텔&리조트", "제주특별자치도 서귀포시 중문관광로 222"),
+        "TKT-1": ("본태박물관 입장권", "제주특별자치도 서귀포시 안덕면 산록남로762번길 69"),
+        "APT-2": ("한담마을 장한철산책로", "제주특별자치도 제주시 애월읍 애월리 2489-3"),
+    }
+    # 지도에 모두 표시되고 제주 안에 있다
+    assert all(33.1 < i.place_coords["latitude"] < 33.6 and 126.1 < i.place_coords["longitude"] < 127
+               for i in state.items if i.id in places)
+
+
 @pytest.mark.parametrize(("budget", "rejected", "pick"), [
     (10000, 0, "ALT-LIMO"), (50000, 0, "ALT-TAXI"), (50000, 1, "ALT-TAXI"), (50000, 2, "ALT-LIMO"),
 ])
@@ -79,7 +94,7 @@ def test_ride_then_example_channel_then_meeting(monkeypatch, lookback, counts):
         reply = client.post("/chat/confirm", json={"card_id": notice["card"]["card_id"], "ok": True})
     assert reply.status_code == 200, reply.text
     data = reply.json()
-    for fact in ("20:45 → 22:40", "리무진 버스", "22:18", "22분 여유"):
+    for fact in ("20:45 → 22:40", "리무진 버스", "22:18", "5분 이동 → 05/24 22:23", "17분 여유"):
         assert fact in data["reply"], data["reply"]
     assert data["llm_calls"] == 0
     assert [p.alternative_id for p in session["state"].proposals] == ["ALT-LIMO"]
@@ -121,7 +136,7 @@ def test_vendor_reply_with_example_channel(monkeypatch, outcome, slack_first, pi
                 watch._read(watch.signal, watch.channel, session["state"], watch.started_at, watch.since)
             notice, = client.get("/slack/watch").json()["notices"]
             reply = client.post("/chat/confirm", json={"card_id": notice["card"]["card_id"], "ok": True})
-            assert reply.is_success and "22분 여유" in reply.json()["reply"], reply.text
+            assert reply.is_success and "17분 여유" in reply.json()["reply"], reply.text
 
         assert "demo_request_id" not in item("CAR-1")
         assert client.post("/approve", json={"proposal_id": "first_proposal"}).is_success  # 화면의 승인 버튼이 보내는 값
@@ -138,6 +153,9 @@ def test_vendor_reply_with_example_channel(monkeypatch, outcome, slack_first, pi
     {"alternatives": [{"id": "ALT-TAXI", "name": "택시", "cost": -1, "transfers": 0, "travel_min": 47}]},
     {"alternatives": [{"id": "A", "name": "택시", "cost": 1, "transfers": 0, "travel_min": 1}] * 2},
     {"legs": [{"from": "FLT-1", "to": "missing", "travel_min": 10}]},
+    {"items.HTL-1.place_coords": {"latitude": "33.2", "longitude": 126.4}},
+    {"items.HTL-1.place_coords": None},
+    {"add_items": [{"id": "APT-2", "type": "appointment", "name": "산책", "at": "2027-05-25T10:30:00+09:00"}]},
 ])
 def test_invalid_lists_are_rejected(changes):
     with pytest.raises(ValueError):

@@ -70,7 +70,7 @@ export function GmailNotice({ monitor, compact = false, inSheet = false, quiet =
   }, [watching, unavailable, tripId, enabled, busy, watch?.status, watch?.version])
 
   // 홈·일정은 제목과 시간표가 같은 소식을 이미 보여 준다(quiet)
-  const panel = !inSheet && !quiet && <FlightNotice monitor={monitor} />
+  const panel = !inSheet && !quiet && <FlightNotice monitor={monitor} brief />
   const paused = !watching && !unavailable && (until <= now || monitor.error === 'reconnect')
   const attention = paused || unavailable || watch?.status === 'reconnect' || monitor.error === 'unavailable'
   useEffect(() => { onAttention?.(attention) }, [attention, onAttention])
@@ -131,14 +131,16 @@ export function flightHeadline(n: NonNullable<Monitor['notice']>) {
   return diff ? `${n.flight} 도착이 ${day}${time}으로 ${diff > 0 ? '늦어졌어요' : '앞당겨졌어요'}` : `${n.flight} 도착 예정 ${time}`
 }
 
-/** items: 주의가 어느 일정의 것인지 이름을 붙인다. untitled: 접힌 줄이 이미 제목을 보여 주면 되풀이하지 않는다 */
-export function FlightNotice({ monitor, skip, items = [], untitled = false }: {
-  monitor: Monitor; skip?: Monitor['notice']; items?: { id: string; name?: string }[]; untitled?: boolean
+/** brief: 도착 시각과 위험을 이미 보여 주는 화면(홈·내 일정)에서는 한 편의 지연을 되풀이하지 않는다. 자세한 안내는 루티에 둔다.
+ *  items: 주의가 어느 일정의 것인지 이름을 붙인다. untitled: 접힌 줄이 이미 제목을 보여 주면 되풀이하지 않는다 */
+export function FlightNotice({ monitor, skip, items = [], untitled = false, brief = false }: {
+  monitor: Monitor; skip?: Monitor['notice']; items?: { id: string; name?: string }[]; untitled?: boolean; brief?: boolean
 }) {
-  const notices = flightNotices(monitor).filter(n => n !== skip)
+  const all = flightNotices(monitor)
+  const notices = all.filter(n => n !== skip && (!brief || all.length > 1 || n.cancelled || n.unclear || !n.after))
   const status = flightStatus(monitor)
   return <>
-    {!notices.length && !skip && status && <p role="status" className="sub">{status}</p>}
+    {!all.length && !skip && status && <p role="status" className="sub">{status}</p>}
     {notices.map(notice => {
       const listed = notice.priority ? priorityRows(notice.priority)?.length ?? 0 : 0
       const covered = listed >= Object.keys(notice.warnings ?? {}).length // 결항으로 확인할 일정이 목록에 다 있다

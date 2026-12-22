@@ -28,7 +28,7 @@ const HEAD: Record<TripView['stage'], (v: TripView, trip: Trip) => [string, stri
     `${v.chosen ? `${altName(trip, v.chosen)} 쪽을 더 좋아한다고 기억할게요. ` : ''}${rejectionSummary(v)}`],
   withdrawn: (v) => v.last?.decision === 'correct'
     ? ['도착 시각이\n정정됐어요', '모든 일정을 지킬 수 있어요. 앞서 드린 제안은 취소했어요.']
-    : ['앞선 제안을\n취소했어요', v.last?.reason ?? '최신 일정 기준으로 다시 확인해 주세요.'],
+    : ['앞선 제안을\n취소했어요', v.last && !v.last.reason.includes('근거 확인 필요') ? v.last.reason : '최신 일정 기준으로 다시 확인해 주세요.'], // 서버의 내부 점검 문구는 보여 주지 않는다
 }
 
 /** 오늘 일정 한 줄. 시각은 기록 값, 상태 배지는 기록의 위험 항목·업체 상태 */

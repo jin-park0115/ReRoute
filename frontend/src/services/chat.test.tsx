@@ -907,6 +907,13 @@ it('Gmail 여행은 조회한 이름과 요금을 보여 주고 서버 제안을
   const expired = deriveView(gone.run, gone.pos, index.trip)
   expect(expired).toMatchObject({ stage: 'withdrawn', offer: null })
   expect(expired.last?.reason).toContain('출발 예상 시각이 지나')
+  // 홈에는 필요한 이유만 보여 주고, 서버의 내부 점검 문구는 숨긴다
+  const home = (view: typeof expired) => renderToStaticMarkup(<HomePage r={{ ...r, view, run: gone.run, pos: gone.pos,
+    actions: [], weather: { linked: false } } as unknown as Replay} go={() => {}} trip={index.trip} demo />)
+  expect(home(expired)).toContain('출발 예상 시각이 지나')
+  const internal = home({ ...expired, last: { ...expired.last!, reason: '위험 일정과 대안 또는 초안 근거 확인 필요 · 22:00 숙소 체크인 마감' } })
+  expect(internal).not.toContain('근거 확인 필요')
+  expect(internal).toContain('최신 일정 기준으로 다시 확인해 주세요')
   // 수하물 질문에 답한 뒤 나온 제안은 원래 소식을 가리켜도 승인할 수 있다
   const [step] = trip.steps
   const question = { ...step, decision: 'hold', reason: '질문: 위탁 수하물이 있으신가요?', shown: last.shown }
