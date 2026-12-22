@@ -41,6 +41,7 @@ ITEM_FIELDS = {
     "revision",
     "name",
     "location",
+    "relocated",
     "at",
     "duration_min",
     "weather_area",
