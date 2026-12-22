@@ -74,6 +74,7 @@ from reroute.pipeline import (
     slack_oauth,
     slack_source,
     slack_watch,
+    vendor_replies,
 )
 from reroute.pipeline.gmail import read_folder
 from reroute.pipeline.gmail_flow import _unrecorded, decide
@@ -611,6 +612,7 @@ def _initialize(s: dict, scenario_id: str, demo_key: str | None, memory: trip_me
                 s["saved_question"] = question
         if clock == "gmail" and not s["finished_at"]:
             s["gmail"] = True
+            s["vendor_links"] = archive.vendor_links
             # 복원 중에는 공용 수신함을 열지 않는다. 저장한 항공편으로 공항 감시를 이어간다.
             s["gmail_booking"] = personal_gmail.restored_booking(state)
         if not s.get("restoring") and scenario_id != "custom" and not archive.approved:
@@ -845,6 +847,8 @@ def _unclear_flight(s: dict, event: Event) -> bool:
 def _trip(s: dict) -> dict:
     state = s["state"]
     extra = {}
+    if s.get("vendor_links") and not s.get("finished_at") and (replies := vendor_replies.summary(s, _now(s))):
+        extra["vendor_replies"] = replies
     if ride := trip_history.approved_ride(s):
         extra["approved_ride"] = ride.model_dump(mode="json")
     if _weather is not None and not s.get("finished_at") and weather_monitor.enabled():
@@ -2364,6 +2368,7 @@ def create_trip(request: Request, body: CreateTripIn, demo_key: str | None = Dem
         s.update(gmail=True, clock="gmail", created_at=datetime.now(ZoneInfo(state.tz)))
         s["gmail_booking"] = gmail_api.trip_booking([m for m in mails if m.record_id in body.selected], state)
         if store:
+            s["vendor_links"] = vendor_replies.links(state, body.selected, mails)
             request.state.trip_revision = 0
             reviews = []
             for card in cards:

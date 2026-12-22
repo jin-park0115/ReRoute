@@ -269,6 +269,7 @@ export interface ServerTrip extends Snapshot {
   gmail_monitor?: { missing: string[]; watch?: GmailWatch; notice?: { flight: string; priority?: string; cancelled?: boolean; unclear?: boolean; before?: string; after?: string }; error?: 'reconnect' | 'unavailable' }
   taxi_airports?: Record<string, string>
   has_place_taxi?: boolean
+  vendor_replies?: { item_id: string; name: string; received: string; messages: string[] }[]
   airport_taxi?: TaxiEstimate
   airport_taxi_notice?: string
   label?: string

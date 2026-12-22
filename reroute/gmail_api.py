@@ -15,7 +15,7 @@ from httplib2 import HttpLib2Error
 from reroute import flight_monitor as monitor
 from reroute import personal_gmail
 from reroute.agent import agent, booking_extract
-from reroute.pipeline import booking_sync, gmail
+from reroute.pipeline import booking_sync, gmail, vendor_replies
 from reroute.tools import schedule
 from reroute.tools.flight_match import departure_day, matching_flights, resolve_flight
 from reroute.tools.loader import load_trip_state
@@ -134,12 +134,22 @@ def news(s: dict, *, mails: list[gmail.Mail] | None = None) -> Iterator[Event]:
     for mail in received() if mails is None else mails:
         if mail.record_id in seen:
             continue
+        if mails is not None and mail.reply_only:
+            vendor_replies.consume(s, mail)
+            seen.add(mail.record_id)
+            continue
+        original = mail
         if mail.item:
             mail = mail.model_copy(update={"text": gmail.reply_text(mail.text)})
         try:
             event, why = gmail.to_event(mail, state, read=_read if mails is None else None)
         except (ValueError, OverflowError):
             event, why = None, ""
+        # 항공 공지와 이미 문의 중인 업체는 기존 관문을 거친다. 추가 검색 결과는 새 예약으로 해석하지 않는다.
+        if (mails is not None and (event is None or event.type == "vendor_reply" and not accept(event, state))
+                and vendor_replies.consume(s, original)):
+            seen.add(mail.record_id)
+            continue
         if event is None and mail.verified:
             _booking_mail(s, mail, why, personal=mails is not None)
         elif event is not None and event.type == "flight_rebooked" and (notice := _rebooked(mail, state)):
