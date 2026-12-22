@@ -36,7 +36,7 @@ _TIME = r"(\d{1,2}:\d{2})"
 # 편명: 항공사 코드 두 글자(영문 하나 이상) + 숫자 3~4자리. 숫자만 있는 예약번호는 아니다
 _FLIGHT_NO = r"(?<![A-Z0-9])((?:[A-Z]{2}|[A-Z]\d|\d[A-Z])\d{3,4})(?!\d)"
 _FLIGHT_CHANGE = [  # 편명, 변경 전, 변경 후
-    re.compile(rf"{_FLIGHT_NO}편.*?{_TIME}\s*에서\s*{_TIME}\s*(?:으로|로)\s*변경"),
+    re.compile(rf"{_FLIGHT_NO}편.*?{_TIME}\s*에서\s*{_TIME}\s*(?:으로|로)\s*(?:변경|정정)"),
     re.compile(rf"[Ff]light\s+{_FLIGHT_NO}.*?from\s+{_TIME}\s+to\s+{_TIME}"),
 ]
 _FLIGHT_NAMED = re.compile(rf"{_FLIGHT_NO}\s*편|[Ff]light\s+{_FLIGHT_NO}")
