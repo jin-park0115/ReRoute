@@ -45,13 +45,12 @@ def latest(booked: datetime, notices: list[Event]) -> Event | None:
     if end is None and received is None or end and received and received.after != end:
         return None
     chosen = received or [n for n in links.values() if n.after == end][-1]
-    last = order[-1]
-    if (links[last.before, last.after] is not last and last.after != chosen.after
-            and (end is None or last.before == end)):
-        return None  # 늦게 온 같은 공지가 재전송인지, 그 시각으로 다시 바뀐 것인지 알 수 없다
+    if any(links[n.before, n.after] is not n and n.after != chosen.after and (end is None or n.before == end)
+           for n in order[order.index(chosen) + 1:]):
+        return None  # 정해진 시각 뒤에 온 같은 공지가 재전송인지, 다시 바뀐 것인지 알 수 없다. 무관한 중복이 더 와도 그대로다
     if received is None:
         # 앞 공지가 늦게 와서 이제 이어졌다. 판정이 가능해진 시각을 써야 관문이 과거 소식으로 거르지 않는다
-        chosen = chosen.model_copy(update={"occurred_at": last.occurred_at})
+        chosen = chosen.model_copy(update={"occurred_at": order[-1].occurred_at})
     return chosen
 
 

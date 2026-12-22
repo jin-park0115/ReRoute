@@ -2653,6 +2653,25 @@ def test_reversed_gmail_notices_settle_on_the_linked_time(background_mail, toget
     assert trip(c)["gmail_monitor"]["notice"] == notice
 
 
+def test_old_duplicate_does_not_clear_an_ambiguous_delay(background_mail):
+    from reroute import gmail_watch as watch
+
+    g = background_mail
+    c = g.client
+    assert c.post("/gmail/watch", headers=g.headers).is_success
+    first, again = ("a", "10:40", "20:40"), ("b", "20:40", "22:30")
+    for row, unclear in [(first, False), (again, False), (("c", "22:30", "20:40"), False),
+                         (("b2", *again[1:]), True), (("a2", *first[1:]), True), (("d", "22:30", "21:30"), False)]:
+        _changes(g, row)
+        g.signal()
+        watch.drain()
+        notice = trip(c)["gmail_monitor"]["notice"]
+        assert notice.get("unclear", False) == unclear, row
+        session = next(s for s in trip_memory._active.values() if s["instance_id"] == c.headers["X-Trip-Id"])
+        assert bool(session["gmail_chains"].unclear) == unclear, row  # 승인 차단도 같이 유지한다
+    assert notice["after"].endswith("21:30:00+09:00")
+
+
 def test_reversed_gmail_notices_from_tab_reading(background_mail, monkeypatch):
     """백그라운드 감지 없이 탭이 읽어도 같은 결과다."""
     g = background_mail
