@@ -120,6 +120,7 @@ class TripRow(BaseModel):
     finished_at: AwareDatetime | None = None
     slack_plans: list[trip_plan.SavedPlan] = Field(default_factory=list)
     slack_plan_writer: str | None = Field(default=None, exclude=True, repr=False)
+    updated_at: str | None = Field(default=None, exclude=True, repr=False)  # DB가 저장할 때마다 찍는다. 비교용이라 받은 글자 그대로 둔다
 
     @field_validator("slack_plans", mode="before")
     @classmethod
@@ -162,12 +163,14 @@ class Store:
         except (httpx.HTTPError, ValueError):
             raise HTTPException(503, _ERROR) from None
 
-    def _row(self, method, trip_id=None, revision=None, **kwargs) -> TripRow:
+    def _row(self, method, trip_id=None, revision=None, updated_at=None, **kwargs) -> TripRow:
         params = {}
         if trip_id is not None:
             params = {"id": f"eq.{trip_id}", "user_id": f"eq.{self.owner}"}
         if revision is not None:
             params["revision"] = f"eq.{revision}"
+        if updated_at is not None:
+            params["updated_at"] = f"eq.{updated_at}"
         rows = self._request(method, "/rest/v1/trip_memory", params=params, **kwargs)
         if rows == [] and method == "GET":
             raise HTTPException(404, "이 여행을 찾을 수 없어요.")
@@ -221,13 +224,26 @@ class Store:
                                        "itinerary": data["itinerary"]})
 
     def save(self, row: TripRow, changes) -> TripRow:
+        """일정을 쓸 때는 읽은 뒤 다른 서버가 남긴 '알린 메일' 기록을 지우지 않는다. 그 기록은 버전을 올리지 않아(save_told)
+        저장 시각으로 알아본다. 버전이 바뀌었으면 지금처럼 거절하고, 버전이 같으면 기록만 합쳐 다시 저장한다."""
+        latest = row
+        for _ in range(2 if changes.get("itinerary") and "finished_at" not in changes else 0):  # 종료하면 기록을 남기지 않는다
+            try:
+                return self._row("PATCH", row.id, row.revision, latest.updated_at,
+                                 json={"revision": row.revision + 1, **changes})
+            except HTTPException as error:
+                if error.status_code != 412 or (latest := self.load(row.id)).revision != row.revision:
+                    raise
+            changes = {**changes, "itinerary": history.keep_told(changes["itinerary"], latest.itinerary)}
+        # 기록 때문에 사용자의 변경을 막지 않는다: 마지막에는 버전만 본다
         return self._row("PATCH", row.id, row.revision, json={"revision": row.revision + 1, **changes})
 
     def save_told(self, row: TripRow, session) -> TripRow:
         """조회에서 띄운 '메일을 못 읽었어요' 안내의 기록만 저장된 일정에 더한다(재시작 뒤 같은 안내를 되풀이하지 않게).
         버전은 조건으로만 쓰고 올리지 않아, 화면에 떠 있던 카드의 승인을 막지 않는다. 조회의 다른 변화는 저장하지 않는다.
-        그새 다른 화면이 저장했으면 최신 행을 다시 읽어 기록만 더한다(두 번까지). 그래도 이 세션은 옛 버전이라, 돌려주는 행은
-        처음 것 그대로다: 최신 버전을 붙이면 옛 일정이 다음 저장 때 다른 화면의 변경을 덮는다."""
+        버전이 그대로라 같은 버전의 두 서버가 서로의 기록을 덮을 수 있어, 저장 시각(updated_at)도 함께 비교한다.
+        그새 다른 화면이나 서버가 저장했으면 최신 행을 다시 읽어 기록만 더한다(두 번까지). 버전이 바뀌었으면 이 세션은 옛 버전이라,
+        돌려주는 행은 처음 것 그대로다: 최신 버전을 붙이면 옛 일정이 다음 저장 때 다른 화면의 변경을 덮는다."""
         latest = row
         for _ in range(3):
             if latest.finished_at or not latest.itinerary or latest.itinerary.trip_id != row.itinerary.trip_id:
@@ -236,7 +252,8 @@ class Store:
             if itinerary is None:
                 return row
             try:
-                saved = self._row("PATCH", row.id, latest.revision, json={"itinerary": itinerary.model_dump(mode="json")})
+                saved = self._row("PATCH", row.id, latest.revision, latest.updated_at,
+                                  json={"itinerary": itinerary.model_dump(mode="json")})
                 return saved if saved.revision == row.revision else row
             except HTTPException as error:
                 if error.status_code != 412:
@@ -476,6 +493,9 @@ def journey(store: Store, request: Request, reset_id: str | None = None, initial
                 before["itinerary"] = row.itinerary.model_dump(mode="json")
             if reset_id is None:
                 session["slack_plans"] = row.slack_plans
+                if current and row.itinerary and row.itinerary.bookings:
+                    # 버전이 같아도 다른 서버가 이미 알린 메일이 있을 수 있다. 다시 알리지 않고, 저장할 때 지우지도 않는다
+                    session["booking_told"] = {**dict.fromkeys(row.itinerary.bookings.told), **session.get("booking_told", {})}
             if request.method == "POST" and request.url.path == "/slack/watch":
                 request.state.open_plans = lambda: store.open_plans(row)
                 try:

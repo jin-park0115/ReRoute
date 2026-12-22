@@ -34,6 +34,10 @@ def db(monkeypatch, gmail_inbox):
     preferences = {}
     flags = {"fail": False, "conflict": False, "reviews": reviews}
 
+    def stamp():  # DB 트리거 stamp_trip: 저장할 때마다 바뀐다
+        flags["saves"] = flags.get("saves", 0) + 1
+        return f"2026-12-22T00:00:00.{flags['saves']:06d}+00:00"
+
     def request(method, url, *, headers, params=None, json=None, **kwargs):
         assert headers["apikey"] == "sb_publishable_test"
         if url.endswith("/rest/v1/rpc/save_slack_plans"):
@@ -45,7 +49,7 @@ def db(monkeypatch, gmail_inbox):
             if (not row or row["user_id"] != json["p_owner"] or row.get("finished_at")
                     or row.get("slack_plan_writer") != hashlib.sha256(json["p_key"].encode()).hexdigest()):
                 return httpx.Response(200, json=False)
-            row["slack_plans"] = json["p_plans"]
+            row.update(slack_plans=json["p_plans"], updated_at=stamp())
             flags["plan_writes"] = flags.get("plan_writes", 0) + 1
             return httpx.Response(200, json=True)
         owner = owners.get(headers["Authorization"])
@@ -74,7 +78,7 @@ def db(monkeypatch, gmail_inbox):
             if json["p_shared"]:
                 preferences[owner] = {"user_id": owner, "revision": current["revision"] + 1,
                                       "options": {**current["options"], **json["p_shared"]}}
-            row.update(memory=json["p_memory"], revision=row["revision"] + 1)
+            row.update(memory=json["p_memory"], revision=row["revision"] + 1, updated_at=stamp())
             completed.add(owner)
             return httpx.Response(200, json=[row])
         if url.endswith("/rest/v1/user_onboarding"):
@@ -117,12 +121,12 @@ def db(monkeypatch, gmail_inbox):
                     key = (owner, target, review["source"], review["source_record_id"])
                     reviews[key] = dict(user_id=owner, trip_id=target, **review)
             rows[uid] = {"id": uid, "user_id": owner, "revision": 0, "scenario_id": "custom", "memory": json["p_memory"]}
-            rows[uid]["itinerary"] = json["p_itinerary"]
+            rows[uid].update(itinerary=json["p_itinerary"], updated_at=stamp())
             return httpx.Response(200, json=[rows[uid]])
         assert url.endswith("/rest/v1/trip_memory")
         if method == "POST":
             uid = str(uuid4())
-            rows[uid] = dict(id=uid, user_id=owner, revision=0, **json)
+            rows[uid] = dict(id=uid, user_id=owner, revision=0, updated_at=stamp(), **json)
             return httpx.Response(201, json=[rows[uid]])
         if method == "GET" and "select" in params:
             assert params["user_id"] == f"eq.{owner}" and params["scenario_id"] == "neq.kac-monitor-v1"
@@ -136,9 +140,10 @@ def db(monkeypatch, gmail_inbox):
         if method == "PATCH":
             if flags["fail"]:
                 raise httpx.ConnectError("private failure")
-            if (race := flags.get("race")) and set(json) == {"itinerary"}:  # 읽고 쓰는 사이에 다른 화면이 먼저 저장
+            if (race := flags.get("race")) and "itinerary" in json:  # 읽고 쓰는 사이에 다른 화면이나 다른 서버가 먼저 저장
                 race(row)
-            if flags["conflict"] or params["revision"] != f"eq.{row['revision']}":
+            if (flags["conflict"] or params["revision"] != f"eq.{row['revision']}"
+                    or params.get("updated_at", f"eq.{row.get('updated_at')}") != f"eq.{row.get('updated_at')}"):
                 return httpx.Response(200, json=[])
             if set(json) == {"itinerary"}:  # 버전을 올리지 않는 저장은 알린 메일 기록만 바꾼다
                 old, new = (deepcopy(i) for i in (row["itinerary"], json["itinerary"]))
@@ -147,7 +152,7 @@ def db(monkeypatch, gmail_inbox):
                 assert {**old, "bookings": old.get("bookings") or {"sources": {}, "declined": []}} == new
             elif set(json) != {"slack_plan_writer"}:
                 assert json["revision"] == row["revision"] + 1
-            row.update(json)
+            row.update(json, updated_at=stamp())
         return httpx.Response(200, json=[row])
 
     monkeypatch.setattr(httpx, "request", request)
@@ -1164,6 +1169,84 @@ def test_unread_mail_notice_is_merged_into_the_row_another_screen_saved(unread):
     assert saved["bookings"]["told"][0] == "OTHER" and len(saved["bookings"]["told"]) == 2
     trip_memory._active.clear()  # 다음 조회 전에 재시작
     assert not poll()
+
+
+def _other_server_told(flags, told="OTHER"):
+    """같은 여행 버전에서 다른 서버가 다른 메일의 안내 기록을 먼저 남긴다(버전은 그대로, 저장 시각만 바뀐다)."""
+    def other(row):
+        flags.pop("race")
+        bookings = row["itinerary"].get("bookings") or {"sources": {}, "declined": []}
+        row["itinerary"] = {**row["itinerary"], "bookings": {**bookings, "told": [*bookings.get("told", []), told]}}
+        row["updated_at"] = "2026-12-22T00:00:01+00:00"
+    return other
+
+
+def test_two_servers_telling_different_mail_at_the_same_revision_keep_both(unread):
+    """상재 #348 리뷰: 알린 기록은 버전을 올리지 않아, 버전만 비교하면 나중 저장이 먼저 것을 지웠다."""
+    row, flags, poll = unread
+    flags["race"], revision = _other_server_told(flags), row["revision"]
+    assert len(poll()) == 1
+    told = row["itinerary"]["bookings"]["told"]
+    assert told[0] == "OTHER" and len(told) == 2 and row["revision"] == revision
+    trip_memory._active.clear()
+    assert not poll()
+
+
+@pytest.mark.parametrize("when", ["before", "during"])
+def test_a_user_change_keeps_what_another_server_told(unread, when):
+    """일정·대화 저장은 이 서버의 기록을 통째로 쓴다. 요청 전이든 요청 도중이든 다른 서버가 남긴 기록은 지우지 않는다."""
+    row, flags, poll = unread
+    assert len(poll()) == 1
+    other, revision = _other_server_told(flags), row["revision"]
+    if when == "before":
+        flags["race"] = None
+        other(row)
+    else:
+        flags["race"] = other
+    c = TestClient(api.app, base_url="https://testserver", headers={"Authorization": "Bearer A", "X-Trip-Id": row["id"]})
+    text = "숙소 예약 확인했어"
+    assert c.post("/chat", json={"text": text}).status_code == 200
+    told = row["itinerary"]["bookings"]["told"]
+    assert "OTHER" in told and len(told) == 2 and row["revision"] == revision + 1
+    assert text in str(row["chat_log"])
+    trip_memory._active.clear()
+    assert not poll()
+
+
+def test_another_servers_notice_is_not_repeated_here(unread):
+    """같은 버전의 다른 서버가 이미 알린 메일이면, 이 서버는 다시 읽어도 알리지 않는다."""
+    row, _, poll = unread
+    here = trip_memory._active
+    before = deepcopy(here)
+    assert len(poll()) == 1 and row["itinerary"]["bookings"]["told"]
+    here.clear()
+    here.update(before)  # 안내 전 상태로 남아 있던 서버
+    assert not poll()
+
+
+def test_ending_the_trip_leaves_no_told_record(unread):
+    """종료하면 기록을 지운다. 그 사이 다른 서버가 남긴 기록도 되살리지 않는다."""
+    row, flags, poll = unread
+    poll()
+    flags["race"] = _other_server_told(flags)
+    c = TestClient(api.app, base_url="https://testserver", headers={"Authorization": "Bearer A", "X-Trip-Id": row["id"]})
+    assert c.post("/trip/finish").status_code == 200
+    assert row["finished_at"] and not (row["itinerary"].get("bookings") or {}).get("told")
+
+
+def test_a_real_conflict_still_stops_a_user_change(unread):
+    row, flags, poll = unread
+    poll()
+
+    def other(row):
+        flags.pop("race")
+        row.update(revision=row["revision"] + 1, updated_at="2026-12-22T00:00:01+00:00")
+
+    flags["race"] = other
+    before = deepcopy(row["itinerary"])
+    c = TestClient(api.app, base_url="https://testserver", headers={"Authorization": "Bearer A", "X-Trip-Id": row["id"]})
+    assert c.post("/chat", json={"text": "안녕"}).status_code == 412
+    assert row["itinerary"] == before
 
 
 @pytest.mark.parametrize("change", [{"finished_at": "2027-01-17T00:00:00+00:00"}, {"itinerary": None}])

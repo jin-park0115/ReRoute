@@ -425,3 +425,12 @@ def with_told(saved: Itinerary, session) -> Itinerary | None:
         return None
     told = list(dict.fromkeys([*old.told, *now.told]))[-100:]
     return saved.model_copy(update={"bookings": old.model_copy(update={"told": told})})
+
+
+def keep_told(itinerary: dict, saved: Itinerary | None) -> dict:
+    """저장할 일정(JSON)에, 그새 다른 서버가 남긴 '알린 메일' 기록을 더한다. 나머지는 저장하려던 그대로 둔다."""
+    theirs = saved.bookings.told if saved and saved.bookings and saved.trip_id == itinerary["trip_id"] else []
+    mine = itinerary.get("bookings") or BookingMemory().model_dump(mode="json")
+    if set(theirs) <= set(mine["told"]):
+        return itinerary
+    return {**itinerary, "bookings": {**mine, "told": list(dict.fromkeys([*theirs, *mine["told"]]))[-100:]}}
