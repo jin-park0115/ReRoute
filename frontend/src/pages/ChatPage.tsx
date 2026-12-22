@@ -15,6 +15,7 @@ import { chooseTrip, type TripSummary } from '../services/api'
 import { otherTopic } from '../services/tripTopic'
 import { WeatherPanel } from '../components/chat/WeatherPanel'
 import { WeatherNotice } from '../components/common/WeatherNotice'
+import { WeatherRecommendation } from '../components/common/WeatherRecommendation'
 import { activeWeather, missingWeather, weatherNotices } from '../services/tripView'
 
 const QUICK = ['오늘 일정에 변동 있어?', '호텔 체크인 괜찮아?', '렌터카는 어떻게 됐어?', '이동 대안 보여줘']
@@ -313,7 +314,8 @@ export function ChatPage({ headerSlot, r, go, askBooking, onReselect, onConnect,
         )}
 
         {trip && !trip.expires_at && live && <WeatherPanel key={live.trip_key} data={live} error={r.weather.error}
-          items={trip.items} tz={trip.tz} busy={busy || !!r.weather.saving} onChange={r.weather.change} />}
+          items={trip.items} tz={trip.tz} busy={busy || !!r.weather.saving} onChange={r.weather.change}
+          recommendation={w => <WeatherRecommendation watch={w} weather={r.weather} busy={busy} onTrip={show} />} />}
         <div ref={setSlackTarget} aria-live="polite" className="empty:hidden" />
 
         {trip && <VendorReplies items={trip.items} tz={trip.tz} busy={busy} onReplay={async (id, outcome) => {

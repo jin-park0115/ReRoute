@@ -376,6 +376,24 @@ def test_personal_gmail_delay_from_actual_pipeline(background_mail, db, monkeypa
     assert request(c, panel).status_code == 412
 
 
+def test_delayed_ticket_can_be_reviewed_without_sending_booking_details(background_mail, db, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(api, "_now", lambda s: datetime.fromisoformat("2027-01-15T09:00:00+09:00"))
+    c = background_mail.client
+    archive = db[0][c.headers["X-Trip-Id"]]["itinerary"]
+    archive["items"].append({"id": "USR-1", "type": "ticket", "name": "비공개 공연",
+                             "at": "2027-01-15T12:10:00+09:00"})
+    trip_memory._active.clear()
+    assert "response_review" not in trip(c)
+    gmail(c, "fake-A")
+    db[1]["delay"] = "2027년 1월 15일 RR901편 도착 시각 10:40에서 12:40으로 변경"
+    panel = trip(c)["response_review"]
+    assert "12:10 입장" in panel["entries"][0]["reason"]
+    history = scripted(monkeypatch, [(1, "risk_ticket", "contact")])
+    result = request(c, panel).json()["response_review"]
+    assert result["status"] == "ready" and "문의" in result["entries"][0]["action"]
+    assert all(v not in str(history) for v in ("비공개 공연", "USR-1", "RR901", "12:10", "12:40"))
+
+
 def test_slack_alone_and_decline(monkeypatch):
     c, _ = _storm_room(monkeypatch, "S25")
     api._S["state"].notified.clear()

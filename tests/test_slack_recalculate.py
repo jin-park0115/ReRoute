@@ -234,7 +234,7 @@ def test_only_pending_proposals_on_affected_trip_are_replaced(room):
         update={"event_id": "other-event", "trip_id": "other-trip"})
     session["steps"].append({**deepcopy(session["steps"][0]), "after_event": "other-event"})
     other_step = deepcopy(session["steps"][-1])
-    session["alerts"].append({**session["alerts"][0], "id": "ALR-2", "event_id": "other-event"})
+    session["alerts"].append({**session["alerts"][-1], "id": "ALR-other", "event_id": "other-event"})
     session["cards"] = {p.proposal_id: {"action": {"type": "user_approved", "proposal_ref": p.proposal_id}}
                         for p in (old, foreign)}
     rental = next(i for i in state.items if i.id == "CAR-1")
@@ -246,7 +246,7 @@ def test_only_pending_proposals_on_affected_trip_are_replaced(room):
     assert current.vendor_requests == state.vendor_requests
     assert session["steps"][-1] == other_step and list(session["cards"]) == ["other"]
     assert foreign in current.proposals and waiting in current.proposals
-    assert session["alerts"][1]["status"] == "open"
+    assert next(a for a in session["alerts"] if a["id"] == "ALR-other")["status"] == "open"
     assert "card" not in session["chat"][-1]
     assert next(p for p in current.proposals if p.proposal_id == old.proposal_id).status == "withdrawn"
     assert confirm(client, old.proposal_id).status_code == 404

@@ -76,6 +76,7 @@ def test_demo_clock_far_departure_uses_future_and_timetable(keys, monkeypatch):
         return httpx.Response(200, request=httpx.Request("POST", url), json={"routes": [{"duration": "1800s"}]})
 
     monkeypatch.setattr(httpx, "post", post)
+    monkeypatch.delenv("REROUTE_KAKAO_REST_KEY")  # 시간표 대체는 Google 조회에만 있다
     used = routes.external._USED["calls"]
     assert routes.transit(A, B, NOW)["basis"] == "동일 요일·시각 시간표 기준(추정)"
     assert sent == ["2026-12-22T09:00:00+09:00"]  # 2027-05-25는 화요일: 다음 화요일 09:00
@@ -251,12 +252,25 @@ def test_enrich_compare_and_transit_mode(monkeypatch):
     row = {"coords": B, "one_way_min": None, "visit_min": 30, "price_krw": 0}
     indoor_routes.enrich([row], A, NOW, NOW, C)
     assert row["mode"] == "택시" and row["transit_min"] == 25 and calls == [("transit", False)]
-    assert indoor_routes.compare_text(row) == "가는 길 차 10분 · 대중교통 약 25분(시간표 기준)(오는 길은 다를 수 있어요)"
+    assert indoor_routes.compare_text(row) == "가는 길 차 10분 · 대중교통 약 25분(예상)(오는 길은 다를 수 있어요)"
     indoor_routes.enrich([row], A, NOW, NOW, C, "transit")
     assert row["mode"] == "대중교통" and row["one_way_min"] == row["return_min"] == 25 and row["price_krw"] == 3000
     assert row["steps"] == {"out": [], "back": []}
     indoor_routes.enrich([row], A, NOW, NOW, "fail", "transit")  # 대중교통 실패: 택시로 대신하지 않고 비운다
     assert row["one_way_min"] is None and row["mode"] is None
+
+
+@pytest.mark.parametrize(("hour", "basis", "steps", "ok"), [
+    (20, routes.NO_TIMETABLE, [{}], True), (21, routes.NO_TIMETABLE, [{}], False),  # 21:00 출발 → 22:00 돌아오는 길
+    (21, "출발 시각 예측", [{}], True), (21, routes.NO_TIMETABLE, [], True)])  # 시간표가 있거나 걸어가면 막차와 무관
+def test_night_return_without_timetable_is_not_recommended(monkeypatch, hour, basis, steps, ok):
+    monkeypatch.setattr(routes, "leg_for_mode", lambda *a, **k: {
+        "mode": "대중교통", "minutes": 30, "fare": 1500, "basis": basis, "provider": "카카오맵", "steps": steps})
+    start = NOW.replace(hour=hour)
+    row = {"coords": B, "one_way_min": None, "visit_min": 30, "price_krw": 0}
+    indoor_routes.enrich([row], A, start, start, C, "transit")
+    assert (row["one_way_min"] is not None) == ok
+    assert ("막차" in indoor_routes.transit_reason(row, start, None, "Asia/Seoul")) != ok
 
 
 def test_enrich_routes_nearest_first(monkeypatch):
@@ -331,3 +345,59 @@ def test_estimated_timetable_steps_are_labeled():
     row = {"steps": {"out": [step], "back": [step]}, "basis": "동일 요일·시각 시간표 기준(추정)"}
     assert "같은 요일 시간표로 추정" in indoor_routes.steps_text(row, "Asia/Seoul")
     assert "추정" not in indoor_routes.steps_text({**row, "basis": "출발 시각 예측"}, "Asia/Seoul")
+
+
+KAKAO_BUS = {"status": "OK", "routes": [{
+    "properties": {"totalTime": 2105, "transfers": 1, "fare": {"value": 1150}},
+    "steps": [
+        {"properties": {"type": "BUS", "stops": [{"name": "공항"}, {"name": "중간"}, {"name": "환승"}], "vehicles": [{"name": "302"}, {"name": "315"}]}},
+        {"properties": {"type": "WALKING", "stops": [{"name": "환승"}]}},
+        {"properties": {"type": "BUS", "stops": [{"name": "환승2"}, {"name": "시청"}], "vehicles": [{"name": "325"}]}}]}]}
+
+
+def test_transit_uses_kakao_map_in_korea(keys, monkeypatch):
+    seen = []
+
+    def get(url, **kw):
+        seen.append((url, kw["params"]))
+        return httpx.Response(200, request=httpx.Request("GET", url), json=KAKAO_BUS)
+
+    monkeypatch.setattr(httpx, "get", get)
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: pytest.fail("국내는 Google을 부르지 않는다"))
+    found = routes.transit(A, B, NOW, detail=True)
+    assert seen == [(routes.KAKAO_TRANSIT, {"start_x": A["longitude"], "start_y": A["latitude"],
+                                            "end_x": B["longitude"], "end_y": B["latitude"]})]
+    assert (found["minutes"], found["fare"], found["provider"], found["basis"]) == (36, 1150, "카카오맵", routes.NO_TIMETABLE)
+    assert [(x["line"], x["from"], x["to"], x["depart"]) for x in found["steps"]] == [
+        ("302", "공항", "환승", None), ("325", "환승2", "시청", None)]
+    text = indoor_routes.steps_text({"steps": {"out": found["steps"], "back": []}, "basis": found["basis"]}, "Asia/Seoul")
+    assert "공항에서 302 승차, 환승 하차" in text and "막차와 배차를 확인" in text and "시간표 기준" not in text
+
+
+def test_transit_keeps_the_cheapest_route_too(keys, monkeypatch):
+    def route(kind, minutes, fare):
+        return {"properties": {"type": kind, "totalTime": minutes * 60, "fare": {"value": fare}}, "steps": []}
+
+    monkeypatch.setattr(httpx, "get", lambda url, **kw: httpx.Response(200, request=httpx.Request("GET", url), json={
+        "status": "OK", "routes": [route("BUS", 80, 18000), route("SUBWAY", 90, 4750), route("SUBWAY", 84, 4750)]}))
+    found = routes.transit(A, B, NOW, detail=True)
+    assert (found["kind"], found["fare"]) == ("버스", 18000)
+    assert (found["cheaper"]["kind"], found["cheaper"]["minutes"], found["cheaper"]["fare"]) == ("지하철", 84, 4750)
+    assert "cheaper" not in routes.transit(A, B, NOW)
+
+
+@pytest.mark.parametrize("abroad", [True, False])
+def test_transit_falls_back_to_google(keys, monkeypatch, abroad):
+    """해외는 카카오를 부르지 않고, 국내에서 카카오가 경로를 못 찾으면 Google로 이어 간다."""
+    kakao_calls = []
+
+    def get(url, **kw):
+        kakao_calls.append(url)
+        return httpx.Response(200, request=httpx.Request("GET", url), json={"status": "NO_RESULTS"})
+
+    monkeypatch.setattr(httpx, "get", get)
+    monkeypatch.setattr(httpx, "post", lambda url, **kw: httpx.Response(
+        200, request=httpx.Request("POST", url), json={"routes": [{"duration": "120s"}]}))
+    end = {"latitude": 35.68, "longitude": 139.76} if abroad else B
+    assert routes.transit(A if not abroad else end, end, NOW)["provider"] == "Google Routes"
+    assert len(kakao_calls) == (0 if abroad else 1)

@@ -12,6 +12,7 @@ import { RouteMap } from '../components/itinerary/RouteMap'
 import { TimeGrid } from '../components/itinerary/TimeGrid'
 import { AIRPORTS, placePoint } from '../services/places'
 import { Timeline, type TimelineDay, type TimelineRow } from '../components/itinerary/Timeline'
+import { missedItems, needsNewTime } from '../services/alerts'
 import { API_URL, ApiError, deleteItem, roadPaths, type RoadLeg } from '../services/api'
 import { allMissCheckin, altCost, altName, altTravelMin, dayKey, dayLabel, delayWarning, hhmm, minutesBetween, won } from '../services/tripView'
 
@@ -132,7 +133,7 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
   const ride = !offer || offer.proposal?.proposal_id === v.ride?.proposal_id ? v.ride : undefined
   const t: Record<string, string> = { ...v.impact?.new_times, ...ride?.pickup, ...(ride && { airport_exit: ride.depart }) }
   const c = v.chosen ?? (ride && !v.offer ? {
-    id: ride.alternative_id, cost: ride.cost, transfers: ride.transfers, arrive: ride.arrive,
+    id: ride.alternative_id, name: ride.name, cost: ride.cost, transfers: ride.transfers, arrive: ride.arrive,
     pass: true, reason: '', kind: 'ground' as const,
   } : null)
   const missedCheckin = allMissCheckin(offer)
@@ -144,10 +145,14 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
   const applied = status === 'approved' ? c : null
   const meetings = v.items.filter(i => i.type === 'appointment' && i.status !== 'cancelled' && i.at && ride?.meeting_ids.includes(i.id))
   const rows: Row[] = []
+  // 새 도착보다 먼저 잡혀 있던 일정. 새 시각은 업체·상대와 정해야 하니 원래 시각에 취소선만 긋는다
+  const missed = missedItems(v.items, v.arrivals)
+  const unchecked = needsNewTime(v.items, missed, !!v.impact, r.personalTrip?.gmail_monitor?.notice?.after)
 
   for (const i of v.items) {
     if (i.status === 'cancelled') continue
     const risk = v.openRisks.includes(i.id)
+    const late = unchecked.includes(i.id)
     const icon = itemKind(i.type, i.name).icon
     const warning = delayWarning(v, i)
     const at = i.at ?? i.pickup_at ?? i.checkin_until
@@ -171,11 +176,12 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
           detail: t.airport_exit && `수하물 찾고 ${hhmm(t.airport_exit, tz)} 공항 출발` })
         continue
       }
-      const now = v.arrival ?? i.arrive
+      const now = v.arrivals[i.id] ?? i.arrive
+      const exit = (i.id in t || (ride && i.id === v.flight?.id)) && t.airport_exit // 이동 계산은 늦어진 편 것이다
       rows.push({
         key: i.id, at: now, delayed: now !== i.arrive, icon, title: `${airport(i.location)}공항 도착`,
         time: now !== i.arrive ? <>{old(i.arrive)} {hhmm(now, tz)}</> : hhmm(now, tz),
-        detail: t.airport_exit ? `수하물 찾고 ${hhmm(t.airport_exit, tz)} 공항 출발` : `${i.flight}`,
+        detail: exit ? `수하물 찾고 ${hhmm(exit, tz)} 공항 출발` : `${i.flight}`,
       })
     } else if (i.type === 'rental' && i.pickup_at) {
       const moved = t[i.id] && (risk || i.vendor_status) && i.status !== 'rescheduled'
@@ -186,23 +192,23 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
       const at = moved ? t[i.id] : appliedFlight && t.rental_counter ? t.rental_counter : i.pickup_at
       const vs = i.vendor_status
       rows.push({
-        key: i.id, at, icon, time: hhmm(at, tz),
+        key: i.id, at, icon, time: late ? old(at) : hhmm(at, tz),
         title: appliedFlight && !moved && t.rental_counter ? '렌터카 카운터 도착 예상' : `렌터카 픽업${moved ? ' 희망' : ''}`,
         detail: vs === 'waiting' ? `${i.reply_deadline ? hhmm(i.reply_deadline, tz) + '까지 ' : ''}업체 회신 대기`
-          : vs === 'confirmed' ? `${i.name} · 업체가 확인했어요`
+          : vs === 'confirmed' ? `${i.name} · ${late ? '확정한 시각보다 늦게 도착해요' : '업체가 확인했어요'}`
             : vs === 'declined' || vs === 'timeout' ? '다른 방법을 정해야 해요'
               : moved ? '업체에 시간과 추가 비용 문의 필요'
                 : appliedFlight && t.pickup_done ? `${i.name} · ${hhmm(t.pickup_done, tz)} 인수 완료 예상` : `${i.name} · ${i.closes ? `${i.closes} 마감` : '마감 시각 확인 필요'}`,
-        badge: vs && vs !== 'not_requested' ? VENDOR[vs] : moved ? { text: '미확정', tone: 'neutral' } : undefined,
+        badge: late ? { text: '변경 필요', tone: 'warn' } : vs && vs !== 'not_requested' ? VENDOR[vs] : moved ? { text: '미확정', tone: 'neutral' } : undefined,
       })
     } else if (i.type === 'appointment' && i.at) {
-      rows.push({ key: i.id, at: i.at, icon, time: hhmm(i.at, tz), title: i.name,
+      rows.push({ key: i.id, at: i.at, icon, time: late ? old(i.at) : hhmm(i.at, tz), title: i.name,
         detail: risk ? '새 시간 정하기 · 약속 상대에게 연락' : i.location === i.name ? undefined : i.location || (placePoint(i) ? '지도에서 위치 보기' : '장소 미정'),
-        badge: risk ? { text: '연락 필요', tone: 'warn' } : i.schedule_change ? { text: i.schedule_change, tone: 'neutral' }
+        badge: risk || late ? { text: '연락 필요', tone: 'warn' } : i.schedule_change ? { text: i.schedule_change, tone: 'neutral' }
           : i.chat_edited && !i.added_by ? { text: '루티가 변경', tone: 'neutral' } : undefined,
         action: deleteAction })
     } else if (i.type === 'hotel' && i.checkin_until) {
-      const late = offer && v.impact?.at_risk.includes(i.id)
+      const over = late || (offer && v.impact?.at_risk.includes(i.id))
       if (appliedFlight && c.kept?.some((id) => v.items.find((item) => item.id === id)?.type === 'rental')) {
         // 차량 인수 경로와 공항에서 택시로 직행하는 경로는 하나의 일정처럼 이어 붙이지 않는다.
         rows.push({ key: i.id, at: i.checkin_until, icon, time: hhmm(i.checkin_until, tz), title: `${i.name} 체크인 마감`,
@@ -214,21 +220,28 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
           badge: margin < 0 ? { text: '마감 초과', tone: 'warn' } : { text: `마감까지 ${margin}분`, tone: 'ok' } })
       } else {
         rows.push({ key: i.id, at: i.checkin_until, icon, time: hhmm(i.checkin_until, tz), title: `${i.name} 체크인 마감`,
-          detail: missedCheckin ? '마감 전에 도착할 이동 방법이 없어요' : late ? '체크인 시간을 확인해 주세요' : '도착 시각 미정',
-          badge: late ? { text: '마감 초과 위험', tone: 'warn' } : undefined })
+          detail: missedCheckin ? '마감 전에 도착할 이동 방법이 없어요' : over ? '체크인 시간을 확인해 주세요' : '도착 시각 미정',
+          badge: over ? { text: '마감 초과 위험', tone: 'warn' } : undefined })
       }
     } else if (i.at) {
-      rows.push({ key: i.id, at: i.at, icon, time: hhmm(i.at, tz), title: i.name ?? i.type })
+      rows.push({ key: i.id, at: i.at, icon, time: late ? old(i.at) : hhmm(i.at, tz), title: i.name ?? i.type,
+        badge: late ? { text: '변경 필요', tone: 'warn' } : undefined })
     }
   }
   if (applied && applied.kind !== 'flight' && t.airport_exit) {
-    const min = ride ? minutesBetween(ride.depart, ride.arrive) : altTravelMin(trip, applied.id)
+    const min = ride ? minutesBetween(ride.depart, ride.arrive) : altTravelMin(trip, applied)
     rows.push({ key: 'move', at: t.airport_exit, icon: MapPin, time: hhmm(t.airport_exit, tz), title: `공항 출발 · ${altName(trip, applied)}`,
-      detail: [min && `${min}분`, applied.transfers ? `환승 ${applied.transfers}회` : '환승 없음', won(applied.cost)].filter(Boolean).join(' · ') })
+      detail: [min && `${min}분`, applied.transfers ? `환승 ${applied.transfers}회` : '환승 없음', altCost(applied)].filter(Boolean).join(' · ') })
   }
 
-  rows.sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
   const itemOf = (key: string) => v.items.find((i) => key === i.id || key.startsWith(i.id + '-'))
+  // 비행기가 와야 갈 수 있으니, 도착 전에 잡혀 있던 같은 날 일정은 도착 줄 바로 뒤에 원래 순서대로 둔다
+  const waits = (x: Row) => {
+    const flight = missed[itemOf(x.key)?.id ?? '']
+    return flight && Date.parse(x.at) < Date.parse(flight) && dayKey(x.at, tz) === dayKey(flight, tz) ? flight : undefined
+  }
+  const order = (x: Row) => Date.parse(waits(x) ?? x.at)
+  rows.sort((a, b) => order(a) - order(b) || +!!waits(a) - +!!waits(b) || Date.parse(a.at) - Date.parse(b.at))
   // 카드 둘째 줄의 분류: 항목 종류(약속은 이름으로 식당·카페 등), 공항→숙소 이동 줄은 '이동'
   const timeline: TimelineRow[] = rows.map((x) => {
     const item = itemOf(x.key)

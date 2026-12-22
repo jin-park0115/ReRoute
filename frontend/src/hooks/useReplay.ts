@@ -4,7 +4,7 @@ import { actOnServer, API_URL, getTrip, mergeTrip, processOnServer, resetTrip } 
 import { useWeather } from './useWeather'
 import { personal } from '../services/session'
 import { firstRun, loadAll, loadRun } from '../services/records'
-import { deriveView, nextEvent, userActions, type UserAction } from '../services/tripView'
+import { deriveView, nextEvent, servedApproval, userActions, type UserAction } from '../services/tripView'
 import type { RecordIndex, Run, RunLogLine, ServerTrip, TripEvent } from '../types/records'
 
 type Load =
@@ -86,7 +86,9 @@ export function useReplay(demo: boolean) {
   const run = (served?.entry.id === runId ? served : runs[runId]) as Run | undefined
   const view = useMemo(() => (run && load.status === 'ready' ? deriveView(run, pos, load.index.trip) : null), [run, pos, load])
   const next = run ? nextEvent(run, pos) : undefined
-  const actions = useMemo(() => !run?.record.steps.length ? [] : userActions(runs, runId, pos), [runs, runId, pos, run])
+  const actions = useMemo(() => !run?.record.steps.length ? []
+    : run.record.scenario_id === 'custom' ? servedApproval(runId, run, view?.offer?.proposal)
+      : userActions(runs, runId, pos), [runs, runId, pos, run, view])
 
   /** 기록의 다음 이벤트를 처리한다. 사용자 행동이면 그 행동이 있는 기록(id)으로 이어 간다 */
   const advance = useCallback((id = runId, from?: Run) => {

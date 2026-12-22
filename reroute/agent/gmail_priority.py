@@ -19,10 +19,12 @@ read_email로 변경 근거, get_trip_state로 예약과 선호, check_options�
 결항은 항공사 확인이 필요하며 예약 취소나 변경을 실행하지 않는다.
 FlightPriority로 선택한 번호와 읽은 evidence를 정확히 반환한다. 선택 근거가 부족하면 번호 0으로 보류한다."""
 _FIELDS = {"rental": ("pickup_at", "렌터카 인수"), "hotel": ("checkin_until", "숙소 체크인 마감"),
+           "ticket": ("at", "입장권"),
            "appointment": ("at", "약속"), "flight": ("depart", "연결편 출발")}
 _GUIDE = {"rental": "렌터카 업체에 인수 시간 변경이 가능한지 먼저 문의하세요.",
           "hotel": "숙소에 늦은 체크인이 가능한지 먼저 문의하세요.",
           "appointment": "동행자에게 약속 시간 조정을 먼저 요청하세요.",
+          "ticket": "예매처에 입장 시간 변경이 가능한지 먼저 문의하세요.",
           "flight": "항공사에 연결편 변경이 가능한지 먼저 문의하세요."}
 
 

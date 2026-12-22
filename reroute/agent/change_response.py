@@ -15,7 +15,6 @@ from reroute.tools.timeutil import as_utc, parse_aware
 
 MAX_CALLS = 5
 MAX_SIGNALS = 12
-_KIND = {"appointment": "약속", "hotel": "숙소", "rental": "렌터카", "flight": "항공편"}
 _ACTIONS = {
     "verify": "최신 정보를 먼저 확인해 주세요.",
     "airline": "항공사에 운항 여부와 대체편을 확인해 주세요.",
@@ -86,9 +85,10 @@ def _arrivals(s, items, now):
         arriving = as_utc(after) >= now
         needs_transfer = arriving
         for item in items.values():
-            if item.id not in targets or item.type not in _KIND or item.id == flight.id:
+            if item.id not in targets or item.type not in gmail_priority._FIELDS or item.id == flight.id:
                 continue
-            stamp = getattr(item, gmail_priority._FIELDS[item.type][0], None)
+            field, label = gmail_priority._FIELDS[item.type]
+            stamp = getattr(item, field, None)
             if not stamp:
                 continue
             at = parse_aware(stamp).astimezone(zone)
@@ -99,9 +99,9 @@ def _arrivals(s, items, now):
                 needs_transfer = True
             missed = booked <= at < after
             if missed or item.id in impact.at_risk:
-                label = "맞추기 어려워요" if missed else "늦을 수 있어요"
+                impact_text = "맞추기 어려워요" if missed else "늦을 수 있어요"
                 yield Signal("risk_" + item.type,
-                             f"{after:%m/%d %H:%M} 도착 예정 · {at:%H:%M} {_KIND[item.type]}에 {label}",
+                             f"{after:%m/%d %H:%M} 도착 예정 · {at:%H:%M} {label}에 {impact_text}",
                              item.id, ("contact", "verify"), item.id in state.traveler.get("must_keep", []))
         if needs_transfer and (impact.transfer_time_unknown or impact.unconfirmed):
             yield Signal("transfer", f"{after:%H:%M} 도착 후 이동 시간 미확인", flight.id, ("verify",))
