@@ -18,11 +18,11 @@ services:
       # 아래는 값을 저장소에 두지 않는다(sync: false). Render 화면에서 직접 넣고, 비워 두면 녹화 재생만 된다
       - key: OPENAI_API_KEY
         sync: false
-      - key: ANTHROPIC_API_KEY  # Claude 모델(claude-…)을 쓸 때만
+      - key: ANTHROPIC_API_KEY  # 팀 구성은 OpenAI만이라 비워 둔다. Claude 모델(claude-…)로 바꿀 때만
         sync: false
       - key: LLM_MODEL          # 예전 이름 OPENAI_MODEL도 동작
         sync: false
-      - key: LLM_MODEL_LARGE    # 애매한 판단 모델(팀 구성: claude-sonnet-5-5). 재생하려면 녹화 때와 같아야 함
+      - key: LLM_MODEL_LARGE    # 애매한 판단 모델(팀 구성 12/21: gpt-6.1-terra, LLM_MODEL은 gpt-6-luna). 재생하려면 녹화 때와 같아야 함
         sync: false
       - key: REROUTE_DEMO_KEY
         sync: false
