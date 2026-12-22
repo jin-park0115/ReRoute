@@ -59,11 +59,12 @@ from reroute.agent import (
 from reroute.agent.cache import CacheMiss
 from reroute.config import resolve_mode
 from reroute.gates import channel_filter
-from reroute.gates.prefilter import _impacts, gate_in, no_impact
+from reroute.gates.prefilter import _impacts, gate_in, is_new, no_impact
 from reroute.gates.recheck import pending_for_flight, superseded_question
 from reroute.pipeline import (
     airport_taxi,
     booking_sync,
+    ground_rides,
     map_places,
     notice_chain,
     routes,
@@ -79,8 +80,8 @@ from reroute.pipeline.gmail import read_folder
 from reroute.pipeline.gmail_flow import _unrecorded, decide
 from reroute.pipeline.gmail_flow import agent_lock as _LOCK
 from reroute.pipeline.runner import snapshot
-from reroute.pipeline.state import withdraw
-from reroute.tools import calc, followup, policy, schedule, weather
+from reroute.pipeline.state import find_proposal, move, withdraw
+from reroute.tools import calc, first_pick, followup, policy, schedule, weather
 from reroute.tools.alternatives import find_alternatives, no_meeting_route
 from reroute.tools.booking_trip import build_trip
 from reroute.tools.flight_match import resolve_flight
@@ -311,6 +312,31 @@ def _decide(s: dict, event: Event, state: TripState, gate: dict) -> Decision:
     return agent.run(event, state, s["mode"])
 
 
+def _expired_ride(s: dict, event: Event) -> Decision | None:
+    """출발 시각이 지난 이동편을 승인하거나 대신 고르면 제안을 만료하고 보류한다. 버튼과 채팅 승인이 모두 지난다."""
+    if not s.get("gmail") or not (event.type == "user_approved" or getattr(event, "chosen_instead", None)):
+        return None
+    proposal = find_proposal(s["state"], event.proposal_ref)
+    if not proposal or proposal.alternative_id.startswith("ALT-FLIGHT-"):
+        return None
+    if proposal.status == "expired":  # 다시 눌러도 같은 이유로 답한다
+        return Decision(decision="hold", reason=ground_rides.DEPARTED)
+    if proposal.status != "pending_approval":
+        return None
+    notice = s["events"].get(proposal.source_event_id)
+    if not notice or not ground_rides.departed(calc.propagate_delay(s["state"], notice)):
+        return None
+    move(proposal, "status", "expired")
+    return Decision(decision="hold", reason=ground_rides.DEPARTED)
+
+
+def _judged_steps(s: dict) -> list[tuple[dict, str]]:
+    """판단 단계와 그 근거 소식의 id. 답을 듣고 다시 판단했으면 질문 단계 대신 답 단계를 원래 소식에 잇는다."""
+    resumed = s.get("resumed", {})
+    return [(step, resumed.get(step["after_event"], step["after_event"])) for step in s["steps"]
+            if step["after_event"] not in resumed.values()]
+
+
 def _process(s: dict, event: Event, *, personal=False, saved_plan=None) -> Decision:
     """runner.replay의 이벤트 한 건 처리와 같은 순서: 동행 채널 필터 / 관문 → 에이전트."""
     # shortcut: runner.replay 루프 안의 분기를 옮겨 둠, runner에 '이벤트 한 건 처리' 함수가 생기면 그걸 부른다
@@ -357,6 +383,8 @@ def _process(s: dict, event: Event, *, personal=False, saved_plan=None) -> Decis
             if event.channel == replay["channel"]:
                 replay["proofs"][event.event_id] = slack_evidence.evidence(event, d, channel_filter.changes(state))
     else:
+        if s.get("gmail") and is_new(event, state):  # 미확인 발신자·중복·과거 소식으로 조회하거나 후보를 바꾸지 않는다
+            ground_rides.refresh(state, event)  # 관문의 체크인 위험 계산에도 실제 이동 시간이 필요하다
         gate = gate_in(event, state)
         if personal:
             context = gmail_priority.inputs(event, state, gate)
@@ -368,7 +396,7 @@ def _process(s: dict, event: Event, *, personal=False, saved_plan=None) -> Decis
             for p in pending_for_flight(event, state):
                 withdraw(state, p.proposal_id)
         try:
-            d = _decide(s, event, state, gate)
+            d = _expired_ride(s, event) or _decide(s, event, state, gate)
         except CacheMiss:  # 녹화 재생인데 이 이벤트의 녹화가 없다(X3d): 요청 전체를 실패시키지 않고 이 이벤트만 보류
             d = Decision(decision="hold", reason="녹화된 모델 응답이 없어 보류해요(유료 호출 없음)")
         except agent.provider_errors():  # 모델 제공자 오류·시간 초과(X8): 이 이벤트만 보류
@@ -393,19 +421,26 @@ def _process(s: dict, event: Event, *, personal=False, saved_plan=None) -> Decis
         if not saved_plan:
             d.llm_calls += plan["calls"]
             d.tool_calls.extend(plan["tools"])
+    source = event  # 제안의 근거 소식. 질문에 답해 다시 판단했으면 답이 아니라 원래 지연 소식이다
+    if event.type == "user_answer":
+        asked = next((n for n in reversed(state.notified) if n.get("question") == getattr(event, "field", None)), {})
+        if asked.get("event") and d.decision == "intervene":
+            source = Event.model_validate(asked["event"])
+            s.setdefault("resumed", {})[event.event_id] = source.event_id
     if d.decision == "intervene" and not d.proposal and no_meeting_route(d.alternatives):
-        s.setdefault("unavailable", set()).add(event.event_id)
-        s.setdefault("events", {})[event.event_id] = event
+        s.setdefault("unavailable", set()).add(source.event_id)
+        s.setdefault("events", {})[source.event_id] = source
     if d.proposal:
         if "records" in s:
             # 같은 예제의 같은 이벤트라도 새 제안은 이전 승인·거절 요청과 구분한다.
             d.proposal.proposal_id = f"PRP-{uuid.uuid4().hex}"
-            s["events"][event.event_id] = event
+            s["events"][source.event_id] = source
         state.proposals.append(d.proposal)
     s["steps"].append({
         "after_event": event.event_id, "decision": d.decision, "reason": d.reason,
         "proposal_status": d.proposal.status if d.proposal else None, "llm_calls": d.llm_calls,
-        "shown": shown(state, event, d),
+        "shown": _shown(s, state, event, d),
+        **({"personalized": _taste(state)} if s.get("gmail") and d.proposal else {}),
         **({"gmail_priority": {"status": plan["status"], "choice": plan["choice"],
                                "calls": plan["calls"], "tools": plan["tools"],
                                "origin": "watch" if saved_plan else "tab"}} if plan else {}),
@@ -2016,7 +2051,7 @@ def delete_item(request: Request, item_id: str, demo_key: str | None = DemoKey) 
 
 
 # 예제 대안의 이동 수단 종류(sample-data/scenarios/options.json과 같은 값). 기본 상태에 넣으면 녹화와 달라져 취향을 쓸 때만 채운다
-MODES = {"ALT-TAXI": "taxi", "ALT-CALLTAXI": "taxi", "ALT-LIMO": "limousine", "ALT-BUS": "public"}
+MODES = {"ALT-TAXI": "taxi", "ALT-CALLTAXI": "taxi", "ALT-LIMO": "limousine", "ALT-BUS": "public", "ALT-BUS-CHEAP": "public"}
 
 
 def _transport_modes(state) -> None:
@@ -2024,6 +2059,19 @@ def _transport_modes(state) -> None:
         for option in state.alternatives:
             if mode := MODES.get(option["id"]):
                 option.setdefault("mode", mode)
+
+
+def _shown(s: dict, state: TripState, event: Event, d: Decision) -> dict:
+    """화면용 정보에 취향과 추천의 관계를 덧붙인다. 직접 고른 취향이 없으면 녹화와 같은 형식이다."""
+    explicit = ({*s["shared"], *s["overrides"]} if "shared" in s  # 불러오는 중에는 instance_id가 아직 없다
+                else {row["name"] for row in getattr(state, "options_log", [])})
+    why = first_pick.explain(state, d, explicit)
+    data = shown(state, event, d)
+    rides = {a["id"]: a for a in state.alternatives if a.get("route")}
+    for row in data["alternatives"]:
+        if ride := rides.get(row["id"]):  # 화면이 예제 이름과 소요 시간으로 채우지 않게
+            row.update(name=ride["name"], travel_min=ride["travel_min"])
+    return {**data, **({"why": why} if why else {})}
 
 
 def _taste(state) -> dict:
@@ -2088,6 +2136,8 @@ def _recalculate_after_chat_edit(s: dict, before) -> list[str]:
         if base and base.get("key") and superseded_question(event, base, before):
             s.get("unavailable", set()).discard(source)
             continue
+        if s.get("gmail"):
+            ground_rides.refresh(after, event)  # 숙소를 바꿨으면 이전 숙소까지의 요금을 쓰지 않는다
         old, new = calc.propagate_delay(before, event), calc.propagate_delay(after, event)
         # 무관한 장소 미정 안내는 기존 제안을 교체할 근거가 아니다.
         if (edited in old.at_risk or edited in new.at_risk or old.at_risk != new.at_risk
@@ -2096,17 +2146,17 @@ def _recalculate_after_chat_edit(s: dict, before) -> list[str]:
             affected.add(source)
     if not affected:
         return []
-    steps = [step for step in s["steps"] if step["after_event"] in affected]
+    steps = [(step, source) for step, source in _judged_steps(s) if source in affected]
     # 공항 출발 시각에는 여유가 있어도 개별 이동편은 약속에 늦을 수 있다.
-    prior = {step["after_event"]: {a["id"] for a in step["shown"]["alternatives"] if a["pass"]}
-             for step in steps}
+    prior = {source: {a["id"] for a in step["shown"]["alternatives"] if a["pass"]}
+             for step, source in steps}
     _recalculate(s, affected)
     names = {a["id"]: a.get("name", a["id"]) for a in after.alternatives}
     messages = []
-    for step in steps:
+    for step, source in steps:
         data = step["shown"]
         added = [a for a in data["alternatives"] if a["pass"] and edited in (a.get("kept") or [])
-                 and a["id"] not in prior[step["after_event"]]]
+                 and a["id"] not in prior[source]]
         if added and data.get("proposal_id"):
             for option in added:
                 name = names.get(option["id"], option["id"])
@@ -2126,11 +2176,12 @@ def _recalculate(s: dict, affected: set[str] | None = None) -> None:
     sources = set(pending) | s.get("unavailable", set())
     if affected is not None:
         sources &= affected
-    for step in s["steps"]:
-        source = step["after_event"]
+    for step, source in _judged_steps(s):
         event = s["events"].get(source)
         if source not in sources or not event:
             continue
+        if s.get("gmail"):
+            ground_rides.refresh(state, event)
         previous = pending.get(source)
         if previous:
             if affected is None:
@@ -2168,6 +2219,9 @@ def _recalculate(s: dict, affected: set[str] | None = None) -> None:
                     d.reason += f" · {choice.reason}"
                     d.proposal.source_event_id = source
                     d.proposal.rental_item_ids = [x.item_id for x in d.drafts if x.kind == "vendor_request"]
+        if (s.get("gmail") and not d.proposal and d.decision != "silent_no_impact" and d.impact
+                and ground_rides.departed(d.impact)):
+            d.reason = ground_rides.DEPARTED
         unavailable = s.setdefault("unavailable", set())
         if d.proposal:
             if private or affected is not None or any(p.proposal_id == d.proposal.proposal_id for p in state.proposals):
@@ -2176,10 +2230,12 @@ def _recalculate(s: dict, affected: set[str] | None = None) -> None:
             unavailable.discard(source)
         else:
             unavailable.add(source)
-        if affected is not None and "alerts" in s:
-            alerts.update(s["alerts"], state, event, d, recalculated_at=_now(s))
+        if "alerts" in s:
+            # 알림은 그 판단 단계의 id로 열려 있다(답을 듣고 다시 판단했으면 답의 id)
+            alerts.update(s["alerts"], state, event.model_copy(update={"event_id": step["after_event"]}), d,
+                          recalculated_at=_now(s))
         step.update(reason=d.reason, decision=d.decision, proposal_status=d.proposal.status if d.proposal else None,
-                    shown=shown(state, event, d), personalized=_taste(state))
+                    shown=_shown(s, state, event, d), personalized=_taste(state))
     s["state"] = state
 
 

@@ -51,7 +51,7 @@ services:
       # 외부 지도 API: 공개 서버에서도 부르되 아래 하루 상한과 10분 캐시로 막는다(reroute/external.py)
       - key: REROUTE_GOOGLE_PLACES_KEY   # Google Places·Routes 공용
         sync: false
-      - key: REROUTE_KAKAO_REST_KEY      # 있으면 택시 경로(카카오), 없으면 대중교통(Google Routes)
+      - key: REROUTE_KAKAO_REST_KEY      # 택시(카카오내비)와 국내 대중교통(카카오맵). 없으면 대중교통만 Google Routes로
         sync: false
       - key: REROUTE_DAILY_MAP_CALLS     # 지도 API 하루 호출 상한. 비우면 200
         sync: false
