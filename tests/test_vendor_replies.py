@@ -455,6 +455,9 @@ def test_confirmed_time_before_unrelated_pending_clause(session, receive, subjec
 @pytest.mark.parametrize("wording", [
     "변경했으니 늦지 않게 와 주세요", "변경했으며 도착이 늦을 경우 연락 주세요",
     "변경했으며 요청하신 카시트도 준비했습니다", "변경했으며 결제는 확인 중입니다",
+    "변경했습니다. 결제 조건은 기존과 동일합니다",
+    "변경했습니다. 잔금은 현장에서 결제해야 하며 기존 요금이 유지됩니다",
+    "변경했습니다. 결제는 방문 시 해야 하며 확정된 금액은 5만원입니다",
 ])
 def test_pickup_confirmation_with_unrelated_instructions(session, receive, linked, wording):
     subject = "한라렌터카 회신" + (" (HL-0115)" if linked else "")
@@ -470,7 +473,15 @@ def test_pickup_confirmation_with_unrelated_instructions(session, receive, linke
     "변경했으며 결제가 안 되면 원래 시각으로 돌아갑니다",
     "변경했고 결제 실패 시 기존 시간으로 복구됩니다",
     "변경했습니다. 미입금 시 변경이 취소됩니다",
+    "변경했습니다. 잔금을 결제해야 예약이 확정됩니다",
+    "변경했습니다. 잔금을 결제해야 변경된 시각이 유지됩니다",
+    "변경했습니다. 다만 업체 승인 대기 중입니다",
     "변경했습니다. 아직 확정은 아닙니다",
+    "변경했습니다. 아직 확정이 아닙니다",
+    "변경했습니다. 아직 확정된 것은 아닙니다",
+    "변경했습니다. 다만, 아직 최종 확정된 건 아니에요",
+    "변경했습니다.\n확정된 것이 아닙니다",
+    "변경했습니다. 아직 확정되지 않았습니다",
     "변경했으며 요청하신 카시트도 준비했으나 아직 확정은 아닙니다",
     "변경했으며 아직 확정은 아닙니다", "변경했고 업체 승인은 확인 중입니다",
     "변경했고 확정 여부는 확인 중입니다", "변경했으며 이 변경은 취소되었습니다",
@@ -540,6 +551,22 @@ def test_pickup_date_change_checks_proposed_day(session, receive, monkeypatch, b
     assert ("22:30" in session["cards"][current]["text"]) == affected
     assert client.post("/chat/confirm", json={"card_id": current, "ok": True}).status_code == 200
     assert f"01-{day}T{after}" in session["state"].items[0].pickup_at
+
+
+def test_pickup_card_keeps_later_stop_preview_when_arrival_changes(session, receive):
+    notice = session["state"].notified[-1]["key"]
+    notice["after"] = "2027-01-15T13:10:00+09:00"
+    receive(mail("한라렌터카 회신 (HL-0115)", "픽업을 19:30으로 변경했습니다."))
+    old, = session["booking_suggestions"]
+    for arrival in ("13:10", "20:40"):
+        notice["after"] = f"2027-01-15T{arrival}:00+09:00"
+        receive()
+        current, = session["booking_suggestions"]
+        text = session["cards"][current]["text"]
+        assert f"RR901 도착 예정 01/15 {arrival}" in text
+        assert "동문 식당" in text and "렌터카를 받기 전" in text
+    assert old not in session["cards"]
+    assert "11:40" in session["state"].items[0].pickup_at
 
 
 def test_restore_uses_new_time_without_reactivating_cancelled_item(session):

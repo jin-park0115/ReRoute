@@ -419,7 +419,7 @@ def test_s5_persistence_is_idempotent_and_deletable(db):
     assert data["options"]["max_extra_cost"] == 45000
     assert data["proposals"][0]["alternative_id"] == "ALT-TAXI"
     saved = rows[c.headers["X-Trip-Id"]]["memory"]
-    assert set(saved) == {"rejections", "options", "cleared", "overrides", "overrides_version"}
+    assert set(saved) == {"rejections", "options", "cleared", "overrides", "overrides_version", "onboarded"}
     assert saved["overrides_version"] == 2
     assert saved["overrides"] == ["max_extra_cost"]
     assert not saved["rejections"] and len(saved["cleared"]) == 2
@@ -645,7 +645,7 @@ def test_onboarding_settings_and_items_are_private(db):
     assert restored["onboarded"] and any(i["id"] == "USR-1" for i in restored["items"])
 
 
-def test_onboarding_is_per_user_and_options_are_per_trip(db):
+def test_onboarding_and_options_are_per_trip(db):
     a, other, b = start(), start(), start("B")
     settings = {"decide_style": "pick", "buffer_min": 0, "can_drive": False, "max_extra_cost": 45000,
                 "max_transfers": 0, "checked_bag": False, "heavy_luggage": True, "preferred_transport": "taxi",
@@ -653,33 +653,75 @@ def test_onboarding_is_per_user_and_options_are_per_trip(db):
     assert a.post("/options", json=settings).is_success
     assert a.post("/onboarding/done").is_success
     assert a.post("/onboarding/done").is_success
-    assert trip(other)["onboarded"] and trip(other)["traveler"]["max_extra_cost"] == 50000
+    assert not trip(other)["onboarded"] and trip(other)["traveler"]["max_extra_cost"] == 50000
     trip_memory._active.clear()
     restored = trip(a)
     assert restored["onboarded"] and settings.items() <= restored["traveler"].items()
     assert not trip(b)["onboarded"]
-    assert trip(start())["onboarded"]
+    assert not trip(start())["onboarded"]
 
 
-def onboard(c, options, revision=-1):
-    return c.post("/onboarding/done", json={"options": options, "shared_revision": revision})
+def onboard(c, options):
+    return c.post("/onboarding/done", json={"options": options})
+
+
+def share(c, options):
+    """설정 화면의 기본 취향 저장. 온보딩은 공통 취향을 바꾸지 않는다."""
+    now = trip(c)
+    return c.post("/preferences", json={"options": {**now["shared"], **options}, "revision": now["shared_revision"]})
+
+
+def test_onboarding_answers_stay_in_their_trip(db):
+    a, other = start(), start()
+    answers = {"max_extra_cost": 10000, "checked_bag": False, "place_interests": ["art", "cafe"]}
+    assert not trip(a)["onboarded"]
+    done = onboard(a, answers).json()
+    assert done["onboarded"] and answers.items() <= done["traveler"].items() and not done["shared"]
+    assert set(done["overrides"]) == {"max_extra_cost", "checked_bag"}
+    trip_memory._active.clear()
+    assert trip(a)["onboarded"] and answers.items() <= trip(a)["traveler"].items()
+    for c in (other, start()):  # 이미 있던 여행도, 새로 연 여행도 따로 묻는다
+        assert not trip(c)["onboarded"] and "place_interests" not in trip(c)["traveler"]
+        assert trip(c)["traveler"]["max_extra_cost"] == 50000
+    made = a.post("/trips", json={"title": "부산"}).json()
+    real = start()
+    real.headers["X-Trip-Id"] = made["instance_id"]  # 실제 여행에는 예시 장소를 추천하지도 넣지도 않는다
+    when = "2030-05-25T10:00"
+    assert real.get("/places/recommendations", params={"at": when}).status_code == 503
+    assert real.post("/items", json={"name": "애월 식당", "at": when, "place_id": "AEWOL-REST"}).status_code == 400
+    assert not made["onboarded"] and "place_interests" not in made["traveler"]
+    for bad in (["bar"], ["art", "art"], "art"):
+        assert onboard(a, {"place_interests": bad}).status_code == 422
+
+
+def test_trip_saved_before_per_trip_onboarding_follows_account(db, monkeypatch):
+    rows, _ = db
+    a = start()
+    assert trip(a)["onboarded"] is False
+    row = rows[a.headers["X-Trip-Id"]]
+    row["memory"].pop("onboarded")
+    row["memory"]["options"]["place_interests"] = ["photo", "cafe"]  # 없어진 종류가 있어도 여행은 열린다
+    trip_memory._active.clear()
+    assert trip(a)["onboarded"] is False and trip(a)["traveler"]["place_interests"] == ["cafe"]
+    monkeypatch.setattr(trip_memory.Store, "onboarded", lambda self: True)
+    trip_memory._active.clear()
+    assert trip(a)["onboarded"] is True
 
 
 def test_both_screens_inherit_and_trip_overrides_survive_restart(db):
     a, b = start(), start("B")
     common = {"decide_style": "pick", "buffer_min": 0, "max_extra_cost": 45000, "allow_flight_change": False,
               "preferred_transport": "taxi", "checked_bag": False, "heavy_luggage": False}
-    response = onboard(a, common)
-    assert response.is_success and response.json()["shared"] == common
-    assert response.json()["overrides"] == []
+    assert share(a, common).is_success
+    assert trip(a)["shared"] == common and trip(a)["overrides"] == []
     assert common.items() <= trip(a)["traveler"].items()
-    assert not trip(b)["shared"] and not trip(b)["onboarded"]
+    assert not trip(b)["shared"]
     local = {"max_extra_cost": 10000, "decide_style": "compare", "buffer_min": 30,
              "preferred_transport": "limousine", "checked_bag": True, "heavy_luggage": True,
              "allow_flight_change": True, "max_transfers": 0, "can_drive": False, "must_keep": []}
     assert a.post("/options", json=local).is_success
     other = start(scenario="S1")
-    assert trip(other)["onboarded"] and common.items() <= trip(other)["traveler"].items()
+    assert common.items() <= trip(other)["traveler"].items()
     assert not trip(other)["overrides"]
     assert trip(other)["traveler"]["max_transfers"] == 1 and "can_drive" not in trip(other)["traveler"]
     trip_memory._active.clear()
@@ -703,10 +745,10 @@ def test_both_screens_inherit_and_trip_overrides_survive_restart(db):
 def test_second_screen_only_preserves_explicit_unknown_and_rejects_invalid_defaults(db):
     a = start()
     for invalid in ({"checked_bag": None}, {"checked_bag": 1}, {"heavy_luggage": 0}, {"preferred_transport": "car"}):
-        assert onboard(a, invalid).status_code == 422
+        assert onboard(a, invalid).status_code == 422 and share(a, invalid).status_code == 422
     assert a.post("/options", json={"checked_bag": None, "preferred_transport": "public"}).is_success
     defaults = {"checked_bag": True, "heavy_luggage": True, "preferred_transport": "taxi"}
-    assert onboard(a, defaults).is_success
+    assert share(a, defaults).is_success
     trip_memory._active.clear()
     assert trip(a)["traveler"]["checked_bag"] is None
     assert trip(a)["traveler"]["preferred_transport"] == "public"
@@ -716,21 +758,21 @@ def test_second_screen_only_preserves_explicit_unknown_and_rejects_invalid_defau
 
 def test_skipped_cards_and_shared_edits_respect_older_trips(db):
     a, other = start(), start()
-    assert onboard(a, {"buffer_min": 0, "allow_flight_change": False}).is_success
+    assert share(a, {"buffer_min": 0, "allow_flight_change": False}).is_success
     assert trip(other)["traveler"]["allow_flight_change"] is False
     assert a.post("/options", json={"max_extra_cost": 50000}).is_success
-    assert onboard(other, {"max_extra_cost": 10000, "allow_flight_change": True}, 0).is_success
-    assert onboard(a, {"preferred_transport": "public"}, 1).is_success
-    assert onboard(a, {}, 2).is_success
+    assert share(other, {"max_extra_cost": 10000, "allow_flight_change": True}).is_success
+    assert share(a, {"preferred_transport": "public"}).is_success
+    assert share(a, {}).is_success
     assert trip(a)["traveler"]["max_extra_cost"] == 50000
     assert trip(a)["traveler"]["allow_flight_change"] is True
     assert trip(a)["shared"] == {"buffer_min": 0, "allow_flight_change": True, "max_extra_cost": 10000,
                                  "preferred_transport": "public"}
     assert trip(other)["traveler"]["preferred_transport"] == "public"
     assert trip(start())["proposals"][0]["alternative_id"] == "ALT-LIMO"
-    assert onboard(a, {"decide_style": "pick"}, 0).status_code == 412
-    assert onboard(a, {"can_drive": True}, 1).status_code == 422
-    assert onboard(a, {"max_transfers": 2}, 1).status_code == 422
+    assert a.post("/preferences", json={"options": {"decide_style": "pick"}, "revision": 0}).status_code == 412
+    assert share(a, {"can_drive": True}).status_code == 422
+    assert share(a, {"max_transfers": 2}).status_code == 422
     assert "decide_style" not in trip(a)["shared"]
 
 
@@ -738,7 +780,7 @@ def test_skipped_cards_and_shared_edits_respect_older_trips(db):
 def test_four_preference_upgrade_preserves_trip_until_released(db, overrides):
     rows, _ = db
     old = start()
-    assert onboard(old, {"max_extra_cost": 45000, "buffer_min": 15}).is_success
+    assert share(old, {"max_extra_cost": 45000, "buffer_min": 15}).is_success
     row = rows[old.headers["X-Trip-Id"]]
     bags = {"checked_bag": False, "heavy_luggage": False, "preferred_transport": "taxi"}
     # 공통 취향 4개 시절에는 짐과 이동 수단을 options에만 저장했다.
@@ -756,7 +798,7 @@ def test_four_preference_upgrade_preserves_trip_until_released(db, overrides):
     # 다른 여행에서 직접 재선택한 공통값보다 기존 여행의 저장값이 우선한다.
     new = start()
     common = {"checked_bag": True, "heavy_luggage": True, "preferred_transport": "limousine"}
-    assert onboard(new, common, 0).is_success
+    assert share(new, common).is_success
     trip_memory._active.clear()
     assert bags.items() <= trip(old)["traveler"].items()
     assert common.items() <= trip(new)["traveler"].items()
@@ -770,7 +812,7 @@ def test_four_preference_upgrade_preserves_trip_until_released(db, overrides):
     assert trip(old)["traveler"]["checked_bag"] is False
     assert trip(old)["traveler"]["heavy_luggage"] is False
     assert "preferred_transport" not in trip(old)["overrides"]
-    assert onboard(new, {"preferred_transport": "public"}, trip(new)["shared_revision"]).is_success
+    assert share(new, {"preferred_transport": "public"}).is_success
     trip_memory._active.clear()
     assert trip(old)["traveler"]["preferred_transport"] == "public"
 
@@ -779,7 +821,7 @@ def test_four_preference_upgrade_only_preserves_present_fields(db):
     rows, _ = db
     a = start()
     rows[a.headers["X-Trip-Id"]]["memory"] = {"options": {"checked_bag": None}, "overrides": []}
-    assert onboard(start(), {"checked_bag": True, "preferred_transport": "taxi"}).is_success
+    assert share(start(), {"checked_bag": True, "preferred_transport": "taxi"}).is_success
     trip_memory._active.clear()
     restored = trip(a)
     assert restored["overrides"] == ["checked_bag"]
@@ -798,7 +840,9 @@ def test_first_pick_reason_uses_only_what_the_traveler_chose(db):
     assert saved["title"] == "택시가 편하다고 하셨지만, 1만 원 한도를 넘어서 리무진 버스를 추천해요."
     trip_memory._active.clear()
     assert why(a) == saved  # 다시 열어도 같다
-    assert why(start()) == saved  # 새 여행도 공통 취향을 물려받는다
+    assert why(start()) is None  # 온보딩 답은 그 여행에만 남는다(#297)
+    assert share(start(), {"preferred_transport": "taxi", "max_extra_cost": 10000}).is_success
+    assert why(start()) == saved  # 설정에서 저장한 공통 취향은 새 여행도 물려받는다
     assert why(start("B")) is None
     assert a.post("/options", json={"preferred_transport": "limousine"}).is_success
     assert why(a)["title"] == "리무진이 좋다고 하셔서 리무진 버스를 추천해요."
@@ -819,7 +863,7 @@ def test_legacy_memory_keeps_own_options_without_promoting_them(db):
     memory["options"].update(max_extra_cost=35000, buffer_min=0)
     trip_memory._active.clear()
     assert trip(a)["shared"] == {}
-    assert onboard(start(), {"max_extra_cost": 10000, "buffer_min": 30}).is_success
+    assert share(start(), {"max_extra_cost": 10000, "buffer_min": 30}).is_success
     assert trip(a)["traveler"]["max_extra_cost"] == 35000
     assert trip(a)["traveler"]["buffer_min"] == 0
     assert trip(start())["traveler"]["max_extra_cost"] == 10000
@@ -997,6 +1041,168 @@ def test_personal_gmail_jeju_has_no_demo_operations_after_restore(db, personal_i
     assert decision.decision == "hold" and "확인 필요" in decision.reason and not decision.proposal
 
 
+def test_personal_gmail_delay_alerts_what_is_surely_late_without_baggage_time(db, personal_inbox):
+    """실제 예약 메일에는 짐 찾는 시간이 없다. 그래도 새 도착 시각만으로 늦는 렌터카는 알림·일정·챗봇에 나온다."""
+    _, flags = db
+    flags["rental"] = ""
+    c = start()
+    gmail(c, "fake-A")
+    dates = {"start": "2027-01-15", "end": "2027-01-16"}
+    selected = {card["id"]: {} for card in c.get("/bookings", params=dates).json()["cards"]}
+    created = c.post("/trip", json={"selected": selected, **dates}).json()
+    c.headers["X-Trip-Id"] = created["instance_id"]
+    car = next(i for i in created["items"] if i["type"] == "rental")  # 11:40 픽업
+    flags.pop("rental")
+    flags["delay"] = "2027년 1월 15일 RR901편 도착 시각 10:40에서 12:40으로 변경"
+    view = trip(c)
+    step = view["steps"][-1]
+    assert step["decision"] == "intervene" and step["llm_calls"] == 0 and not view["proposals"]
+    assert step["shown"]["impact"]["at_risk"] == [car["id"]] and step["shown"]["impact"]["unconfirmed"]
+    assert "새렌터카(픽업 11:40): 공항에서 나오면 빨라야 12:40(이동 시간 제외)이라 1시간 늦어요" in step["reason"]
+    assert view["gmail_monitor"]["notice"]["priority"]  # 메일의 우선 조치 안내도 그대로다
+    reply = c.post("/chat", json={"text": "렌터카 상태 알려줘"}).json()["reply"]
+    assert "확인할 일정은 새렌터카(픽업 시각 초과)" in reply and "나머지 일정은 영향을 아직 확인하지 못했어요" in reply
+    # 이동 대안은 공항에서 나오는 시각을 알아야 낸다. 물어봐도 답할 수 없는 것을 권하지 않는다
+    assert "이동 대안을 물어봐" not in reply and "업체나 약속 상대에게 먼저 연락" in reply
+    for text in ("렌터카 괜찮아?", "내 일정에 문제 있어?", "항공편 늦어졌어?"):  # 자료만 찾아 주고 늦는다는 말을 빠뜨리지 않는다
+        assert "확인할 일정은 새렌터카(픽업 시각 초과)" in c.post("/chat", json={"text": text}).json()["reply"], text
+
+
+def _delayed(db, rental=False):
+    """RR901이 10:40 → 12:40으로 늦어진 개인 Gmail 여행. rental: 11:40 픽업 렌터카도 있다."""
+    _, flags = db
+    if rental:
+        flags["rental"] = ""
+    c = start()
+    gmail(c, "fake-A")
+    dates = {"start": "2027-01-15", "end": "2027-01-16"}
+    selected = {card["id"]: {} for card in c.get("/bookings", params=dates).json()["cards"]}
+    created = c.post("/trip", json={"selected": selected, **dates}).json()
+    c.headers["X-Trip-Id"] = created["instance_id"]
+    flags.pop("rental", None)
+    flags["delay"] = "2027년 1월 15일 RR901편 도착 시각 10:40에서 12:40으로 변경"
+    trip(c)
+    return c, {i["type"]: i["id"] for i in created["items"]}
+
+
+def _add(c, name, at):
+    r = c.post("/items", json={"name": name, "at": f"2027-01-15T{at}:00+09:00"})
+    assert r.status_code == 200, r.text
+    return next(i["id"] for i in r.json()["trip"]["items"] if i.get("name") == name)
+
+
+def _risk(c):
+    return trip(c)["steps"][-1]["shown"]["impact"]
+
+
+@pytest.mark.parametrize("rental", [False, True])
+def test_item_added_after_the_delay_joins_the_risk_and_the_answer(db, personal_inbox, rental):
+    c, ids = _delayed(db, rental)
+    assert not rental or _risk(c)["at_risk"] == [ids["rental"]]
+    lunch = _add(c, "점심", "12:10")
+    late = ([ids["rental"]] if rental else []) + [lunch]
+    assert sorted(_risk(c)["at_risk"]) == sorted(late)
+    assert sorted(trip(c)["gmail_monitor"]["notice"]["at_risk"]) == sorted(late)
+    reply = c.post("/chat", json={"text": "내 일정에 문제 있어?"}).json()["reply"]
+    assert "점심" in reply and (not rental or "새렌터카" in reply)
+    # 채팅으로 옮겨도 여전히 늦으면 계속 알리고, 제때로 옮기면 뺀다
+    card = c.post("/chat", json={"text": "점심 12시 20분으로 바꿔줘"}).json()["card"]
+    assert c.post("/chat/confirm", json={"card_id": card["card_id"], "ok": True}).status_code == 200
+    assert lunch in _risk(c)["at_risk"]
+    assert "점심" in c.post("/chat", json={"text": "내 일정에 문제 있어?"}).json()["reply"]
+    card = c.post("/chat", json={"text": "점심 15시로 바꿔줘"}).json()["card"]
+    assert c.post("/chat/confirm", json={"card_id": card["card_id"], "ok": True}).status_code == 200
+    assert lunch not in ((_risk(c) or {}).get("at_risk") or [])
+    assert "영향 있는 일정: 점심" not in c.post("/chat", json={"text": "내 일정에 문제 있어?"}).json()["reply"]
+
+
+def test_removed_item_leaves_the_risk_and_the_answer(db, personal_inbox):
+    c, _ = _delayed(db)
+    lunch = _add(c, "점심", "12:10")
+    assert c.delete(f"/items/{lunch}").status_code == 200
+    assert not (_risk(c) or {}).get("at_risk")
+    reply = c.post("/chat", json={"text": "내 일정에 문제 있어?"}).json()["reply"]
+    assert "점심" not in reply and "10:40에서 12:40" in reply
+
+
+def test_late_only_with_an_assumed_stay_is_not_called_certain(db, personal_inbox):
+    """12:50 카페에 얼마나 머무는지는 모른다. 60분으로 보면 13:30 약속에 늦지만 확정은 아니다."""
+    c, _ = _delayed(db)
+    lunch = _add(c, "점심", "12:10")
+    r = c.post("/items", json={"name": "미술관", "at": "2027-01-15T13:20:00+09:00"})
+    message = r.json()["message"]
+    assert "미술관(시작 13:20): 앞 일정에 60분 머문다고 보면 13:40(이동 시간 제외)이라 20분 늦을 것으로 예상돼요" in message
+    step = trip(c)["steps"][-1]
+    assert step["shown"]["impact"]["at_risk"] == [lunch]  # 확실히 늦는 것만
+    assert "늦을 것으로 예상돼요" in step["reason"]
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_every_change_after_a_delay_keeps_screen_and_chat_in_step(db, personal_inbox, seed):
+    """지연 뒤 추가·이동·삭제·설정을 섞어도 화면의 위험과 채팅 답이 지금 일정으로 새로 계산한 값과 같다."""
+    from random import Random
+
+    from reroute.tools import calc
+    rng = Random(seed)
+    c, _ = _delayed(db, rental=seed % 2 == 0)
+    if seed % 3 == 0:  # 정정으로 도착이 다시 바뀐 뒤에도 같아야 한다
+        assert c.post("/options", json={"checked_bag": True}).status_code == 200
+    mine = {}
+    for n in range(7):
+        kind = rng.choice(["add", "add", "move", "remove", "option"]) if mine else "add"
+        at = f"{rng.choice([11, 12, 13, 14, 16, 18])}:{rng.choice(['00', '10', '30'])}"
+        if kind == "add":
+            r = c.post("/items", json={"name": f"모임{n}", "at": f"2027-01-15T{at}:00+09:00"})
+            if r.status_code == 200:
+                mine[f"모임{n}"] = next(i["id"] for i in r.json()["trip"]["items"] if i.get("name") == f"모임{n}")
+        elif kind == "move":
+            hour, minute = at.split(":")
+            name = rng.choice(sorted(mine))
+            card = c.post("/chat", json={"text": f"{name} {hour}시 {minute}분으로 바꿔줘"}).json()["card"]
+            if card:
+                c.post("/chat/confirm", json={"card_id": card["card_id"], "ok": True})
+        elif kind == "remove":
+            assert c.delete(f"/items/{mine.pop(rng.choice(sorted(mine)))}").status_code == 200
+        else:
+            assert c.post("/options", json={"max_extra_cost": rng.choice([10000, 50000])}).status_code == 200
+        view = trip(c)
+        session = next(s for s in trip_memory._active.values() if s["instance_id"] == view["instance_id"])
+        step = view["steps"][-1]
+        event = Event.model_validate({**step["event"], "sender_verified": True})
+        want = calc.propagate_delay(session["state"], event)
+        where = (seed, n, kind, at)
+        assert (step["shown"]["impact"] or {}).get("at_risk", []) == want.at_risk, where
+        assert view["gmail_monitor"]["notice"]["at_risk"] == want.at_risk, where
+        reply = c.post("/chat", json={"text": "내 일정에 문제 있어?"}).json()["reply"]
+        named = {i.id for i in session["state"].items if i.id in want.at_risk and i.display_name in reply}
+        assert named == set(want.at_risk), (where, reply)
+
+
+def test_personal_gmail_delay_is_mentioned_even_when_nothing_is_surely_late(db, personal_inbox):
+    """확실히 늦는 일정이 없어도 도착이 바뀐 사실과 아직 모른다는 말은 한다."""
+    _, flags = db
+    c = start()
+    gmail(c, "fake-A")
+    card, = c.get("/bookings").json()["cards"]
+    c.headers["X-Trip-Id"] = c.post("/trip", json={"selected": {card["id"]: {}}}).json()["instance_id"]
+    flags["delay"] = "2027년 1월 15일 RR901편 도착 시각 10:40에서 12:40으로 변경"
+    assert trip(c)["steps"][-1]["decision"] == "hold"
+    for text in ("내 일정에 문제 있어?", "항공편 늦어졌어?"):
+        reply = c.post("/chat", json={"text": text}).json()["reply"]
+        assert "10:40에서 12:40" in reply and "영향을 아직 확인하지 못했어요" in reply, text
+
+
+def test_personal_gmail_cancellation_is_mentioned_when_asked_about_the_trip(db, personal_inbox):
+    _, flags = db
+    c = start()
+    gmail(c, "fake-A")
+    card, = c.get("/bookings").json()["cards"]
+    c.headers["X-Trip-Id"] = c.post("/trip", json={"selected": {card["id"]: {}}}).json()["instance_id"]
+    flags["delay"] = "2027년 1월 15일 RR901편 결항되었습니다"
+    assert trip(c)["steps"][-1]["decision"] == "hold"
+    assert "RR901편 결항 소식을 받았어요" in c.post("/chat", json={"text": "내 일정에 문제 있어?"}).json()["reply"]
+
+
 @pytest.mark.parametrize(("account", "error"), [("expired", "reconnect"), ("B", "reconnect"), ("down", "unavailable")])
 def test_personal_gmail_monitor_error_stays_in_request(db, personal_inbox, account, error, monkeypatch):
     monkeypatch.setattr(api, "monotonic", lambda: 100)
@@ -1144,14 +1350,12 @@ def test_checked_uncertain_card_and_stale_selection(db, booking_fixture):
     assert a.post("/trip", json={"selected": {cards[0]["id"]: {}}}).status_code == 412
 
 
-def test_created_booking_trip_inherits_only_shared_taste(db, booking_fixture):
+def test_created_booking_trip_keeps_answers_given_while_preparing(db, booking_fixture):
     a, b = start(), start("B")
     original = a.headers["X-Trip-Id"]
-    defaults = {"max_extra_cost": 48000, "buffer_min": 15, "preferred_transport": "taxi",
-                "checked_bag": False, "heavy_luggage": False}
-    assert onboard(a, defaults).is_success
-    assert a.post("/options", json={"max_extra_cost": 45000}).is_success
-    assert a.post("/onboarding/done").is_success
+    answers = {"max_extra_cost": 45000, "buffer_min": 15, "preferred_transport": "taxi", "checked_bag": False,
+               "heavy_luggage": False, "place_interests": ["cafe"]}
+    assert onboard(a, answers).is_success
     assert reject(a, trip(a)["proposals"][0]["proposal_id"]).is_success
     assert a.post("/options", json={"preferred_transport": "limousine", "checked_bag": True}).is_success
     hotel = next(c for c in a.get("/bookings").json()["cards"] if c["kind"] == "hotel")
@@ -1160,8 +1364,10 @@ def test_created_booking_trip_inherits_only_shared_taste(db, booking_fixture):
     assert result.is_success, result.text
     new = result.json()
     assert new["scenario_id"] == "custom" and new["instance_id"] != original
-    assert new["onboarded"] and new["traveler"]["max_extra_cost"] == 48000
-    assert defaults.items() <= new["traveler"].items() and not new["overrides"]
+    answers.update(preferred_transport="limousine", checked_bag=True)
+    assert new["onboarded"] and answers.items() <= new["traveler"].items() and not new["shared"]
+    again = a.post("/trip", json=selection).json()  # 같은 준비 화면에서 또 만든 여행은 다시 묻는다
+    assert not again["onboarded"] and "place_interests" not in again["traveler"]
     assert not new["preferences_log"] and not new["proposals"] and not new["chat"]
     assert len(trip(a)["preferences_log"]) == 1
     a.headers["X-Trip-Id"] = new["instance_id"]
@@ -2063,6 +2269,25 @@ def test_public_chat_live_budget(db, monkeypatch):
     monkeypatch.setenv("REROUTE_CHAT_LIVE", "0")
     a.post("/chat", json={"text": body["text"]}).raise_for_status()
     make.assert_called_with("cached", ambiguous=False)
+
+
+def test_place_tastes_and_place_id_survive_restore(db, monkeypatch):
+    # 상재 리뷰(#303): 다시 열어도 장소 취향과 고른 장소가 남아 같은 곳을 또 추천·추가하지 않는다
+    monkeypatch.setenv("REROUTE_MODE", "cached")
+    c = start(scenario="S1")
+    for name, value in (("pace", "slow"), ("place_budget", "low"), ("place_interests", ["sea"])):
+        assert c.post("/options", json={"name": name, "value": value}).status_code == 200
+    r = c.post("/items", json={"name": "x", "at": "2027-05-25T10:00", "place_id": "HAMDEOK-BEACH"})
+    assert r.status_code == 200, r.text
+    trip_memory._active.clear()
+    opened = trip(c)
+    assert {k: opened["traveler"].get(k) for k in ("pace", "place_budget", "place_interests")} \
+        == {"pace": "slow", "place_budget": "low", "place_interests": ["sea"]}
+    assert [i.get("place_id") for i in opened["items"] if i["id"].startswith("USR-")] == ["HAMDEOK-BEACH"]
+    recs = c.get("/places/recommendations", params={"at": "2027-05-25T16:30", "category": "sea"}).json()
+    assert "HAMDEOK-BEACH" not in [p["id"] for p in recs["places"]]
+    dup = c.post("/items", json={"name": "x", "at": "2027-05-25T16:30", "place_id": "HAMDEOK-BEACH"})
+    assert (dup.status_code, dup.json()) == (400, {"error": "함덕해수욕장은 이미 일정에 있어요."})
 
 
 def test_public_owner_chat_runs_routie(db, monkeypatch):
@@ -3105,6 +3330,19 @@ def test_withdrawn_offer_keeps_its_mail_in_the_chain_after_restart(background_ma
     assert c.post("/chat", json={"text": "비행기 어떻게 됐어?"}).is_success  # 철회된 제안이 여행과 함께 저장된다
     trip_memory._active.clear()
     assert now() == before
+    # 약속을 바꾸면 같은 소식의 추천을 다시 만들고 앞 추천은 철회로 남는다. 최신 공지까지 끝난 일로 보면 22:30으로 돌아간다.
+    card = c.post("/chat", json={"text": "저녁 약속 30분 미뤄줘"}).json()["card"]
+    assert c.post("/chat/confirm", json={"card_id": card["card_id"], "ok": True}).is_success
+    edited = now()
+    assert edited == (["withdrawn", "withdrawn", "pending_approval"], "20:40", before[2])
+    for _ in range(2):
+        trip_memory._active.clear()
+        assert now() == edited
+        assert now() == edited  # 다음 조회에서 같은 추천을 또 만들지 않는다
+    # 거절한 뒤에는 앞의 철회 기록 때문에 추천을 되살리지 않는다
+    assert c.post("/reject", json={"proposal_id": trip(c)["proposals"][-1]["proposal_id"]}).is_success
+    trip_memory._active.clear()
+    assert "pending_approval" not in now()[0]
 
 
 def test_old_duplicate_does_not_clear_an_ambiguous_delay(background_mail):

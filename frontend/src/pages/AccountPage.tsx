@@ -14,7 +14,7 @@ export async function startAccount(): Promise<Screen | null> {
   const callback = takeCallback()
   if (!personal) {
     const offline = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)
-    return offline ? null : { message: 'Google 로그인 설정을 확인해 주세요.', retry: true }
+    return offline ? null : { message: '지금은 Google로 로그인할 수 없어요. 잠시 뒤 다시 시도해 주세요.', retry: true }
   }
   const params = new URLSearchParams(location.search)
   if (callback) {
@@ -60,11 +60,11 @@ export function AccountGate({ boot, children }: { boot: Promise<Screen | null>; 
     }
   }, [boot])
   if (unavailable) return <main className={frame + ' justify-center gap-4'}>
-    <p role="alert">여행 계정을 확인하지 못했어요. 이 사이트의 브라우저 저장 공간을 확인해 주세요.</p>
+    <p role="alert">계정을 확인하지 못했어요. 브라우저에서 이 사이트의 저장 공간이 막혀 있지 않은지 확인해 주세요.</p>
     <button className="primary" onClick={() => location.reload()}>다시 시도</button>
   </main>
   if (page === null) return children
-  if (!page) return <main className={frame}><Busy text="여행 계정을 확인하고 있어요" /></main>
+  if (!page) return <main className={frame}><Busy text="잠시만 기다려 주세요" /></main>
   return <AccountPage {...page} />
 }
 
@@ -88,11 +88,11 @@ export function AccountPage({ message, retry }: Screen) {
       if (email) {
         clearAccountTab()
         if (await signOut()) location.replace('/?account')
-        else setError('이 기기에서 로그아웃했어요. 서버의 세션 종료 여부는 확인하지 못했어요.')
+        else setError('이 기기에서 로그아웃했어요. 다른 기기의 로그인은 남아 있을 수 있어요.')
       } else {
         const response = await authRequest('/settings', undefined, undefined, 5000)
         if (!response.ok || !(await response.json()).external?.google) {
-          setError('Google 로그인 설정을 확인해 주세요.')
+          setError('지금은 Google로 로그인할 수 없어요. 잠시 뒤 다시 시도해 주세요.')
           return
         }
         location.assign(await googleRedirect(location.origin))
@@ -118,9 +118,9 @@ export function AccountPage({ message, retry }: Screen) {
           <MapPin className="absolute top-[13%] right-[5%] text-primary" size={28} />
           <div className="relative"><Routie sheet={myRoutie()} size={128} /></div>
         </div>
-        <h1 className="text-[28px]">{email ? '내 여행 계정' : '어디서든 내 여행 이어보기'}</h1>
+        <h1 className="text-[28px]">{email ? '내 계정' : '바뀐 일정은 루티에게 맡기세요'}</h1>
         <p className="mt-3 text-[16px] leading-6 text-sub">{email ? <span className="break-all">{email}</span>
-          : <>루티가 여행 일정의 변동을 살피고 대안을 찾아줘요.<br />로그인하면 다른 기기에서도 일정과 대화를 이어 볼 수 있어요.</>}</p>
+          : <>비행기가 늦어져도, 약속이 바뀌어도<br />루티가 다음 일정을 챙겨 드려요.</>}</p>
       </div>
       <div className="flex flex-col gap-2">
         {error && <p role="alert" className="mb-2 rounded-2xl bg-warn-bg p-4 text-sm text-warn">{error}</p>}
@@ -129,13 +129,13 @@ export function AccountPage({ message, retry }: Screen) {
           {!retry && <button className="primary" onClick={() => location.replace('/')}>내 여행으로 돌아가기</button>}
           <button className="min-h-12 text-primary" disabled={busy} onClick={() => run()}>이 기기에서 로그아웃</button>
         </> : <>
-          <button className="flex min-h-13 items-center justify-center gap-3 rounded-full border border-[#747775] bg-white font-medium text-[#1f1f1f] disabled:opacity-50"
+          <button className="flex min-h-13 items-center justify-center gap-3 rounded-full border border-[#747775] bg-white text-base font-medium text-[#1f1f1f] disabled:opacity-50"
             disabled={busy} onClick={() => run()}>
             <GoogleMark />Google로 로그인
           </button>
           <p className="mt-2 flex items-start justify-center gap-1.5 text-[14px] leading-5 text-sub">
             <ShieldCheck className="mt-0.5 shrink-0" size={16} aria-hidden />
-            <span>로그인할 때는 메일을 읽지 않아요.<br />예약을 불러올 때 Gmail 연결을 선택할 수 있어요.</span>
+            <span>로그인만으로는 메일을 읽지 않아요.<br />Gmail 연결은 나중에 직접 고를 수 있어요.</span>
           </p>
           <a className="link min-h-11 content-center text-center text-sm underline" href="/privacy.html" target="_blank" rel="noopener noreferrer">개인정보처리방침</a>
         </>}

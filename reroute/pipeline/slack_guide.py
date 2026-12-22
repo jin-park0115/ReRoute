@@ -60,7 +60,7 @@ def _who(alias: str | None) -> str:
     return (alias or "동행자") + "님"
 
 
-def _spoken(at) -> str:
+def spoken(at) -> str:
     """21:00 → "오후 9시", 10:30 → "오전 10시 30분"(Gemma가 말로 옮길 때 쓰는 숫자도 판정에 있게)."""
     hour = at.hour % 12 or 12
     part = "오전" if at.hour < 12 else "오후"
@@ -81,7 +81,7 @@ def facts(notice: dict, row: dict, who: str | None, responder: str | None, app_t
     if row["change"] == "cancelled":
         lines.append("말한 내용: 이 일정을 취소하자")
     elif after:
-        lines.append(f"말한 내용: {after:%H:%M}({_spoken(after)})로 바꾸자")
+        lines.append(f"말한 내용: {after:%H:%M}({spoken(after)})로 바꾸자")
     else:
         lines.append("말한 내용: 이 일정에 관한 이야기(시각은 말하지 않음)")
     if responder and responder != who:
@@ -225,7 +225,7 @@ def ask_facts(notice: dict, row: dict, app_text: str, after) -> str:
     if row["change"] == "cancelled":
         lines.append("정해진 것 같은 내용: 이 일정을 취소")
     elif after:
-        lines.append(f"정해진 것 같은 내용: {after:%H:%M}({_spoken(after)})로 바꾸기")
+        lines.append(f"정해진 것 같은 내용: {after:%H:%M}({spoken(after)})로 바꾸기")
     if notice.get("card_kind") == "vendor":
         lines.append("업체 예약이라 앱에서 바로 바꾸지 않고 업체에 문의한다")
     return "\n".join(lines)

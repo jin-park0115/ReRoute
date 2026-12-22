@@ -1,6 +1,6 @@
 import { periodError, type TripPeriod } from '../../services/tripPeriod'
 
-const field = 'mt-1 block min-h-11 w-full rounded-xl border border-field bg-white px-3 text-base'
+const field = 'field mt-1.5'
 
 /** 여행 시작일·종료일. 온보딩 끝과 메일 연결 화면이 같이 쓴다 */
 export function PeriodFields({ value, onChange }: { value: TripPeriod; onChange: (p: TripPeriod) => void }) {

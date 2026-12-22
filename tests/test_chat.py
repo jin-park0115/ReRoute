@@ -284,6 +284,103 @@ def test_rules_read_twelve_hour_clock(s1, text, at):
     assert chat.by_rules(text, s1["state"], NOW).at == at
 
 
+@pytest.mark.parametrize("text,at", [  # 지금은 05/24 15:00
+    ("4시 카페 추가해줘", "2027-05-24T16:00:00+09:00"),  # 오전 4시는 이미 지났다
+    ("약속 9시로 바꿔줘", "2027-05-24T21:00:00+09:00"),
+    ("내일 저녁 약속 7시에 추가해줘", "2027-05-25T19:00:00+09:00"),
+    ("내일 점심 약속 1시에 추가해줘", "2027-05-25T13:00:00+09:00"),
+    ("내일 새벽 1시 카페 추가해줘", "2027-05-25T01:00:00+09:00"),
+    ("내일 아침 6시 카페 추가해줘", "2027-05-25T06:00:00+09:00"),
+    ("내일 01시 카페 추가해줘", "2027-05-25T01:00:00+09:00"),
+    ("내일 13시 카페 추가해줘", "2027-05-25T13:00:00+09:00"),
+    ("내일 12시 카페 추가해줘", "2027-05-25T12:00:00+09:00"),
+])
+def test_clear_hours_are_not_asked_again(s1, text, at):
+    out = chat.reply(text, s1["state"], None, NOW)
+    action = out["card"]["action"]
+    assert (action.get("item") or action["changes"])["at"] == at and not out.get("options")
+
+
+@pytest.mark.parametrize("text,ask", [
+    ("내일 5시 30분에 카페 추가해줘", "오전 5시 30분인가요, 오후 5시 30분인가요?"),
+    ("내일 10시 카페 추가해줘", "오전 10시인가요, 오후 10시인가요?"),
+    ("약속 내일 8시 반으로 바꿔줘", "오전 8시 30분인가요, 오후 8시 30분인가요?"),
+])
+@pytest.mark.parametrize("answer,half", [
+    ("오전", 0), ("오후", 1), ("오후요", 1), ("오후로 해줘", 1), ("저녁이야", 1), ("오전 말고 오후", 1), ("네 오전이에요", 0), ("1번", 0), ("두 번째", 1),
+])
+def test_unclear_hour_is_asked_and_the_answer_makes_the_card(s1, text, ask, answer, half):
+    asked = chat.reply(text, s1["state"], None, NOW)
+    assert asked["card"] is None and asked["action"] is None and ask in asked["reply"] and "05/25" in asked["reply"]
+    out = chat.reply(answer, s1["state"], None, NOW, options=asked["options"])
+    action = out["card"]["action"]
+    at = (action.get("item") or action["changes"])["at"]
+    assert at[:10] == "2027-05-25" and (int(at[11:13]) >= 12) == bool(half)
+    assert action["type"] == ("edit_item" if "약속" in text else "add_item")
+
+
+def test_full_clock_answers_and_other_replies_after_the_question(s1):
+    options = chat.reply("내일 5시 30분에 카페 추가해줘", s1["state"], None, NOW)["options"]
+    for answer, at in (("오후 5시 30분", "17:30"), ("오후 5시 반이요", "17:30"), ("17시 30분", "17:30"), ("새벽 5시 30분", "05:30")):
+        out = chat.reply(answer, s1["state"], None, NOW, options=options)
+        assert out["card"]["action"]["item"]["at"][11:16] == at, answer
+    for other in ("취소", "아니야", "오후 3시", "오전에 비 와?"):  # 답이 아닌 말은 답으로 읽지 않는다
+        out = chat.reply(other, s1["state"], None, NOW, options=options)
+        assert not (out["card"] and out["card"]["action"]["type"] == "add_item"), other
+
+
+@pytest.mark.parametrize("text,at", [
+    ("내일 20시 약속을 21시로 바꿔줘", "2027-05-25T21:00:00+09:00"),
+    ("내일 저녁 8시 약속을 저녁 9시로 바꿔줘", "2027-05-25T21:00:00+09:00"),
+    ("내일 15시에서 17시로 약속 바꿔줘", "2027-05-25T17:00:00+09:00"),
+    ("약속 8시에서 9시로 바꿔줘", "2027-05-24T21:00:00+09:00"),
+])
+def test_edit_reads_the_time_after_ro(s1, text, at):
+    assert chat.reply(text, s1["state"], None, NOW)["card"]["action"]["changes"]["at"] == at
+
+
+@pytest.mark.parametrize("text,at", [
+    ("내일 오전 8시 약속을 오후 9시까지 미뤄줘", "2027-05-25T21:00:00+09:00"),
+    ("내일 오전 8시 약속을 오후 9시로 미뤄줘", "2027-05-25T21:00:00+09:00"),
+    ("내일 오전 8시 약속 오후 9시 바꿔줘", "2027-05-25T21:00:00+09:00"),
+    ("내일 오전 8시에서 오후 9시 30분까지 약속 늦춰줘", "2027-05-25T21:30:00+09:00"),
+    ("약속 21시까지 미뤄줘", "2027-05-24T21:00:00+09:00"),
+])
+def test_edit_reads_the_new_time_not_the_old_one(s1, text, at):
+    assert chat.reply(text, s1["state"], None, NOW)["card"]["action"]["changes"]["at"] == at
+
+
+def test_edit_asks_when_the_new_time_is_not_clear(s1):
+    out = chat.reply("약속 20시 21시 바꿔줘", s1["state"], None, NOW)
+    assert out["card"] is None and "몇 시로 바꿀지" in out["reply"]
+
+
+def test_old_time_does_not_settle_the_new_half_day(s1):
+    asked = chat.reply("내일 오전 10시 약속을 5시로 바꿔줘", s1["state"], None, NOW)
+    assert "오전 5시인가요, 오후 5시인가요?" in asked["reply"]
+    out = chat.reply("오후", s1["state"], None, NOW, options=asked["options"])
+    assert out["card"]["action"]["changes"]["at"] == "2027-05-25T17:00:00+09:00"
+
+
+def test_rental_hours_settle_the_half_day(s1):
+    car = next(i for i in s1["state"].items if i.id == "CAR-1")
+    car.opens, car.closes = "08:00", "21:00"
+    out = chat.reply("렌터카 픽업 내일 1시 30분으로 바꿔줘", s1["state"], None, NOW)
+    assert "13:30" in out["reply"] + out["card"]["text"] and not out.get("options")
+    car.opens = car.closes = None
+    assert "오전 1시 30분인가요" in chat.reply("렌터카 픽업 내일 1시 30분으로 바꿔줘", s1["state"], None, NOW)["reply"]
+
+
+@pytest.mark.parametrize("text,title", [
+    ("내일 오전에 9시 카페 추가해줘", "카페"),
+    ("저녁 약속 11시 50분에 추가해줘", "저녁"), ("카페 내일 3시에 추가해줘", "카페"), ("내일 3시부터 산책 추가해줘", "산책"),
+    ("내일 3시쯤 산책 추가해줘", "산책"), ("내일 3시 에코랜드 추가해줘", "에코랜드"), ("내일 3시까지 카페 추가해줘", "카페"),
+    ("내일 3시 부터미널 추가해줘", "부터미널"),
+])
+def test_rules_keep_particles_out_of_the_title(s1, text, title):
+    assert chat.by_rules(text, s1["state"], NOW).title == title
+
+
 def test_edit_and_add_make_cards(s1):
     state = s1["state"]
     edit = chat.reply("약속 30분 늦춰줘", state, None, NOW)
@@ -797,7 +894,7 @@ def test_chat_edit_resumes_delay_without_adding_it_twice(client, monkeypatch, tr
 
     first = client.post("/chat", json={"text": "늦잠 자서 1시간 늦어"}).json()
     assert "_delay" not in first and "_delay_impact" not in first
-    assert "options" not in first and "delay_impact" not in first["trip"]
+    assert "options" not in first and "APT-1" in first["trip"]["delay_impact"]["at_risk"]  # 승인하지 않아도 늦는 것은 그대로다
     assert first["card"]["action"]["changes"]["at"] == "2027-05-24T21:45:00+09:00"
     r = client.post("/chat/confirm", json={"card_id": first["card"]["card_id"], "ok": True})
     assert r.status_code == 200
@@ -835,7 +932,8 @@ def test_chat_edit_resumes_delay_without_adding_it_twice(client, monkeypatch, tr
         else:
             assert not requests
     new_report = client.post("/chat", json={"text": "10분 늦어"}).json()
-    assert "delay_impact" not in new_report["trip"]
+    assert "APT-1" in new_report["trip"]["delay_impact"]["at_risk"]  # 옛 신고(1시간)는 새 신고로 바뀐다
+    assert api._S["active_delay"]["minutes"] == 10
     assert new_report["trip"]["schedule_log"] == trip["schedule_log"]
 
 
@@ -878,7 +976,7 @@ def test_chat_edit_cancel_keeps_old_proposal_and_schedule(client):
 def test_chat_add_unrelated_appointment_keeps_pending_proposal(client, monkeypatch):
     old = client.post("/chat", json={"text": "택시로 해줘"}).json()["card"]
     monkeypatch.setattr(chat, "interpret", lambda text, state, mode, now, reserve=None: (chat.by_rules(text, state, now), "rules", 0))
-    new = client.post("/chat", json={"text": "내일 10시 카페 약속 추가해줘"}).json()["card"]
+    new = client.post("/chat", json={"text": "내일 오전 10시 카페 약속 추가해줘"}).json()["card"]
     r = client.post("/chat/confirm", json={"card_id": new["card_id"], "ok": True})
     assert r.status_code == 200
     trip = r.json()["trip"]

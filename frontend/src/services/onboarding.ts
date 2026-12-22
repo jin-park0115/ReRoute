@@ -1,5 +1,6 @@
 // 온보딩(#167): 취향 카드와 성향 표. 모두 코드에 고정한 문장이고 모델을 부르지 않는다.
-import type { UserOptions } from '../types/records'
+import type { PlaceCategory, UserOptions } from '../types/records'
+import type { OnboardingTrip } from './api'
 
 /** 서버의 여행 설정(TripState.traveler). 건너뛴 값은 없을 수 있다 */
 export type Traveler = Partial<UserOptions> & { decide_style?: 'pick' | 'compare'; buffer_min?: number; can_drive?: boolean }
@@ -32,6 +33,16 @@ export const SCREENS: { title: string; cards: TasteCard[] }[] = [
 ]
 const CARDS = SCREENS.flatMap((s) => s.cards)
 
+/** 관심사 8개. 온보딩 카드와 일정 추가 화면의 종류 버튼이 같이 쓴다 */
+export const INTERESTS: { id: PlaceCategory; label: string; hint: string }[] = [
+  { id: 'history', label: '박물관·역사', hint: '옛이야기를 알아 가요' }, { id: 'art', label: '미술·전시', hint: '작품 앞에서 천천히' }, { id: 'cafe', label: '카페', hint: '커피 한 잔의 여유' }, { id: 'food', label: '맛집', hint: '맛있는 한 끼가 먼저' },
+  { id: 'activity', label: '수족관·체험', hint: '보고 만지고 즐겨요' }, { id: 'shopping', label: '쇼핑·시장', hint: '구경하고 사는 재미' }, { id: 'sea', label: '바다', hint: '파도 소리 들으며' }, { id: 'nature', label: '자연·산책', hint: '숲과 오름을 걸어요' },
+]
+
+/** 온보딩은 여행마다 한 번: 아직 안 했고 끝나지 않은 여행에서 띄운다. 말부터 보내며 만든 여행도 묻는다 */
+export const needsOnboarding = (t: Pick<OnboardingTrip, 'onboarded' | 'expires_at'>) =>
+  t.onboarded === false && !t.expires_at
+
 /** 화면 안에서 카드 묶음 위에 붙이는 소제목 */
 export const GROUP_TITLES: Record<string, string> = {
   money: '비용', buffer: '여유 시간', style: '고르는 방식', flight: '비행기', bag: '짐', transport: '이동 수단',
@@ -50,9 +61,9 @@ export function changedOptions(before: Traveler, after: Traveler): [OptionName, 
   return (Object.entries(after) as [OptionName, unknown][]).filter(([k, v]) => norm(v) !== norm(before[k]))
 }
 
-/** 고른 카드가 바꾸는 설정만 */
-export const pickedOptions = (picked: string[]): Traveler =>
-  Object.assign({}, ...CARDS.filter((c) => picked.includes(c.id)).map((c) => c.set))
+/** 고른 카드가 바꾸는 설정과 고른 관심사만 */
+export const pickedOptions = (picked: string[], interests: PlaceCategory[] = []): Traveler =>
+  Object.assign({}, ...CARDS.filter((c) => picked.includes(c.id)).map((c) => c.set), interests.length ? { place_interests: interests } : {})
 
 // 돈·결정·여유·변경 순서. 설명은 답한 내용만 말한다
 const PERSONALITIES: Record<string, [name: string, line: string]> = {

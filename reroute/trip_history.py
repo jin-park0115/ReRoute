@@ -20,6 +20,7 @@ from reroute.pipeline.normalize import ChangeKey, normalize
 from reroute.pipeline.vendor_replies import Link
 from reroute.tools.flight_match import resolve_flight
 from reroute.tools.indoor import place_coords as checked_place_coords
+from reroute.tools.place_recommendations import is_kakao, kakao_named, saved_label
 from reroute.tools.timeutil import parse_aware
 from reroute.types import Event, Item, Proposal, TripState
 
@@ -51,6 +52,9 @@ ITEM_FIELDS = {
     "opens",
     "closes",
     "open_24h",
+    "place_id",
+    "place_category",
+    "place_near",
     "added_by",
     "flight",
     "depart",
@@ -88,6 +92,14 @@ def clean(text: str) -> str:
     return "(민감 정보 가림)" if _SECRET.search(text) else mask(text)
 
 
+def _without_kakao(text, items):
+    """카카오가 준 이름·주소는 저장하지 않는다. 사용자가 직접 쓴 다른 글자는 그대로 둔다."""
+    for item in items:
+        if text and (live := getattr(item, "kakao", None)):
+            text = text.replace(live["location"], "").replace(live["name"], saved_label(item.place_category))
+    return text or None
+
+
 class Message(BaseModel, extra="forbid"):
     id: UUID
     role: Literal["user", "assistant"]
@@ -109,13 +121,15 @@ def message(role, text, *, external=False, **extra):
     }
 
 
-def transcript(chat: list[dict]) -> list[dict]:
+def transcript(chat: list[dict], items=()) -> list[dict]:
     # JSON 배열 순서가 시간대와 무관한 표시 순서다. 실행할 수 있는 action은 남기지 않는다.
     result = []
     for m in chat:
         text = m["text"]
         if m.get("external") or m.get("citations") or m.get("booking_card"):
             text = "외부 자료를 확인했어요. 자세한 내용은 원본에서 다시 확인해 주세요."
+        if m["role"] == "assistant":
+            text = _without_kakao(text, items) or ""
         row = Message(
             id=m["id"],
             role=m["role"],
@@ -132,6 +146,7 @@ class Delay(BaseModel, extra="forbid"):
     reported_at: AwareDatetime
     minutes: int
     arrival: AwareDatetime
+    item_id: str | None = None  # 신고했을 때의 첫 일정
 
 
 class PlaceBefore(BaseModel, extra="forbid"):
@@ -142,6 +157,7 @@ class PlaceBefore(BaseModel, extra="forbid"):
     coords: dict[Literal["latitude", "longitude"], float] | None
     place_coords: dict[Literal["latitude", "longitude"], float] | None
     duration_min: int | None = Field(default=None, exclude_if=lambda v: v is None)
+    picked: dict[str, str] | None = Field(default=None, exclude_if=lambda v: v is None)  # 추천에서 고른 장소의 ID·영업시간
 
     @field_validator("place_coords", mode="before")
     @classmethod
@@ -151,6 +167,7 @@ class PlaceBefore(BaseModel, extra="forbid"):
 
 class Change(BaseModel, extra="forbid"):
     undo: bool = Field(default=False, exclude_if=lambda v: not v)
+    batch: int | None = Field(default=None, exclude_if=lambda v: v is None)  # 한 번에 함께 옮긴 일정 수
     item_id: str
     before: AwareDatetime | None
     after: AwareDatetime | None
@@ -276,6 +293,14 @@ class Itinerary(BaseModel, extra="forbid"):
             row = item.model_dump(mode="json", include=ITEM_FIELDS)
             if session.get("finish") or session.get("finished_at") or item.status == "cancelled":
                 row.pop("weather_area", None)
+            if is_kakao(item):
+                for key in ("place_coords", "opens", "closes"):
+                    row.pop(key, None)
+                # 카카오가 준 값만 뺀다. 같은 말이 들어 있어도 사용자나 메일이 쓴 글자는 둔다
+                if kakao_named(item):
+                    row["name"] = saved_label(getattr(item, "place_category", None))
+                if (live := getattr(item, "kakao", None)) and row.get("location") == live["location"]:
+                    row["location"] = None
             for key in ("name", "location"):
                 if isinstance(row.get(key), str):
                     row[key] = clean(row[key])
@@ -294,10 +319,14 @@ class Itinerary(BaseModel, extra="forbid"):
         changes = []
         log = getattr(state, "schedule_log", [])
         for entry in log:
-            row = {k: clean(v) if k in ("before_name", "after_name") and v else v
+            own = next((i for i in state.items if i.id == entry.get("item_id")), None)
+            live = getattr(own, "kakao", None) or {}
+            row = {k: clean(saved_label(getattr(own, "place_category", None)) if v == live.get("name") else v)
+                   if k in ("before_name", "after_name") and v else v
                    for k, v in entry.items() if k != "before_place"}
             # 마지막 변경만 복원 가능하다. 종료한 여행에는 이전 위치를 남기지 않는다.
             if (entry is log[-1] and entry.get("before_place")
+                    and not (entry["before_place"].get("picked") or {}).get("place_id", "").startswith("KAKAO-")
                     and not session.get("finish") and not session.get("finished_at")):
                 place = dict(entry["before_place"])
                 for key in ("location", "weather_area"):

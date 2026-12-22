@@ -7,6 +7,7 @@ from typing import Any, Literal, get_args
 from reroute.gates import channel_filter, trip_plan
 from reroute.gates.recheck import source_record
 from reroute.pipeline.state import find_proposal, reject
+from reroute.tools.place_recommendations import BUDGETS, CATEGORIES, PACES
 from reroute.tools.timeutil import as_utc
 from reroute.types import TRAVELER_DEFAULTS, Event, Proposal, TripState
 
@@ -133,6 +134,15 @@ def _check_option(state: TripState, name: str, value: Any) -> str | None:
             return None if is_int and value in (0, 15, 30) else "여유 시간은 0·15·30분 중 하나예요"
         case "can_drive":
             return None if isinstance(value, bool) else "예 또는 아니오로 골라 주세요"
+        # 장소 추천(#297) 취향. 허용 값은 place_recommendations와 같다
+        case "place_interests":
+            ok = isinstance(value, list) and all(isinstance(v, str) and v in CATEGORIES for v in value) \
+                and len(set(value)) == len(value)
+            return None if ok else "가고 싶은 곳을 목록에서 중복 없이 골라 주세요"
+        case "pace":
+            return None if isinstance(value, str) and value in PACES else "여행 속도는 느긋하게·보통·알차게 중 하나예요"
+        case "place_budget":
+            return None if isinstance(value, str) and value in BUDGETS else "장소 예산은 1만 원 이하·3만 원 이하·더 써도 됨·상관없음 중 하나예요"
     return f"알 수 없는 옵션: {name}"
 
 

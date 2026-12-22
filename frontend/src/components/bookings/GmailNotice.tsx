@@ -1,3 +1,4 @@
+import { plainWarning } from '../../services/plainText'
 import { useEffect, useEffectEvent, useState } from 'react'
 import { gmailExpiresAt, googleRedirect } from '../../services/googleAuth'
 import { getTrip, gmailWatch, type OnboardingTrip } from '../../services/api'
@@ -7,8 +8,8 @@ type Monitor = NonNullable<ServerTrip['gmail_monitor']>
 
 /** 서버 Gmail 세션(처음 연결부터 55분)이다. 여행 데이터를 다시 요청하지 않아도 만료를 알린다.
  * 앱을 닫아도 감지(켜기·끄기)는 루티 화면의 Gmail 토글(chat/Connections)에서 한다. 여기서는 결과만 확인한다. */
-export function GmailNotice({ monitor, compact = false, inSheet = false, onAttention, tripId, onUpdate }: {
-  monitor: Monitor; compact?: boolean; inSheet?: boolean; onAttention?: (value: boolean) => void; tripId?: string; onUpdate?: (trip: OnboardingTrip) => void
+export function GmailNotice({ monitor, compact = false, inSheet = false, quiet = false, onAttention, tripId, onUpdate }: {
+  monitor: Monitor; compact?: boolean; inSheet?: boolean; quiet?: boolean; onAttention?: (value: boolean) => void; tripId?: string; onUpdate?: (trip: OnboardingTrip) => void
 }) {
   const until = gmailExpiresAt()
   const [now, setNow] = useState(Date.now)
@@ -68,13 +69,14 @@ export function GmailNotice({ monitor, compact = false, inSheet = false, onAtten
     }
   }, [watching, unavailable, tripId, enabled, busy, watch?.status, watch?.version])
 
-  const panel = !inSheet && <FlightNotice monitor={monitor} />
+  // 홈·일정은 제목과 시간표가 같은 소식을 이미 보여 준다(quiet)
+  const panel = !inSheet && !quiet && <FlightNotice monitor={monitor} brief />
   const paused = !watching && !unavailable && (until <= now || monitor.error === 'reconnect')
   const attention = paused || unavailable || watch?.status === 'reconnect' || monitor.error === 'unavailable'
   useEffect(() => { onAttention?.(attention) }, [attention, onAttention])
-  if (compact && paused) return <>{panel}<section role="status" className="mt-2 flex w-full items-center justify-between gap-2 rounded-xl bg-warn-bg px-3 text-sm text-warn">
-    <span>{error ? '연결을 다시 시도해 주세요.' : '새 메일 확인이 멈췄어요.'}</span>
-    <button type="button" disabled={busy} className="link min-h-11 shrink-0" onClick={reconnect}>Gmail 다시 연결</button>
+  if (compact && paused) return <>{panel}<section role="status" className="mt-3 mb-3 flex w-full items-center justify-between gap-3 rounded-2xl bg-warn-bg px-4 py-1 text-sm">
+    <span>{error ? '연결하지 못했어요. 다시 눌러 주세요.' : 'Gmail 연결이 끊겼어요. 새 소식을 받으려면 다시 연결해 주세요.'}</span>
+    <button type="button" disabled={busy} className="link shrink-0 font-bold" aria-label="Gmail 다시 연결" onClick={reconnect}>다시 연결</button>
   </section></>
   return <>
     {panel}
@@ -84,7 +86,7 @@ export function GmailNotice({ monitor, compact = false, inSheet = false, onAtten
       {error && <p role="alert">연결을 시작하지 못했어요. 잠시 후 다시 시도해 주세요.</p>}
       <button type="button" disabled={busy} className="link min-h-11" onClick={reconnect}>Gmail 다시 연결</button>
     </section> : monitor.error === 'unavailable' &&
-      <p role="status" className="box text-warn">새 메일을 확인하지 못했어요. 잠시 후 여행을 다시 열어 주세요.</p>}
+      <p role="status" className="sub mb-3">새 메일을 아직 확인하지 못했어요. 잠시 후 다시 확인할게요.</p>}
   </>
 }
 
@@ -97,21 +99,60 @@ export function flightStatus(monitor?: Monitor, n = monitor?.notice) {
   if (n?.unclear) return n.flight + ' 변경 내용 확인 필요'
   if (!monitor || (n?.after && n.after !== n.before)) return
   if (monitor.error === 'reconnect') return 'Gmail 다시 연결 필요'
-  if (monitor.error || ['retry', 'unavailable'].includes(monitor.watch?.status ?? '')) return '새 메일 확인 지연'
-  if (monitor.checking) return '항공편 변경 조회 중'
+  if (monitor.error || ['retry', 'unavailable'].includes(monitor.watch?.status ?? '')) return '새 메일을 아직 확인하지 못했어요'
+  if (monitor.checking) return '항공편 소식을 확인하고 있어요'
 }
 
-export function FlightNotice({ monitor }: { monitor: Monitor }) {
-  const notices = flightNotices(monitor)
+/** 서버가 보낸 '먼저 할 일' 한 줄을 일정별로 나눈다. 모양이 다르면(null) 문장 그대로 보여 준다 */
+export function priorityRows(text: string) {
+  const list = /^(?:결항으로 다시 확인할|새 도착 시각 전에 이미 시작되거나 마감되는) 일정: (.+)$/.exec(text)?.[1]
+  const rows = list?.split(/(?<=\)) · /).map(x => /^(?:(\d\d\/\d\d) )?(\d\d:\d\d) (.+?)\((.+)\)$/.exec(x))
+  return rows?.length && rows.every(m => !!m) ? rows.map(m => ({ time: [m![1], m![2]].filter(Boolean).join(' '), name: m![3], todo: m![4] })) : null
+}
+
+export function Priority({ text }: { text: string }) {
+  const rows = priorityRows(text)
+  if (!rows) return <p>{text}</p>
+  return <ul className="divide-y divide-line">
+    {rows.map(x => <li key={x.time + x.name} className="py-2.5 first:pt-0 last:pb-0">
+      <b className="tabular-nums">{x.time} {x.name}</b>
+      <p className="text-sub">{x.todo}</p>
+    </li>)}
+  </ul>
+}
+
+/** 항공사 메일 한 통의 결론 한 줄 */
+export function flightHeadline(n: NonNullable<Monitor['notice']>) {
+  if (n.cancelled) return `${n.flight} 결항 안내를 받았어요`
+  if (n.unclear || !n.after) return `${n.flight} 변경 내용을 확인해 주세요`
+  const time = n.after.slice(11, 16)
+  const diff = n.before ? Date.parse(n.after) - Date.parse(n.before) : 0
+  const day = n.before && n.before.slice(0, 10) !== n.after.slice(0, 10) ? `${+n.after.slice(5, 7)}월 ${+n.after.slice(8, 10)}일 ` : ''
+  return diff ? `${n.flight} 도착이 ${day}${time}으로 ${diff > 0 ? '늦어졌어요' : '앞당겨졌어요'}` : `${n.flight} 도착 예정 ${time}`
+}
+
+/** brief: 도착 시각과 위험을 이미 보여 주는 화면(홈·내 일정)에서는 한 편의 지연을 되풀이하지 않는다. 자세한 안내는 루티에 둔다.
+ *  items: 주의가 어느 일정의 것인지 이름을 붙인다. untitled: 접힌 줄이 이미 제목을 보여 주면 되풀이하지 않는다 */
+export function FlightNotice({ monitor, skip, items = [], untitled = false, brief = false }: {
+  monitor: Monitor; skip?: Monitor['notice']; items?: { id: string; name?: string }[]; untitled?: boolean; brief?: boolean
+}) {
+  const all = flightNotices(monitor)
+  const notices = all.filter(n => n !== skip && (!brief || all.length > 1 || n.cancelled || n.unclear || !n.after))
   const status = flightStatus(monitor)
   return <>
-    {!notices.length && status && <p role="status" className="box my-2 text-sm">{status}</p>}
-    {notices.map(notice => <section key={notice.flight_id ?? notice.flight} role="status" className="box my-2 text-sm">
-      <b>항공사 메일 · {notice.flight} {notice.cancelled ? '결항 안내' :
-        notice.unclear || !notice.after ? '변경 내용 확인 필요' : '도착 예정 ' + notice.after.slice(5, 16).replace('T', ' ')}</b>
-      {notice.priority && <p className="mt-1">{notice.priority}</p>}
-      {!!Object.keys(notice.warnings ?? {}).length &&
-        <p className="mt-1 text-warn">{[...new Set(Object.values(notice.warnings!))].join(' · ')}</p>}
-    </section>)}
+    {!all.length && !skip && status && <p role="status" className="sub">{status}</p>}
+    {notices.map(notice => {
+      const listed = notice.priority ? priorityRows(notice.priority)?.length ?? 0 : 0
+      const covered = listed >= Object.keys(notice.warnings ?? {}).length // 결항으로 확인할 일정이 목록에 다 있다
+      const warnings = [...new Set(Object.entries(notice.warnings ?? {})
+        .map(([id, text]) => ({ name: items.find(i => i.id === id)?.name, text: plainWarning(text) }))
+        // 먼저 할 일 목록이 이미 짚은 '도착 전에 지나는 일정'은 되풀이하지 않는다
+        .filter(w => !notice.priority || !priorityRows(notice.priority) || !(w.text.startsWith('도착 전에') || (covered && w.text.startsWith('비행기가 결항'))))
+        .map(w => w.name ? `${w.name} · ${w.text}` : w.text))]
+      return <section key={notice.flight_id ?? notice.flight} role="status" className="box text-sm">
+      {!(untitled && notices.length === 1) && <b className="mb-2 block text-base">{flightHeadline(notice)}</b>}
+      {notice.priority && <Priority text={notice.priority} />}
+      {warnings.map(w => <p key={w} className="mt-1 text-warn">{w}</p>)}
+    </section>})}
   </>
 }

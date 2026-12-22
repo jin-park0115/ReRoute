@@ -13,11 +13,6 @@ const TRANSPORT = [
   { value: 'limousine', label: '리무진' }, { value: 'public', label: '대중교통' },
 ] as const
 const BAG = [{ value: true, label: '있음' }, { value: false, label: '없음' }, { value: null, label: '모름' }]
-const NOTIFY = [
-  { value: 'app', label: '앱 알림' },
-  { value: 'email', label: '메일', disabled: true, note: '준비 중' },
-  { value: 'sms', label: '문자', disabled: true, note: '준비 중' },
-] as const
 const BUFFER = [0, 15, 30].map((value) => ({ value, label: value ? `${value}분` : '없음' }))
 const STYLE = [{ value: 'compare', label: '후보를 비교할게요' }, { value: 'pick', label: '루티가 골라 줘요' }] as const
 const BUDGET_CHIPS = [10000, 30000, 50000]
@@ -41,7 +36,7 @@ function nowText(t: OnboardingTrip, trip: Trip) {
   const id = p?.status === 'rejected' ? t.preferences_log.at(-1)?.chosen : p?.alternative_id
   const name = id && (trip.alternatives.find((a) => a.id === id)?.name ?? id.replace('ALT-FLIGHT-', ''))
   if (!p || p.status === 'withdrawn' || p.status === 'expired' || !name) return { label: '지금 추천', name: '없음', note: '지금 추천할 이동 방법이 없어요.' }
-  return p.status === 'pending_approval' ? { label: '이 설정으로 추천해요', name, note: '설정을 바꿔 저장하면 추천을 다시 계산해요.' }
+  return p.status === 'pending_approval' ? { label: '이 설정으로 추천해요', name, note: '설정을 바꾸면 추천도 다시 골라 드려요.' }
     : { label: '이미 정한 이동 방법', name, note: '설정을 바꿔도 이미 정한 방법은 그대로예요.' }
 }
 type Props = PageProps & { toast: (t: string) => void }
@@ -77,7 +72,7 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
     return (
       <>
         <h1 className="mb-4">여행 설정</h1>
-        <p className="sub">이 장면에는 설정 정보가 없어요.</p>
+        <p className="sub">바꿀 수 있는 설정이 없어요.</p>
         <BottomBar page="settings" go={go} />
       </>
     )
@@ -109,7 +104,7 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
       }
       const { label, name } = nowText(t, trip)
       const synced = r.sync(t)
-      toast(synced ? `저장했어요 · ${label}: ${name}` : '저장했어요 · 지금 보는 화면의 추천은 그대로예요')
+      toast(synced ? `저장했어요 · ${label}: ${name}` : '저장했어요 · 지금 추천은 그대로예요')
       onSaved(t)
       setSaving(null)
     } catch {
@@ -131,18 +126,18 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
       )}
 
       <section className="box">
-        <Field label="추가 비용 상한" hint="일정이 바뀔 때 이동에 더 써도 되는 금액이에요.">
+        <Field label="더 써도 되는 비용" hint="일정이 바뀌었을 때 이동에 더 쓸 수 있는 금액이에요.">
           <div className="flex items-center gap-2">
-            <input type="number" inputMode="numeric" min={0} step={1000} aria-label="추가 비용 상한(원)"
+            <input type="number" inputMode="numeric" min={0} step={1000} aria-label="더 써도 되는 비용(원)"
               value={draft.max_extra_cost}
               onChange={(e) => set('max_extra_cost', Math.max(0, Math.floor(Number(e.target.value) || 0)))}
-              className="min-h-11 w-36 rounded-xl border border-field bg-white px-3 text-right tabular-nums" />
+              className="field w-36 text-right tabular-nums" />
             <span className="text-sm">원</span>
           </div>
           <div className="mt-2 flex gap-2">
             {BUDGET_CHIPS.map((n) => (
               <button key={n} type="button" aria-pressed={draft.max_extra_cost === n} onClick={() => set('max_extra_cost', n)}
-                className={`min-h-9 rounded-full px-3 text-[13px] font-semibold ${draft.max_extra_cost === n ? 'bg-chosen-bg text-chosen ring-2 ring-chosen' : 'bg-chip'}`}>{won(n)}</button>
+                className={`min-h-11 rounded-full px-4 text-sm font-semibold ${draft.max_extra_cost === n ? 'bg-chosen-bg text-chosen ring-2 ring-chosen' : 'bg-chip'}`}>{won(n)}</button>
             ))}
           </div>
         </Field>
@@ -153,13 +148,13 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
         <Field label="위탁 수하물">
           <Choice name="위탁 수하물" value={draft.checked_bag} onChange={(b) => set('checked_bag', b)} items={BAG} />
         </Field>
-        <Field label="선호 이동 수단" hint="조건을 넘는 대안 중에서 먼저 추천해요.">
+        <Field label="선호 이동 수단" hint="조건에 맞는 방법 중에서 먼저 추천해요.">
           <Choice name="선호 이동 수단" value={draft.preferred_transport} items={[...TRANSPORT]}
             onChange={(t) => set('preferred_transport', t)} />
         </Field>
         <Field label="짐·항공편">
-          <Toggle label="짐이 무거워요 (대중교통 제외)" checked={draft.heavy_luggage} onChange={(b) => set('heavy_luggage', b)} />
-          <Toggle label="대체 항공편도 찾아 주세요" checked={draft.allow_flight_change}
+          <Toggle label="짐이 무거워요 (대중교통은 빼 주세요)" checked={draft.heavy_luggage} onChange={(b) => set('heavy_luggage', b)} />
+          <Toggle label="다른 항공편도 찾아 주세요" checked={draft.allow_flight_change}
             onChange={(b) => set('allow_flight_change', b)} />
         </Field>
         {server && (
@@ -172,9 +167,6 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
             </Field>
           </>
         )}
-        <Field label="알림 방식">
-          <Choice name="알림 방식" value={draft.notify_by} items={[...NOTIFY]} onChange={(n) => set('notify_by', n)} />
-        </Field>
       </section>
 
       {changed && !server && (
@@ -189,13 +181,13 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
               </p>
               {after.rec && <p className="sub tabular-nums">{altCost(after.rec)} · {altArrival(after.rec, after.tz)}</p>}
               {after.excluded.map((a) => (
-                <small key={a.id} className="mt-1.5 block text-xs text-sub">{altName(trip, a)} 제외: {a.reason}</small>
+                <small key={a.id} className="mt-1.5 block text-[13px] text-sub">{altName(trip, a)} · {a.reason}</small>
               ))}
             </div>
           ) : (
             <div className="box mt-0">
-              <p className="text-[15px] font-bold">이 조합은 시연 기록이 없어요</p>
-              <p className="sub">기록을 미리 만들어 둔 조합만 바꿔 볼 수 있어요.</p>
+              <p className="text-[15px] font-bold">이 설정은 미리 볼 수 없어요</p>
+              <p className="sub">체험용 여행에서는 일부 설정만 바꿔 볼 수 있어요.</p>
             </div>
           )}
         </section>
@@ -210,7 +202,7 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
         </>
       ) : (
         <button type="button" className="primary" disabled={!match || !!r.busy} onClick={apply}>
-          {match ? '이대로 바꾸기　→' : '시연 기록에 없는 조합이에요'}
+          {match ? '이대로 바꾸기' : '다른 설정을 골라 주세요'}
         </button>
       )} />
     </>

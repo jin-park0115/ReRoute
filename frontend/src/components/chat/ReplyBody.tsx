@@ -1,5 +1,6 @@
 import { Clock3, Info } from 'lucide-react'
-import type { Part } from '../../services/chatText'
+import { sayExamples, type Part } from '../../services/chatText'
+import { Emphasis } from './Emphasis'
 import type { ChatMessage } from '../../types/records'
 
 // 저장된 예전 답변은 모든 인용이 원문과 일치할 때만 중복 표기를 걷어낸다.
@@ -65,26 +66,40 @@ export function prepareReply(message: ChatMessage) {
 }
 
 // HTML과 임의 링크는 해석하지 않고, 검증된 지도 링크만 활성화한다.
-const emphasis = /(\*\*[^*\n]+\*\*|\b\d{1,2}:\d{2}(?:\s*[~–-]\s*\d{1,2}:\d{2})?|\d+분 전|\d[\d,]*(?:만)? ?원)/g
-
 function Inline({ parts }: { parts: Part[] }) {
   return parts.map((part, k) => typeof part === 'string'
-    ? part.split(emphasis).map((word, i) => i % 2
-      ? <strong key={i}>{word.startsWith('**') ? word.slice(2, -2) : word}</strong> : word)
-    : <a key={k} href={part.href} target="_blank" rel="noopener noreferrer" className="text-primary underline">지도에서 보기</a>)
+    ? <Emphasis key={k} text={part} />
+    : <a key={k} href={part.href} target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">지도에서 보기</a>)
 }
 
-export function ReplyBody({ lines, booking, checkin }: {
+function Items({ items }: { items: Part[][] }) {
+  return <ul className="list-disc space-y-2 pl-5 marker:text-mute">{items.map((parts, i) => <li key={i}><Inline parts={parts} /></li>)}</ul>
+}
+
+/** 한 덩어리로 온 긴 문단은 첫 문장을 앞세우고 나머지 문장을 항목으로 나눈다. 글자는 바꾸지 않는다 */
+export function splitLong(lines: Part[][]): Part[][] {
+  return lines.flatMap(parts => {
+    const text = parts.length === 1 && typeof parts[0] === 'string' ? parts[0] : ''
+    if (text.length < 90 || /^(#{1,3}|[-•*]|\d+[.)])\s/.test(text)) return [parts]
+    const [lead, ...rest] = text.split(/(?<=[요다까][.!?]) +/)
+    return rest.length < 2 ? [parts] : [[lead], ...rest.map(t => ['- ' + t])]
+  })
+}
+const SHOWN = 4 // 목록은 여기까지 먼저 보이고 나머지는 펼쳐 본다
+
+export function ReplyBody({ lines: raw, booking, checkin, onExample }: {
   lines: Part[][]
+  onExample?: (text: string) => void
   booking?: boolean
   checkin?: ReturnType<typeof prepareReply>['checkin']
 }) {
+  const lines = splitLong(raw)
   const blocks: (React.ReactElement | Part[][] | { heading: string; items: Part[][] })[] = []
   const lead = lines.findIndex(parts => parts.length > 0)
   if (checkin) blocks.push(
     <div key="checkin" className="space-y-1">
       <p className="text-[17px] font-bold">{checkin.hotel && checkin.hotel + ' '}체크인은 <strong>{checkin.time}까지</strong> 가능해요.</p>
-      <p className="flex items-center gap-2 tabular-nums"><Clock3 aria-hidden size={16} className="text-primary" />{checkin.range}</p>
+      <p className="flex items-center gap-2 tabular-nums"><Clock3 aria-hidden size={16} className="text-icon" />{checkin.range}</p>
       <p className="text-sm text-sub">예약 당시 기준</p>
     </div>
   )
@@ -102,21 +117,32 @@ export function ReplyBody({ lines, booking, checkin }: {
       items.push(content)
     } else {
       items = undefined
+      const say = parts.length === 1 && typeof first === 'string' && sayExamples(first)
+      if (say) {
+        blocks.push(<div key={i}>
+          <p><Inline parts={[say.lead]} /></p>
+          <ul aria-label="이렇게 말해 보세요" className="mt-2.5 flex flex-wrap gap-2">{say.examples.map(e => <li key={e}>{onExample
+            ? <button type="button" onClick={() => onExample(e)} className="min-h-11 rounded-2xl border border-field bg-white px-3.5 py-2 text-left text-[15px] font-medium leading-snug hover:bg-surface">{e}</button>
+            : <span className="block rounded-2xl bg-chip px-3.5 py-2 text-[15px] leading-snug">{e}</span>}</li>)}</ul>
+        </div>)
+        continue
+      }
       if (first === '## 예시 기준' || first === '## 참고 사항') {
         items = []
         blocks.push({ heading: first.slice(3), items })
         continue
       }
       if (parts.length) blocks.push(marker
-        ? <h3 key={i} className="flex items-center gap-1.5 font-bold"><Info aria-hidden size={16} className="shrink-0 text-primary" /><Inline parts={content} /></h3>
+        ? <h3 key={i} className="flex items-center gap-1.5 font-bold"><Info aria-hidden size={16} className="shrink-0 text-icon" /><Inline parts={content} /></h3>
         : <p key={i} className={!checkin && i === lead && (booking !== undefined || lines.length > 1) && String(first).length <= 65 ? "mb-1 text-[17px] font-bold leading-snug" : undefined}><Inline parts={content} /></p>)
     }
   }
-  return <div className="space-y-4 [&_strong]:text-primary text-pretty text-base leading-[1.65] break-keep [overflow-wrap:anywhere] [&_h3]:mb-1.5">
+  return <div className="space-y-4 text-pretty text-base leading-[1.65] break-keep [overflow-wrap:anywhere] [&_h3]:mb-1.5">
     {blocks.map((block, k) => Array.isArray(block)
-      ? <ul key={`list-${k}`} className="list-disc space-y-2 pl-5 marker:text-primary">
-          {block.map((parts, i) => <li key={i}><Inline parts={parts} /></li>)}
-        </ul>
+      ? <div key={`list-${k}`}>
+          <Items items={block.length > SHOWN + 1 ? block.slice(0, SHOWN) : block} />
+          {block.length > SHOWN + 1 && <details className="fold"><summary>{block.length - SHOWN}개 더 보기</summary><Items items={block.slice(SHOWN)} /></details>}
+        </div>
       : 'heading' in block
         ? booking && block.items.length > 0 && block.items.every(parts =>
             parts.length === 1 && typeof parts[0] === 'string' && /^(도착 후 출구까지 위탁 수하물이|제주공항에서는 도착층 5번 게이트)/.test(parts[0]))
@@ -126,9 +152,10 @@ export function ReplyBody({ lines, booking, checkin }: {
             </details>
           : <section key={k} className="rounded-2xl bg-[#f4f7f7] p-4">
             <h3 className="flex items-center gap-1.5 text-sm font-bold text-sub">
-              <Info aria-hidden size={16} />알아두세요{block.heading === '예시 기준' && ' · 예시 기준'}
+              <Info aria-hidden size={16} />알아두세요
             </h3>
-            <ul className="list-disc space-y-2 pl-5 marker:text-primary">
+            {block.heading === '예시 기준' && <p className="mb-1.5 text-[13px] text-sub">일반적인 기준이에요. 예약한 곳의 규정을 확인해 주세요.</p>}
+            <ul className="list-disc space-y-2 pl-5 marker:text-mute">
               {block.items.map((parts, i) => <li key={i}><Inline parts={parts} /></li>)}
             </ul>
           </section>

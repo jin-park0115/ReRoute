@@ -4,9 +4,9 @@ import re
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from reroute.agent.booking_extract import Card, hhmm
+from reroute.agent.booking_extract import Card, hhmm, times
 from reroute.pipeline.gmail import _date
-from reroute.tools.timeutil import local_time, parse_aware
+from reroute.tools.timeutil import parse_aware
 from reroute.types import Item, TripState
 
 RENTAL_CLOSES = "21:00"  # 렌터카 예약 메일에 영업 마감이 없을 때 쓰는 값(팀 결정)
@@ -42,12 +42,15 @@ def build_trip(template: TripState, cards: list[Card], selected: dict[str, dict[
         if not anchor:
             raise ValueError(f"{card.title}의 시각을 확인해 주세요.")
         original = parse_aware(anchor).astimezone(ZoneInfo(template.tz))
-        day = _date(values.get("date", ""), original) if "date" in edits else original.date()
+        read = [hhmm(card.values[k].value) if k in card.values else None for k in ("time", "deadline")]
+        shown = next((t for t in times(original.date(), *read, template.tz) if t), original)
+        # "밤 12시"·새벽 마감은 예약일 다음 날로 읽혔다: 메일에 적힌 예약일로 되돌려 다시 계산한다
+        day = _date(values.get("date", ""), original) if "date" in edits else original.date() - (shown.date() - original.date())
         if not day:
             raise ValueError(f"{card.title}의 날짜를 확인해 주세요.")
         try:
-            at = local_time(day, hhmm(values.get("time")) or "", template.tz) if card.at else None
-            deadline = local_time(day, hhmm(values.get("deadline")) or "", template.tz) if card.deadline else None
+            at, deadline = times(day, (hhmm(values.get("time")) or "?") if card.at else None,
+                                 (hhmm(values.get("deadline")) or "?") if card.deadline else None, template.tz)
         except (ValueError, TypeError):
             raise ValueError(f"{card.title}의 시각 형식을 확인해 주세요.") from None
         title = values.get("title", card.title)
@@ -90,7 +93,8 @@ def build_trip(template: TripState, cards: list[Card], selected: dict[str, dict[
             if not personal and not match_named:  # 로컬 시연에서만 마감 가정값 사용
                 item.opens, item.closes = None, RENTAL_CLOSES
             if deadline:
-                item.closes = deadline.strftime("%H:%M")
+                # 자정을 넘긴 마감은 "24:00"으로 둔다: "00:00"·"01:00"이면 그날 새벽에 닫은 것으로 계산된다
+                item.closes = "24:00" if deadline.date() > day else deadline.strftime("%H:%M")
         elif card.kind == "hotel":
             if not deadline:
                 raise ValueError("숙소 체크인 마감이 필요해요.")

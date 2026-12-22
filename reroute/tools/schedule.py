@@ -15,6 +15,7 @@ from reroute.types import Item, TripState
 
 EDITABLE = {"appointment"}  # 사용자가 정한 일정. 나머지는 업체 예약
 TIMED = {"appointment", "ticket"}  # 시각이 있어 겹침을 보는 일정
+LATE_NIGHT_H = 6  # 체크인 마감을 이만큼 넘겨 시작하면 그날 밤이 아니라 다음 날 일정이다
 DEFAULT_MIN = 60  # shortcut: 길이를 모르는 일정은 60분으로 본다, 입장권 체류 시간이 데이터에 생기면 그 값을 쓴다
 
 
@@ -27,6 +28,7 @@ class Result:
     at_risk: list[str] = field(default_factory=list)
     conflicts: list["Conflict"] = field(default_factory=list)  # 바꿀 수는 있지만 알릴 충돌(blocking=False)
     risk_note: str = ""  # Slack 확인 카드에도 같은 도착 근거를 보여 준다.
+    knock_on: str = ""  # 이어지는 일정에 생기는 문제(message에도 들어 있다)
 
 
 def _local(at: str | datetime, state: TripState) -> datetime:
@@ -36,6 +38,12 @@ def _local(at: str | datetime, state: TripState) -> datetime:
 def _span(item: Item, state: TripState) -> tuple[datetime, datetime]:
     start = _local(item.at, state)
     return start, add_minutes(start, getattr(item, "duration_min", None) or DEFAULT_MIN)
+
+
+def assumed_stay(item: Item) -> bool:
+    """머무는 시간을 사용자나 예약이 정한 적이 없어 60분으로 본 일정인지. 채팅·화면으로 추가하면 60분이 저장된다."""
+    stay = getattr(item, "duration_min", None)
+    return item.type in TIMED and (not stay or (getattr(item, "added_by", None) == "chat" and stay == DEFAULT_MIN))
 
 
 @dataclass
@@ -58,12 +66,14 @@ def _next_hotels(state: TripState, item: Item, start: datetime) -> list[Item]:
     if item.id in state.plan:
         after = state.plan[state.plan.index(item.id) + 1:]
         nxt = next((h for pid in after for h in hotels if h.id == pid), None)
-        return [nxt] if nxt else []
+        # plan은 시각을 바꿔도 그대로다: 다음 날로 옮긴 일정을 전날 체크인과 비교하지 않는다
+        return [nxt] if nxt and as_utc(start) < as_utc(add_minutes(_local(nxt.checkin_until, state), LATE_NIGHT_H * 60)) else []
     return [h for h in hotels if as_utc(start) < as_utc(parse_aware(h.checkin_until))]
 
 
 def _hotel_conflicts(state: TripState, item: Item, start: datetime, end: datetime) -> list[Conflict]:
     out = []
+    guess = f"{DEFAULT_MIN}분 머문다고 보면 " if assumed_stay(item) else ""
     for hotel in _next_hotels(state, item, start):
         name, deadline = getattr(hotel, "name", hotel.id), _local(hotel.checkin_until, state)
         leg = next((leg for leg in state.legs if leg.get("from") == item.id and leg.get("to") == hotel.id), None)
@@ -72,7 +82,7 @@ def _hotel_conflicts(state: TripState, item: Item, start: datetime, end: datetim
             if as_utc(end) > as_utc(deadline):
                 over = _mins(end, deadline)
                 out.append(Conflict("hotel_deadline", hotel.id, over,
-                                    f"{name} 체크인 마감({deadline:%H:%M})보다 {over}분 늦게 끝나요.", False))
+                                    f"{guess}{name} 체크인 마감({deadline:%H:%M})보다 {over}분 늦게 끝나요.", False))
             else:
                 out.append(Conflict("travel_unknown", hotel.id, 0,
                                     f"{name}까지 이동 시간을 몰라 체크인 마감({deadline:%H:%M})에 맞는지는 확인이 필요해요.", False))
@@ -81,7 +91,7 @@ def _hotel_conflicts(state: TripState, item: Item, start: datetime, end: datetim
         if as_utc(arrive) > as_utc(deadline):
             over = _mins(arrive, deadline)
             out.append(Conflict("hotel_deadline", hotel.id, over,
-                                f"{end:%H:%M}에 끝나고 {name}까지 {travel}분이라 체크인 마감({deadline:%H:%M})보다 {over}분 늦어요.",
+                                f"{guess}{end:%H:%M}에 끝나고 {name}까지 {travel}분이라 체크인 마감({deadline:%H:%M})보다 {over}분 늦어요.",
                                 False))
     return out
 
@@ -143,6 +153,15 @@ def _check(state: TripState, item: Item, now: datetime) -> str | None:
     return next((c.step for c in conflicts(state, item, now) if c.blocking), None)
 
 
+def _knock_on(before: TripState, after: TripState, item_id: str, found: list[Conflict], note: str) -> str:
+    """이어지는 일정에 생기는 문제. 이미 경고한 일정은 되풀이하지 않는다."""
+    # knock_on이 이 모듈의 시각 계산을 쓴다(순환 참조 방지)
+    from reroute.tools import knock_on
+
+    told = {c.other_id for c in found if c.kind != "travel_unknown"} | ({item_id} if note.endswith(LATE_NOTE) else set())
+    return knock_on.text(before, after, {item_id}, told)
+
+
 def _plan_flights(state: TripState) -> list[Item]:
     """일정(plan·legs)에 연결된 편. 하나로 정해지지 않으면 모든 편을 본다(위험이 해소됐다고 단정하지 않게)."""
     flights = [i for i in state.items if i.type == "flight" and i.status != "cancelled"]
@@ -167,9 +186,11 @@ def _latest_after(state: TripState, flight: Item) -> str:
 
 
 def _impact(state: TripState):
-    """지금 알고 있는 도착 시각으로 다시 계산(propagate_delay 규칙 그대로). 편이 여럿이면 위험을 합친다."""
+    """지금 알고 있는 도착 시각으로 다시 계산(propagate_delay 규칙 그대로). 편이 여럿이면 위험을 합친다.
+    60분 가정으로만 늦는 일정도 넣는다: 그런 시각을 추천하거나 '위험이 사라졌다'고 하지 않게."""
     impacts = [calc.impact_for_flight(state, flight, _latest_after(state, flight))
                for flight in _plan_flights(state)]
+    impacts = [i.model_copy(update={"at_risk": list(dict.fromkeys(i.at_risk + calc.assumed_late(i)))}) for i in impacts]
     if len(impacts) <= 1:
         return impacts[0] if impacts else None
     merged = impacts[0].model_copy(deep=True)
@@ -180,15 +201,27 @@ def _impact(state: TripState):
     return merged
 
 
+LATE_NOTE = " 지각 위험이 있어요."
+
+
 def _risk_note(before: TripState, after: TripState, item_id: str) -> tuple[str, list[str]]:
     old, new = _impact(before), _impact(after)
     if new is None:
         return "", []
     exit_at = new.new_times.get("airport_exit")
-    if item_id in new.at_risk:
-        when = f" 공항 출발 {_local(exit_at, after):%H:%M}보다 이르러" if exit_at else ""
-        return f"{when} 지각 위험이 있어요.", new.at_risk
     item = next((i for i in after.items if i.id == item_id), None)
+    # 공항에서 바로 가면 맞지만 앞 일정을 거치면 늦는 경우는 이어지는 일정 안내(knock_on)가 까닭을 말한다
+    # 공항에서 나오는 시각을 모를 때도 마찬가지다
+    at = getattr(item, "at", None) and _local(item.at, after)
+    direct = bool(exit_at) and not (at and as_utc(exit_at) <= as_utc(at))
+    if item_id in new.at_risk and direct:
+        depart = _local(exit_at, after)
+        # 비행기를 타기 전 약속은 도착 지연 때문에 못 간다고 단정하지 않는다
+        if not at or any(as_utc(at) < as_utc(getattr(f, "depart", None) or f.arrive) for f in _plan_flights(after)):
+            return f" 공항 출발 {depart:%H:%M}보다 이르러{LATE_NOTE}", new.at_risk
+        day = "" if at.date() == depart.date() else "%m/%d "
+        return (f" {at:%H:%M}에는 갈 수 없어요. 공항에서 {depart:{day}%H:%M}에 나올 예정이에요. "
+                "그 뒤 시각으로 다시 정해 주세요."), new.at_risk
     if exit_at and item and item.type == "appointment" and getattr(item, "at", None):
         depart = _local(exit_at, after)
         at = _local(item.at, after)
@@ -207,9 +240,14 @@ def _risk_note(before: TripState, after: TripState, item_id: str) -> tuple[str, 
                 if detail:
                     return detail, [*new.at_risk, *risks]
             return note + " 약속 장소까지 제시간에 도착할 수 있는지 확인해 주세요.", new.at_risk
-    if old and item_id in old.at_risk:
+    if old and item_id in old.at_risk and item_id not in new.at_risk:
         return " 지각 위험이 사라져요.", new.at_risk
     return "", new.at_risk
+
+
+def confirm_ask(r: Result, item_id: str, verb: str = "바꿀까요") -> str:
+    """확인 카드의 마지막 질문. 지킬 수 없는 시각이면 권하는 말로 들리지 않게 '그래도'를 붙인다."""
+    return f"{'그래도 ' if item_id in r.at_risk else ''}이렇게 {verb}?"
 
 
 def edit_item(state: TripState, item_id: str, changes: dict[str, Any], now: datetime,
@@ -246,8 +284,9 @@ def edit_item(state: TripState, item_id: str, changes: dict[str, Any], now: date
     copy.schedule_log = [*getattr(copy, "schedule_log", []), {"item_id": item_id, "before": item.at, "after": target.at}]
     note, risks = _risk_note(state, copy, item_id)
     day = "%m/%d " if old.date() != new_at.date() else ""
-    return Result(True, f"{name}: {old:{day}%H:%M} → {new_at:{day}%H:%M}.{note}{warning_text(found)}", copy,
-                  at_risk=risks, conflicts=found, risk_note=note)
+    after = _knock_on(state, copy, item_id, found, note)
+    return Result(True, f"{name}: {old:{day}%H:%M} → {new_at:{day}%H:%M}.{note}{warning_text(found)}{after}", copy,
+                  at_risk=risks, conflicts=found, risk_note=note, knock_on=after)
 
 
 def remove_item(state: TripState, item_id: str) -> Result:
@@ -270,7 +309,7 @@ def remove_item(state: TripState, item_id: str) -> Result:
 def add_item(state: TripState, fields: dict[str, Any], now: datetime) -> Result:
     """fields: name, at(ISO), duration_min(기본 60), opens·closes(선택). 새 id는 USR-n."""
     if not fields.get("name") or not fields.get("at"):
-        return Result(False, "추가할 일정의 이름과 시각을 알려 주세요. 예: '내일 10시 카페 추가해줘'")
+        return Result(False, "추가할 일정의 이름과 시각을 알려 주세요. 예: '내일 오전 10시 카페 추가해줘'")
     # 같은 건 맞추기 규칙(docs/schedule-sources-scenarios.md G)
     from reroute.pipeline import booking_sync
 
@@ -282,7 +321,8 @@ def add_item(state: TripState, fields: dict[str, Any], now: datetime) -> Result:
     n = 1 + sum(1 for i in state.items if i.id.startswith("USR-"))
     item = Item(id=f"USR-{n}", type="appointment", name=fields["name"], at=_local(fields["at"], state).isoformat(),
                 duration_min=fields.get("duration_min") or DEFAULT_MIN, location=fields.get("location"),
-                added_by="chat", **{k: fields[k] for k in ("opens", "closes") if fields.get(k)})
+                added_by="chat", **{k: fields[k] for k in ("opens", "closes", "place_id", "place_category", "place_near",
+                                                                "kakao", "coords", "place_coords") if fields.get(k)})
     copy = state.model_copy(deep=True)
     copy.items.append(item)
     found = conflicts(copy, item, now)
@@ -292,5 +332,6 @@ def add_item(state: TripState, fields: dict[str, Any], now: datetime) -> Result:
     note, risks = _risk_note(state, copy, item.id)
     if found_dup:
         note += booking_sync.duplicate_note(found_dup[1], state.tz)
-    return Result(True, f"{item.name}: {_local(item.at, state):%m/%d %H:%M} 추가.{note}{warning_text(found)}", copy,
-                  at_risk=risks, conflicts=found, risk_note=note)
+    after = _knock_on(state, copy, item.id, found, note)
+    return Result(True, f"{item.name}: {_local(item.at, state):%m/%d %H:%M} 추가.{note}{warning_text(found)}{after}", copy,
+                  at_risk=risks, conflicts=found, risk_note=note, knock_on=after)

@@ -226,12 +226,16 @@ def read_booking(mail: gmail.Mail) -> bx.Reading | None:
     when = rf"(?:{label})(?:\s*일시)?\s*[:：]?\s*"
     day = r"(?:\d{4}년\s*)?\d{1,2}월\s*\d{1,2}일|[A-Za-z]{3,9}\s+\d{1,2}(?:,?\s+\d{4})?"
     date = field(when + f"({day})")
-    time = field(when + f"(?:{day})" + r"\s+(\d{1,2}:\d{2})\b(?!\s*[ap]m)")
+    # 시각 한 개: "14:30"·"오후 2:30"·"오후 2시 30분"·"2:30 PM". 오전·오후 읽기는 bx.hhmm이 한다("8시"처럼 모르면 읽지 않는다)
+    one = r"(?:(?:오전|오후|저녁|밤|낮|점심|새벽|아침)\s*)?\d{1,2}(?::\d{2}|시(?!간)(?:\s*(?:\d{1,2}\s*분|반))?)(?:\s*[ap]\.?m\b\.?)?|정오|자정"
+    time = field(when + f"(?:{day})" + rf"\s+({one})")
     # 마감: 이름 붙은 줄, 아니면 "체크인 15:00~22:00"·"영업시간: 08:00~21:00"처럼 범위의 끝
-    deadline = (field(r"(?:체크인 마감|영업 종료|인수 마감)\s*[:：]\s*(\d{1,2}:\d{2})")
-                or field(when + f"(?:{day})" + r"\s+\d{1,2}:\d{2}\s*[~\-–]\s*(\d{1,2}:\d{2})")
-                or field(r"(?:영업|운영)\s*시간\s*[:：]\s*\d{1,2}:\d{2}\s*[~\-–]\s*(\d{1,2}:\d{2})"))
-    if not date or not time or (kind == "hotel" and not deadline):
+    deadline = (field(rf"(?:체크인 마감|영업 종료|인수 마감)\s*[:：]\s*({one})")
+                or field(when + f"(?:{day})" + rf"\s+(?:{one})\s*[~\-–]\s*({one})")
+                or field(rf"(?:영업|운영)\s*시간\s*[:：]\s*(?:{one})\s*[~\-–]\s*({one})"))
+    if deadline and not bx.hhmm(deadline.value):
+        deadline = None
+    if not date or not time or not bx.hhmm(time.value) or (kind == "hotel" and not deadline):
         return None
     return bx.Reading(kind=kind, title=title or bx.Value(value=subject[:60], quote=subject[:60]),
                       flight=flight, location=location, date=date, time=time, deadline=deadline)

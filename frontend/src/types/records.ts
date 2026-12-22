@@ -91,11 +91,12 @@ export interface Item {
   chat_edited?: boolean // 화면에서만 붙인다: 시각을 바꾸거나 추가하거나 지운 일정(ServerTrip.schedule_log)
   schedule_change?: '장소 변경' | '시간 변경' | '장소·시간 변경'
   place_coords?: { latitude: number; longitude: number } | null
+  place_id?: string // 장소 추천에서 고른 곳. KAKAO-로 시작하면 카카오 장소 ID
 }
 
 export interface Proposal { source_event_id?: string; proposal_id: string; alternative_id: string; status: ProposalStatus }
 
-export interface Impact { at_risk: string[]; calc_steps: string[]; new_times: Record<string, IsoTime> }
+export interface Impact { at_risk: string[]; calc_steps: string[]; new_times: Record<string, IsoTime>; unconfirmed?: string[] }
 export interface WeatherAdvice {
   // S25 등 기존 녹화에는 기상별 판정 필드가 없다.
   suggested_wind_ms?: number | null
@@ -160,7 +161,7 @@ export interface Alternative {
 
 export interface Draft { kind: DraftKind; text: string; citations: Citation[]; needs_vendor_confirmation: boolean }
 
-export interface DelayImpact { at_risk: string[]; unconfirmed: string[] }
+export interface DelayImpact { at_risk: string[]; unconfirmed: string[]; maybe?: string[] }
 
 export interface Snapshot {
   approved_ride?: {
@@ -329,7 +330,39 @@ export interface UserOptions {
   preferred_transport: 'taxi' | 'limousine' | 'public' | 'any'
   notify_by: 'app' | 'email' | 'sms'
   allow_flight_change: boolean
+  place_interests?: PlaceCategory[] // 온보딩에서 고른 관심사. 서버 기본값 []·normal·any
+  pace?: Pace
+  place_budget?: PriceTier | 'any'
 }
+
+export type PlaceCategory = 'history' | 'art' | 'cafe' | 'food' | 'activity' | 'shopping' | 'sea' | 'nature'
+export type Pace = 'slow' | 'normal' | 'fast'
+export type PriceTier = 'low' | 'mid' | 'high'
+
+/** GET /places/recommendations 한 장. travel_assumed면 이동시간은 시연용 가정값 */
+export interface PlaceRecommendation {
+  id: string
+  name: string
+  location: string
+  category: PlaceCategory
+  price_tier: PriceTier | null
+  duration_min: number
+  travel_min: number | null
+  travel_assumed: boolean
+  source: string
+  opens?: string | null // 방문하는 날의 영업시간(실제 검색일 때만)
+  closes?: string | null
+  hours_known?: boolean // 실제 검색에서 false면 '영업시간 미확인'. 시연 목록에는 없다
+  match: string | null // 맞는 관심사 라벨(예: 카페). 없으면 화면은 아무 말도 하지 않는다
+}
+/** 추천 목록과 지금 고른 속도·예산(일정 추가 화면에서 바꾼다) */
+export interface PlaceTaste { pace: Pace; place_budget: PriceTier | 'any' }
+/** 추천이 어떻게 나왔는지. total: 서버가 찾은 곳. 시연 목록은 available(시간·예산에 맞는 곳),
+ *  실제 검색(live)은 checked(이동시간·영업시간을 조회해 본 곳). need_area면 기준으로 삼을 일정이 없어 지역을 물어야 한다 */
+export interface PlaceInfo {
+  total: number; available?: number; checked?: number; live?: boolean; area?: string | null; need_area?: boolean; reason: string | null
+}
+export interface PlaceRecommendations extends PlaceTaste, PlaceInfo { places: PlaceRecommendation[] }
 
 export interface ScenarioEntry {
   id: string
