@@ -31,6 +31,8 @@ erDiagram
         bigint revision "여행 버전"
         jsonb itinerary "일정, 이동 구간, 처리한 제안"
         jsonb chat_log "루티 대화 순서"
+        jsonb slack_plans "Slack 여행 기획 최근 100건"
+        text slack_plan_writer "기획 쓰기용 임시 키의 해시"
         timestamptz updated_at "최근 저장 시각"
         timestamptz finished_at "종료 시각"
     }
@@ -50,6 +52,7 @@ erDiagram
 - `trip_memory.memory`는 `options`, 거절 이력 `rejections`, 삭제한 제안 ID `cleared`를 담는다. `options`에는 공통 취향 7종, 환승 상한, 운전 가능 여부, 필수 일정, 알림 방식이 들어갈 수 있다. 여행별 지정값은 `overrides`와 `overrides_version`으로 구분한다.
 - `trip_memory.itinerary`는 `trip_id`, `label`, `tz`, `items`, `plan`, `legs`, `scenario_time`, `clock`, `approved`, `settled`를 담는다. `settled`에는 처리가 끝난 제안의 ID, 상태, 대안, 원래 사건과 요청 대상이 남는다. 업체 요청은 일정 항목의 `vendor_proposal_id`와 `vendor_requested_at`으로 회신과 연결한다. 이 안의 `trip_id`는 시나리오 내부 값이다. 다른 테이블에서 참조하는 여행 UUID는 `trip_memory.id`다.
 - `trip_memory.chat_log`는 `id`, `role`, `text`, `at`, `historical_card`, 선택적 `request_id`를 가진 메시지의 배열이다. 같은 사용자라도 제주와 일본의 여행 UUID가 다르면 서로 다른 행에 쌓인다.
+- `trip_memory.slack_plans`는 Slack 감지에서 뽑은 기획의 `event_id`, `day`, `day_label`, `time`, `topic`, `summary`, `who`, `at`, `agreed`, `objected`를 담는다. 사람은 익명 이름이고 대화 원문은 넣지 않는다. 일정 버전 `revision`과 따로 저장한다. 종료된 여행에서는 바꿀 수 없다. [저장 방식](slack-watch.md#연결과-감지)
 - `finished_at`이 비어 있으면 진행 중이다. 종료 시각부터 720시간 뒤 해당 행과 연결된 예약 선택을 삭제한다. [보관 정책과 복원 방법](trip-memory.md)
 
 ## 공항 운항 감시
