@@ -194,6 +194,10 @@ def test_indoor_answer_ends_the_question(trip):
 @pytest.mark.parametrize(("others", "area"), [
     ([], None), ([{"location": "서귀포"}], "서귀포"), ([{"location": "서귀포"}, {"location": "부산"}], None),
     ([{"location": "서귀포"}, {"coords": {"latitude": 37.8, "longitude": 128.9}}], None),  # 예보하지 않는 곳에도 간다
+    ([{"location": "서귀포"}, {"location": "강릉 경포대"}], None),  # 모르는 곳이 적혀 있으면 한 지역이라고 보지 않는다
+    ([{"location": "서귀포"}, {"location": "서울 또는 부산"}], None), ([{"location": "서귀포"}, {"name": "강릉 해변 산책"}], None),
+    ([{"location": "서귀포"}, {"type": "flight", "name": None, "at": None, "arrive": AT}], None),  # 두 도시에 걸친 날
+    ([{"location": "서귀포"}, {}], "서귀포"),  # 장소가 없는 일정은 방해하지 않는다
     ([{"location": "서귀포", "at": NOW + timedelta(days=2)}], None), ([{"location": "서귀포", "status": "cancelled"}], None),
 ])
 def test_plan_without_place_uses_the_only_area_of_that_day(trip, others, area):
@@ -204,6 +208,16 @@ def test_plan_without_place_uses_the_only_area_of_that_day(trip, others, area):
     if area:  # 그날의 지역이 바뀌면 예보 지역도 바꾼다
         api._S["state"].items[1].location = "부산"
         assert [w["area"] for w in c.get("/weather/watch").json()["watches"]] == ["부산"]
+
+
+@pytest.mark.parametrize("place", [
+    {"location": "강릉 경포대"}, {"location": "서울 또는 부산"}, {"name": "서울이나 부산에서 친구와 약속"},
+    {"coords": {"latitude": 37.8, "longitude": 128.9}},
+])
+def test_plan_with_unknown_place_never_borrows_an_area(trip, place):
+    museum = Item(id="O", type="ticket", name="박물관", at=AT, status="booked", location="서귀포")
+    api._S["state"].items[:] = [Item(**{**MEET, **place}), museum]
+    assert trip["client"].get("/weather/watch").json()["watches"] == []
 
 
 def test_time_change_when_rain_stops(trip):

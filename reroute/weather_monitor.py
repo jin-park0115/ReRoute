@@ -145,15 +145,24 @@ def area_for(item) -> str | None:
     return min(found, key=lambda a: " " not in a)
 
 
+def _placed(item) -> bool:
+    """어디인지 적혀 있다. 지역을 알아내지 못했어도 '장소 없음'이 아니다. 항공편은 두 도시에 걸친다."""
+    return bool(item.type == "flight" or routes.point(item) or (getattr(item, "location", None) or "").strip()
+                or any(_named(a, getattr(item, "name", None) or "") for a in open_meteo.AREAS))
+
+
 def _day_area(state, item) -> str | None:
     """장소가 없는 일정은 같은 날 다른 일정이 모두 한 지역일 때만 그 지역으로 본다. 묻는 데만 쓰고 화면에 기준 지역을 적는다."""
     def day(i):
         at = next((v for k in ("at", "arrive", "pickup_at", "checkin_until") if (v := getattr(i, k, None))), None)
         return at and as_utc(at).astimezone(ZoneInfo(state.tz)).date()
-    found = {getattr(i, "weather_area", None) or area_for(i) or (routes.point(i) and "다른 지역")
-             for i in state.items if i.id != item.id and i.status != "cancelled" and day(i) == day(item)}
-    found = {a for a in found if a}
-    return found.pop() if len(found) == 1 and found <= open_meteo.AREAS.keys() else None
+    if _placed(item):
+        return None
+    # 어디인지 모르는 곳(None)이 하나라도 있으면 한 지역이라고 보지 않는다
+    found = {None if i.type == "flight" else getattr(i, "weather_area", None) or area_for(i)
+             for i in state.items if i.id != item.id and i.status != "cancelled" and day(i) == day(item)
+             and (_placed(i) or outdoor(i))}
+    return found.pop() if len(found) == 1 else None
 
 
 def _real(session) -> bool:
@@ -182,7 +191,7 @@ def auto(session) -> bool:
             continue
         ask = not outdoor(item)
         area = None if ask and not unclear(item) else area_for(item)
-        if ask and unclear(item) and not area and not routes.point(item):
+        if ask and unclear(item) and not area:
             area = _day_area(session["state"], item)
         if watch and watch.area == area and ask:
             continue
