@@ -633,6 +633,9 @@ def _initialize(s: dict, scenario_id: str, demo_key: str | None, memory: trip_me
         state.traveler.pop("food_taste", None)
     else:
         state, events = load_scenario_inputs(scenario_id)
+        # 승인 뒤의 Slack 대화는 여기서 처리하지 않고, 화면에서 예제 채널 감지를 시작하면 차례로 들려준다(S34)
+        answered = next((i for i, e in enumerate(events) if e.source == "user"), len(events))
+        s["slack_talk"] = tuple(e for e in events[answered:] if e.source == "slack")
     if archive:
         try:
             archive.restore(state)

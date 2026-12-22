@@ -1,7 +1,6 @@
 """#233 S34: 실제 장소 수치로 지연 → 리무진 승인 → Slack 합의 → 약속 승인까지 이어지는지 확인한다."""
 
-from datetime import datetime
-from threading import Event
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -11,7 +10,7 @@ from eval.check_scenarios import check_scenario
 from eval.grade import grade
 from reroute import api
 from reroute.agent import agent
-from reroute.pipeline import runner, slack, slack_source, slack_watch
+from reroute.pipeline import runner, slack_watch
 from reroute.tools.alternatives import find_alternatives
 from reroute.tools.calc import propagate_delay
 from reroute.tools.loader import (
@@ -47,38 +46,32 @@ def test_budget_and_rejections_change_the_pick(budget, rejected, pick):
     assert {a.id: a.arrive.strftime("%H:%M") for a in options} == {"ALT-TAXI": "21:37", "ALT-LIMO": "22:18"}
 
 
-def test_ride_then_slack_agreement_then_meeting(monkeypatch):
-    for key in ("SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY", "REROUTE_SLACK_LIVE"):
-        monkeypatch.delenv(key, raising=False)
+@pytest.mark.parametrize(("lookback", "counts"), [("now", (1, 2, 3, 4)), ("24h", (2, 3, 4))])
+def test_ride_then_example_channel_then_meeting(monkeypatch, lookback, counts):
+    """실제 그룹 DM은 메시지 날짜가 오늘이라 2027년 약속과 맞지 않는다. 예제 채널이 S34의 대화를 들려준다."""
+    monkeypatch.setenv("REROUTE_SLACK_LIVE", "0")
     monkeypatch.setenv("REROUTE_MODE", "cached")
     monkeypatch.setattr(agent, "make_model", model)
     monkeypatch.setattr(api.tools_read, "_RECORDS", {})
-    session = {"personalized": True}
-    monkeypatch.setattr(api, "_S", session)
-    api._initialize(session, "S34", None)
-    talk = [(e.author, e.text) for e in load_scenario_inputs("S34")[1] if e.source == "slack"]
-    start = int(datetime.fromisoformat("2027-05-24T14:30:00+09:00").timestamp())
-
-    def read(channel, trip, cursor, since, signal, until, *, verified=None):
-        n = cursor or 0
-        if verified is not None:
-            verified.update(f"SLK-{start + i * 60}.000001" for i in range(n))
-        batch = [{"ts": f"{start + i * 60}.000001", "user": who, "text": text}
-                 for i, (who, text) in enumerate(talk[n:n + 1], n)]
-        return slack.to_events(batch, channel.id, trip), n + len(batch)
-
-    monkeypatch.setattr(slack_source, "read", read)
+    monkeypatch.setattr(slack_watch, "Thread", lambda **kw: SimpleNamespace(start=lambda: None))  # 조회는 아래에서 직접 부른다
     with TestClient(api.app) as client:
+        assert client.post("/reset", json={"scenario_id": "S34"}).is_success
+        session = api._S
         ride, = session["state"].proposals
         assert client.post("/approve", json={"proposal_id": ride.proposal_id}).is_success
-        watch = session["slack_watch"] = slack_watch.Watch()
-        watch.channel = slack_source.Channel("C123", "그룹 DM", live=True)
-        watch.signal, watch.started_at, watch.generation = Event(), session["scenario_time"], "test"
-        for _ in talk[:-1]:
-            assert watch.refresh_before_approval(session["state"])
-            # 동의가 하나 나와도 반대가 남아 있으면 확인 카드를 띄우지 않는다
-            assert not [n for n in client.get("/slack/watch").json()["notices"] if "card" in n]
-        assert watch.refresh_before_approval(session["state"])
+        client.post("/slack/watch", json={"action": "select", "value": "제주여행"})
+        ticket = client.get("/slack/watch").json()["ticket"]
+        assert client.post("/slack/watch", json={"action": "start", "value": ticket, "lookback": lookback}).is_success
+        watch = session["slack_watch"]
+
+        def read():
+            watch._read(watch.signal, watch.channel, session["state"], watch.started_at, watch.since)
+            return watch.count
+
+        for count in counts:
+            assert not [n for n in client.get("/slack/watch").json()["notices"] if "card" in n]  # 반대가 남은 동안은 카드가 없다
+            assert read() == count
+        assert read() == 4  # 대화가 끝나면 더 읽을 것이 없다
         notice, = client.get("/slack/watch").json()["notices"]
         reply = client.post("/chat/confirm", json={"card_id": notice["card"]["card_id"], "ok": True})
     assert reply.status_code == 200, reply.text
