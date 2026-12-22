@@ -141,6 +141,12 @@ def fits(m: re.Match, at: datetime) -> bool:
     return minutes % 1440 == clock or either and minutes % 720 == clock % 720
 
 
+def _other_half(m: re.Match, at: datetime) -> bool:
+    """오전·오후를 말하지 않은 "09:30"이 21:30일 수 있는지. 동의를 볼 때(fits)는 쓰지 않는다: "09시 좋아"는 21시 제안에 대한 동의가 아니다."""
+    said = hour24(m)
+    return bool(said) and not m[1] and int(m[2]) <= 12 and (said[0] * 60 + said[1] - at.hour * 60 - at.minute) % 720 == 0
+
+
 _MOVE = re.compile(r"(미루|미뤄|미뤘|미룰|미룬|미룸|늦추|늦춰|늦췄|늦출|늦춘|늦춤)|(?:당기|당겨|당겼|당길|당긴|당김|땡기|땡겨|땡겼|땡김)")
 _TO_CLOCK = re.compile(CLOCK + r"\s*(?:으로|로|까지|쯤|에)*\s*(?:좀|더|만)?\s*$")
 
@@ -152,7 +158,8 @@ def against(text: str, at: datetime, old: datetime) -> bool:
     moves = list(_MOVE.finditer(text))
     if near := [(m, c) for m in moves if (c := _TO_CLOCK.search(text[:m.start()]))]:
         # 시각 바로 뒤의 말이 먼저다. 요청이 둘이면("약속 20시로 당기고 렌터카 21시로 미뤄줘") 이 시각에 붙은 말만 본다
-        said = [m for m, c in near if fits(c, at)]
+        # "09:30"도 이미 지났으면 21:30으로 읽는다(chat.halves). 읽은 시각이 그대로 맞는 말이 없으면 12시간 다른 말까지 같은 시각으로 본다
+        said = [m for m, c in near if fits(c, at)] or [m for m, c in near if _other_half(c, at)]
     else:  # "비행기 미뤄져서 약속 20시로", "회의 미뤄서"는 이유다
         said = [m for m in moves if not re.match(r"지|져|졌|진|서", text[m.end():])]
     said = [m for m in said if not re.match(r"지\s*(?:말|마|않)", text[m.end():])]  # "20시로 당기지 말고"

@@ -247,6 +247,8 @@ BACKWARD = [  # 상재 #364 리뷰: 정각이거나 "으로"가 붙으면 방향
     (f"{clock_}{to} {verb}", at, wrong)
     for clock_, at in (("20:30", "24T20:30"), ("20:00", "24T20:00"), ("20시", "24T20:00"), ("오후 8시", "24T20:00"), ("8시", "24T20:00"),
                        ("21:30", "24T21:30"), ("21:00", "24T21:00"), ("9시", "24T21:00"), ("9시 반", "24T21:30"),
+                       # 앞에 0이 붙어도 이미 지난 아침이면 저녁으로 읽는다(상재 #364 리뷰: 방향 확인만 아침으로 봐서 빠졌다)
+                       ("09:30", "24T21:30"), ("08:30", "24T20:30"), ("09시", "24T21:00"), ("08시 30분", "24T20:30"),
                        ("내일 20:00", "25T20:00"), ("내일 21시 30분", "25T21:30"), ("자정", "25T00:00"))
     for to in ("", "으로", "까지") for verb in ("미", "당")
     for wrong in [(at < "24T20:45") == (verb == "미")]]
@@ -266,7 +268,25 @@ def test_a_time_against_the_said_direction_is_asked_again(words, at, wrong):
         assert found.after.isoformat()[8:16] == at and found.status == ("clue" if wrong else "confirmed")
 
 
-@pytest.mark.parametrize("said,wrong", [("8시로 미뤘어", True), ("9시로 미뤘어", False), ("9시로 당겼어", True), ("8시로 당겼어", False)])
+def test_no_way_of_writing_a_time_skips_the_direction_check():
+    """시각을 어떻게 쓰든, 채팅 카드와 적어 두는 예약 시각은 말한 방향과 반대로 가지 않는다."""
+    old, wrong = datetime.fromisoformat("2027-05-24T20:45:00+09:00"), []
+    words = [w for h in range(1, 13) for z in {str(h), f"{h:02d}"} for w in (f"{z}시", f"{z}:30", f"{z}시 반", f"{z}시 10분 전")]
+    for word in [*words, *WORDS]:
+        for to in ("으로", "까지", ""):
+            for verb, late in (("미뤄줘", True), ("당겨줘", False)):
+                out = chat.reply(f"약속 {word}{to} {verb}", _state(), None, NOW)
+                shown = [out["card"]["action"]["changes"].get("at")] if out["card"] else []
+                state, kept = _state(), {}
+                car = next(i for i in state.items if i.id == "CAR-1")
+                car.pickup_at = old.isoformat()
+                booking_sync.user_claim(f"렌터카 {word}{to} {'미뤘어' if late else '당겼어'}", state, kept, NOW)
+                shown += [kept["CAR-1"]["claimed"]["value"]] if kept and not chat.halves(word, kept["CAR-1"]["claimed"]["value"], state, car, NOW) else []
+                wrong += [(word, to, verb, at) for at in shown if at and (datetime.fromisoformat(at) > old) != late]
+    assert not wrong
+
+
+@pytest.mark.parametrize("said,wrong", [("09시로 당겼어", True), ("08시로 미뤘어", True), ("09시로 미뤘어", False), ("8시로 미뤘어", True), ("9시로 미뤘어", False), ("9시로 당겼어", True), ("8시로 당겼어", False)])
 def test_gemma_does_not_confirm_against_the_said_direction(monkeypatch, said, wrong):
     text, state = f"저녁 약속 {said}", _state()
     label = local_slack.Label(decision="confirmed", item="APT-1", when=said.split("로")[0], after=None, quote=said, done=said)
