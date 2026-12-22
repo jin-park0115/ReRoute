@@ -2801,7 +2801,9 @@ def test_slack_plans_poll_restart_and_isolation(db, monkeypatch):
     stored = rows[uid]["slack_plans"]
     assert len(stored) == 3 and stored[0]["day"] is None
     assert stored[1]["day_label"] == "1일차" and stored[2]["day"] == "2027-01-15"
-    assert set(stored[0]) == {"summary", "who", "at", "agreed", "objected", "event_id", "day", "day_label", "time", "topic"}
+    assert set(stored[0]) == {"summary", "who", "at", "agreed", "objected", "event_id", "day", "day_label", "time", "topic",
+                              "vote_at"}
+    assert stored[0]["vote_at"] == {"동행자-bbbb": "2026-12-21T14:01:00+09:00", "동행자-cccc": "2026-12-21T14:02:00+09:00"}
     assert not any(word in json.dumps(rows[uid], ensure_ascii=False) for word in ("먹자", "맛있대", "C_PRIVATE", "싫어"))
     assert c.get("/slack/watch").headers["X-Trip-Revision"] == "0"
     assert c.get("/slack/watch", headers={"X-Trip-Revision": "99"}).is_success
@@ -2817,6 +2819,18 @@ def test_slack_plans_poll_restart_and_isolation(db, monkeypatch):
     assert trip(c)["slack"]["plans"] == plans
 
 
+def _reconnect_plans(c, uid):
+    assert c.post("/slack/watch", json={"action": "disconnect"}).is_success
+    trip_memory._active.clear()
+    trip(c)
+    restored = next(s for s in trip_memory._active.values() if s["instance_id"] == uid)
+    watch = restored["slack_watch"] = api.slack_watch.Watch()
+    watch.channel = api.slack_source.Channel("C_PRIVATE", "비공개")
+    watch.generation = uuid4().hex
+    _bind_writer(restored)
+    return restored
+
+
 def test_slack_plan_reconnect_keeps_unseen_votes(db, monkeypatch):
     monkeypatch.delenv("REROUTE_LOCAL_SLACK", raising=False)
     rows, flags = db
@@ -2827,14 +2841,7 @@ def test_slack_plan_reconnect_keeps_unseen_votes(db, monkeypatch):
     _plan_message(session, "싫어", 2, "동행자-cccc")
     before = rows[uid]["slack_plans"]
     writes = flags["plan_writes"]
-    assert c.post("/slack/watch", json={"action": "disconnect"}).is_success
-    trip_memory._active.clear()
-    trip(c)
-    restored = next(s for s in trip_memory._active.values() if s["instance_id"] == uid)
-    watch = restored["slack_watch"] = api.slack_watch.Watch()
-    watch.channel = api.slack_source.Channel("C_PRIVATE", "비공개")
-    watch.generation = uuid4().hex
-    _bind_writer(restored)
+    restored = _reconnect_plans(c, uid)
     _plan_message(restored, root)
     plan, = c.get("/slack/watch").json()["plans"]
     assert plan["agreed"] == ["동행자-bbbb"] and plan["objected"] == ["동행자-cccc"]
@@ -2844,6 +2851,58 @@ def test_slack_plan_reconnect_keeps_unseen_votes(db, monkeypatch):
     trip_memory._active.clear()
     plan, = trip(c)["slack"]["plans"]
     assert plan["agreed"] == ["동행자-bbbb", "동행자-cccc"] and plan["objected"] == ["동행자-dddd"]
+
+
+def test_slack_plan_legacy_vote_only_changes_after_reconnect(db, monkeypatch):
+    monkeypatch.delenv("REROUTE_LOCAL_SLACK", raising=False)
+    rows, flags = db
+    c, uid, session = _planning_trip()
+    root, who = "저녁 7시에 흑돼지 먹자", "동행자-bbbb"
+    _plan_message(session, root)
+    _plan_message(session, "싫어", 2, who)
+    del rows[uid]["slack_plans"][0]["vote_at"]  # #335에서 저장한 기록
+    writes = flags["plan_writes"]
+    restored = _reconnect_plans(c, uid)
+    watch = restored["slack_watch"]
+    watch.archive_at = datetime.fromisoformat("2026-12-21T14:03:00+09:00")
+    _plan_message(restored, root)
+    _plan_message(restored, "좋아", 1, who)
+    assert api.slack_watch.saved_plans(restored)[0].objected == [who]
+    assert flags["plan_writes"] == writes
+    _plan_message(restored, "좋아", 4, who)
+    assert rows[uid]["slack_plans"][0]["agreed"] == [who]
+    assert rows[uid]["slack_plans"][0]["vote_at"][who] == "2026-12-21T14:04:00+09:00"
+
+
+def test_slack_plan_reconnect_ignores_older_vote_per_person(db, monkeypatch):
+    monkeypatch.delenv("REROUTE_LOCAL_SLACK", raising=False)
+    rows, flags = db
+    c, uid, session = _planning_trip()
+    root = "저녁 7시에 흑돼지 먹자"
+    who, other = "동행자-bbbb", "동행자-cccc"
+    _plan_message(session, root)
+    _plan_message(session, "좋아", 1, who)
+    _plan_message(session, "싫어", 2, who)
+    _plan_message(session, "좋아", 5, other)
+    writes = flags["plan_writes"]
+    restored = _reconnect_plans(c, uid)
+    _plan_message(restored, root)
+    _plan_message(restored, "좋아", 1, who)
+    plan, = c.get("/slack/watch").json()["plans"]
+    assert plan["objected"] == [who] and plan["agreed"] == [other]
+    assert flags["plan_writes"] == writes
+    # 같은 반대가 반복돼도 마지막 시각은 갱신한다. 다른 사람의 더 늦은 답글은 영향을 주지 않는다.
+    _plan_message(restored, "싫어", 4, who)
+    assert rows[uid]["slack_plans"][0]["vote_at"][who] == "2026-12-21T14:04:00+09:00"
+    restored = _reconnect_plans(c, uid)
+    _plan_message(restored, root)
+    _plan_message(restored, "좋아", 3, who)
+    assert rows[uid]["slack_plans"][0]["objected"] == [who]
+    _plan_message(restored, "좋아", 6, who)
+    trip_memory._active.clear()
+    plan, = trip(c)["slack"]["plans"]
+    assert not plan["objected"] and set(plan["agreed"]) == {who, other}
+    assert "vote_at" not in plan
 
 
 @pytest.mark.parametrize("action", ["stop", "disconnect"])
@@ -2952,6 +3011,30 @@ def test_slack_start_saves_without_a_followup_request(db, monkeypatch, push):
     assert rows[uid]["revision"] == revision and flags["plan_writes"] == 1
     assert "먹자" not in str(rows[uid])
     assert _kept(c)[0]["summary"] == "1일차 19:00 · 저녁 · 흑돼지"
+
+
+def test_replayed_proposal_does_not_undo_newer_objection(db, monkeypatch):
+    monkeypatch.delenv("REROUTE_LOCAL_SLACK", raising=False)
+    rows, flags = db
+    c, uid, session = _planning_trip()
+    root = "흑돼지 먹자"
+    repeat = "오후 7시에 흑돼지 먹자"
+    who = "동행자-bbbb"
+    _plan_message(session, root)
+    _plan_message(session, repeat, 40, who)
+    _plan_message(session, "싫어", 41, who)
+    before = rows[uid]["slack_plans"][0]
+    assert before["objected"] == [who] and before["time"] == "19:00"
+    writes = flags["plan_writes"]
+    restored = _reconnect_plans(c, uid)
+    _plan_message(restored, root)
+    _plan_message(restored, repeat, 40, who)
+    assert rows[uid]["slack_plans"][0] == before
+    assert flags["plan_writes"] == writes
+    assert c.get("/slack/watch").json()["plans"] == []
+    _plan_message(restored, repeat, 42, who)
+    plan, = c.get("/slack/watch").json()["plans"]
+    assert plan["agreed"] == [who] and not plan["objected"]
 
 
 def test_slack_repeated_plan_keeps_votes_after_reconnect_and_root_deletion(db, monkeypatch):

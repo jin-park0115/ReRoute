@@ -59,6 +59,34 @@ def test_short_answers_attach_to_the_latest_plan_by_someone_else(gemma_off):
     assert (plan["who"], plan["agreed"], plan["objected"]) == ("동행자A", ["동행자B"], ["동행자C"])
 
 
+def test_vote_order_uses_each_authors_message_time(gemma_off):
+    state = _trip()
+    _say(state, "첫날 서핑 예정")
+    _say(state, "싫어", 4, "동행자B")
+    _say(state, "좋아", 3, "동행자B")
+    _say(state, "좋아", 1, "동행자C")
+    plan, = trip_plan.plans(state)
+    assert plan["agreed"] == ["동행자C"] and plan["objected"] == ["동행자B"]
+    # UTC로 표시된 같은 시각의 답글도 저장된 입장을 바꾸지 않는다.
+    replay = dict(plan, agreed=["동행자B"], objected=[], vote_at={"동행자B": "2026-12-21T05:04:00Z"})
+    merged, = trip_plan.validated([plan, replay])
+    assert merged.objected == ["동행자B"] and merged.agreed == ["동행자C"]
+
+
+def test_vote_times_are_optional_for_legacy_rows_and_scoped_to_proposal(gemma_off):
+    state = _trip()
+    _say(state, "저녁 7시에 흑돼지 먹자")
+    _say(state, "싫어", 2, "동행자B")
+    plan, = trip_plan.plans(state)
+    legacy = dict(plan, agreed=["동행자B", "동행자C"], objected=[])
+    del legacy["vote_at"]
+    for rows in ([legacy, plan], [plan, legacy]):
+        merged, = trip_plan.validated(rows)
+        assert merged.objected == ["동행자B"] and merged.agreed == ["동행자C"]
+    changed, = trip_plan.validated([plan, dict(legacy, time="20:00")])
+    assert not changed.objected and not changed.vote_at
+
+
 def test_answer_outside_the_reply_window_is_not_attached(gemma_off):
     state = _trip()
     _say(state, "숙소는 신라호텔로 하자", 0)
