@@ -57,10 +57,15 @@ export function Slot({ name, onSlot }: { name: string; onSlot: (name: string, el
   return <div ref={el} />
 }
 
+const stored = <T,>(key: string, empty: T): T => { try { return JSON.parse(localStorage.getItem(key) ?? '') ?? empty } catch { return empty } }
+/** 루티 대화에 이미 놓인 소식과 '확인했어요'로 넘긴 소식. 다른 화면이 같은 소식을 되풀이하지 않게 읽는다 */
+export const placedKeys = (trip: string) => Object.keys(stored<Record<string, number>>('reroute.arrivals.' + trip, {}))
+export const seenKeys = (trip: string) => stored<string[]>('reroute.seen.' + trip, [])
+
 /** 급한 소식을 '확인했어요'로 넘긴 기록. 같은 항공편이라도 내용이 또 바뀌면 다시 알린다 */
 export function useSeen(trip: string) {
   const store = 'reroute.seen.' + trip
-  const read = (): string[] => { try { return JSON.parse(localStorage.getItem(store) ?? '[]') } catch { return [] } }
+  const read = () => seenKeys(trip)
   const [seen, setSeen] = useState({ store, keys: read() })
   const keys = seen.store === store ? seen.keys : read()
   return [keys, (more: string[]) => {

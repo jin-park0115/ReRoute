@@ -1,6 +1,6 @@
 // 기록 재생 상태: 어떤 기록의 몇 번째 이벤트까지 처리했는지. 화면 데이터는 tripView가 만든다.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { actOnServer, API_URL, getTrip, mergeTrip, processOnServer, resetTrip } from '../services/api'
+import { actOnServer, API_URL, getTrip, mergeTrip, processOnServer, resetTrip, serverAhead, serverDiffers } from '../services/api'
 import { useWeather } from './useWeather'
 import { personal } from '../services/session'
 import { firstRun, loadAll, loadRun } from '../services/records'
@@ -29,7 +29,10 @@ export function useReplay(demo: boolean) {
   const [session, setSession] = useState(0) // 바뀌면 초안 편집·대안 선택 같은 화면 상태도 비운다
   const [served, setServed] = useState<Run | null>(null) // 서버가 처리한 단계로 바꾼 기록(#125). 기록을 바꾸면 비운다
   const linked = useRef(false) // 화면이 서버의 지금 상태(챗봇이 바꾼 것 포함)를 보여 주는 중
+  const early = useRef<ServerTrip | null>(null) // 서버가 아직 받지 않은 시연 소식까지 미리 처리한 여행. 화면이 따라잡으면 합친다
   const restart = useRef(false) // 화면만 처음부터 돌려서, 챗봇을 열 때 서버도 초기화해야 함
+  /** 서버에 저장된 여행이 이 시연과 달라 화면은 기록만 따라간다. 값은 그때까지 루티와 바꾼 일정 수 */
+  const [apart, setApart] = useState<number | null>(null)
   const [connectionError, setConnectionError] = useState('')
   const [personalTrip, setPersonalTrip] = useState<ServerTrip | null>(null)
   const weather = useWeather()
@@ -45,6 +48,8 @@ export function useReplay(demo: boolean) {
     syncWeather()
     setConnectionError('')
     linked.current = false
+    setApart(null)
+    early.current = null
     setRunId(id)
     setPos(Math.min(at ?? (demo ? 0 : 1), runs[id]?.record.steps.length ?? 0))
     setSession((s) => s + 1)
@@ -111,8 +116,30 @@ export function useReplay(demo: boolean) {
     } else finish()
   }, [runs, run, runId, pos, busy])
 
-  /** 챗봇이 바꾼 서버 상태를 모든 화면에 반영한다. 못 하면(다른 여행·서버가 화면보다 뒤) false */
-  const sync = useCallback((trip: ServerTrip) => {
+  /** 챗봇이 바꾼 서버 상태를 모든 화면에 반영한다. 못 하면(다른 여행·서버가 화면보다 뒤) false.
+   *  starting: 시연의 첫 소식을 막 받음. 전에 승인하거나 고친 여행이 저장돼 있으면 시연을 덮지 않는다 */
+  const sync = useCallback((trip: ServerTrip, starting = false) => {
+    early.current = null
+    const edits = trip.schedule_log.length
+    if (demo && runs[runId] && trip.scenario_id === runId) {
+      if (!pos) { // 소식을 받기 전에 루티를 열어도 시연을 앞질러 가지 않는다
+        setPersonalTrip(trip)
+        return !edits
+      }
+      if (apart !== null || serverDiffers(runs[runId], trip) || (starting && !serverAhead(runs[runId], pos, trip) && (edits || trip.steps.length !== pos))) {
+        linked.current = false
+        setApart(old => old ?? edits)
+        setPersonalTrip(trip)
+        return edits === (apart ?? edits)
+      }
+    }
+    if (demo && serverAhead(runs[runId], pos, trip)) {
+      // 소식을 하나씩 받는 시연이라 화면은 그대로 두고, 승인·거절만 서버로 이어 준다
+      early.current = trip
+      linked.current = true
+      setPersonalTrip(trip)
+      return true
+    }
     const serverSchedule = !demo && (!runs[trip.scenario_id] || trip.scenario_id !== runId || !trip.steps.length || pos > trip.steps.length)
     const merged = runs[runId] ? mergeTrip(runs[runId], pos, trip, serverSchedule) : null
     linked.current = !!merged
@@ -125,10 +152,13 @@ export function useReplay(demo: boolean) {
     setServed(merged.run)
     setPos(merged.pos)
     return true
-  }, [runs, runId, pos, demo, syncWeather])
+  }, [runs, runId, pos, demo, apart, syncWeather])
+
+  useEffect(() => { if (early.current && pos > 0 && !busy) sync(early.current) }, [pos, busy, sync])
 
   /** 사용자 행동. 서버가 있으면 승인·거절을 서버가 처리하고, 안 되면(꺼짐·다른 상태·없는 행동) 기록으로 이어 간다 */
   const act = useCallback((a: UserAction) => {
+    if (apart !== null) return advance(a.runId)
     if (personal && (a.event.type === 'user_approved' || a.event.type === 'user_rejected')) {
       const proposal = view?.offer?.proposal
       if (busy) return
@@ -181,7 +211,7 @@ export function useReplay(demo: boolean) {
         advance(a.runId)
       },
     )
-  }, [runs, runId, pos, busy, advance, sync, view, personalTrip])
+  }, [runs, runId, pos, busy, advance, sync, view, personalTrip, apart])
 
   /** 챗봇 화면을 열 때: 서버의 여행과 대화를 읽는다. 화면을 처음부터 돌렸거나 다른 여행이면 서버도 처음부터 */
   const custom = run?.record.scenario_id === 'custom'
@@ -201,7 +231,7 @@ export function useReplay(demo: boolean) {
     let live = true
     openChat().then((trip) => {
       if (!live) return
-      sync(trip)
+      sync(trip, true)
       setConnectionError('')
     }, () => {
       if (live) setConnectionError('저장된 여행을 불러오지 못했어요. 아래는 예제 기록이에요.')
@@ -211,7 +241,7 @@ export function useReplay(demo: boolean) {
   }, [session, ready, runId, openChat])
 
   return {
-    personalTrip, connectionError, weather,
+    personalTrip, connectionError, weather, apart: apart !== null,
     load, runs, run, runId, pos, view, next, actions, busy, arrival, session,
     retry: fetchAll, retryRun,
     resetAfterChat: () => { restart.current = false; start(runId, runs) },

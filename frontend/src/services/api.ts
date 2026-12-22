@@ -197,6 +197,16 @@ const toLog = (run: Run, trip: ServerTrip, s: ServerStep, recordedId?: string, p
 
 const USER_TYPE: Partial<Record<ServerStep['decision'], string>> = { apply_approved: 'user_approved', record_rejection: 'user_rejected' }
 
+/** 시연 기록과 서버의 판단이 다른지(서버에 그 판단의 녹화가 없거나 설정이 달라 보류한 경우). 사용자가 바꾼 일정이 있으면 서버가 맞다 */
+export const serverDiffers = (run: Run | undefined, trip: ServerTrip) => !!run && !trip.schedule_log.length
+  && trip.scenario_id === run.record.scenario_id && trip.steps.some((s, i) => run.record.steps[i]?.after_event === s.after_event
+    && run.log.find(l => l.event_id === s.after_event)?.decision !== s.decision)
+
+/** 서버가 기록의 다음 소식까지 미리 처리했는지. 사용자가 한 일이나 바꾼 일정이 있으면 아니다 */
+export const serverAhead = (run: Run | undefined, pos: number, trip: ServerTrip) => !!run && pos > 0 && !trip.schedule_log.length
+  && trip.scenario_id === run.record.scenario_id && trip.steps.length > pos
+  && trip.steps.every((s, i) => run.record.steps[i]?.after_event === s.after_event && (i < pos || run.record.steps[i].event.source !== 'user'))
+
 /** 챗봇이 바꾼 서버 상태를 다른 화면도 보게 기록에 합친다(#111). run은 원래 기록.
  *  서버가 다른 여행이거나 화면(pos)보다 뒤처져 있으면 null: 그때는 다른 화면에 반영하지 않는다. */
 export function mergeTrip(run: Run, pos: number, trip: ServerTrip, serverSchedule = false): { run: Run; pos: number } | null {

@@ -19,6 +19,7 @@ import { otherTopic } from '../services/tripTopic'
 import { WeatherPanel, weatherSpeaks } from '../components/chat/WeatherPanel'
 import { WeatherNotice } from '../components/common/WeatherNotice'
 import { WeatherRecommendation } from '../components/common/WeatherRecommendation'
+import { lateReview, mailKey, urgentCall, type DemoNews } from '../services/news'
 import { activeWeather, missingWeather, weatherNotices } from '../services/tripView'
 
 const QUICK = ['오늘 일정에 변동 있어?', '호텔 체크인 괜찮아?', '렌터카는 어떻게 됐어?', '이동 대안 보여줘']
@@ -26,7 +27,12 @@ const QUICK = ['오늘 일정에 변동 있어?', '호텔 체크인 괜찮아?',
 const reason = (e: unknown) => (e instanceof ApiError && (e.status < 500 || e.status === 503) ? e.message : '서버 응답을 받지 못했어요. 잠시 뒤 다시 시도해 주세요.')
 
 /** 여행 비서 루티(Routie, #111). 대화 기록은 서버(trip.chat)에만 있어 새로고침해도 그대로 돌아온다 */
-export function ChatPage({ headerSlot, r, go, askBooking, onReselect, onConnect, onAdd, onRestart, onOpenTrip, linking, onLinked, restartAsked, onRestartAsked, needsLink, onSlack }: PageProps & {
+export function ChatPage({ story, heard, onHeard, jump, onJumped, headerSlot, r, go, demo, askBooking, onReselect, onConnect, onAdd, onRestart, onOpenTrip, linking, onLinked, restartAsked, onRestartAsked, needsLink, onSlack }: PageProps & {
+  story: DemoNews | null // 시연 이벤트로 생긴 루티의 소식
+  heard: boolean // 그 소식을 닫았거나 봤다
+  onHeard: () => void
+  jump: boolean // 다른 화면에서 급한 말풍선을 눌러 들어왔다: 그 소식으로 옮긴다
+  onJumped: () => void
   linking?: boolean // 메뉴나 다른 화면에서 연결 관리를 눌러 들어옴
   onLinked?: () => void
   headerSlot: HTMLSpanElement | null
@@ -248,16 +254,30 @@ export function ChatPage({ headerSlot, r, go, askBooking, onReselect, onConnect,
   // 승인 카드가 있는 변경은 루티가 대화에서 직접 묻는다. 처리한 변경의 결과도 대화에 남는다
   const slackNews = slackAll.filter(n => !n.resolution && !(n.card && inChat.has(n.card.card_id)))
   const review = trip?.response_review
-  const mailKeys = notes.map(n => `mail:${n.flight}:${n.cancelled ? 'cancelled' : n.after ?? 'unclear'}`)
-  // 메일로 이미 알린 변경이 아니고, 놓칠 일정이 있을 때만 급한 소식이다
-  const late = !notes.length && !!review && review.status !== 'dismissed' && review.entries.some(e => /결항|어려워요|늦을 수|초과/.test(e.reason))
+  const mailKeys = notes.map(mailKey)
+  const late = lateReview(trip)
   const [seenKeys, markSeen] = useSeen(trip?.instance_id ?? trip?.trip_id ?? '')
   const urgentAt = notes.findIndex((_, i) => !seenKeys.includes(mailKeys[i]))
-  const urgent: [string, string] | null = !trip || trip.expires_at ? null
-    : urgentAt >= 0 ? notes[urgentAt].cancelled ? [`${notes[urgentAt].flight}편이`, '결항됐어요!']
-      : notes[urgentAt].unclear ? [`${notes[urgentAt].flight}편에`, '바뀐 소식이 왔어요'] : [`${notes[urgentAt].flight}편 시간이`, '바뀌었어요!']
-      : late ? ['다음 일정에', '늦을 수 있어요!'] : null
+  const urgent = demo ? (story?.urgent && !heard ? story.say : null) : urgentCall(trip, seenKeys)?.say ?? null
+  // 서버 여행이 이미 같은 이벤트를 보여 주면 시연 소식을 되풀이하지 않는다
+  const covered = !!story && !!trip?.steps.some(s => story.key.endsWith(':' + s.after_event))
+    && (story.stop === undefined ? late && story.urgent && !story.ask : notices.some(n => !!n.restrict_travel === story.stop))
+  const own = !demo || (r.pos > 0 && !r.apart) // 시연과 다른 저장된 여행의 업체·날씨 카드는 섞지 않는다
+  const storyCard = story && !covered && !(story.urgent && heard) && (
+    <section id={story.urgent ? 'urgent' : undefined} tabIndex={-1} aria-label="루티가 알려 드려요" className={`${story.urgent ? 'alert' : 'box'} scroll-mt-36 outline-none`}>
+      <b className="mb-2 flex items-center gap-2 text-base">{story.urgent && <AlertMark />}{story.title}</b>
+      {story.lines.map(x => <p key={x} className="mt-1 text-sm leading-relaxed">{x}</p>)}
+      <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2">
+        {story.ask && [true, false].map(value => {
+          const action = r.actions.find(a => a.event.type === 'user_answer' && a.event.field === story.ask && a.event.value === value)
+          return <button key={String(value)} type="button" disabled={!action} className="btn flex-1" onClick={() => action && r.act(action)}>{value ? '있어요' : '없어요'}</button>
+        })}
+        {story.to && <button type="button" className="btn-main px-5" onClick={() => go(story.to!.page)}>{story.to.label}</button>}
+        {story.urgent && !story.ask && <button type="button" className="link min-h-11 text-sm" onClick={onHeard}>이번 안내 닫기</button>}
+      </div>
+    </section>)
   const news: Arrival[] = !trip || trip.expires_at ? [] : [
+    { keys: story && storyCard ? [story.key] : [], node: storyCard },
     { keys: mailKeys, node: trip.gmail_monitor && (
       <section id={urgentAt >= 0 ? 'urgent' : undefined} tabIndex={-1} aria-label="항공사 메일" className="alert scroll-mt-36 outline-none">
         <b className="mb-3 flex items-center gap-2 text-base"><AlertMark />{notes[0] && flightHeadline(notes[0])}{notes.length > 1 && ` 외 ${notes.length - 1}건`}</b>
@@ -271,23 +291,24 @@ export function ChatPage({ headerSlot, r, go, askBooking, onReselect, onConnect,
         recommendation={w => <WeatherRecommendation watch={w} weather={r.weather} busy={busy} onTrip={show} />} /> },
     ...slackNews.map(n => ({ keys: [`slack:${noticeKey(n)}`], node: <Slot name={noticeKey(n)} onSlot={setSlot} /> })),
     ...(trip.vendor_replies ?? []).map(row => ({ keys: [`reply:${row.item_id}:${row.received}`], node: <GmailReplies replies={[row]} /> })),
-    ...trip.items.filter(i => i.type === 'rental' && i.status !== 'cancelled' && i.vendor_status && i.vendor_status !== 'not_requested').map(i => ({
+    ...(own ? trip.items : []).filter(i => i.type === 'rental' && i.status !== 'cancelled' && i.vendor_status && i.vendor_status !== 'not_requested').map(i => ({
       keys: [`vendor:${i.id}:${i.vendor_status}`], node: <VendorReplies items={[i]} tz={trip.tz} busy={busy} onReplay={async (id, outcome) => {
         if (!(await run(() => replayReply(id, outcome)))) await getTrip().then(show, () => undefined)
       }} /> })),
-    { keys: trip.vendor_requests.map((v, i) => `request:${i}:${v.text}`), node: (
+    { keys: !own ? [] : trip.vendor_requests.map((v, i) => `request:${i}:${v.text}`), node: (
       <details className="box fold py-1.5">
         <summary>업체에 보낼 변경 요청 {trip.vendor_requests.length}건</summary>
         <p className="sub">아직 실제로 보내지 않았어요. 내용을 확인하고 직접 연락해 주세요.</p>
         {trip.vendor_requests.map((v, i) => <p key={i} className="mt-3 text-sm">{v.text}</p>)}
       </details>) },
-    { keys: review && review.status !== 'dismissed' ? review.entries.map(e => `review:${e.reason}`) : [], node: review && (
+    { keys: review && (!demo || covered) && review.status !== 'dismissed' ? review.entries.map(e => `review:${e.reason}`) : [], node: review && (
       <div id={late ? 'urgent' : undefined} tabIndex={-1} className={`shutter mt-4 rounded-[18px] *:mt-0 scroll-mt-36 outline-none ${closing ? 'shutter-down' : ''}`}><ChangeReview review={review} alert={late} busy={busy} onAction={async action => {
         setBusy(true)
         setError(null)
         try {
           const next = await reviewChanges(trip, action)
           if (action === 'dismiss') {
+            onHeard()
             markSeen(mailKeys) // 안내를 닫으면 루티의 사이렌도 함께 내린다
             setClosing(true)
             await new Promise(done => setTimeout(done, 260))
@@ -318,6 +339,12 @@ export function ChatPage({ headerSlot, r, go, askBooking, onReselect, onConnect,
     if (replyAnchor.current && !sending && !error && !outside) replyAnchor.current.scrollIntoView({ block: 'start' })
     else if ((trip && (trip.chat.length > 0 || outside)) || sending || error) end.current?.scrollIntoView({ block: 'end' })
   }, [trip?.instance_id, length, arrivals.count, arrivals.fresh, sending, error, replies])
+  // 소식이 대화에 놓인 뒤에 옮긴다
+  useEffect(() => {
+    if (!jump || !trip || !arrivals.count) return
+    const timer = window.setTimeout(() => { goTo(document.getElementById('urgent')); onJumped() }, 60)
+    return () => clearTimeout(timer)
+  }, [jump, !!trip, arrivals.count])
   const welcome = trip && !trip.expires_at && !hasTalk(trip.chat) && !sending && !busy && !error &&
     !askBooking && !notices.length && !missing.length && !arrivals.count
   const mailStatus = !notes.length && flightStatus(trip?.gmail_monitor)
@@ -393,6 +420,7 @@ export function ChatPage({ headerSlot, r, go, askBooking, onReselect, onConnect,
             <p className="mt-3 text-xl font-bold tracking-tight">무엇을 도와드릴까요?</p>
             <p className="mt-1 text-sm text-sub">일정 확인부터 이동 방법까지 도와드릴게요.</p>
           </div>}
+          {!trip && storyCard}{/* 서버가 아직 답하지 않아도 소식은 먼저 보인다 */}
           {trip && askBooking && (
             <>
               <div className="mt-6 text-base font-bold">이미 예약한 일정이 있나요?</div>
@@ -405,7 +433,7 @@ export function ChatPage({ headerSlot, r, go, askBooking, onReselect, onConnect,
               )}
             </>
           )}
-          {trip && !live?.watches.length && notices.map(w => <WeatherNotice key={w.item_id} advice={w} tz={trip.tz} />)}
+          {trip && own && !storyCard && !live?.watches.length && notices.map(w => <WeatherNotice key={w.item_id} advice={w} tz={trip.tz} />)}
           {missing.length > 0 && <p className="sub mt-4">{missing.join(', ')} 일정은 아직 예보가 없어 날씨를 확인하지 못했어요.</p>}
           {trip && <ChatLog animateLatest={replies > 0} key={trip.instance_id} chat={trip.chat} tz={trip.tz} heldAt={heldAt} busy={busy} replyAnchor={replyAnchor} notices={slackAll}
             before={at => arrivals.before(at).map(a => <div key={a.keys[0]} className="fade-in scroll-mt-36 motion-reduce:animate-none!">{a.node}</div>)}

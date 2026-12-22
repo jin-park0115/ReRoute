@@ -171,6 +171,7 @@
 @keyframes routie-float { 50% { transform: translateY(-4px); } }
 /* 급한 소식 말풍선: 처음 뜰 때 불빛만 세 번 천천히 깜빡이고 멈춘다 */
 .siren { transform-origin: left bottom; animation: siren-pop 320ms cubic-bezier(.3, 1.4, .6, 1); }
+.tab-call { transform-origin: center bottom; animation: siren-pop 320ms cubic-bezier(.3, 1.4, .6, 1); }
 .siren-leave { animation: siren-leave 260ms ease-in forwards; }
 .siren-light { animation: siren-light 900ms ease-in-out 200ms 3; }
 @keyframes siren-pop { from { opacity: 0; transform: scale(.6); } }
