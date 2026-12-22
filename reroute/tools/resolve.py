@@ -69,7 +69,7 @@ def _edit_option(oid: str, orig: TripState, item_id: str, new_at: datetime, want
     if note:
         label += f" · {note}"
         message += f" {note}."
-    card = {"text": f"{message} 이렇게 바꿀까요?",
+    card = {"text": f"{message} {schedule.confirm_ask(r, item_id)}",
             "action": {"type": "edit_item", "item_id": item_id, "changes": {"at": new_at.isoformat()},
                        "revision": item.revision}}
     return Option(oid, label, True, "", shift, card=card, at=new_at)
