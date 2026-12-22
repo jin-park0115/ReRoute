@@ -144,11 +144,15 @@ it('실시간 예보는 조회 출처와 대안을 보이고 오류가 나면 �
   expect(render('error')).toContain('자동으로 다시 확인')
 })
 
-it('대기 중인 야외 일정은 일정과 지역을 선택해야 감지할 수 있다', () => {
+it('자동으로 켜지 못한 야외 일정만 지역을 묻고, 물을 것이 없으면 날씨 칸을 숨긴다', () => {
   const { items } = load('S25').record.steps[0]
-  const html = renderToStaticMarkup(<WeatherPanel onChange={async () => true} items={items} tz="Asia/Seoul" busy={false}
-    data={{ trip_key: 'example', watches: [], now: '2027-05-25T08:00:00+09:00', areas: ['제주 애월', '일본 도쿄'], history: [] }} />)
-  for (const part of ['애월 해안 산책', '일본 도쿄', '제주 애월', '자동 감지 시작', 'disabled']) expect(html).toContain(part)
+  const render = (asks?: WeatherPanelStatus['asks']) => renderToStaticMarkup(<WeatherPanel onChange={async () => true} items={items} tz="Asia/Seoul" busy={false}
+    data={{ trip_key: 'example', watches: [], asks, now: '2027-05-25T08:00:00+09:00', areas: ['제주 애월', '일본 도쿄'], history: [] }} />)
+  expect(render()).toBe('') // 구버전 서버
+  expect(render([])).toBe('')
+  const { id: item_id } = items.find(i => i.name === '애월 해안 산책')!
+  for (const part of ['애월 해안 산책', '일본 도쿄', '제주 애월', '어느 지역인지', '날씨 확인']) expect(render([{ item_id, area: null }])).toContain(part)
+  expect(render([{ item_id, area: '제주 애월' }])).toContain('다시 켜기')
 })
 it('홈은 실시간 감지 결과만 표시하고 정정·오류·중지 후에는 지난 예보를 숨긴다', () => {
   const run = load('S25')

@@ -117,8 +117,25 @@ def test_auto_watch_only_when_clear(trip, name, extra, watched):
 def test_stopped_watch_stays_off(trip):
     c = trip["client"]
     row(c)
+    assert c.get("/weather/watch").json()["asks"] == []  # 자동으로 켜졌으면 묻지 않는다
     assert c.post("/weather/watch", json={"action": "stop", "item_id": "WALK"}).json()["watches"] == []
-    assert c.get("/weather/watch").json()["watches"] == []
+    data = c.get("/weather/watch").json()
+    assert data["watches"] == [] and data["asks"] == [{"item_id": "WALK", "area": "서귀포"}]  # 다시 켤 수 있다
+    data = c.post("/weather/watch", json={"action": "start", "item_id": "WALK", "area": "서귀포"}).json()
+    assert data["watches"][0]["area"] == "서귀포" and data["asks"] == []
+
+
+@pytest.mark.parametrize(("extra", "asked"), [
+    ({"name": "해변 산책"}, True), ({"name": "서울에서 부산 해변 산책"}, True),
+    ({"name": "저녁 약속"}, False), ({"name": "박물관"}, False), ({"name": "서귀포 해변 산책"}, False),
+    ({"name": "해변 산책", "coords": {"latitude": 37.8, "longitude": 128.9}}, False),  # 예보하지 않는 지역
+    ({"name": "해변 산책", "status": "cancelled"}, False), ({"name": "해변 산책", "at": NOW - timedelta(hours=1)}, False),
+])
+def test_asks_area_only_for_unclear_outdoor_plan(trip, extra, asked):
+    api._S["state"].items[:] = [Item(**{"id": "X", "type": "appointment", "at": AT, "status": "booked", **extra})]
+    assert trip["client"].get("/weather/watch").json()["asks"] == ([{"item_id": "X", "area": None}] if asked else [])
+    api._S.update(scenario_id="S25", clock="demo")  # 고정 날짜 예제에는 묻지 않는다
+    assert trip["client"].get("/weather/watch").json()["asks"] == []
 
 
 def test_time_change_when_rain_stops(trip):

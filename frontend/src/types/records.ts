@@ -245,6 +245,7 @@ export interface WeatherPanelStatus {
     advice: WeatherAdvice | null
     recommend?: WeatherRecommend // 구버전 서버에는 없다
   }[]
+  asks?: { item_id: string; area: string | null }[] // 자동으로 켜지 못한 야외 일정. 구버전 서버에는 없다
   history: { event_id: string; at: string; reason: string; body: string }[]
 }
 export interface TaxiEstimate {

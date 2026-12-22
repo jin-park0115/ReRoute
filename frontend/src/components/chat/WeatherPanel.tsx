@@ -1,5 +1,5 @@
 import { CloudRain } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { dayLabel, hhmm } from '../../services/tripView'
 import type { Item, WeatherPanelStatus } from '../../types/records'
 import { WeatherNotice } from '../common/WeatherNotice'
@@ -16,26 +16,18 @@ export function WeatherPanel({ data, items, tz, busy, error, onChange, recommend
   onChange: (action: 'start' | 'stop', id: string, area: string) => Promise<boolean>
   recommendation?: (w: WeatherPanelStatus['watches'][number]) => ReactNode
 }) {
-  const [selected, setSelected] = useState('')
-  const [area, setArea] = useState('')
-
-  async function change(action: 'start' | 'stop', id: string) {
-    if (await onChange(action, id, action === 'start' ? area : '')) {
-      setSelected('')
-      setArea('')
-    }
-  }
-
-  const candidates = items.filter((i) => ['appointment', 'ticket'].includes(i.type) &&
-    i.at && Date.parse(i.at) > Date.parse(data.now) && i.status !== 'cancelled' &&
-    !data.watches.some((w) => w.item_id === i.id))
+  const asks = (data.asks ?? []).flatMap((ask) => {
+    const item = items.find((i) => i.id === ask.item_id)
+    return item?.at ? [{ ...ask, name: item.name, at: item.at }] : []
+  })
+  if (!data.watches.length && !asks.length && !data.history.length) return null
   return (
     <section className="box" aria-label="야외 일정 자동 감지">
       <div className="flex items-center gap-2">
         <CloudRain size={18} className="text-primary" aria-hidden />
         <b>야외 일정 기상 예보</b>
       </div>
-      <p className="sub">7일 이내 야외 일정을 30분마다 확인해요. 강수 확률 60% 이상이거나 강수량·풍속·돌풍이 기준을 넘으면 알려 드려요.</p>
+      <p className="sub">여행이 열려 있는 동안 야외 일정을 자동으로 살펴봐요. 비나 강풍 예보가 있으면 알려 드려요.</p>
       <div aria-live="polite">
         {data.watches.map((w) => {
           const item = items.find((i) => i.id === w.item_id)
@@ -44,7 +36,7 @@ export function WeatherPanel({ data, items, tz, busy, error, onChange, recommend
             <div className="flex items-center justify-between gap-3">
               <b>{item.name} · {w.area}</b>
               <button type="button" className="link shrink-0" disabled={busy}
-                onClick={() => void change('stop', w.item_id)}>감지 중지</button>
+                onClick={() => void onChange('stop', w.item_id, '')}>감지 중지</button>
             </div>
             <p>{dayLabel(item.at, tz)} {hhmm(item.at, tz)}</p>
             {w.status !== 'ok' ? <p className="sub">{STATUS[w.status]}</p>
@@ -55,26 +47,19 @@ export function WeatherPanel({ data, items, tz, busy, error, onChange, recommend
         })}
       </div>
       {error && <p role="alert" className="mt-2 text-sm text-warn">{error}</p>}
-      {candidates.length ? (
-        <details className="mt-3 text-sm">
-          <summary className="cursor-pointer font-semibold text-primary">야외 일정 감지 설정</summary>
-          <label className="mt-3 block">야외 일정
-            <select value={selected} onChange={(e) => setSelected(e.target.value)} className="mt-1 min-h-11 w-full rounded-xl border border-field px-2">
-              <option value="">일정 선택</option>
-              {candidates.map((i) => <option key={i.id} value={i.id}>{i.name} · {dayLabel(i.at!, tz)} {hhmm(i.at!, tz)}</option>)}
-            </select>
-          </label>
-          <label className="mt-3 block">예보 지역
-            <select value={area} onChange={(e) => setArea(e.target.value)} className="mt-1 min-h-11 w-full rounded-xl border border-field px-2">
-              <option value="">지역 선택</option>
-              {data.areas.map((a) => <option key={a} value={a}>{a}</option>)}
-            </select>
-          </label>
-          <p className="sub">지역의 대표 좌표만 Open-Meteo에 보내요. 이 서버에서 여행이 열려 있는 동안 감지해요.</p>
-          <button type="button" className="primary mt-3" disabled={busy || !area || !candidates.some((i) => i.id === selected)}
-            onClick={() => void change('start', selected)}>자동 감지 시작</button>
-        </details>
-      ) : !data.watches.length && <p className="sub">먼저 앞으로의 야외 일정을 추가해 주세요.</p>}
+      {asks.map((ask) => <form key={`${ask.item_id}-${ask.area}`} className="mt-3 border-t border-field pt-3 text-sm"
+        onSubmit={(e) => { e.preventDefault(); void onChange('start', ask.item_id, String(new FormData(e.currentTarget).get('area'))) }}>
+        <b>{ask.name}</b>
+        <p>{dayLabel(ask.at, tz)} {hhmm(ask.at, tz)}</p>
+        <p className="sub">{ask.area ? '날씨 확인을 꺼 둔 일정이에요.' : '어느 지역인지 알려 주시면 날씨를 살펴볼게요. 목록에 없는 지역은 아직 확인하지 못해요.'}</p>
+        <div className="mt-2 flex gap-2">
+          <select name="area" required defaultValue={ask.area ?? ''} aria-label={`${ask.name} 지역`} className="min-h-11 min-w-0 flex-1 rounded-xl border border-field px-2">
+            <option value="" disabled>지역 선택</option>
+            {data.areas.map((a) => <option key={a} value={a}>{a}</option>)}
+          </select>
+          <button type="submit" className="link min-h-11 shrink-0" disabled={busy}>{ask.area ? '다시 켜기' : '날씨 확인'}</button>
+        </div>
+      </form>)}
       {data.history.length > 0 && <details className="mt-3 text-sm">
         <summary className="cursor-pointer">최근 예보 판단 기록</summary>
         {[...data.history].reverse().map((row) => <div key={row.event_id} className="mt-2 border-t border-field pt-2">

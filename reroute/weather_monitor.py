@@ -125,10 +125,31 @@ def area_for(item) -> str | None:
     return min(found, key=lambda a: " " not in a)
 
 
+def _real(session) -> bool:
+    """예제의 고정 날짜에는 실제 예보를 붙이지 않는다."""
+    return session.get("clock") in ("live", "gmail") or session.get("scenario_id") == "weather-live"
+
+
+def asks(session, now) -> list[dict]:
+    """자동으로 켜지 못한 야외 일정: 지역을 모르거나(area 없음) 사용자가 껐다."""
+    if not _real(session):
+        return []
+    rows = []
+    for item in session["state"].items:
+        if (item.id in session.get("weather_watches", {}) or not outdoor(item)
+                or not _item(session, item.id) or as_utc(item.at) <= now):
+            continue
+        area = area_for(item)
+        if not area and routes.point(item):  # 위치는 아는데 예보하지 않는 지역이다. 다른 지역을 고르게 하지 않는다
+            continue
+        if not area or getattr(item, "weather_off", False):
+            rows.append({"item_id": item.id, "area": area})
+    return rows
+
+
 def auto(session) -> bool:
     """분명한 야외 일정을 묻지 않고 감시한다. 사용자가 끈 일정은 다시 켜지 않는다."""
-    real = session.get("clock") in ("live", "gmail") or session.get("scenario_id") == "weather-live"
-    if session.get("finished_at") or not real or not enabled():  # 예제의 고정 날짜에는 실제 예보를 붙이지 않는다
+    if session.get("finished_at") or not _real(session) or not enabled():
         return False
     now, added = clock(), False
     for item in session["state"].items:
@@ -186,7 +207,7 @@ def panel(session):
                      "peak_pct": watch.peak if status == "ok" else None,
                      "advice": watch.advice if status == "ok" else None})
     return {"trip_key": session.get("instance_id") or session["state"].trip_id,
-            "areas": list(open_meteo.AREAS), "watches": rows,
+            "areas": list(open_meteo.AREAS), "watches": rows, "asks": asks(session, now),
             "history": session.get("weather_log", []), "now": now.isoformat()}
 
 
