@@ -146,6 +146,7 @@ def test_fixed_date_example_never_asks(trip):
     assert trip["client"].get("/weather/watch").json()["asks"] == []
 
 
+FLIGHT = {"type": "flight", "name": None, "at": None}
 MEET = {"id": "X", "type": "appointment", "name": "친구와 약속", "at": AT, "status": "booked"}
 
 
@@ -196,7 +197,14 @@ def test_indoor_answer_ends_the_question(trip):
     ([{"location": "서귀포"}, {"coords": {"latitude": 37.8, "longitude": 128.9}}], None),  # 예보하지 않는 곳에도 간다
     ([{"location": "서귀포"}, {"location": "강릉 경포대"}], None),  # 모르는 곳이 적혀 있으면 한 지역이라고 보지 않는다
     ([{"location": "서귀포"}, {"location": "서울 또는 부산"}], None), ([{"location": "서귀포"}, {"name": "강릉 해변 산책"}], None),
-    ([{"location": "서귀포"}, {"type": "flight", "name": None, "at": None, "arrive": AT}], None),  # 두 도시에 걸친 날
+    ([{"location": "서귀포"}, {**FLIGHT, "arrive": AT}], None),  # 두 도시에 걸친 날
+    # 자정을 넘기는 항공편은 출발일과 도착일 모두 막는다
+    ([{"location": "서귀포"}, {**FLIGHT, "depart": "2027-05-25T23:30:00+09:00", "arrive": "2027-05-26T01:00:00+09:00"}], None),
+    ([{"location": "서귀포"}, {**FLIGHT, "depart": "2027-05-24T23:30:00+09:00", "arrive": "2027-05-25T01:00:00+09:00"}], None),
+    ([{"location": "서귀포"}, {**FLIGHT, "depart": "2027-05-25T23:30:00+09:00"}], None),
+    ([{"location": "서귀포"}, {**FLIGHT, "operating_date": "2027-05-25"}], None),  # 시각을 모르고 날짜만 안다
+    ([{"location": "서귀포"}, {**FLIGHT, "depart": "2027-05-26T09:00:00+09:00", "arrive": "2027-05-26T10:00:00+09:00"}], "서귀포"),
+    ([{"location": "서귀포"}, {**FLIGHT, "depart": "2027-05-25T23:30:00+09:00", "status": "cancelled"}], "서귀포"),
     ([{"location": "서귀포"}, {}], "서귀포"),  # 장소가 없는 일정은 방해하지 않는다
     ([{"location": "서귀포", "at": NOW + timedelta(days=2)}], None), ([{"location": "서귀포", "status": "cancelled"}], None),
 ])

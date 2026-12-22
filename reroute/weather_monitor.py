@@ -153,14 +153,15 @@ def _placed(item) -> bool:
 
 def _day_area(state, item) -> str | None:
     """장소가 없는 일정은 같은 날 다른 일정이 모두 한 지역일 때만 그 지역으로 본다. 묻는 데만 쓰고 화면에 기준 지역을 적는다."""
-    def day(i):
-        at = next((v for k in ("at", "arrive", "pickup_at", "checkin_until") if (v := getattr(i, k, None))), None)
-        return at and as_utc(at).astimezone(ZoneInfo(state.tz)).date()
+    def days(i):  # 자정을 넘기는 항공편은 출발일과 도착일 모두에 걸친다
+        found = {as_utc(v).astimezone(ZoneInfo(state.tz)).date().isoformat()
+                 for k in ("at", "depart", "arrive", "pickup_at", "checkin_until") if (v := getattr(i, k, None))}
+        return found | {str(v) for v in [getattr(i, "operating_date", None)] if v}
     if _placed(item):
         return None
     # 어디인지 모르는 곳(None)이 하나라도 있으면 한 지역이라고 보지 않는다
     found = {None if i.type == "flight" else getattr(i, "weather_area", None) or area_for(i)
-             for i in state.items if i.id != item.id and i.status != "cancelled" and day(i) == day(item)
+             for i in state.items if i.id != item.id and i.status != "cancelled" and days(i) & days(item)
              and (_placed(i) or outdoor(i))}
     return found.pop() if len(found) == 1 else None
 
