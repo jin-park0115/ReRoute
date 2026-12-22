@@ -587,6 +587,10 @@ def _gmail_news(s: dict, demo_key: str | None, mails=None, *, detected=(), plans
         last = max(chains.notices[flight_id].values(), key=lambda e: e.occurred_at)
         _process(s, last.model_copy(update={"type": "flight_change_unclear", "event_id": last.event_id + _CHECK}))
     _booking_sync(s, gmail_api.booking_notices(s, _gmail_mode(demo_key)))
+    if unread := s.pop("booking_unread", None):
+        names = ", ".join(f"'{trip_history.clean(subject)[:40]}'" for subject in unread)
+        _say(s, "assistant", f"메일 {len(unread)}통을 자동으로 읽지 못했어요: {names}. "
+             "메일을 직접 확인하고, 예약이 새로 생겼거나 바뀌었으면 일정에 반영해 주세요.", external=True)
 
 
 def _booking_card(suggestion: booking_sync.Suggestion) -> dict:
@@ -601,7 +605,7 @@ def _booking_sync(s: dict, notices: list) -> None:
     같은 예약에 새 소식이 오면 그 예약의 이전 카드는 닫는다(H1: 예전 카드를 승인해 옛 값이 들어가지 않게)."""
     provenance = s.setdefault("provenance", {})
     seen = s.setdefault("booking_seen", set())
-    declined = s.setdefault("booking_declined", set())
+    declined = s.setdefault("booking_declined", {})
     pending = s.setdefault("booking_suggestions", {})
     state = s["state"]
 
@@ -703,6 +707,8 @@ def _initialize(s: dict, scenario_id: str, demo_key: str | None, memory: trip_me
             archive.restore(state)
         except (ValueError, KeyError, TypeError):
             raise HTTPException(503, "저장된 일정 형식을 확인해 주세요.") from None
+        if archive.bookings and not s.get("finished_at"):
+            archive.bookings.restore(s)
         if archive.place_taxi:
             s["place_taxi"] = archive.place_taxi
         if archive.airport_taxi:
@@ -2231,7 +2237,7 @@ def _confirm_booking(s: dict, body) -> JSONResponse:
     status, next_card = 200, None
     if not body.ok:
         text = "취소했어요. 바뀐 것은 없어요."
-        s.setdefault("booking_declined", set()).update(booking_sync.declined_keys(suggestion))
+        s.setdefault("booking_declined", {}).update(dict.fromkeys(booking_sync.declined_keys(suggestion)))
         if suggestion.action == "same_item":
             follow = booking_sync.as_new(suggestion, s["state"])
             next_card = _booking_card(follow)

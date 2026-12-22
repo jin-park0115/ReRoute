@@ -9,9 +9,11 @@
 앱 일정은 여기서 바꾸지 않는다: apply()는 사용자가 카드를 승인했을 때만 부른다.
 
 값의 출처(provenance)는 세션에 따로 둔다: {item_id: {"source", "observed_at", "event_id", "ref"?, "status_by"?}}.
-여행 상태(TripState)에 넣으면 모델이 보는 일정과 녹화 입력이 달라진다.
+여행 상태(TripState)에 넣으면 모델이 보는 일정과 녹화 입력이 달라진다. 개인 여행은 trip_history.BookingMemory로 저장한다.
 """
 
+import hashlib
+import json
 import re
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -79,6 +81,16 @@ def _value(item: Item) -> datetime | None:
     return parse_aware(raw) if raw else None
 
 
+def ref_id(ref: str) -> str:
+    """저장용 예약번호: 원문 대신 해시. 이미 해시면 그대로(다시 저장해도 같은 값)."""
+    return ref if ref.startswith("ref:") else "ref:" + hashlib.sha256(ref.encode()).hexdigest()[:24]
+
+
+def _same_ref(kept: str | None, ref: str | None) -> bool:
+    """기억한 예약번호(서버를 다시 켠 뒤에는 해시)와 메일의 예약번호가 같은지."""
+    return bool(kept and ref) and ref_id(kept) == ref_id(ref)
+
+
 def _norm(text: str | None) -> str:
     return re.sub(r"[\W_]+", "", (text or "").lower())
 
@@ -110,7 +122,7 @@ def matches(notice: Notice, state: TripState, provenance: dict) -> list[tuple[It
     out = []
     for item in state.items:
         ref = provenance.get(item.id, {}).get("ref")
-        if notice.item_id == item.id or (notice.reservation_id and ref and ref == notice.reservation_id):
+        if notice.item_id == item.id or _same_ref(ref, notice.reservation_id):
             out.append((item, "exact" if notice.at and _value(item) == notice.at else "ref"))
             continue
         if notice.item_id:
@@ -219,7 +231,7 @@ def plan(notice: Notice, state: TripState, provenance: dict, now: datetime) -> S
             return Suggestion("none", "이미 취소했거나 맞는 예약이 없어요", notice=notice)
         item = live[0][0]
         row = provenance.get(item.id, {})
-        if notice.reservation_id and notice.reservation_id in row.get("old_refs", []):
+        if any(_same_ref(old, notice.reservation_id) for old in row.get("old_refs", [])):
             return Suggestion("none", "새 예약번호로 바뀐 예전 예약의 취소라 그대로 둬요", item.id, notice=notice)
         if row.get("status") == "booked" and row.get("status_at") and parse_aware(row["status_at"]) > notice.observed_at:
             return Suggestion("none", "취소보다 늦게 보낸 '예약 유지' 소식이 이미 와서 그대로 둬요", item.id, notice=notice)
@@ -304,7 +316,7 @@ def _before_cancel(item: Item, notice: Notice, provenance: dict) -> bool:
     if not row.get("status_at") or parse_aware(row["status_at"]) < notice.observed_at:
         return False
     if row.get("ref") and notice.reservation_id:
-        return row["ref"] == notice.reservation_id
+        return _same_ref(row["ref"], notice.reservation_id)
     return _value(item) == notice.at
 
 
@@ -371,15 +383,17 @@ def as_new(s: Suggestion, state: TripState) -> Suggestion:
     return _add(n, state.tz, label, f"그럼 새 {label}으로 볼게요: {n.title} {when}.")
 
 
-def key(s: Suggestion) -> tuple:
-    """거절한 카드와 같은 내용인지 보는 열쇠(H9): 다른 메일이 같은 값을 다시 말해도 또 묻지 않는다."""
+def key(s: Suggestion) -> str:
+    """거절한 카드와 같은 내용인지 보는 열쇠(H9): 다른 메일이 같은 값을 다시 말해도 또 묻지 않는다.
+    여행과 함께 저장하므로 이름·장소가 드러나지 않게 해시로 둔다."""
     target = s.item_id or (s.notice.item_type, _norm(s.notice.title)) if s.notice else s.item_id
-    return (s.action, target, s.value, s.extra.get("location"))
+    content = json.dumps([s.action, target, s.value, s.extra.get("location")], ensure_ascii=False)
+    return hashlib.sha256(content.encode()).hexdigest()[:24]
 
 
-def declined_keys(s: Suggestion) -> set[tuple]:
+def declined_keys(s: Suggestion) -> list[str]:
     """거절한 카드의 열쇠. 묶음(H12)은 부분마다 남긴다: 같은 내용의 메일이 예약별로 다시 와도 묻지 않게."""
-    return {key(p) for p in s.extra["parts"]} if s.action == "bulk" else {key(s)}
+    return [key(p) for p in s.extra["parts"]] if s.action == "bulk" else [key(s)]
 
 
 def pair(old: Suggestion, new: Suggestion, tz: str) -> tuple[str, Suggestion]:
@@ -553,7 +567,7 @@ def _apply(state: TripState, provenance: dict, s: Suggestion, now: datetime) -> 
     if item is not None and n is not None:
         row = provenance.setdefault(item.id, {})
         row.pop("claimed", None)
-        old_ref = s.extra.get("old_ref") or (row.get("ref") if n.reservation_id and row.get("ref") != n.reservation_id else None)
+        old_ref = s.extra.get("old_ref") or (row.get("ref") if n.reservation_id and not _same_ref(row.get("ref"), n.reservation_id) else None)
         if old_ref and s.action in ("update", "same_item", "restore"):
             row["old_refs"] = [*row.get("old_refs", []), old_ref][-5:]
     if s.action == "relocate":
@@ -655,10 +669,25 @@ def _target(text: str, state: TripState, provenance: dict, item_id: str | None) 
     items = [i for i in state.items if i.type != "flight"]
     if item_id:
         return next((i for i in items if i.id == item_id), None)
-    if (m := _REF.search(text)) and (hit := [i for i in items if provenance.get(i.id, {}).get("ref") == m[1]]):
+    if (m := _REF.search(text)) and (hit := [i for i in items if _same_ref(provenance.get(i.id, {}).get("ref"), m[1])]):
         return hit[0]
     named = [i for i in items if _norm(_name(i)) and _norm(_name(i)) in _norm(text)]
     return named[0] if len(named) == 1 else None
+
+
+def mentions(text: str, state: TripState, provenance: dict) -> bool:
+    """이 여행의 항공편·예약 이야기인지(편명, 예약 이름, 예약번호). 직접 넣은 약속 이름은 '카페'처럼 흔해 보지 않는다."""
+    whole = _norm(text)
+    for item in state.items:
+        if item.status == "cancelled":
+            continue
+        if item.type == "flight":
+            if item.flight and re.search(rf"(?<![A-Z0-9]){re.escape(item.flight)}(?!\d)", text):
+                return True
+        elif (item.type != "appointment" or getattr(item, "added_by", None) == "booking_mail") and _norm(_name(item)) in whole:
+            return True
+    refs = [row.get("ref") for row in provenance.values()]
+    return any(_same_ref(ref, m[1]) for m in _REF.finditer(text) for ref in refs)
 
 
 def update_notice(text: str, state: TripState, provenance: dict, observed_at: datetime, event_id: str,

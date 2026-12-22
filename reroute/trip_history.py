@@ -2,14 +2,15 @@
 
 import re
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
-from pydantic import AwareDatetime, BaseModel, Field, field_validator
+from pydantic import AfterValidator, AwareDatetime, BaseModel, Field, field_validator
 
 from reroute.agent.chat import mask
 from reroute.gates.recheck import superseded_question
+from reroute.pipeline import booking_sync
 from reroute.pipeline.airport_taxi import (
     PlaceReceipt,
     Receipt,
@@ -263,6 +264,63 @@ def _baggage_question(session):
     return BaggageQuestion.reference(state, original) or "expired"
 
 
+def _stamp(value: str) -> str:
+    parse_aware(value)
+    return value
+
+
+Stamp = Annotated[str, AfterValidator(_stamp)]  # 글자 그대로 둔다: 다시 열어도 같은 글자로 비교하게
+
+
+class SaidValue(BaseModel, extra="forbid"):
+    value: Stamp
+    at: Stamp
+
+
+class BookingSource(BaseModel, extra="forbid"):
+    """예약 값 하나를 누가 언제 말했는지. 메일은 해시 ID로만, 예약번호는 해시로만 가리킨다."""
+    source: str | None = None
+    observed_at: Stamp | None = None
+    event_id: str | None = None
+    ref: str | None = None
+    old_refs: list[str] | None = None
+    status: str | None = None
+    status_by: str | None = None
+    status_at: Stamp | None = None
+    claimed: SaidValue | None = None
+    also: list[str] | None = None
+
+
+class BookingMemory(BaseModel, extra="forbid"):
+    """일정 맞추기 기록(#209 4단계). 서버를 다시 켠 뒤 같은 메일을 또 읽어도 옛 값이나 거절한 내용을 다시 묻지 않게 한다.
+    떠 있던 카드는 저장하지 않는다: 최근 메일을 다시 읽으면 다시 뜬다."""
+    sources: dict[str, BookingSource] = {}
+    declined: list[str] = []  # 거절한 카드의 열쇠(해시)
+    told: list[str] = []  # 못 읽었다고 알린 메일(해시 ID)
+
+    @classmethod
+    def capture(cls, session) -> "BookingMemory | None":
+        if session.get("finish") or session.get("finished_at"):
+            return None
+        items = {i.id for i in session["state"].items}
+        sources = {}
+        for item_id, row in session.get("provenance", {}).items():
+            if item_id in items and row:
+                kept = {k: v for k, v in row.items() if v is not None}
+                if "ref" in kept:
+                    kept["ref"] = booking_sync.ref_id(kept["ref"])
+                if "old_refs" in kept:
+                    kept["old_refs"] = [booking_sync.ref_id(ref) for ref in kept["old_refs"]]
+                sources[item_id] = kept
+        declined, told = (list(session.get(k, ()))[-100:] for k in ("booking_declined", "booking_told"))
+        return cls(sources=sources, declined=declined, told=told) if sources or declined or told else None
+
+    def restore(self, session) -> None:
+        session["provenance"] = {k: v.model_dump(exclude_none=True) for k, v in self.sources.items()}
+        session["booking_declined"] = dict.fromkeys(self.declined)
+        session["booking_told"] = dict.fromkeys(self.told)
+
+
 class Itinerary(BaseModel, extra="forbid"):
     trip_id: str
     tz: str
@@ -283,6 +341,7 @@ class Itinerary(BaseModel, extra="forbid"):
     taxi_arrival: TaxiArrival | None = Field(default=None, exclude_if=lambda v: v is None)
     baggage_question: BaggageQuestion | Literal["expired"] | None = Field(default=None, exclude_if=lambda v: v is None)
     settled: list[Proposal] | None = None
+    bookings: BookingMemory | None = Field(default=None, exclude_if=lambda v: v is None)
     clock: Literal["live", "demo", "gmail"] | None = None
 
     @classmethod
@@ -344,6 +403,7 @@ class Itinerary(BaseModel, extra="forbid"):
             place_taxi=session.get("place_taxi"),
             taxi_arrival=capture_arrival(session),
             baggage_question=_baggage_question(session),
+            bookings=BookingMemory.capture(session),
             trip_id=state.trip_id,
             tz=state.tz,
             items=items,
@@ -392,3 +452,21 @@ class Itinerary(BaseModel, extra="forbid"):
         state.plan, state.legs = self.plan.copy(), [dict(leg) for leg in self.legs]
         if self.clock in ("gmail", "live") or not any(i.type == "flight" for i in state.items):
             state.alternatives = []
+
+
+def with_told(saved: Itinerary, session) -> Itinerary | None:
+    """저장된 일정에 '못 읽었다고 알린 메일'만 더한 사본. 저장된 기록은 지우지 않는다. 더할 것이 없으면 None."""
+    now, old = BookingMemory.capture(session), saved.bookings or BookingMemory()
+    if now is None or set(now.told) <= set(old.told):
+        return None
+    told = list(dict.fromkeys([*old.told, *now.told]))[-100:]
+    return saved.model_copy(update={"bookings": old.model_copy(update={"told": told})})
+
+
+def keep_told(itinerary: dict, saved: Itinerary | None) -> dict:
+    """저장할 일정(JSON)에, 그새 다른 서버가 남긴 '알린 메일' 기록을 더한다. 나머지는 저장하려던 그대로 둔다."""
+    theirs = saved.bookings.told if saved and saved.bookings and saved.trip_id == itinerary["trip_id"] else []
+    mine = itinerary.get("bookings") or BookingMemory().model_dump(mode="json")
+    if set(theirs) <= set(mine["told"]):
+        return itinerary
+    return {**itinerary, "bookings": {**mine, "told": list(dict.fromkeys([*theirs, *mine["told"]]))[-100:]}}

@@ -165,7 +165,7 @@ def inbox(request: Request, store, *, news: NewsPoll | None = None) -> list[gmai
 _AI_READ: dict[str, bx.Reading | None] = {}  # ponytail: 프로세스 메모리(사용자 해시가 든 메일 ID별). 재시작하면 다시 읽음
 
 
-def _not_new_booking(mail: gmail.Mail) -> bool:
+def not_new_booking(mail: gmail.Mail) -> bool:
     """회신·취소·변경 메일은 새 예약으로 읽지 않는다(변경은 일정 맞추기가 따로 본다)."""
     return bool(re.match(r"^\s*(re|답장|회신)\s*:", mail.subject, re.IGNORECASE)
                 or re.search(r"취소|결항|변경|정정|cancel|reschedul", mail.subject, re.IGNORECASE))
@@ -174,7 +174,7 @@ def _not_new_booking(mail: gmail.Mail) -> bool:
 def reading(mail: gmail.Mail, ai=None) -> bx.Reading | None:
     """AI(ai)가 있으면 AI가 메일을 읽고 예약인지·무슨 예약인지 정한다. 값은 classify가 원문 인용과 맞춰 본 것만 남긴다.
     AI가 없거나(설정·하루 상한) 실패하면 규칙(read_booking)으로 읽는다."""
-    if _not_new_booking(mail):
+    if not_new_booking(mail):
         return None
     if ai is not None:
         if mail.record_id in _AI_READ:
@@ -194,7 +194,7 @@ def read_booking(mail: gmail.Mail) -> bx.Reading | None:
     """규칙으로 명시된 날짜와 시각만 추출한다(AI를 못 쓸 때의 예비)."""
     subject = mail.subject
     body = gmail.new_text(mail.text)
-    if _not_new_booking(mail):
+    if not_new_booking(mail):
         return None
     if not gmail._BOOKING.search(subject + "\n" + body):  # "예약이 확정되었습니다"·"e-티켓"도
         return None

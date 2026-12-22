@@ -673,3 +673,123 @@ def test_h8_unreadable_mail_is_retried_three_times(monkeypatch):
     for _ in range(4):
         assert gmail_api.booking_notices(s, "cached") == []
     assert len(calls) == 3 and not s.get("booking_inbox")
+
+
+# ---------- 개인 Gmail에서 규칙이 못 읽은 메일 안내, 서버 재시작 뒤의 출처·거절 기록 ----------
+
+def _personal_news(monkeypatch, api, mails, **extra):
+    """로그인 여행이 받은 메일을 처리하고, 새로 뜬 채팅 문장을 돌려준다."""
+    from reroute import gmail_api
+
+    monkeypatch.setattr(gmail_api, "_airport", lambda s: [])
+    monkeypatch.setattr(gmail_api.agent, "make_model", lambda *a: pytest.fail("개인 메일 모델 호출"))
+    s = api._S
+    s.update(gmail=True, instance_id="test", clock="gmail", scenario_time=t("09:00"), **extra)
+    before = len(s["chat"])
+    api._gmail_news(s, None, mails)
+    return [m["text"] for m in s["chat"][before:]]
+
+
+def test_unread_personal_mail_is_told_once(session, monkeypatch):
+    _, api = session
+    booking = _gmail_mail("m-new", "바다 카페 예약 확정", "예약이 확정되었습니다. 첨부 파일을 확인하세요.")
+    rebook = _gmail_mail("m-rebook", "항공편 안내", "고객님의 KE1207편이 KE1209편으로 바뀌었습니다. 도착 21:00")
+    (text,) = _personal_news(monkeypatch, api, [booking, rebook])
+    assert "2통" in text and "바다 카페 예약 확정" in text and "항공편 안내" in text
+    assert _personal_news(monkeypatch, api, [booking, rebook]) == []
+    api._S["gmail_seen"].clear()  # 여행을 다시 열어 같은 메일을 또 받아도
+    assert _personal_news(monkeypatch, api, [booking, rebook]) == []
+
+
+@pytest.mark.parametrize("mail_", [
+    _gmail_mail("m-old", "바다 카페 예약 확정", "첨부 파일을 확인하세요.", sent="08:00"),  # 여행을 만들기 전 메일: 만들 때 이미 봤다
+    _gmail_mail("m-ad", "가을 특가 안내", "일정 변경 수수료 없이 떠나세요. ZZ1234편 특가"),  # 우리 예약 이야기가 아니다
+    _gmail_mail("m-read", "예약 확정", "예약이 확정되었습니다.\n장소: 해변 카약\n이용 일시: 5월 25일 16:30"),  # 읽었다
+    _gmail_mail("m-fake", "바다 카페 예약 확정", "첨부 파일을 확인하세요.").model_copy(update={"verified": False}),
+])
+def test_mail_that_needs_no_unread_notice(session, monkeypatch, mail_):
+    _, api = session
+    assert not [x for x in _personal_news(monkeypatch, api, [mail_]) if "읽지 못했어요" in x]
+
+
+def _reopen(session):
+    """저장한 여행을 서버를 다시 켠 뒤 여는 것처럼: JSON을 거쳐 일정·예약 기록만 돌아온다."""
+    import json
+
+    from reroute.trip_history import Itinerary
+
+    saved = Itinerary.capture({"created_at": NOW, **session}).model_dump_json()
+    archive = Itinerary.model_validate(json.loads(saved))
+    state = trip()
+    archive.restore(state)
+    fresh = {"state": state, "chat": [], "cards": {}, "steps": []}
+    if archive.bookings:
+        archive.bookings.restore(fresh)
+    return fresh, saved
+
+
+def test_restart_keeps_sources_and_declined_cards(session):
+    client, api = session
+    old = mail("time_change", "rental", "바른렌터카 제주공항점", t("18:30"), sent="09:30", item_id="CAR-1", eid="E-OLD")
+    new = mail("time_change", "rental", "바른렌터카 제주공항점", t("20:00"), sent="11:00", item_id="CAR-1", eid="E-NEW")
+    no = mail("time_change", "hotel", "해솔 스테이", t("22:00"), sent="11:10", item_id="HTL-1", eid="E-NO")
+    api._booking_sync(api._S, [new])
+    ((card_id, _),) = api._S["booking_suggestions"].items()
+    assert client.post("/chat/confirm", json={"card_id": card_id, "ok": True}).is_success
+    api._booking_sync(api._S, [no])
+    ((card_id, _),) = api._S["booking_suggestions"].items()
+    assert client.post("/chat/confirm", json={"card_id": card_id, "ok": False}).is_success
+
+    fresh, _ = _reopen(api._S)
+    monkey = [old, new, no]  # 다시 열면 최근 메일을 처음부터 다시 읽는다
+    api._booking_sync(fresh, monkey)
+    assert not fresh.get("booking_suggestions")  # 옛 값도, 거절한 값도 다시 묻지 않는다
+    assert item(fresh["state"], "CAR-1").pickup_at == t("20:00").isoformat()
+    api._booking_sync(fresh, [mail("time_change", "hotel", "해솔 스테이", t("21:00"), sent="11:20", item_id="HTL-1")])
+    assert len(fresh["booking_suggestions"]) == 1  # 새 내용은 묻는다
+
+
+def test_restart_remembers_reservation_numbers_without_storing_them():
+    state, prov = trip(), {}
+    bs.remember(prov, "HTL-1", "email", t("09:00"), "EVT-OLD", "H-100")
+    s = bs.plan(mail("booking", "hotel", "해솔 스테이", t("22:00"), sent="11:00", reservation_id="H-200"), state, prov, NOW)
+    state, _ = bs.apply(state, prov, s, NOW)
+    fresh, saved = _reopen({"state": state, "provenance": prov})
+    assert "H-100" not in saved and "H-200" not in saved
+    again, _ = _reopen(fresh)  # 두 번 저장해도 같은 번호로 알아본다
+    for s in (fresh, again):
+        def said(kind, ref, at=None, s=s):
+            n = mail(kind, "hotel", "바뀐 이름", at, sent="11:30", reservation_id=ref)
+            return bs.plan(n, s["state"], s["provenance"], NOW)
+        assert said("cancelled", "H-200").action == "cancel"  # 지금 번호
+        assert said("time_change", "H-200", t("21:00")).item_id == "HTL-1"
+        assert "예전 예약의 취소" in bs.plan(mail("cancelled", "hotel", "해솔 스테이", sent="11:30", item_id="HTL-1",
+                                             reservation_id="H-100"), s["state"], s["provenance"], NOW).reason
+        notice = bs.update_notice("예약번호 H-200 예약이 취소되었습니다", s["state"], s["provenance"], t("11:30"), "E")
+        assert notice and notice.item_id == "HTL-1"
+
+
+def test_restart_keeps_what_the_user_said_and_cancelled():
+    state, prov = trip(), {}
+    assert bs.user_claim("렌터카 20시로 바꿨어", state, prov, NOW)
+    bs.remember(prov, "HTL-1", "user", t("11:00"), "user:HTL-1@r2", status_by="user", status="cancelled")
+    item(state, "HTL-1").status = "cancelled"
+    fresh, _ = _reopen({"state": state, "provenance": prov})
+    s = bs.plan(mail("time_change", "rental", "바른렌터카 제주공항점", t("20:00"), item_id="CAR-1"),
+                fresh["state"], fresh["provenance"], NOW)
+    assert "말씀하신 20:00" in s.text
+    back = mail("cancel_withdrawn", "hotel", "해솔 스테이", sent="11:30", item_id="HTL-1")
+    assert "사용자가 취소한" in bs.plan(back, fresh["state"], fresh["provenance"], NOW).reason
+
+
+def test_finished_or_untouched_trip_stores_no_booking_record():
+    from reroute.trip_history import Itinerary
+
+    base = {"state": trip(), "created_at": NOW}
+    assert "bookings" not in Itinerary.capture(base).model_dump(mode="json")
+    prov = {}
+    bs.remember(prov, "HTL-1", "email", t("09:00"), "EVT-OLD")
+    bs.remember(prov, "GONE-1", "email", t("09:00"), "EVT-GONE")
+    kept = Itinerary.capture({**base, "provenance": prov}).model_dump(mode="json")["bookings"]
+    assert list(kept["sources"]) == ["HTL-1"]
+    assert "bookings" not in Itinerary.capture({**base, "provenance": prov, "finish": True}).model_dump(mode="json")
