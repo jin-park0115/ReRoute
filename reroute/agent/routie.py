@@ -282,16 +282,17 @@ class _Count(BaseCallbackHandler):
 class _Budget:
     """턴 전체 시간과 유료 호출 한도. 모델을 부르기 직전마다 확인한다."""
 
-    def __init__(self, reserve: Callable[[], bool] | None, paid: bool, count: _Count):
+    def __init__(self, reserve: Callable[[], bool] | None, paid: bool, count: _Count, seconds: float | None = None):
         self.start = time.monotonic()
         self.reserve, self.paid, self.count = reserve, paid, count
         self.stopped: str | None = None
+        self.seconds = seconds or TURN_BUDGET_S
 
     def middleware(self):
         @before_model(can_jump_to=["end"])
         def _check(state, runtime):
             # 지금까지 가장 오래 걸린 호출만큼 더 걸린다고 보고, 예산을 넘길 호출은 시작하지 않는다
-            if time.monotonic() - self.start + self.count.longest > TURN_BUDGET_S:
+            if time.monotonic() - self.start + self.count.longest > self.seconds:
                 self.stopped = "time"
                 return {"jump_to": "end"}
             if self.paid and self.reserve and not self.reserve():
@@ -302,10 +303,10 @@ class _Budget:
         return _check
 
 
-def build_chat_agent(tools: list[StructuredTool], model, budget: _Budget):
+def build_chat_agent(tools: list[StructuredTool], model, budget: _Budget, prompt=None, reply=None):
     allowed = {t.name for t in tools} | _ALLOWED_EXTRA
     return create_deep_agent(
-        model=model, tools=tools, system_prompt=PROMPT, response_format=RoutieReply,
+        model=model, tools=tools, system_prompt=prompt or PROMPT, response_format=reply or RoutieReply,
         middleware=[
             TodoListMiddleware(),
             ModelCallLimitMiddleware(run_limit=MAX_MODEL_CALLS, exit_behavior="end"),

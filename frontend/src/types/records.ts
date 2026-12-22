@@ -212,6 +212,25 @@ export interface ChatMessage {
 
 /** reroute/api.py _trip(): 지금 상태, 처리한 이벤트들, 대화 기록 */
 export interface ServerStep { personalized?: Step['personalized']; after_event: string; decision: DecisionKind; reason: string; llm_calls: number; shown: Step['shown']; event?: TripEvent }
+/** 야외 일정에 대해 루티가 고른 대응 하나. 적용은 확인 카드(card_id)로 승인할 때만 한다 */
+export interface WeatherPick {
+  card_id: string
+  kind: 'time' | 'place' | 'skip' | 'keep'
+  title: string
+  reasons: string[]
+  warnings: string[]
+  place: { name: string; url: string } | null
+  selection: 'agent' | 'rule' | 'safety'
+  expires_at: string
+  can_apply: boolean
+  can_retry: boolean
+  apply_label: string
+}
+export interface WeatherRecommend {
+  key: string
+  status: 'none' | 'needed' | 'pending' | 'ready' | 'dismissed' | 'expired'
+  card: WeatherPick | null
+}
 export interface WeatherPanelStatus {
   trip_key: string
   areas: string[]
@@ -224,6 +243,7 @@ export interface WeatherPanelStatus {
     next_check: string | null
     peak_pct: number | null
     advice: WeatherAdvice | null
+    recommend?: WeatherRecommend // 구버전 서버에는 없다
   }[]
   history: { event_id: string; at: string; reason: string; body: string }[]
 }

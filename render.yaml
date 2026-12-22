@@ -15,6 +15,8 @@ services:
         value: "1"
       - key: REROUTE_CHAT_LIVE  # 여행 소유자의 채팅 의도 해석만 허용
         value: "1"
+      - key: REROUTE_WEATHER_LIVE  # 야외 일정 예보 감시(Open-Meteo, 키·비용 없음). 추천의 장소·모델 호출은 아래 한도 안에서
+        value: "1"
       # 아래는 값을 저장소에 두지 않는다(sync: false). Render 화면에서 직접 넣고, 비워 두면 녹화 재생만 된다
       - key: OPENAI_API_KEY
         sync: false

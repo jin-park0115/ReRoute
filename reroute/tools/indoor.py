@@ -139,6 +139,9 @@ def recommend_indoor(
             "leave": leave.isoformat(),
             "return_at": back.isoformat(),
             "matched": matched,
+            "tags": place.tags,
+            "hours_note": row.get("hours_note"),
+            "return_min": inbound,
             "one_way_min": place.one_way_min,
             "max_stay_min": stay,
             # 승인 직전 재확인에서 수단·비용 항목별로 비교한다
