@@ -88,6 +88,7 @@ def start(session, item_id: str, area: str, now: datetime):
 
 OUTDOOR = re.compile("해변|해수욕장|바닷가|해안|산책|등산|오름|올레|둘레길|트레킹|공원|정원|수목원|휴양림|폭포|캠핑|피크닉|야외")
 INDOOR = re.compile("실내|박물관|미술관|갤러리|전시|카페|식당|맛집|호텔|숙소|온라인|회의|아쿠아|영화|공항")
+JEJU = {"제주 애월", "제주시", "서귀포", "제주 성산"}
 NEAR_KM = 40  # 이보다 멀면 다른 지역 예보라 자동으로 고르지 않는다
 
 
@@ -99,6 +100,15 @@ def outdoor(item) -> bool:
     return bool(OUTDOOR.search(name)) and not INDOOR.search(name)
 
 
+def _named(area: str, text: str) -> bool:
+    """글자가 우연히 겹친 다른 곳(서울 성산동, '나하나')은 그 지역으로 보지 않는다."""
+    if area == "제주 성산":  # 성산은 전국에 있어서 제주라는 근거가 있어야 한다
+        return bool(re.search(r"성산\s*(?:읍|포|일출봉)", text)
+                    or re.search("제주|서귀포", text) and re.search("(?<![가-힣])성산(?!동|구|로|대교)", text))
+    end = r"(?=시|\s|$)" if area == "일본 나하" else ""
+    return bool(re.search(f"(?<![가-힣]){area.split()[-1]}{end}", text))
+
+
 def area_for(item) -> str | None:
     """저장된 좌표에서 가까운 예보 지역, 좌표가 없으면 이름·장소에 적힌 지역. 없으면 고르지 않는다."""
     if at := routes.point(item):
@@ -108,8 +118,11 @@ def area_for(item) -> str | None:
         area = min(open_meteo.AREAS, key=lambda a: km(open_meteo.AREAS[a]))
         return area if km(open_meteo.AREAS[area]) <= NEAR_KM else None
     text = f"{getattr(item, 'location', None) or ''} {getattr(item, 'name', None) or ''}"
+    found = [a for a in open_meteo.AREAS if _named(a, text)]
+    if len({"제주" if a in JEJU else a for a in found}) != 1:
+        return None  # 적힌 곳이 없거나 서로 다른 도시다. 짐작하지 않는다
     # '서귀포시 성산읍'처럼 둘 다 있으면 더 좁은 이름(제주 성산)을 쓴다
-    return next((a for a in sorted(open_meteo.AREAS, key=lambda a: " " not in a) if a.split()[-1] in text), None)
+    return min(found, key=lambda a: " " not in a)
 
 
 def auto(session) -> bool:
