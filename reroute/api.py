@@ -150,6 +150,7 @@ async def trip_revision(request: Request, call_next):
 _ORIGINS = ("http://localhost:5173", "http://127.0.0.1:5173", "https://reroute-demo.vercel.app")
 app.add_middleware(CORSMiddleware, allow_origins=list(_ORIGINS),
                    allow_methods=["*"], allow_headers=["*"], expose_headers=["X-Trip-Revision"])
+DEMO_REPLY_SCENARIOS = ("S1", "S5", "S34")  # 렌터카 회신을 시연 기록으로 재생하는 예제
 _S: dict[str, Any] = {}  # scenario_id, mode, state, steps, seq, scenario_time, started
 _weather: weather_monitor.Monitor | None = None
 
@@ -634,6 +635,9 @@ def _initialize(s: dict, scenario_id: str, demo_key: str | None, memory: trip_me
         state.traveler.pop("food_taste", None)
     else:
         state, events = load_scenario_inputs(scenario_id)
+        # 승인 뒤의 Slack 대화는 여기서 처리하지 않고, 화면에서 예제 채널 감지를 시작하면 차례로 들려준다(S34)
+        answered = next((i for i, e in enumerate(events) if e.source == "user"), len(events))
+        s["slack_talk"] = tuple(e for e in events[answered:] if e.source == "slack")
     if archive:
         try:
             archive.restore(state)
@@ -847,10 +851,11 @@ def _user_event(s: dict, type_: str, **fields) -> Decision:
     if (type_ == "user_answer" and fields.get("field") == "traveler.checked_bag" and "instance_id" in s
             and previous_bag is None and s["state"].traveler.get("checked_bag") is not None):
         s["overrides"].add("checked_bag")
-    if decision.decision == "apply_approved" and s["scenario_id"] in ("S1", "S5"):
+    if decision.decision == "apply_approved" and s["scenario_id"] in DEMO_REPLY_SCENARIOS:
+        proposal = find_proposal(s["state"], event.proposal_ref)  # 화면은 "first_proposal"을 보낸다
         for item in s["state"].items:
             if (item.id == "CAR-1" and getattr(item, "vendor_status", None) == "waiting"
-                    and item.vendor_proposal_id == fields.get("proposal_ref") and not getattr(item, "vendor_history", None)):
+                    and item.vendor_proposal_id == proposal.proposal_id and not getattr(item, "vendor_history", None)):
                 # 로컬 시연은 초기화 뒤 제안 ID가 같을 수 있어 요청마다 별도 ID를 쓴다.
                 item.demo_request_id = uuid.uuid4().hex
     return decision
@@ -1138,7 +1143,7 @@ def get_trip(request: Request, demo_key: str | None = DemoKey) -> dict:
 def _fallback_transport(s: dict, proposal, at: datetime) -> str:
     state = s["state"]
     notice = s["events"].get(proposal.source_event_id)
-    if not notice and s["scenario_id"] in ("S1", "S5"):
+    if not notice and s["scenario_id"] in DEMO_REPLY_SCENARIOS:
         _, events = load_scenario_inputs(s["scenario_id"])
         notice = next((e for e in events if e.event_id == proposal.source_event_id), None)
     if notice:
@@ -1161,7 +1166,7 @@ def demo_reply(request: Request, body: DemoReplyIn) -> JSONResponse:
         state = s["state"]
         car = next((i for i in state.items if i.id == "CAR-1" and i.type == "rental"
                     and getattr(i, "demo_request_id", None) == body.request_id), None)
-        if (s["scenario_id"] not in ("S1", "S5") or not car or getattr(car, "vendor_status", None) != "waiting"
+        if (s["scenario_id"] not in DEMO_REPLY_SCENARIOS or not car or getattr(car, "vendor_status", None) != "waiting"
                 or getattr(car, "vendor_history", None) or car.status == "cancelled"):
             raise HTTPException(404, "현재 대기 중인 시연 요청이 없어요.")
         proposal = next((p for p in state.proposals if p.proposal_id == car.vendor_proposal_id
@@ -2148,12 +2153,7 @@ def _shown(s: dict, state: TripState, event: Event, d: Decision) -> dict:
     explicit = ({*s["shared"], *s["overrides"]} if "shared" in s  # 불러오는 중에는 instance_id가 아직 없다
                 else {row["name"] for row in getattr(state, "options_log", [])})
     why = first_pick.explain(state, d, explicit)
-    data = shown(state, event, d)
-    rides = {a["id"]: a for a in state.alternatives if a.get("route")}
-    for row in data["alternatives"]:
-        if ride := rides.get(row["id"]):  # 화면이 예제 이름과 소요 시간으로 채우지 않게
-            row.update(name=ride["name"], travel_min=ride["travel_min"])
-    return {**data, **({"why": why} if why else {})}
+    return {**shown(state, event, d), **({"why": why} if why else {})}
 
 
 def _taste(state) -> dict:

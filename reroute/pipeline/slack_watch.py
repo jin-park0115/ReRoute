@@ -3,6 +3,7 @@
 import logging
 import re
 from copy import deepcopy
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from threading import Event, Lock, RLock, Thread
 from time import monotonic
@@ -139,7 +140,7 @@ class Watch:
                           for p in saved_plans(session) if p.agreed] if session else [],
             }
 
-    def prepare(self, target):
+    def prepare(self, target, talk=()):
         if self.signal:
             raise source.ReadError("현재 감지를 먼저 중지한 뒤 채널을 선택해 주세요.")
         self.stop()
@@ -149,7 +150,8 @@ class Watch:
         self.range_label = None
         self.last_ok = None
         try:
-            self.channel = source.select(target, self.account)
+            channel = source.select(target, self.account)
+            self.channel = channel if channel.live else replace(channel, talk=tuple(e for e in talk if e.channel == channel.id))
         except source.ReadError as exc:
             self.error = str(exc)
             return self.error
@@ -443,7 +445,7 @@ def control(session, action, value="", scenario_time=None, lookback="now", open_
             return "ReRoute 연결은 해제했어요. Slack에서 앱 접근 권한도 직접 해제해 주세요." + warning
         return "Slack 연결을 해제하고 감지를 중지했어요." + warning
     if action == "select":
-        return watch.prepare(value)
+        return watch.prepare(value, session.get("slack_talk", ()))
     if action == "start":
         session["slack_plans"] = saved_plans(session)
         watch.start(value, session["state"], scenario_time, lookback, open_plans)

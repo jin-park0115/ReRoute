@@ -447,6 +447,26 @@
    },
    "log": "S33.jsonl",
    "state": "S33.state.json"
+  },
+  {
+   "id": "S34",
+   "scenario_id": "S34",
+   "title": "(시연) 실제 장소 · 예산 1만 원 → 601번 리무진 승인 → Slack에서 반대가 풀린 뒤 약속 22:40",
+   "budget": null,
+   "options": {
+    "max_extra_cost": 10000,
+    "max_transfers": 1,
+    "checked_bag": true,
+    "heavy_luggage": true,
+    "must_keep": [
+     "TKT-1"
+    ],
+    "preferred_transport": "any",
+    "notify_by": "app",
+    "allow_flight_change": true
+   },
+   "log": "S34.jsonl",
+   "state": "S34.state.json"
   }
  ]
 }

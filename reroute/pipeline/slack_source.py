@@ -76,6 +76,7 @@ class Channel:
     name: str
     live: bool = False
     account: "Account | None" = field(default=None, repr=False, compare=False)
+    talk: tuple[Event, ...] = field(default=(), repr=False, compare=False)  # 예제 채널이 들려줄 시나리오 대화(S34)
 
 
     @property
@@ -120,15 +121,16 @@ def select(target: str, account: "Account | None" = None) -> Channel:
 
 
 def _example(channel, state, position, start):
-    """시작 뒤 생성되는 예제 두 건. 실제 Slack과 연결하지 않는다."""
-    texts = (("저녁 8시로 하자", "그래 저녁 8시로 하자!") if channel.id == "C-TRIP-JEJU"
-             else ("내일 10시에 공항 카페에서 보자",) * 2)
-    if position >= len(texts):
+    """시작 뒤 생성되는 예제 대화. 시나리오에 정해 둔 대화가 있으면 그것을 쓴다. 실제 Slack과 연결하지 않는다."""
+    texts = ("저녁 8시로 하자", "그래 저녁 8시로 하자!") if channel.id == "C-TRIP-JEJU" else ("내일 10시에 공항 카페에서 보자",) * 2
+    talk = [(e.author, e.text) for e in channel.talk] or list(zip(("동행자A", "동행자B"), texts))
+    if position >= len(talk):
         return [], position
+    author, text = talk[position]
     eid = f"example-{channel.id}-{position}"
     return [Event(event_id=eid, source="slack", source_record_id=eid, type="channel_message",
-                  trip_id=state.trip_id, channel=channel.id, author=("동행자A", "동행자B")[position],
-                  occurred_at=start + timedelta(seconds=position + 1), tz=state.tz, text=texts[position])], position + 1
+                  trip_id=state.trip_id, channel=channel.id, author=author,
+                  occurred_at=start + timedelta(seconds=position + 1), tz=state.tz, text=text)], position + 1
 
 
 _slots = {}
