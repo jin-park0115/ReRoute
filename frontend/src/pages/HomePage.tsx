@@ -1,7 +1,7 @@
 import { itemKind, VENDOR, rejectionSummary } from '../components/common/labels'
 import { BottomBar, Evidence, Line, type LineProps, type PageProps } from '../components/common/ui'
 import { HeroCarousel } from '../components/home/HeroCarousel'
-import { flightStatus } from '../components/bookings/GmailNotice'
+import { flightNotices, flightStatus } from '../components/bookings/GmailNotice'
 import { deriveAlerts, itemTime, missedItems, needsNewTime, nextItem, openAlerts } from '../services/alerts'
 import { activeWeather, allMissCheckin, altName, dayKey, dayLabel, delayWarning, hhmm, minutesBetween, when, type Trip, type TripView } from '../services/tripView'
 import type { Item } from '../types/records'
@@ -89,8 +89,10 @@ export function HomePage({ r, trip, go, demo }: PageProps) {
   const needsDelayFollowup = !!(v.delayImpact?.at_risk.length || v.delayImpact?.unconfirmed.length)
   const taxiHelp = v.stage === 'normal' && !weatherOnly && v.impact?.at_risk.length && Object.keys(r.personalTrip?.taxi_airports ?? {}).length
   // 개인 Gmail 항공사 메일: 영향 계산을 보류해도 지연·결항 자체는 '예정대로'로 덮지 않는다
-  const mail = r.personalTrip?.gmail_monitor?.notice
-  const status = flightStatus(r.personalTrip?.gmail_monitor)
+  const monitor = r.personalTrip?.gmail_monitor
+  const notices = flightNotices(monitor)
+  const mail = notices.find(n => n.cancelled || n.unclear || n.after !== n.before) ?? monitor?.notice
+  const status = flightStatus(monitor, mail)
   const mailChange = v.stage === 'normal' && !v.impact?.at_risk.length && mail && !mail.unclear
     && (mail.cancelled || (!!mail.after && !!mail.before && Date.parse(mail.after) !== Date.parse(mail.before))) ? mail : null
   const [title, sub] = needsDelayFollowup
@@ -107,7 +109,7 @@ export function HomePage({ r, trip, go, demo }: PageProps) {
     : mailChange
       ? [mailChange.cancelled ? `${mailChange.flight} 결항\n안내를 받았어요`
         : `${mailChange.flight} 도착이\n${hhmm(mailChange.after!, v.tz)}으로 ${Date.parse(mailChange.after!) > Date.parse(mailChange.before!) ? '늦어졌어요' : '앞당겨졌어요'}`,
-        Object.keys(mailChange.warnings ?? {}).length
+        Object.keys(monitor?.notice?.warnings ?? {}).length
           ? '기존 예약은 그대로예요. 아래에서 확인이 필요한 일정을 살펴보세요.'
           : mailChange.priority ?? '바뀐 시각 기준으로 남은 일정을 루티에서 확인해 주세요.']
     : status && v.stage === 'normal' && !v.impact?.at_risk.length
@@ -119,15 +121,19 @@ export function HomePage({ r, trip, go, demo }: PageProps) {
   const now = (r.pos ? run.record.steps[r.pos - 1] : run.record.steps[0])?.event.occurred_at ?? live?.now ?? base
   const flight = mail && v.items.find(i => i.type === 'flight' && i.status !== 'cancelled'
     && (mail.flight_id ? i.id === mail.flight_id : i.flight === mail.flight))
+  const arrivals = { ...v.arrivals }
+  for (const n of notices) {
+    if (n.flight_id && n.after) arrivals[n.flight_id] = n.after
+  }
   const hero = flight && mail?.after && !status
-    ? { ...v, flight, arrival: mail.after, arrivals: { ...v.arrivals, [flight.id]: mail.after } } : v
+    ? { ...v, flight, arrival: mail.after, arrivals: { ...arrivals, [flight.id]: mail.after } } : { ...v, arrivals }
   const missed = missedItems(v.items, hero.arrivals)
   const unchecked = needsNewTime(v.items, missed, !!v.impact, mail?.after)
   const adjusting = v.items.filter((i) => v.impact?.at_risk.includes(i.id) && i.status !== 'rescheduled').map((i) => i.id)
   const shown = homeDay(v.items, demo ? now : live?.now ?? new Date().toISOString(), v.tz)
   const onDay = (i: Item) => { const at = i.at ?? i.pickup_at ?? i.checkin_until; return !!at && dayKey(at, v.tz) === shown.day }
   const lines = (weatherOnly ? v.items : v.items.filter(onDay))
-    .map((i) => itemLine(i, v, trip, weatherOnly ? base : shown.anchor, unchecked, mail?.warnings?.[i.id]))
+    .map((i) => itemLine(i, v, trip, weatherOnly ? base : shown.anchor, unchecked, monitor?.notice?.warnings?.[i.id]))
     .filter((l): l is LineProps => !!l)
   const q = v.question
   const answers = [true, false].map((value) => ({

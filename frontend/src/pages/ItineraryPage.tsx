@@ -1,7 +1,7 @@
 import { MapPin, Plus, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { FlightBooking } from '../components/flight/FlightBooking'
-import { flightStatus } from '../components/bookings/GmailNotice'
+import { flightNotices, flightStatus } from '../components/bookings/GmailNotice'
 import { airport, itemKind, VENDOR, rejectionSummary } from '../components/common/labels'
 import { BottomBar, type LineProps, type PageProps } from '../components/common/ui'
 import { ChevronDown } from 'lucide-react'
@@ -148,6 +148,7 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
   const rows: Row[] = []
   const monitor = r.personalTrip?.gmail_monitor
   const notice = monitor?.notice
+  const notices = flightNotices(monitor)
   // 새 도착보다 먼저 잡혀 있던 일정. 새 시각은 업체·상대와 정해야 하니 원래 시각에 취소선만 긋는다
   const missed = missedItems(v.items, v.arrivals)
   const unchecked = needsNewTime(v.items, missed, !!v.impact, notice?.after)
@@ -180,9 +181,9 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
           detail: t.airport_exit && `수하물 찾고 ${hhmm(t.airport_exit, tz)} 공항 출발` })
         continue
       }
-      const matches = notice?.flight_id ? notice.flight_id === i.id : notice?.flight === i.flight
-      const flightInfo = (!notice || matches) && flightStatus(monitor)
-      const now = flightInfo ? i.arrive : (matches && notice?.after) || v.arrivals[i.id] || i.arrive
+      const matching = notices.find(n => n.flight_id ? n.flight_id === i.id : n.flight === i.flight)
+      const flightInfo = (!notice || matching) && flightStatus(monitor, matching)
+      const now = flightInfo ? i.arrive : matching?.after || v.arrivals[i.id] || i.arrive
       const exit = (i.id in t || (ride && i.id === v.flight?.id)) && t.airport_exit // 이동 계산은 늦어진 편 것이다
       rows.push({
         key: i.id, at: now, delayed: now !== i.arrive, icon, title: `${airport(i.location)}공항 도착`,

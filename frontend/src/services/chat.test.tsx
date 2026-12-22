@@ -731,6 +731,21 @@ describe('개인 Gmail 항공편 상태', () => {
     expect(result.home).not.toContain('예정대로')
   })
 
+  it('귀국편 정시 복귀 뒤에도 출국편 경고를 유지하고 각 편의 근거를 구분한다', () => {
+    const view = deriveView(load('S1'), 0, index.trip)
+    const warnings = { [view.items.find(i => i.type === 'rental')!.id]: '픽업 시각 초과' }
+    const outbound = { flight: 'KE1207', flight_id: view.flight!.id, before: view.flight!.arrive!,
+      after: '2027-05-24T20:40:00+09:00', warnings }
+    const back = { flight: 'KE1208', flight_id: 'return', before: '2027-05-27T14:00:00+09:00', after: '2027-05-27T14:00:00+09:00' }
+    const result = screens({ missing: [], notice: { ...back, warnings }, notices: [back, outbound] })
+    for (const html of Object.values(result)) expect(html).toContain('픽업 시각 초과')
+    expect(result.plan).toContain('20:40')
+    expect(result.home).not.toContain('예정대로')
+    expect(result.chat).toContain('KE1208')
+    expect(result.chat).toContain('KE1207')
+    expect(result.chat.match(/픽업 시각 초과/g)).toHaveLength(1)
+  })
+
   it('이동시간 미확정 시 같은 경고를 표시하고 정시 복귀 후 해제한다', () => {
     const run = load('S1')
     const view = deriveView(run, 0, index.trip)

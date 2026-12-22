@@ -732,8 +732,9 @@ def _session_body(request: Request, demo_key: str | None, reset_id: str | None =
             poll = trip_memory.reserve_gmail_poll(store, request, monotonic(), interval=interval)
         if poll:
             try:
-                updates = personal_gmail.inbox(request, store, news=True)
+                updates = personal_gmail.inbox(request, store, news=poll)
             except HTTPException as exc:
+                poll = None
                 # 메일 권한은 탭마다 다르다. 해당 응답에만 표시하고 일정은 계속 연다.
                 request.state.gmail_error = "reconnect" if exc.status_code == 403 else "unavailable"
     with _LOCK:
@@ -766,6 +767,8 @@ def _session_body(request: Request, demo_key: str | None, reset_id: str | None =
                     s.pop("gmail_watch", None)
                 applicable = [e for e in detected if resolve_flight(s["state"], e)]
                 _gmail_news(s, demo_key, updates, detected=applicable, plans=plans)
+                if poll and poll.skipped:
+                    s.setdefault("gmail_seen", set()).update(poll.skipped)
             yield s
         if previous_trip_id and reset_id and str(previous_trip_id) != s["instance_id"]:
             trip_memory.release_custom_watch(store, previous_trip_id)
@@ -804,24 +807,65 @@ def _user_event(s: dict, type_: str, **fields) -> Decision:
     return decision
 
 
-def _display_news(s, step):
-    """예약 시각과 현재 일정을 기준으로 화면과 루티에 같은 근거를 준다."""
-    news = dict(step["news"])
-    e = step.get("event", {})
-    if "instance_id" not in s or e.get("source") != "email" or news.get("unclear"):
-        return news
-    state = s["state"]
-    if flight := resolve_flight(state, Event.model_validate(e)):
-        news["flight_id"] = flight.id
-        if news.get("before"):
-            news["before"] = parse_aware(flight.arrive).isoformat()
-        news["warnings"] = gmail_priority.warnings(state, flight, news)
-    return news
-
-
 def _unclear_flight(s: dict, event: Event) -> bool:
     flight = resolve_flight(s["state"], event)
     return bool(flight and "gmail_chains" in s and flight.id in s["gmail_chains"].unclear)
+
+
+def _flight_updates(s):
+    """같은 예약의 최신 유효 소식만 남긴다. 공항 공지도 해당 편의 메일만 대체한다."""
+    seen = set()
+    for step in reversed(s["steps"]):
+        if not step.get("news") or step["decision"] == "silent_duplicate":
+            continue
+        e = step.get("event", {})
+        if e.get("source") not in ("email", "kac"):
+            continue
+        event = Event.model_validate(e)
+        if event.event_id.endswith(_CHECK) and not _unclear_flight(s, event):
+            continue
+        flight = resolve_flight(s["state"], event)
+        if not flight or flight.id in seen:
+            continue
+        seen.add(flight.id)
+        news = dict(step["news"])
+        if event.source == "email" and not news.get("unclear"):
+            news["flight_id"] = flight.id
+            if news.get("before"):
+                news["before"] = parse_aware(flight.arrive).isoformat()
+            news["warnings"] = gmail_priority.warnings(s["state"], flight, news)
+        elif sum(getattr(i, "flight", None) == event.flight for i in s["state"].items) > 1:
+            news["flight_id"] = flight.id
+        yield event, news
+
+
+def _gmail_notices(s, monitor):
+    notices = []
+    for event, notice in _flight_updates(s):
+        if event.source != "email":
+            continue
+        if saved := s.get("gmail_priorities", {}).get(event.source_record_id):
+            summary, plan = saved
+            if context := gmail_priority.inputs(summary, s["state"], {"pass": True}):
+                notice["priority"] = gmail_priority.advice(context, plan)
+        notices.append(notice)
+    if notices:
+        monitor["notice"] = notices[0]
+    if len(notices) > 1:
+        # 기존 화면에는 모든 일정 경고를, 편별 안내에는 그 편의 근거만 준다.
+        warnings = {k: v for n in reversed(notices) for k, v in n.get("warnings", {}).items()}
+        monitor.update(notices=notices, notice={**notices[0], "warnings": warnings})
+
+
+def _chat_news(s):
+    if s.get("gmail") and "instance_id" in s:
+        updates = [news for _, news in _flight_updates(s)]
+        if len(updates) > 1:
+            return {**updates[0], "flights": updates}
+        return updates[0] if updates else None
+    return next((step["news"] for step in reversed(s["steps"]) if "news" in step
+                 and (not step.get("event", {}).get("event_id", "").endswith(_CHECK)
+                      or _unclear_flight(s, Event.model_validate(step["event"])))), None)
 
 
 def _trip(s: dict) -> dict:
@@ -841,20 +885,7 @@ def _trip(s: dict) -> dict:
                 extra["gmail_monitor"]["checking"] = True
             if has_flight and gmail_watch.enabled():
                 extra["gmail_monitor"]["watch"] = s.get("gmail_watch", {"status": "off"})
-            for step in reversed(s["steps"]):
-                e = step.get("event", {})
-                if e.get("event_id", "").endswith(_CHECK) and not _unclear_flight(s, Event.model_validate(e)):
-                    continue
-                if e.get("source") in ("email", "kac") and step.get("news"):
-                    if e["source"] == "email" and step["decision"] != "silent_duplicate":
-                        notice = _display_news(s, step)
-                        if saved := s.get("gmail_priorities", {}).get(e["source_record_id"]):
-                            event, plan = saved
-                            # 모델을 부르지 않았거나(시연·한도) 실패해도 이미 지나는 일정은 알린다
-                            if context := gmail_priority.inputs(event, state, {"pass": True}):
-                                notice["priority"] = gmail_priority.advice(context, plan)
-                        extra["gmail_monitor"]["notice"] = notice
-                    break
+            _gmail_notices(s, extra["gmail_monitor"])
         extra.update(instance_id=s["instance_id"], options=trip_memory.Memory.capture(state).options,
                      label=trip_history.Itinerary.capture(s).label,
                      expires_at=(end + trip_history.RETENTION).isoformat() if end else None,
@@ -1624,9 +1655,7 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
             last_id = s["chat"][-1]["id"] if s["chat"] else None
             context = previous[1] if previous and previous[0] == last_id else None
             query = chat.preview_followup(body.text, context, s["state"])
-            news = next((_display_news(s, step) for step in reversed(s["steps"]) if "news" in step
-                         and (not step.get("event", {}).get("event_id", "").endswith(_CHECK)
-                              or _unclear_flight(s, Event.model_validate(step["event"])))), None)
+            news = _chat_news(s)
             cards = active_booking_cards(s["state"], s["steps"])
             tried = (routie.turn(s, query, _now(s), mode, reserve, news, cards, held=held)
                      if use_agent and mode != "cached" else None)
@@ -2138,11 +2167,11 @@ class GmailIn(BaseModel):
     token: GmailToken
 
 
-def _gmail_owner(request: Request) -> uuid.UUID:
+def _gmail_store(request: Request) -> trip_memory.Store:
     store = trip_memory.connect(request)
     if not store:
         raise HTTPException(404, "개인 여행에서만 Gmail을 연결해요.")
-    return store.owner
+    return store
 
 
 @app.post("/gmail/session")
@@ -2150,7 +2179,10 @@ def open_gmail(request: Request, body: GmailIn, response: Response) -> dict:
     """Google 동의 직후 화면이 한 번 넘긴 토큰을 서버에 두고, 브라우저에는 세션 쿠키만 준다.
     메일함 주인 확인은 Gmail을 읽을 때마다 한다(personal_gmail.inbox)."""
     gmail_session.close(request.cookies.get(gmail_session.COOKIE))
-    sid, until = gmail_session.open_session(_gmail_owner(request), body.token)
+    store = _gmail_store(request)
+    sid, until = gmail_session.open_session(store.owner, body.token)
+    with _LOCK:
+        trip_memory.reset_gmail_poll(store)
     response.set_cookie(gmail_session.COOKIE, sid, max_age=gmail_session.TTL, httponly=True, secure=True,
                         samesite="strict", path="/")
     return {"expires_at": int(until * 1000)}
@@ -2159,7 +2191,7 @@ def open_gmail(request: Request, body: GmailIn, response: Response) -> dict:
 @app.get("/gmail/session")
 def gmail_status(request: Request) -> dict:
     """연결돼 있으면 끝나는 시각(ms). 새로고침해도 늘리지 않는다"""
-    found = gmail_session.lookup(request.cookies.get(gmail_session.COOKIE), _gmail_owner(request))
+    found = gmail_session.lookup(request.cookies.get(gmail_session.COOKIE), _gmail_store(request).owner)
     return {"expires_at": int(found[1] * 1000) if found else 0}
 
 

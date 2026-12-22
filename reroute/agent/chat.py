@@ -547,6 +547,12 @@ def status_text(state: TripState, item_id: str | None, news: dict | None = None)
     base = _item_status(state, item_id)
     if not news:
         return base
+    if flights := news.get("flights"):
+        # 다른 편의 정시 복귀로 문의한 일정의 경고를 덮지 않는다.
+        targeted = next((n for n in flights if item_id and (
+            item_id == n.get("flight_id") or item_id in n.get("warnings", {}))), None)
+        news = targeted or next((n for n in flights if n.get("cancelled") or n.get("unclear")
+                                 or n.get("warnings") or n.get("at_risk")), news)
     item = next((i for i in state.items if i.id == item_id), None) or next((i for i in state.items if i.type == "rental"), None)
     if news.get("cancelled"):
         head = f"{news['flight']}편 결항 소식을 받았어요. 대체 항공편과 이후 일정을 확인해 주세요."

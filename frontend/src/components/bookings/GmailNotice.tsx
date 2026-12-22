@@ -88,8 +88,11 @@ export function GmailNotice({ monitor, compact = false, inSheet = false, onAtten
   </>
 }
 
-export function flightStatus(monitor?: Monitor) {
-  const n = monitor?.notice
+export function flightNotices(monitor?: Monitor) {
+  return monitor?.notices ?? (monitor?.notice ? [monitor.notice] : [])
+}
+
+export function flightStatus(monitor?: Monitor, n = monitor?.notice) {
   if (n?.cancelled) return n.flight + ' 결항'
   if (n?.unclear) return n.flight + ' 변경 내용 확인 필요'
   if (!monitor || (n?.after && n.after !== n.before)) return
@@ -99,16 +102,16 @@ export function flightStatus(monitor?: Monitor) {
 }
 
 export function FlightNotice({ monitor }: { monitor: Monitor }) {
-  const notice = monitor.notice
+  const notices = flightNotices(monitor)
   const status = flightStatus(monitor)
   return <>
-    {!notice && status && <p role="status" className="box my-2 text-sm">{status}</p>}
-    {notice && <section role="status" className="box my-2 text-sm">
+    {!notices.length && status && <p role="status" className="box my-2 text-sm">{status}</p>}
+    {notices.map(notice => <section key={notice.flight_id ?? notice.flight} role="status" className="box my-2 text-sm">
       <b>항공사 메일 · {notice.flight} {notice.cancelled ? '결항 안내' :
         notice.unclear || !notice.after ? '변경 내용 확인 필요' : '도착 예정 ' + notice.after.slice(5, 16).replace('T', ' ')}</b>
       {notice.priority && <p className="mt-1">{notice.priority}</p>}
       {!!Object.keys(notice.warnings ?? {}).length &&
         <p className="mt-1 text-warn">{[...new Set(Object.values(notice.warnings!))].join(' · ')}</p>}
-    </section>}
+    </section>)}
   </>
 }
