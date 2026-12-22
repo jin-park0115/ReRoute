@@ -57,8 +57,11 @@ function Slide({ a, v, go }: { a: HomeAlert; v: TripView; go: (p: Page) => void 
 }
 
 function NextSlide({ next, v, base }: { next?: { item: Item; at: string }; v: TripView; base: string }) {
-  const f = v.flight
-  if (!next || next.item.type === 'flight') return f?.arrive ? <HeroFrame code={f.location} at={v.arrival ?? f.arrive} tz={v.tz}><FlightHeroBody v={v} /></HeroFrame> : null
+  const f = next?.item.type === 'flight' ? next.item : v.flight // 왕복이면 다음에 탈 편
+  if (!next || next.item.type === 'flight') {
+    const arrival = f && (v.arrivals[f.id] ?? f.arrive)
+    return f?.arrive && arrival ? <HeroFrame code={f.location} at={arrival} tz={v.tz}><FlightHeroBody v={{ ...v, flight: f, arrival }} /></HeroFrame> : null
+  }
   const time = hhmm(next.at, v.tz)
   const day = when(next.at, v.tz, base).slice(0, -time.length).trim() // 같은 날이면 빈 글자
   return (

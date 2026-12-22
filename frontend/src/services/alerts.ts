@@ -1,7 +1,7 @@
 // 홈 화면 알림. 서버 reroute/alerts.py와 같은 규칙으로 기록(steps)에서 만든다: 녹화 재생에도 서버가 없어서.
 // 규칙을 바꾸면 둘 다 고친다. 알릴 일이 생기면 열고, 대안을 고르거나(승인·거절) 답하면 닫는다.
 import type { Item, Run, Step } from '../types/records'
-import { hhmm } from './tripView'
+import { hhmm, type TripView } from './tripView'
 
 export type AlertKind = 'risk' | 'question' | 'unresolved'
 export type AlertTarget = 'alternatives' | 'messages' | 'chat' | 'home'
@@ -93,24 +93,30 @@ export function itemLabel(i: Item): string {
   return i.name ?? i.id
 }
 
-/** 예약한 도착과 새 도착 사이의 일정. 비행기가 아직 안 와서 제시간에 갈 수 없다(픽업은 마감 전이면 늦게 갈 수도 있다).
- *  changed: 도착이 바뀐 편명 */
-export function missedItems(items: Item[], arrival?: string, changed?: string | null): string[] {
-  const booked = changed && items.find((i) => i.type === 'flight' && i.flight === changed)?.arrive
-  if (!booked || !arrival) return []
-  return items.filter((i) => {
-    const at = itemTime(i)
-    return i.type !== 'flight' && i.status !== 'rescheduled' && !!at
-      && Date.parse(at) >= Date.parse(booked) && Date.parse(at) < Date.parse(arrival)
-  }).map((i) => i.id)
+/** 예약한 도착과 새 도착 사이의 일정 → 그 비행기의 새 도착. 비행기가 아직 안 와서 제시간에 갈 수 없다
+ *  (픽업은 마감 전이면 늦게 갈 수도 있다). 업체가 확정한 새 시각이라도 도착 전이면 넣는다 */
+export function missedItems(items: Item[], arrivals: TripView['arrivals']): Record<string, string> {
+  const flights = items.filter((i) => i.type === 'flight' && i.arrive && arrivals[i.id])
+  return Object.fromEntries(items.flatMap((i) => {
+    const at = Date.parse(itemTime(i) ?? '')
+    const late = i.type !== 'flight' && flights.find((f) => at >= Date.parse(f.arrive!) && at < Date.parse(arrivals[f.id]))
+    return late ? [[i.id, arrivals[late.id]]] : []
+  }))
+}
+
+/** 도착 전에 잡혀 다시 정해야 한다고 표시할 일정. 영향 계산이 보류된 항공사 메일 지연만:
+ *  계산했으면 그 결과(픽업 마감 전이면 늦게 가도 됨)를 따른다. 업체에 이미 물어본 픽업은 그 상태를 보여 준다 */
+export function needsNewTime(items: Item[], missed: Record<string, string>, checked: boolean, mailArrival?: string): string[] {
+  if (checked || !mailArrival) return []
+  return items.filter((i) => i.id in missed && !['waiting', 'declined', 'timeout'].includes(i.vendor_status ?? '')).map((i) => i.id)
 }
 
 /** now 이후 가장 가까운 일정. 없으면 undefined.
- *  arrival: 항공편의 지금 도착 예정(변경 소식 반영). skip: 아직 조정 중이거나 제시간에 갈 수 없는 항목 */
-export function nextItem(items: Item[], now: string, arrival?: string, skip: string[] = []): { item: Item; at: string } | undefined {
+ *  arrivals: 항공편마다 지금 도착 예정(변경 소식 반영). skip: 건너뛸 항목 */
+export function nextItem(items: Item[], now: string, arrivals: TripView['arrivals'] = {}, skip: string[] = []): { item: Item; at: string } | undefined {
   return items
-    .filter((item) => !skip.includes(item.id) || item.status === 'rescheduled')
-    .map((item) => ({ item, at: item.type === 'flight' && arrival ? arrival : itemTime(item) }))
+    .filter((item) => !skip.includes(item.id))
+    .map((item) => ({ item, at: arrivals[item.id] ?? itemTime(item) }))
     .filter((x): x is { item: Item; at: string } => !!x.at && Date.parse(x.at) >= Date.parse(now))
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))[0]
 }
