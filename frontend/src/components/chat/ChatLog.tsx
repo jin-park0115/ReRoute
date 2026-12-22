@@ -33,6 +33,7 @@ export function ChatLog({ animateLatest, chat, tz, heldAt, busy, onConfirm, onCh
     if (m.role === 'user') return <UserBubble key={i} text={m.text} />
     if (!m.card && i !== heldAt && isSlackSetup(m.text)) return null
     const card = m.card
+    const buttons = card?.buttons ?? ['네', '아니요'] // 버튼 없이 저장된 예전 카드 하나가 앱 전체를 멈추지 않게
     const open = !!card && i === chat.length - 1
     const rejectId = card?.action.type === 'user_approved' && card.reject_card_id
     const taxi = card?.action.type === 'airport_taxi'
@@ -86,9 +87,9 @@ export function ChatLog({ animateLatest, chat, tz, heldAt, busy, onConfirm, onCh
         )}
         {open && (
           <div className={rejectId ? 'mt-3 grid gap-2' : 'mt-3 flex gap-2'}>
-            {taxi && !card.buttons.length && <button type="button" disabled={busy} onClick={() => onConfirm(card.card_id, false)}
+            {taxi && !buttons.length && <button type="button" disabled={busy} onClick={() => onConfirm(card.card_id, false)}
               className="min-h-11 flex-1 rounded-xl border border-field bg-white">취소</button>}
-            {card.buttons.map((label, k) => (
+            {buttons.map((label, k) => (
               <button key={label} type="button" disabled={busy || (k === 0 && card.action.type === 'weather_choice' && card.action.index == null)} onClick={() => onConfirm(card.card_id, k === 0)}
                 className={`min-h-11 flex-1 rounded-xl px-3 disabled:opacity-45 ${k === 0 ? 'bg-primary text-white' : 'border border-field bg-white'}`}>
                 {k === 0 ? confirmLabel(card, label) : label}

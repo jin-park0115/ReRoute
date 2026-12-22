@@ -679,3 +679,10 @@ describe('루티 답변 가독성(1단계)', () => {
     expect(html).toContain('안녕\n둘째 줄')
   })
 })
+
+it('버튼 목록이 없는 예약 메일 카드도 화면을 멈추지 않고 고를 수 있다', () => {
+  const card = { card_id: 'CARD-1', text: '', action: { type: 'booking_sync', kind: 'update' } }
+  const html = renderToStaticMarkup(<ChatLog chat={[{ role: 'assistant', text: '11:40 → 14:30로 바꿀까요?', card } as unknown as ChatMessage]}
+    tz="Asia/Seoul" heldAt={null} busy={false} onConfirm={() => {}} />)
+  for (const part of ['바꿀까요?', '>네</button>', '>아니요</button>']) expect(html).toContain(part)
+})

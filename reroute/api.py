@@ -1251,6 +1251,7 @@ def _save_chat_card(s: dict, card: dict | None, delay: dict | None) -> None:
         # reset 뒤에도 겹치지 않게 한다. 지각 재계산용 기준 시각은 서버에만 둔다.
         if details := travel_choices.card_details(s, card["action"]):
             card["travel"] = details
+        card.setdefault("buttons", ["네", "아니요"])  # 예약 메일 카드처럼 버튼을 안 정한 질문. 없으면 화면이 멈춘다
         card["card_id"] = f"CARD-{uuid.uuid4().hex[:12]}"
         s["cards"][card["card_id"]] = {**card, "_delay": delay}
         card.pop("_context", None)

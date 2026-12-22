@@ -267,6 +267,7 @@ def test_api_card_then_approval_changes_the_booking(session):
     api._booking_sync(api._S, [mail("time_change", "rental", "바른렌터카 제주공항점", t("20:00"), source="vendor_reply",
                                     item_id="CAR-1")])
     (card,) = _cards(api)
+    assert card["buttons"] == ["네", "아니요"]  # 버튼 목록이 없으면 앱 전체가 하얀 화면이 된다
     assert "20:00" in card["text"] and item(api._S["state"], "CAR-1").pickup_at == t("19:00").isoformat()
     r = client.post("/chat/confirm", json={"card_id": card["card_id"], "ok": True})
     assert r.status_code == 200 and item(api._S["state"], "CAR-1").pickup_at == t("20:00").isoformat()
