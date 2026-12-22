@@ -13,6 +13,7 @@
 """
 
 import re
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -171,6 +172,8 @@ def plan(notice: Notice, state: TripState, provenance: dict, now: datetime) -> S
         gone = [i for i, level in found if i.status == "cancelled" and level != "weak"]
         if (gone and provenance.get(gone[0].id, {}).get("status_by", "user") != "user"
                 and (not live or live[0][1] == "weak")):
+            if _before_cancel(gone[0], notice, provenance):
+                return Suggestion("none", "취소되기 전에 보낸 예약 메일이라 그대로 둬요", gone[0].id, notice=notice)
             return _replace(gone[0], notice, tz)  # 업체가 취소한 예약의 재확인·대체 예약(H2). 시각만 가까운 후보보다 먼저
         if not live:
             # 맞는 게 없거나, 사용자가 취소한 예약과 이름이 같다: 다시 예약한 것일 수 있어 새 예약으로 묻는다
@@ -291,6 +294,17 @@ def _ask_same(item: Item, notice: Notice, tz: str, label: str, others: list[str]
                       notice.at.isoformat() if notice.at else None, notice, extra={"others": others})
 
 
+def _before_cancel(item: Item, notice: Notice, provenance: dict) -> bool:
+    """취소보다 먼저 보낸, 취소된 바로 그 예약의 메일인지. 예약번호가 다르면 대체 예약(H2)이라 아니다.
+    번호를 비교할 수 없으면 시각까지 같을 때만 그 예약으로 본다."""
+    row = provenance.get(item.id, {})
+    if not row.get("status_at") or parse_aware(row["status_at"]) < notice.observed_at:
+        return False
+    if row.get("ref") and notice.reservation_id:
+        return row["ref"] == notice.reservation_id
+    return _value(item) == notice.at
+
+
 def _replace(item: Item, notice: Notice, tz: str) -> Suggestion:
     """업체가 취소한 예약과 같은 예약 메일: 같은 값이면 되살리기, 다르면 새 값으로 되살리기(H2)."""
     old = _value(item)
@@ -358,6 +372,11 @@ def key(s: Suggestion) -> tuple:
     """거절한 카드와 같은 내용인지 보는 열쇠(H9): 다른 메일이 같은 값을 다시 말해도 또 묻지 않는다."""
     target = s.item_id or (s.notice.item_type, _norm(s.notice.title)) if s.notice else s.item_id
     return (s.action, target, s.value, s.extra.get("location"))
+
+
+def declined_keys(s: Suggestion) -> set[tuple]:
+    """거절한 카드의 열쇠. 묶음(H12)은 부분마다 남긴다: 같은 내용의 메일이 예약별로 다시 와도 묻지 않게."""
+    return {key(p) for p in s.extra["parts"]} if s.action == "bulk" else {key(s)}
 
 
 def pair(old: Suggestion, new: Suggestion, tz: str) -> tuple[str, Suggestion]:
@@ -477,11 +496,12 @@ def apply(state: TripState, provenance: dict, s: Suggestion, now: datetime) -> t
         revisions = {i.id: i.revision for i in state.items}
         if any(revisions.get(p.item_id) != p.revision for p in s.extra["parts"]):
             return None, "그새 일정이 바뀌었어요. 최신 알림을 확인해 주세요."
-        current = state
+        current, sources = state, deepcopy(provenance)  # 하나라도 적용하지 못하면 일정도 출처도 그대로 둔다
         for part in s.extra["parts"]:
-            current, message = apply(current, provenance, part, now)
+            current, message = apply(current, sources, part, now)
             if current is None:
                 return None, message
+        provenance.update(sources)
         return current, f"예약 {len(s.extra['parts'])}건을 모두 {abs(s.extra['days'])}일 옮겼어요."
     n = s.notice
     copy = state.model_copy(deep=True)
@@ -536,6 +556,8 @@ def apply(state: TripState, provenance: dict, s: Suggestion, now: datetime) -> t
         if s.value and s.value != before:
             setattr(item, field_of(item), s.value)
         _log(copy, item, None)
+        if s.value:  # 새 예약 메일이 시각을 말했다: 그보다 먼저 보낸 변경 메일이 늦게 와도 덮지 못하게 출처도 바꾼다
+            remember(provenance, item.id, n.source, n.observed_at, n.event_id)
         remember(provenance, item.id, n.source, n.observed_at, n.event_id, n.reservation_id, status_by=n.source,
                  status="booked")
         return copy, f"{_name(item)}을(를) 다시 살렸어요."

@@ -1,15 +1,15 @@
-# 일정 맞추기 실행 규칙 (LLM에 그대로 넘기는 판정서, 희주 · 12/21)
+# 일정 맞추기 실행 규칙 (LLM에 그대로 넘기는 판정서, 희주 · 12/22)
 
 > 이 문서만 보고 LLM이 예약 소식 하나를 받아 **코드(`reroute/pipeline/booking_sync.py`, `api._booking_sync`, `api._confirm_booking`)와 같은 판정**을 내도록 쓴 규칙이다.
 > 사람이 보는 설명과 시나리오 표는 [schedule-sources-scenarios.md](schedule-sources-scenarios.md)에 있다. 두 문서가 다르면 **코드가 기준**이다.
-> 규칙 버전: booking_sync(#304) + Conflict Resolver `cr-2`.
+> 규칙 버전: booking_sync(#304) + Conflict Resolver `cr-2` + 개인 Gmail 메일 읽기(#291). 코드에 아직 남은 빈틈은 12절에 모았다.
 
 ## 0. LLM에 줄 때 (복사해서 시스템 프롬프트로)
 
 ```text
 너는 여행 일정 맞추기 판정기다. 아래 "일정 맞추기 실행 규칙"만 따른다.
 - 입력에 notice가 있으면 3.1 차트 P의 P0에서, answer가 있으면 3.6 차트 A의 A0에서 시작한다.
-- 갈림 노드(◇)는 같은 ID의 4~8절 표 줄을 입력 필드로 참/거짓을 가려, 맞는 화살표 하나만 따른다 표에 줄이 없는 노드(K·Z1B·W1B·Q0·Q3A~Q3E·A1B·A2B·A3B 등)는 노드 글자에 적힌 조건을 그대로 쓴다. 다른 차트로 가는 노드(→ 차트 C 등)는 그 차트로 이어서 따라간다.
+- 갈림 노드(◇)는 같은 ID의 4~8절 표 줄을 입력 필드로 참/거짓을 가려, 맞는 화살표 하나만 따른다. 표에 줄이 없는 노드(K·Z1B·W1B·Q0·Q3A~Q3E·A1B·A2B·A3B 등)는 노드 글자에 적힌 조건을 그대로 쓴다. 다른 차트로 가는 노드(→ 차트 C 등)는 그 차트로 이어서 따라간다.
 - 판정 결과 노드(J_…)에 닿으면 끝이 아니다: 3.5 차트 Q로 이어서 따라간다. 끝 노드(T_…)에 닿으면 멈춘다.
 - 지나온 노드 ID를 모두(J_·T_ 포함) steps에 순서대로 적는다. 필드가 입력에 없어 조건을 못 가리면 steps에 그 노드까지 적고 action을 "none", reason을 "unknown: 필드 이름"으로 낸다.
 - 규칙에 없는 판단을 하지 않는다. 값을 추측하지 않는다. 모르는 값은 "미상"으로 두고 규칙이 정한 대로 보류(none)한다.
@@ -129,7 +129,9 @@ flowchart TD
 ```mermaid
 flowchart TD
     B1{"B1 [규칙]<br/>gone(취소됐고 weak 아님)이 있고<br/>provenance[gone0].status_by 있고 ≠ user<br/>and (live 없음 or live0 == weak)?"}
-    B1 -- 예 --> J_B1["J_RESTORE_B1<br/>restore · 대상 gone0 · value = notice.at · 시나리오 H2"]
+    B1 -- 예 --> B1B{"B1B [규칙]<br/>취소보다 먼저 보낸, 취소된 바로 그 예약의 메일인가?<br/>(예약번호가 같음 · 번호를 모르면 시각이 같음)"}
+    B1B -- 예 --> J_B1N["J_NONE_B1<br/>none: 취소되기 전에 보낸 예약 메일"]
+    B1B -- 아니오 --> J_B1["J_RESTORE_B1<br/>restore · 대상 gone0 · value = notice.at · 시나리오 H2"]
     B1 -- 아니오 --> B2{"B2 [규칙]<br/>live가 비었나?"}
     B2 -- 예 --> J_B2["J_ADD<br/>add · value = notice.at · 시나리오 F4·A3"]
     B2 -- 아니오 --> B3{"B3 [규칙]<br/>live0 등급 == exact?"}
@@ -243,12 +245,12 @@ flowchart TD
     A1 -- 예 --> A2{"A2 [규칙]<br/>action == bulk?"}
     A2 -- 예 --> A2B{"A2B [규칙]<br/>모든 부분의 대상 revision이 그대로인가?"}
     A2B -- 아니오 --> T_409["T_409 [사람]<br/>그새 일정이 바뀌었어요"]
-    A2B -- 예 --> T_APPLY["T_APPLY [사람]<br/>8절 표대로 적용 + 출처 기록 + 연쇄 재계산"]
+    A2B -- 예 --> A3B
     A2 -- 아니오 --> A3{"A3 [규칙]<br/>대상이 있는데 없어졌거나 revision이 다른가?"}
     A3 -- 예 --> T_409
-    A3 -- 아니오 --> A3B{"A3B [규칙]<br/>value ≤ now and action in<br/>add, update, same_item, rebook, offer?"}
+    A3 -- 아니오 --> A3B{"A3B [규칙]<br/>value ≤ now and action in<br/>add, update, same_item, rebook, offer?<br/>(bulk는 부분마다 봄)"}
     A3B -- 예 --> T_409P["T_409_PAST [사람]<br/>이미 지난 시각이라 바꾸지 않음"]
-    A3B -- 아니오 --> T_APPLY
+    A3B -- 아니오 --> T_APPLY["T_APPLY [사람]<br/>8절 표대로 적용 + 출처 기록 + 연쇄 재계산"]
 ```
 
 ## 4. 판정 단계표
@@ -286,7 +288,9 @@ flowchart TD
 
 | ID | 조건 | → |
 |---|---|---|
-| B1 | `gone` = found 중 취소됐고 weak가 아닌 것. `gone`이 있고, `provenance[gone[0]].status_by`가 있으며 `"user"`가 아니고(없으면 user로 본다), live가 없거나 live 첫째가 weak | `restore` (대상 `gone[0]`, value = `notice.at`). 문구 9.RST1/9.RST2 (H2: 업체가 취소한 예약의 재확인·대체 예약) |
+| B1 | `gone` = found 중 취소됐고 weak가 아닌 것. `gone`이 있고, `provenance[gone[0]].status_by`가 있으며 `"user"`가 아니고(없으면 user로 본다), live가 없거나 live 첫째가 weak | B1B로 |
+| B1B | `provenance[gone[0]].status_at ≥ notice.observed_at`이고, `ref`와 `notice.reservation_id`가 둘 다 있으면 서로 같음, 하나라도 없으면 `gone[0].time == notice.at` | `none`, "취소되기 전에 보낸 예약 메일이라 그대로 둬요". 예약번호가 다르면 먼저 보냈어도 대체 예약이라 막지 않는다 |
+| — | B1은 참, B1B는 거짓 | `restore` (대상 `gone[0]`, value = `notice.at`). 문구 9.RST1/9.RST2 (H2: 업체가 취소한 예약의 재확인·대체 예약) |
 | B2 | live가 없음 | `add` (value = `notice.at`). 문구 9.ADD. 사용자가 취소한 예약과 이름이 같아도 되살리지 않고 새 예약으로 묻는다 |
 | B3 | live 첫째가 exact | `merge`, 사유 "앱 일정과 모두 같은 예약이라 출처만 남겨요" |
 | B4 | live 첫째가 ref | C1로 (대상 = live 첫째) |
@@ -390,11 +394,14 @@ C4의 앞말(먼저 맞는 것):
 | R2b | 관문 이벤트가 아님 / 예약 취소로 읽음 / 문의하지 않은 업체의 회신 | R3 (`source` = 업체 회신이면 vendor_reply, 아니면 email) |
 | R2c | 문의한 업체의 회신 (관문을 통과한 vendor_reply) | 관문 판단은 그대로 하고, 회신 본문을 R3 (`source = vendor_reply`, `item_id` = 문의한 예약) |
 | R3 | 5.2 규칙으로 소식이 나옴 | 그 소식 |
-| R4 | R3에서 소식이 없고 관문 사유가 "예약 메일"로 시작 | 예약 읽기(모델)로 새 예약 소식을 만든다 (5.3) |
+| R4a | R3에서 소식이 없고 관문 사유가 "예약 메일"로 시작하고, **시연 Gmail 여행** | 예약 읽기(모델)로 새 예약 소식을 만든다 (5.3) |
+| R4b | 같은 조건이고, **로그인한 사용자의 개인 Gmail 여행** | 예약 읽기(규칙, 모델 없음)로 새 예약 소식을 만든다 (5.3) |
+
+로그인한 사용자의 메일은 시연 모델·공용 기억·다시 읽기 목록으로 보내지 않는다(`gmail_api._booking_mail`의 `personal`). 그래서 여행 중 소식은 모두 규칙으로만 읽는다.
 
 ### 5.2 R3: 변경 문장 규칙 (모델 없이)
 
-**대상 찾기** (처음 맞는 것): ① `item_id`가 주어짐 → 그 항목 ② 본문의 예약번호가 `provenance[*].ref`와 같은 항목 ③ 항공이 아닌 항목 중 `norm(name)`이 `norm(본문)`에 들어 있는 것이 **딱 하나**. 못 찾으면 소식 없음.
+**대상 찾기** (항공편은 처음부터 뺀다. 나머지 중 처음 맞는 것): ① `item_id`가 주어짐 → 그 항목(없으면 소식 없음, ②③으로 가지 않음) ② 본문의 첫 예약번호가 `provenance[*].ref`와 같은 항목 ③ `norm(name)`이 `norm(본문)`에 들어 있는 것이 **딱 하나**. 못 찾으면 소식 없음.
 
 **종류 정하기** (위에서부터, 처음 맞는 것. 철회를 취소보다 먼저 본다: "취소가 철회되었습니다"):
 
@@ -409,13 +416,15 @@ C4의 앞말(먼저 맞는 것):
 | 6 | "불가"류가 없고 확정 시각 (`DONE`) | `time_change`, at = 원래 날짜의 그 시각 |
 | — | 그 밖 | 소식 없음 (기존 관문 판단 그대로) |
 
-공통 값: `item_type` = 항목 종류(appointment는 event), `title` = `name(item)`, `item_id` = 대상, `reservation_id` = 본문의 첫 예약번호, `observed_at` = 메일 수신 시각, `event_id` = `"EVT-" + 메일 ID 대문자`.
+공통 값: `item_type` = 항목 종류(appointment는 event), `title` = `name(item)`, `item_id` = 대상, `reservation_id` = 본문의 첫 예약번호, `observed_at` = 메일 수신 시각, `event_id` = `"EVT-" + 메일 ID 대문자`(R2c는 관문 이벤트의 시각과 ID를 그대로 쓴다).
 시각 읽기: "19:30", "19시", "19시 30분", "7시 반" → (19,30)·(19,0)·(19,30)·(7,30). 24 이상은 24로 나눈 나머지.
 
-### 5.3 R4·R5: 모델로 읽는 소식
+### 5.3 R4·R5: 새 예약과 재예약 읽기
 
-- **R4 새 예약**: 예약 카드 읽기(#113)를 메일당 한 번 하고 결과를 기억한다. 읽기에 실패하면 일정은 그대로 두고 다음 확인 때 다시 읽는다(최대 3번, H8). 카드가 여행 밖(excluded)이거나 종류가 other거나 시각이 없으면 소식 없음. 숙소는 체크인 마감(없으면 시작) 시각을 쓴다. 메일에 예약번호가 둘 이상이거나 `MULTI` 패턴이 맞으면 `note` = "이 메일에는 예약이 여러 건 있어 보여요. 한 건만 읽었으니 나머지는 메일에서 확인해 주세요." (H13). 예약자 이름으로 거르지 않는다(H10).
-- **R5 재예약**: 새 편명·도착 시각·날짜를 모두 읽었고, 같은 날 여행에 새 편명과 다른 항공편이 딱 하나일 때만 `rebooked` 소식(flight = 원래 편, new_flight = 새 편, at = 새 편 도착).
+- **R4a 시연 Gmail (모델)**: 예약 카드 읽기(#113)를 메일당 한 번 하고 결과를 기억한다. 읽기에 실패하면 일정은 그대로 두고 다음 확인 때 다시 읽는다(최대 3번, H8).
+- **R4b 개인 Gmail (규칙, `personal_gmail.read_booking`)**: "픽업 일시: 5월 24일 19:00"처럼 이름표가 붙은 날짜와 시각만 읽는다. 날짜나 시각이 없거나, 숙소인데 체크인 마감이 없으면 소식 없음. 제목이 회신이거나 제목에 취소·결항·변경이 있으면 새 예약으로 읽지 않는다. 못 읽은 메일은 **다시 읽지 않는다.** 예약번호는 읽지 않으므로 소식의 `reservation_id`가 없다(5.2의 변경·취소 소식에는 있다).
+- **R4 공통**: 카드가 여행 밖(excluded)이거나 종류가 other거나 시각이 없으면 소식 없음. 숙소는 체크인 마감(없으면 시작) 시각을 쓴다. 메일에 예약번호가 둘 이상이거나 `MULTI` 패턴이 맞으면 `note` = "이 메일에는 예약이 여러 건 있어 보여요. 한 건만 읽었으니 나머지는 메일에서 확인해 주세요." (H13). 예약자 이름으로 거르지 않는다(H10).
+- **R5 재예약**: 모델이 읽은 재예약 메일에서만 나온다. 개인 Gmail 여행에서는 모델로 읽지 않으므로 이 소식이 없다. 새 편명·도착 시각·날짜를 모두 읽었고, 같은 날 여행에 새 편명과 다른 항공편이 딱 하나일 때만 `rebooked` 소식(flight = 원래 편, new_flight = 새 편, at = 새 편 도착).
 
 ## 6. 카드 정리 (판정 뒤, `api._booking_sync`)
 
@@ -453,8 +462,8 @@ C4의 앞말(먼저 맞는 것):
 | ID | 조건 | → |
 |---|---|---|
 | A0 | 카드가 `pending_cards`에 없음 (닫혔음) | 404 "더 새 소식이 있어 이 카드는 닫혔어요. 최신 알림을 확인해 주세요." |
-| A1 | 거절 | "취소했어요. 바뀐 것은 없어요." 열쇠를 `declined_keys`에 넣는다. `same_item`이면: `extra.others` 중 아직 취소 안 된 첫 항목으로 다시 9.SAME(others = 나머지), 없으면 9.ADD2 add 카드 (H3) |
-| A2 | 승인 + bulk | 모든 부분의 대상 revision이 그대로인지 먼저 보고, 하나라도 다르면 409. 아니면 부분을 차례로 A3~A4. "예약 {n}건을 모두 {|d|}일 옮겼어요." |
+| A1 | 거절 | "취소했어요. 바뀐 것은 없어요." 열쇠를 `declined_keys`에 넣는다. bulk는 부분마다 열쇠를 남긴다(같은 내용의 메일이 예약별로 다시 와도 묻지 않게). `same_item`이면: `extra.others` 중 아직 취소 안 된 첫 항목으로 다시 9.SAME(others = 나머지), 없으면 9.ADD2 add 카드 (H3) |
+| A2 | 승인 + bulk | 모든 부분의 대상 revision이 그대로인지 먼저 보고, 하나라도 다르면 409. 아니면 부분을 차례로 A3~A4. 부분 하나라도 A3·A3B에 걸리면 일정도 출처도 하나도 바꾸지 않는다. "예약 {n}건을 모두 {|d|}일 옮겼어요." |
 | A3 | 승인, 대상이 있는데 없어졌거나 revision이 다름 | 409 "그새 일정이 바뀌었어요. 최신 알림을 확인해 주세요." |
 | A3B | 승인, value가 있고 value ≤ now이고 action이 add·update·same_item·rebook·offer | 409 "이미 지난 시각이라 바꾸지 않았어요." |
 | A4 | 승인 | 아래 표대로 적용 → 변경 기록 한 줄 → 연쇄 영향 다시 계산 |
@@ -466,7 +475,7 @@ C4의 앞말(먼저 맞는 것):
 | same_item | update와 같고, 약속이 숙소·입장권 예약이면 종류도 바꾼다. 이름 = 소식 제목(렌터카면 " 픽업"), added_by = booking_mail | update와 같음 |
 | relocate | location = `extra.location`, 좌표(coords·place_coords·lat·lng)를 지운다, revision +1 | 소식 출처 |
 | cancel | status = cancelled, revision +1 | `status=cancelled`, `status_by` = 소식 출처 |
-| restore | status = booked, value가 있고 다르면 대표 시각도, revision +1 | `status=booked`, `status_by` = 소식 출처, `old_refs` 갱신 |
+| restore | status = booked, value가 있고 다르면 대표 시각도, revision +1 | `status=booked`, `status_by`·`status_at` = 소식 출처·시각, `ref`·`old_refs` 갱신. value가 있으면(새 예약 메일, B1) `source`·`observed_at`·`event_id`도 소식 값으로 바꾸고, 없으면(취소 철회, W4) 이미 있던 값을 그대로 둔다 |
 | rebook | flight = 새 편, arrive = value, depart·departure_airport 지움, revision +1 | 소식 출처 |
 | offer | 일정은 그대로. 업체 재요청을 모의 발송으로 기록 | 없음 |
 
@@ -499,7 +508,7 @@ C4의 앞말(먼저 맞는 것):
 |---|---|---|
 | U1 | 화면·챗봇·근처 추천·Slack 새 약속으로 일정 추가 | 같은 날, 취소 안 된 항목 중 `close(이름)`이고 시각까지 같은 것이 있으면 **추가하지 않는다**: "이미 있는 일정이에요: …" (G1·G3). 화면 추가였으면 그 항목 출처에 `also: ["user"]`를 남긴다(H11). 같은 날 `close(이름)`이거나 종류 힌트(부록 A `HINT`)가 맞는 항목이 있으면 추가하되 ` 이미 있는 {name}({hm} 또는 "시각 미상")과 같은 일정인지 확인해 주세요.`를 붙인다(G2) |
 | U2 | 챗봇 "렌터카 20시로 바꿨어"처럼 **이미 바꿨다**는 말(`SAID`)과 시각 | 취소 안 된 렌터카·숙소·입장권 중 이름이 본문에 있거나 종류 힌트가 맞는 항목이 **딱 하나**일 때만. 시각이 12시 전이고 "오후·저녁·밤"이 있으면 +12. 지금 값과 같으면 "{name}은(는) 이미 {hm}로 되어 있어요." 다르면 예약 값은 그대로 두고 `provenance[항목].claimed = {value, at: now}`, 답 "알겠어요. {name}을(를) {hm(말한 값)}로 바꾸셨다고 적어 둘게요. 예약 정보는 업체 확인 메일이 올 때까지 {hm(지금 값)}로 둬요. 메일이 오면 맞춰 보고 알려 드릴게요." (H5. "바꿔줘"는 기존 업체 요청 흐름) |
-| U3 | 사용자가 앱에서 직접 추가·수정·취소, Slack 카드 승인 | 바뀐 항목마다 `source = user`, `observed_at = now`, `event_id = "user:{id}@r{revision}"`. 새로 취소했으면 `status = cancelled`, `status_by = user` |
+| U3 | 사용자가 앱에서 직접 추가·수정·취소, Slack 카드 승인 | 바뀐 항목마다 `source = user`, `observed_at = now`, `event_id = "user:{id}@r{revision}"`. 새로 취소했으면 `status = cancelled`, `status_by = user`, `status_at = now`만 남기고, 이미 있던 `source`·`observed_at`·`event_id`는 바꾸지 않는다 |
 
 ## 11. 예시 (코드로 돌려 확인한 결과)
 
@@ -561,6 +570,17 @@ C4의 앞말(먼저 맞는 것):
 3. 승인 → `old_refs = ["H-100"]`.
 4. 그 뒤 H-100 취소 메일이 또 오면 X2에서 none이다.
 
+## 12. 코드에 남은 빈틈 (12/22 코드로 돌려 확인)
+
+판정할 때는 위 규칙을 그대로 따른다. 이 표는 지금 결과가 바라는 결과와 다른 곳이다.
+
+| ID | 상황 | 지금 | 바라는 결과 |
+|---|---|---|---|
+| K4 | 서버 재시작 | `provenance`·거절한 열쇠·떠 있던 예약 카드는 메모리에만 있어 사라진다. 출처 없는 값은 "아주 예전"으로 본다 | Supabase에 저장(#209 4단계) |
+| K5 | 개인 Gmail 여행에서 규칙이 못 읽는 예약·재예약 메일 | 안내 없이 지나간다 | 못 읽은 메일이 있다고 안내 |
+
+K1~K3·K6은 12/22에 고쳤다(`tests/test_booking_sync.py`의 `test_h2_late_old_change_mail_…`, `test_h12_declined_shift_…`, `test_h12_failed_shift_…`, `test_h2_booking_mail_sent_before_…`).
+
 ## 부록 A. 문장 패턴 (정규식, 코드와 같음)
 
 ```text
@@ -582,6 +602,6 @@ HINT      렌터카: 렌터카|렌트카|렌트|렌카|차\s*(?:픽업|인수|�
 
 ## 부록 B. LLM에 맡길 때 주의
 
-- 이 판정은 지금 **코드가 모델 없이** 한다. LLM에 맡기면 같은 입력에 같은 출력이 나오는지 `tests/test_booking_sync.py`의 시나리오(46개)를 입력 JSON으로 바꿔 돌려 보고, 틀린 판정 수를 함께 보고한다.
+- 이 판정은 지금 **코드가 모델 없이** 한다. LLM에 맡기면 같은 입력에 같은 출력이 나오는지 `tests/test_booking_sync.py`의 테스트(56개)를 입력 JSON으로 바꿔 돌려 보고, 틀린 판정 수를 함께 보고한다.
 - LLM이 낸 `action`이 merge가 아닌데 카드 없이 일정을 바꾸는 일은 없어야 한다. 적용은 8절(코드)만 한다.
 - 받는 순서를 바꿔 같은 소식 묶음을 넣었을 때 최종 일정이 같아야 한다(F1·H2·H6·D4).

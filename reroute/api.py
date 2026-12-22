@@ -1775,7 +1775,7 @@ def _confirm_booking(s: dict, body) -> JSONResponse:
     status, next_card = 200, None
     if not body.ok:
         text = "취소했어요. 바뀐 것은 없어요."
-        s.setdefault("booking_declined", set()).add(booking_sync.key(suggestion))
+        s.setdefault("booking_declined", set()).update(booking_sync.declined_keys(suggestion))
         if suggestion.action == "same_item":
             follow = booking_sync.as_new(suggestion, s["state"])
             next_card = _booking_card(follow)

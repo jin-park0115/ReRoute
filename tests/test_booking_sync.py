@@ -426,6 +426,48 @@ def test_h2_vendor_cancelled_then_replacement_booking_restores_with_new_time():
     assert item(new, "CAR-1").status == "booked" and item(new, "CAR-1").pickup_at == t("20:00").isoformat()
 
 
+@pytest.mark.parametrize("app_ref, mail_ref, at, expected", [
+    ("H-100", "H-100", "23:00", "none"),  # 취소된 바로 그 예약의 메일
+    ("H-100", "H-100", "22:00", "none"),  # 번호가 같으면 시각이 달라도 취소 전의 옛 소식
+    (None, None, "23:00", "none"),  # 번호를 모르면 시각까지 같을 때만 원래 예약으로 본다
+    (None, None, "22:00", "restore"),  # 번호를 모르고 시각도 다르다: 대체 예약일 수 있어 묻는다
+    ("H-100", "H-200", "23:00", "restore"),  # 새 예약번호: 취소보다 먼저 보냈어도 대체 예약
+])
+def test_h2_booking_mail_sent_before_the_cancellation(app_ref, mail_ref, at, expected):
+    """업체 취소(11:00 발송) 뒤에 도착했지만 그보다 먼저 보낸(09:00) 예약 메일: 원래 예약이면 되살리자고 묻지 않는다."""
+    state, prov = trip(), {}
+    bs.remember(prov, "HTL-1", "email", t("08:00"), "EVT-OLD", app_ref)
+    _, state = run(state, prov, [mail("cancelled", "hotel", "해솔 스테이", sent="11:00", item_id="HTL-1")])
+    booking = mail("booking", "hotel", "해솔 스테이", t(at), sent="09:00", reservation_id=mail_ref)
+    assert bs.plan(booking, state, prov, NOW).action == expected
+    later = mail("booking", "hotel", "해솔 스테이", t(at), sent="11:30", reservation_id=mail_ref)
+    assert bs.plan(later, state, prov, NOW).action == "restore"  # 취소 뒤에 보낸 확정 메일은 늘 묻는다
+
+
+def test_h2_late_old_change_mail_does_not_undo_the_replacement_booking():
+    """대체 예약(11:30 발송)으로 되살린 뒤, 그보다 먼저 보낸 변경 메일(09:30)이 늦게 와도 옛 값을 묻지 않는다."""
+    state, prov = trip(), {}
+    bs.remember(prov, "HTL-1", "email", t("09:00"), "EVT-OLD", "H-100")
+    actions, state = run(state, prov, [
+        mail("cancelled", "hotel", "해솔 스테이", sent="10:00", item_id="HTL-1", reservation_id="H-100"),
+        mail("booking", "hotel", "해솔 스테이", t("22:00"), sent="11:30", reservation_id="H-200")])
+    assert actions == ["cancel", "restore"]
+    old = mail("time_change", "hotel", "해솔 스테이", t("21:00"), sent="09:30", item_id="HTL-1")
+    assert bs.plan(old, state, prov, NOW).action == "none"
+    newer = mail("time_change", "hotel", "해솔 스테이", t("21:00"), sent="11:45", item_id="HTL-1")
+    assert bs.plan(newer, state, prov, NOW).action == "update"  # 더 늦게 보낸 변경은 그대로 묻는다
+
+
+def test_d4_withdrawal_keeps_the_source_of_the_value():
+    """취소 철회 메일은 시각을 말하지 않는다: 되살려도 값의 출처·시각은 원래 메일 그대로."""
+    state, prov = trip(), {}
+    bs.remember(prov, "HTL-1", "email", t("09:00"), "EVT-OLD")
+    actions, _ = run(state, prov, [mail("cancelled", "hotel", "해솔 스테이", sent="10:00", item_id="HTL-1"),
+                                   mail("cancel_withdrawn", "hotel", "해솔 스테이", sent="11:00", item_id="HTL-1")])
+    assert actions == ["cancel", "restore"]
+    assert prov["HTL-1"]["event_id"] == "EVT-OLD" and prov["HTL-1"]["observed_at"] == t("09:00").isoformat()
+
+
 def test_h2_user_cancelled_then_same_name_booking_is_asked_as_new():
     state, prov = trip(), {}
     r = schedule.add_item(state, {"name": "카약 투어", "at": t("16:00").isoformat()}, NOW)
@@ -521,6 +563,41 @@ def test_h12_whole_trip_shift_is_asked_once(session):
     state = api._S["state"]
     assert (item(state, "CAR-1").pickup_at, item(state, "HTL-1").checkin_until) == (
         t("19:00", 25).isoformat(), t("23:00", 25).isoformat())
+
+
+def test_h12_declined_shift_is_not_asked_again_by_other_mails(session):
+    """묶음 카드를 거절하면 부분마다 기억한다(H9): 같은 내용의 다른 메일은 다시 묻지 않고, 값이 다르면 묻는다."""
+    client, api = session
+
+    def waiting():
+        return [(cid, s.action) for cid, s in api._S["booking_suggestions"].items()]
+
+    def shift(day, tag):
+        api._booking_sync(api._S, [
+            mail("time_change", "rental", "바른렌터카 제주공항점", t("19:00", day), item_id="CAR-1", eid=f"{tag}-1"),
+            mail("time_change", "hotel", "해솔 스테이", t("23:00", day), item_id="HTL-1", eid=f"{tag}-2")])
+
+    shift(25, "first")
+    [(card_id, action)] = waiting()
+    assert action == "bulk"
+    assert client.post("/chat/confirm", json={"card_id": card_id, "ok": False}).is_success
+    shift(25, "again")
+    assert waiting() == []
+    shift(26, "other")
+    assert [action for _, action in waiting()] == ["bulk"]
+
+
+def test_h12_failed_shift_leaves_the_sources_untouched():
+    """묶음의 뒤쪽 예약이 이미 지난 시각이면 아무것도 바꾸지 않는다: 일정도, 앞쪽 예약의 출처도."""
+    state, prov = trip(), {}
+    bs.remember(prov, "HTL-1", "email", t("09:00"), "EVT-OLD")
+    parts = [bs.plan(mail("time_change", kind, name, at, item_id=iid), state, prov, NOW) for kind, name, at, iid in (
+        ("hotel", "해솔 스테이", t("23:00", 25), "HTL-1"), ("rental", "바른렌터카 제주공항점", t("19:00", 25), "CAR-1"))]
+    before = {k: dict(v) for k, v in prov.items()}
+    new, text = bs.apply(state, prov, bs.bulk(parts, 1, state), t("20:00", 25))
+    assert new is None and "지난 시각" in text and prov == before
+    new, _ = bs.apply(state, prov, bs.bulk(parts, 1, state), NOW)
+    assert new is not None and prov["HTL-1"]["event_id"] != "EVT-OLD" and prov["CAR-1"]["source"] == "email"
 
 
 def test_h10_booking_in_someone_elses_name_is_asked_not_dropped():
