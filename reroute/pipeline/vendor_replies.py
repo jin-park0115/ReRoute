@@ -35,6 +35,11 @@ _PENDING = re.compile(
     r"|(?:연장|변경|조정).{0,18}(?:확인|검토|문의)\s*(?:중|하고\s*있)")
 _NEXT_CLAUSE = re.compile(r"(?:했|됐|하였|되었)?(?:으며|고)\s*,?\s+")
 _OTHER_TOPIC = re.compile(r"(?:결제|조식|차량|주차|영수증|객실|수하물)")
+_ROUTINE_NOTE = re.compile(r"늦지\s*않게|(?:늦을|지연될)\s*경우|요청하신")
+_CHANGE_CONDITION = re.compile(
+    r"(?:미결제|미입금|미납|(?:결제|입금)[^.!?。\n]{0,18}?(?:안\s*되|되지\s*않|실패|미완료|해야|조건))"
+    r"[^.!?。\n]{0,40}(?:원래|기존|돌아|원복|복구|취소|무효|확정|유지)"
+    r"|[.!。\n]\s*(?:다만\s*,?\s*)?아직\s*(?:최종\s*)?확정(?:은\s*아|되지\s*않)")
 _NO_CANCEL = re.compile(
     r"(\d{1,2}:\d{2}\s*(?:으로|로)\s*" + _DONE.pattern + r")" + _NEXT_CLAUSE.pattern
     + r"(?:이후\s*)?취소(?:는|가)?\s*불가(?:합니다|입니다|해요)?(?=[.!。]|$)")
@@ -89,11 +94,16 @@ def _time_clause(text):
         # 변경 자체의 승인·철회 조건은 남긴다.
         if _OTHER_TOPIC.match(tail) and not re.search(r"승인|확정|취소|이\s*변경", tail):
             return text[:done.end()]
+    if done:
+        # 방문 안내의 ‘않게·경우’ 등만 제외하고, 뒤에 남은 미확정·철회 표현은 검사한다.
+        return text[:done.end()] + _ROUTINE_NOTE.sub("", text[done.end():])
     return text
 
 
 def change_request(text):
     """기존 예약 파서가 고른 변경 문장만 검사한다. 뒤에 붙은 문의 안내는 무시한다."""
+    if _CHANGE_CONDITION.search(text):
+        return True
     for line in re.split(r"[.!?。]\s+|[;\n]", text):
         done = booking_sync._PLACE.search(line) or booking_sync._DATE_DONE.search(line) or booking_sync._DONE.search(line)
         if done:
@@ -165,6 +175,8 @@ def _read(text, base, received, *, hotel):
     dates = list(_DAY.finditer(text))
     if any(_day(m, base, received) not in valid for m in dates):
         return None  # 다른 날짜를 기존 파서가 예약일로 잘못 붙이지 않도록 한다.
+    # 결제 조건과 미확정 안내는 다음 문장에 올 수도 있어 문장을 나누기 전에 확인한다.
+    conditional = _CHANGE_CONDITION.search(text)
     rows = {}
     for line in re.split(r"[.!?。]\s+|[;\n]", text):
         marks = list(_CLOCK.finditer(line))
@@ -197,7 +209,9 @@ def _read(text, base, received, *, hotel):
                 continue
             clause = _time_clause(suffix)
             firm = _DONE.search(clause) and not re.search(r"문의|가능", clause)
-            if _NO.search(clause):
+            if conditional and firm:
+                kind = "advice"
+            elif _NO.search(clause):
                 # '23:00 이후 입실 불가'는 허용 범위의 경계다. '23:00까지 연장 불가'는 해당 시각의 거절이다.
                 if _BOUNDARY.match(suffix):
                     rows.setdefault("advice", [])

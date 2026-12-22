@@ -453,6 +453,25 @@ def test_confirmed_time_before_unrelated_pending_clause(session, receive, subjec
 
 @pytest.mark.parametrize("linked", [True, False])
 @pytest.mark.parametrize("wording", [
+    "변경했으니 늦지 않게 와 주세요", "변경했으며 도착이 늦을 경우 연락 주세요",
+    "변경했으며 요청하신 카시트도 준비했습니다", "변경했으며 결제는 확인 중입니다",
+])
+def test_pickup_confirmation_with_unrelated_instructions(session, receive, linked, wording):
+    subject = "한라렌터카 회신" + (" (HL-0115)" if linked else "")
+    receive(mail(subject, f"픽업을 14:30으로 {wording}."))
+    change, = session["booking_suggestions"].values()
+    assert change.action == "update" and change.item_id == "r" and "14:30" in change.value
+    assert len(session["cards"]) == 1
+    assert "11:40" in session["state"].items[0].pickup_at
+
+
+@pytest.mark.parametrize("linked", [True, False])
+@pytest.mark.parametrize("wording", [
+    "변경했으며 결제가 안 되면 원래 시각으로 돌아갑니다",
+    "변경했고 결제 실패 시 기존 시간으로 복구됩니다",
+    "변경했습니다. 미입금 시 변경이 취소됩니다",
+    "변경했습니다. 아직 확정은 아닙니다",
+    "변경했으며 요청하신 카시트도 준비했으나 아직 확정은 아닙니다",
     "변경했으며 아직 확정은 아닙니다", "변경했고 업체 승인은 확인 중입니다",
     "변경했고 확정 여부는 확인 중입니다", "변경했으며 이 변경은 취소되었습니다",
     "변경했으며 최종 승인 대기 중입니다", "변경했고 아직 확정되지 않았습니다",
