@@ -204,6 +204,20 @@ def option_note(state: TripState, item: Item, start: datetime, now: datetime) ->
     return "" if blocked else note
 
 
+def _late_after(state: TripState, item_id: str, end: datetime) -> str | None:
+    """이 일정을 마치고 이동하면 늦는 다음 일정. 이동 시간을 아는 구간만 본다."""
+    items = {i.id: i for i in state.items}
+    for leg in getattr(state, "legs", None) or []:
+        there = items.get(leg["to"]) if leg["from"] == item_id else None
+        minutes = leg.get("travel_min")
+        if not there or there.status == "cancelled" or not getattr(there, "at", None) or minutes is None:
+            continue
+        if as_utc(end) <= as_utc(there.at) < as_utc(add_minutes(end, minutes)):
+            at = as_utc(there.at).astimezone(ZoneInfo(state.tz))
+            return f"{there.display_name}까지 이동 {minutes}분, {at:%H:%M}에 늦어요"
+    return None
+
+
 def _compare(state: TripState, forecast: Forecast, now: datetime, advice: WeatherReport) -> None:
     """같은 날 세 시간 이내에서 비 가능성이 가장 낮고, 동률이면 가장 이른 시간을 고른다."""
     for minutes in range(-180, 181, 30):
@@ -230,6 +244,8 @@ def _compare(state: TripState, forecast: Forecast, now: datetime, advice: Weathe
             reason = result.conflicts[0].step
         elif advice.item_id in result.at_risk:
             reason = "지각 위험"
+        elif late := _late_after(state, advice.item_id, end):
+            reason = late
         else:
             advice.comparisons.append(f"{label} 가능")
             if advice.suggested_pct is None or pct < advice.suggested_pct:

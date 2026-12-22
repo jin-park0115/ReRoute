@@ -467,6 +467,86 @@
    },
    "log": "S34.jsonl",
    "state": "S34.state.json"
+  },
+  {
+   "id": "S36",
+   "scenario_id": "S36",
+   "title": "(핵심 2) 실제 장소 · 중복과 게이트 변경에는 침묵 → 정정되면 제안 철회",
+   "budget": null,
+   "options": {
+    "max_extra_cost": 10000,
+    "max_transfers": 1,
+    "checked_bag": true,
+    "heavy_luggage": true,
+    "must_keep": [
+     "TKT-1"
+    ],
+    "preferred_transport": "any",
+    "notify_by": "app",
+    "allow_flight_change": true
+   },
+   "log": "S36.jsonl",
+   "state": "S36.state.json"
+  },
+  {
+   "id": "S37",
+   "scenario_id": "S37",
+   "title": "(핵심 3) 실제 장소 · 수하물에 따라 갈리면 한 번만 질문 → 답을 듣고 재개",
+   "budget": null,
+   "options": {
+    "max_extra_cost": 10000,
+    "max_transfers": 1,
+    "checked_bag": false,
+    "heavy_luggage": true,
+    "must_keep": [
+     "TKT-1"
+    ],
+    "preferred_transport": "any",
+    "notify_by": "app",
+    "allow_flight_change": true
+   },
+   "log": "S37.jsonl",
+   "state": "S37.state.json"
+  },
+  {
+   "id": "S38",
+   "scenario_id": "S38",
+   "title": "(핵심 4) 실제 장소 · 리무진 제안 거절 → 택시 선택과 이유 기록",
+   "budget": null,
+   "options": {
+    "max_extra_cost": 10000,
+    "max_transfers": 1,
+    "checked_bag": true,
+    "heavy_luggage": true,
+    "must_keep": [
+     "TKT-1"
+    ],
+    "preferred_transport": "any",
+    "notify_by": "app",
+    "allow_flight_change": true
+   },
+   "log": "S38.jsonl",
+   "state": "S38.state.json"
+  },
+  {
+   "id": "S39",
+   "scenario_id": "S39",
+   "title": "(핵심 5) 실제 장소 · 산책 시간의 비 → 다른 시간 제안, 폭우·강풍으로 바뀌면 이동 보류",
+   "budget": null,
+   "options": {
+    "max_extra_cost": 10000,
+    "max_transfers": 1,
+    "checked_bag": true,
+    "heavy_luggage": true,
+    "must_keep": [
+     "TKT-1"
+    ],
+    "preferred_transport": "any",
+    "notify_by": "app",
+    "allow_flight_change": true
+   },
+   "log": "S39.jsonl",
+   "state": "S39.state.json"
   }
  ]
 }

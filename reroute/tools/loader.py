@@ -22,7 +22,7 @@ EVAL = ROOT / "eval" / "scenarios_eval.json"
 BASE = {"dev": DATA / "events.json", "eval": EVAL}
 TRACKS = {"dev": DATA / "scenarios", "eval": ROOT / "eval" / "scenarios"}
 WEATHER_SAMPLES = {
-    "jeju", "heavy-rain", "wind", "mock-typhoon", "below", "below-repeat", "combined",
+    "jeju", "heavy-rain", "wind", "mock-typhoon", "below", "below-repeat", "combined", "storm",
     "eval-seongsan-rain", "eval-hallim-gust", "eval-pyoseon-marginal",
     "eval-gujwa-downpour", "eval-daejeong-downpour", "eval-jocheon-wind",
     "eval-jocheon-wind-update", "eval-andeok-rain", "eval-andeok-clearing",
