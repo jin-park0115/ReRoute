@@ -398,7 +398,8 @@ def journey(store: Store, request: Request, reset_id: str | None = None, initial
         row = store.load(trip_id)
         expected = request.headers.get("X-Trip-Revision")
         duplicate = request_id is not None and any(m.request_id == request_id for m in row.chat_log)
-        if request.method != "GET" and expected is not None and expected != str(row.revision) and not duplicate:
+        if (request.method != "GET" and expected is not None and expected != str(row.revision) and not duplicate
+                and not getattr(request.state, "any_revision", False)):
             raise HTTPException(412, _STALE)
         if row.finished_at and request.method != "GET" and not allow_finished:
             raise HTTPException(412, "종료된 여행이에요. 다른 여행을 열어 주세요.")

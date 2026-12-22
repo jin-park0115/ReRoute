@@ -1,6 +1,7 @@
 """날씨 대안은 마지막 카드의 서버 측 후보만 선택한다."""
 
 import json
+import math
 import re
 from copy import deepcopy
 from datetime import timedelta
@@ -14,6 +15,7 @@ from reroute.tools.timeutil import as_utc, parse_aware
 
 SAMPLE = Path(__file__).resolve().parents[2] / "sample-data" / "indoor.json"
 ACTION = "weather_choice"
+ROOMY = timedelta(hours=3)
 ORDER = {"첫": 0, "두": 1, "세": 2, "네": 3, "다섯": 4}
 TRANSIT = re.compile(r"(?:([1-5])번(?:은|는|을|를)?)?대중교통(?:으로|으론|이면|타고)?(?:가면|가볼게|갈게|갈래|갈게요|바꿔줘|해줘|보여줘|알려줘|어때)?")
 BLOCK = re.compile("태풍|대피|강풍|폭설|홍수|이동금지|외출금지")
@@ -42,10 +44,10 @@ def _notice(state, item):
     )
 
 
-def _records(s, area, day, center=None, radius=3000.0):
+def _records(s, area, day, center=None, radius=3000.0, cafe=False, timeout=3):
     if s["scenario_id"] == "S25":
         return json.loads(SAMPLE.read_text(encoding="utf8"))
-    return indoor_search.search(area, day, center, radius)
+    return indoor_search.search(area, day, center, radius, indoor_search.CAFE if cafe else indoor_search.TYPES, timeout)
 
 
 def _neighbors(state, item):
@@ -77,10 +79,13 @@ def _known_cost(row) -> int:
     return max(row.get("price_krw") or 0, known)
 
 
-def _places(s, item, now, details=None, mode=None, place_id=None, allow_over=False):
+def _places(s, item, now, details=None, mode=None, place_id=None, allow_over=False,
+            cafe=False, roomy=False, allow_unknown=False):
     """mode='transit'이면 place_id 한 곳만 대중교통 상세로 다시 계산한다.
     예산 안 후보가 없으면 확인된 비용만으로 예산을 넘는 곳을 '참고'(over_budget)로 돌려준다(추가 조회 없음).
-    allow_over: 예산 초과를 알고 고른 옵션의 승인 직전 재확인."""
+    allow_over: 예산 초과를 알고 고른 옵션의 승인 직전 재확인.
+    cafe: 카페만 찾는다. roomy: 뒤 일정이 없으면 시작 뒤 3시간까지 쓴다.
+    allow_unknown: 예산이 있어도 입장료 미확인 장소를 남긴다(확인된 운임이 예산을 넘으면 그대로 뺀다)."""
     state = s["state"]
     area = getattr(item, "weather_area", None) or getattr(item, "location", None)
     day = parse_aware(item.at).astimezone(ZoneInfo(state.tz)).date()
@@ -88,8 +93,13 @@ def _places(s, item, now, details=None, mode=None, place_id=None, allow_over=Fal
     origin = routes.point(before) if before else None
     start = parse_aware(item.at)
     limit = parse_aware(after.at) if after else start + timedelta(minutes=getattr(item, "duration_min", None) or schedule.DEFAULT_MIN)
+    if roomy and not after:
+        limit = max(limit, start + ROOMY)
     radius = indoor_search.radius_for(int((as_utc(limit) - as_utc(start)).total_seconds() // 60))
-    records = _records(s, area, day, origin, radius)
+    records = _records(s, area, day, origin, radius, cafe,
+                       # 추천은 여행 잠금 밖이라 더 기다리고, 잠금 안의 승인 재확인은 짧게 끝낸다
+                       8 if roomy and not external.FRESH.get() else 3)
+    failed = records is None
     if mode == "transit" and (s["scenario_id"] == "S25" or area not in indoor_search.AREAS):
         records = []  # 예제 데이터·지원하지 않는 지역은 대중교통을 조회하지 않는다(값을 만들지 않게)
     deadline = None
@@ -101,10 +111,15 @@ def _places(s, item, now, details=None, mode=None, place_id=None, allow_over=Fal
             records = [r for r in records if r["id"] == details["id"]]
         if place_id:
             records = [r for r in records if r["id"] == place_id]
+        center = origin or {"latitude": lat, "longitude": lon}
+        records.sort(key=lambda r: indoor_routes._km(center, r["coords"]) if r.get("coords") else float("inf"))
+        records = indoor_search.drop_closed(records)
         indoor_fees.enrich(records, day)
         records.sort(key=lambda row: not row.get("fee_date"))
         destination = routes.point(after) if after else None
         deadline = parse_aware(after.at) if after else None  # 다음 일정 좌표가 없어도 시작 시각 제약은 지킨다
+        if roomy and not after:
+            deadline = limit
         start_label = "직전 일정 위치" if origin else "지역 중심(추정)"
         end_label = (
             f"다음 일정({getattr(after, 'name', after.id)})" if destination else start_label
@@ -165,6 +180,19 @@ def _places(s, item, now, details=None, mode=None, place_id=None, allow_over=Fal
         interests=state.traveler.get("interests") or (),
         deadline=deadline,
     )
+
+    result["failed"] = failed  # '찾지 못함'과 '조회 실패'를 구분해 말하게
+    if allow_unknown and state.traveler.get("max_extra_cost") is not None:
+        budget = state.traveler["max_extra_cost"]
+        unknown = [r for r in records or [] if r.get("one_way_min") and r.get("price_krw") is None and _known_cost(r) <= budget]
+        if unknown:
+            result["options"] += indoor.recommend_indoor(
+                state, item.id, now, unknown, travel_allowed=True,
+                interests=state.traveler.get("interests") or (), deadline=deadline)["options"]
+
+    if roomy:  # 원래 일정 시간만이 아니라 돌아올 때까지 이동해도 되는 날씨여야 한다
+        result["options"] = [p for p in result["options"] if not weather.option_check(
+            state, item.model_copy(update={"duration_min": _minutes_until(item, p["return_at"])}), start, now)[1]]
 
     if mode == "transit" and not result["options"]:
         end = deadline or start + timedelta(minutes=getattr(item, "duration_min", None) or schedule.DEFAULT_MIN)
@@ -295,6 +323,11 @@ def _end(item):
     )
 
 
+def _same_forecast(notice):
+    # 같은 예보를 다시 조회하면 조회 시각만 바뀐다. 그것만으로 카드를 버리지 않는다
+    return {k: v for k, v in (notice or {}).items() if k != "issued_at"}
+
+
 def _valid(s, ctx, now):
     """safe 카드(일정 제외만)는 이동 보류 중이거나 진행 중인 일정이어도 통과한다."""
     state = s["state"]
@@ -310,7 +343,7 @@ def _valid(s, ctx, now):
     ):
         return None
     notice = _notice(state, item)
-    if notice != ctx["notice"] or as_utc(now) > as_utc(ctx["expires"]):
+    if _same_forecast(notice) != _same_forecast(ctx["notice"]) or as_utc(now) > as_utc(ctx["expires"]):
         return None
     if safe:
         return item
@@ -717,37 +750,8 @@ def reply(s, text, now, button=None):
                 "reason": f"{p['reason']}\n{source} · {p['source']}",
             }
         )
-    advice = s.get("rain_advice", {}).get(item.id)
-    if (
-        advice
-        and notice
-        and not notice.get("hazard")
-        and advice["source_record_id"] == notice["source_record_id"]
-        and as_utc(advice["start"]) == as_utc(item.at)
-        and advice.get("suggested_start")
-    ):
-        at = advice["suggested_start"]
-        moved = schedule.edit_item(state, item.id, {"at": at}, now)
-        later_note, later_blocked = weather.option_check(state, item, parse_aware(at), now)
-        if (
-            moved.ok
-            and not moved.conflicts
-            and item.id not in moved.at_risk
-            and not later_blocked
-        ):
-            now_basis = ", ".join(advice.get("evidence") or []) or (
-                f"강수 확률 최대 {advice['peak_pct']}%"
-            )
-            options.append(
-                {
-                    "kind": "time",
-                    "at": at,
-                    "label": f"{at[11:16]}로 "
-                    + ("늦추기" if as_utc(at) > as_utc(item.at) else "앞당기기"),
-                    "reason": f"현재 {item.at[11:16]}: {now_basis} → {at[11:16]}: "
-                    + (later_note or f"강수 확률 최대 {advice['suggested_pct']}%"),
-                }
-            )
+    if later := _time_option(s, item, now, notice):
+        options.append(later)
     if not options:
         return _answer(result["message"])
     options.append(
@@ -777,6 +781,41 @@ def reply(s, text, now, button=None):
         )
         return out
     return _card(ctx, None if options[0].get("over_budget") else 0)  # 예산 초과 참고 장소는 미리 고르지 않는다
+
+
+def _time_option(s, item, now, notice):
+    """같은 예보에서 계산한 시간 제안을 지금 일정에 다시 대 보고 후보로 만든다. 안 되면 None."""
+    state = s["state"]
+    advice = s.get("rain_advice", {}).get(item.id)
+    if (
+        advice
+        and notice
+        and not notice.get("hazard")
+        and advice["source_record_id"] == notice["source_record_id"]
+        and as_utc(advice["start"]) == as_utc(item.at)
+        and advice.get("suggested_start")
+    ):
+        at = advice["suggested_start"]
+        moved = schedule.edit_item(state, item.id, {"at": at}, now)
+        later_note, later_blocked = weather.option_check(state, item, parse_aware(at), now)
+        if (
+            moved.ok
+            and not moved.conflicts
+            and item.id not in moved.at_risk
+            and not later_blocked
+        ):
+            now_basis = ", ".join(advice.get("evidence") or []) or (
+                f"강수 확률 최대 {advice['peak_pct']}%"
+            )
+            return {
+                "kind": "time",
+                "at": at,
+                "label": f"{at[11:16]}로 "
+                + ("늦추기" if as_utc(at) > as_utc(item.at) else "앞당기기"),
+                "reason": f"현재 {item.at[11:16]}: {now_basis} → {at[11:16]}: "
+                + (later_note or f"강수 확률 최대 {advice['suggested_pct']}%"),
+            }
+    return None
 
 
 def _by_transit(s, ctx, idx, item, now):
@@ -833,6 +872,17 @@ def same_visit(old, new) -> bool:
     return all(old.get(k) == new.get(k) for k in ("id", "arrival", "leave", "mode"))
 
 
+def _minutes_until(item, at) -> int:
+    return max(getattr(item, "duration_min", None) or schedule.DEFAULT_MIN,
+               math.ceil((as_utc(at) - as_utc(item.at)).total_seconds() / 60))
+
+
+def near_visit(old, new) -> bool:
+    """날씨 추천은 교통 예측이 몇 분 달라진 것까지 같은 제안으로 본다. 늦지 않는지는 새 값으로 이미 다시 계산했다."""
+    gap = abs((as_utc(old["arrival"]) - as_utc(new["arrival"])).total_seconds())
+    return all(old.get(k) == new.get(k) for k in ("id", "mode")) and gap <= 600
+
+
 def cost_note(old, new, budget=None) -> str:
     """다시 조회해 총비용·운임·입장료 중 하나라도 바뀌면 항목별로 알린다. 모르는 값은 '미확인'."""
     keys = ("price_krw", "fare", "admission")
@@ -866,11 +916,12 @@ def apply(s, card, now):
             # 대중교통을 골랐으면 같은 수단으로만 다시 확인한다(택시로 대신하지 않는다)
             allow = bool(selected.get("over_budget"))  # 서버에 저장된 선택이 근거(화면 값이 아니라)
             current = (_places(s, item, now, mode="transit", place_id=place["id"], allow_over=allow) if selected.get("mode")
-                       else _places(s, item, now, ctx.get("details"), allow_over=allow))["options"]
+                       else _places(s, item, now, ctx.get("details"), allow_over=allow, **selected.get("search", {})))["options"]
         finally:
             external.FRESH.reset(token)
         # 같은 장소가 새 목록에 있으면(예산·시간을 다시 통과) 새로 조회한 값으로 넣는다. 운임 몇백 원 차이로 막지 않는다
-        fresh = next((p for p in current if same_visit(place, p)), None)
+        same = near_visit if selected.get("search") else same_visit
+        fresh = next((p for p in current if same(place, p)), None)
         # 예산 안 옵션이었는데 다시 보니 예산을 넘으면 막는다(초과에 동의하지 않았다)
         if fresh is None or (fresh.get("over_budget") and not allow):
             return stale
@@ -895,6 +946,8 @@ def apply(s, card, now):
             False,
         )
         target.indoor_visit = place
+        if selected.get("search"):  # 뒤 일정이 없어 더 길게 잡은 방문은 돌아오는 시각까지를 일정 길이로 둔다
+            target.duration_min = _minutes_until(item, place["return_at"])
         # 지도와 경로 계산이 같은 지점을 쓰도록 하고, 이전 좌표로 돌아가는 경로를 없앤다.
         target.coords = target.place_coords = place.get("place_coords")
         for key in ("lat", "lng"):
@@ -909,8 +962,13 @@ def apply(s, card, now):
                 "weather_area": getattr(item, "weather_area", None),
                 "coords": routes.point(item),
                 "place_coords": getattr(item, "place_coords", None),
+                "duration_min": getattr(item, "duration_min", None),
             },
         )
-        result.message = f"{getattr(item, 'name', item.id)} → {place['name']} (왕복 이동 포함, 기존 시간 유지)"
+        span = "왕복 이동 포함, 기존 시간 유지"
+        if selected.get("search"):
+            end = _end(target).astimezone(ZoneInfo(state.tz))
+            span = f"이동 포함 {parse_aware(item.at).astimezone(ZoneInfo(state.tz)):%H:%M}~{end:%H:%M}"
+        result.message = f"{getattr(item, 'name', item.id)} → {place['name']} ({span})"
         result.message += note
     return result

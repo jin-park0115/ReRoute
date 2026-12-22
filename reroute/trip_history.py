@@ -44,6 +44,7 @@ ITEM_FIELDS = {
     "at",
     "duration_min",
     "weather_area",
+    "weather_off",
     "outdoor",
     "place_coords",
     "opens",
@@ -139,6 +140,7 @@ class PlaceBefore(BaseModel, extra="forbid"):
     weather_area: str | None
     coords: dict[Literal["latitude", "longitude"], float] | None
     place_coords: dict[Literal["latitude", "longitude"], float] | None
+    duration_min: int | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @field_validator("place_coords", mode="before")
     @classmethod

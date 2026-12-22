@@ -2,6 +2,8 @@
 
 import math
 import os
+import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -30,7 +32,9 @@ VISIT_MIN = {
     "aquarium": 90,
     "movie_theater": 150,
     "library": 40,
+    "cafe": 60,
 }
+CAFE = {"cafe": "카페"}  # 박물관·미술관과 섞으면 인기순 20곳이 카페로 차서 따로 찾는다
 
 
 def today() -> date:
@@ -52,7 +56,8 @@ def radius_for(minutes: int) -> float:
     return float(min(50000, max(3000, (minutes - 40) / 2 * 500)))
 
 
-def search(area: str, day: date, center: dict | None = None, radius: float = 3000.0) -> list[dict] | None:
+def search(area: str, day: date, center: dict | None = None, radius: float = 3000.0,
+           types: dict[str, str] = TYPES, timeout: float = 3) -> list[dict] | None:
     """center가 없으면 지역 대표 좌표에서, 있으면 그 좌표(직전 일정 위치)에서 찾는다.
     거리순은 반경을 넓혀도 가장 가까운 몇 곳만 와서 쓰지 않는다(구글 기본: 인기순, 최대 20곳)."""
     if area not in AREAS or not enabled():
@@ -60,7 +65,7 @@ def search(area: str, day: date, center: dict | None = None, radius: float = 300
     lat, lon = AREAS[area]
     center = center or {"latitude": lat, "longitude": lon}
     payload = {
-        "includedPrimaryTypes": list(TYPES),
+        "includedPrimaryTypes": list(types),
         "languageCode": "ko",
         "maxResultCount": 20,
         "locationRestriction": {"circle": {"center": center, "radius": radius}},
@@ -74,11 +79,11 @@ def search(area: str, day: date, center: dict | None = None, radius: float = 300
 
     def fetch():
         try:
-            return httpx.post(URL, headers=headers, json=payload, timeout=3).raise_for_status().json()
+            return httpx.post(URL, headers=headers, json=payload, timeout=timeout).raise_for_status().json()
         except (httpx.HTTPError, ValueError):
             return None
 
-    data = external.cached(("places", area, center["latitude"], center["longitude"], radius), fetch)  # 검색 중심별로, 날짜와 무관
+    data = external.cached(("places", area, center["latitude"], center["longitude"], radius, *types), fetch)  # 검색 중심별로, 날짜와 무관
     if not isinstance(data, dict):
         return None
     places, routes = data.get("places", []), data.get("routingSummaries", [])
@@ -96,7 +101,7 @@ def search(area: str, day: date, center: dict | None = None, radius: float = 300
     for place, route in zip(places, routes, strict=True):
         try:
             kind = place["primaryType"]
-            if place["businessStatus"] != "OPERATIONAL" or kind not in TYPES:
+            if place["businessStatus"] != "OPERATIONAL" or kind not in types:
                 continue
             minutes = None
             if isinstance(route, dict) and route.get("legs"):
@@ -120,9 +125,9 @@ def search(area: str, day: date, center: dict | None = None, radius: float = 300
                             "one_way_min": minutes,
                             "visit_min": VISIT_MIN[kind],
                             "price_krw": 0
-                            if place.get("priceLevel") == "PRICE_LEVEL_FREE"
+                            if kind == "cafe" or place.get("priceLevel") == "PRICE_LEVEL_FREE"
                             else None,
-                            "tags": [TYPES[kind]],
+                            "tags": [types[kind]],
                             "source": place["googleMapsUri"],
                             "example": False,
                             **({"hours_note": "영업시간은 같은 요일 기준(추정)"} if estimated else {}),
@@ -131,3 +136,40 @@ def search(area: str, day: date, center: dict | None = None, radius: float = 300
         except (KeyError, TypeError, ValueError, IndexError, OverflowError):
             continue
     return rows
+
+
+CLOSED = re.compile(r"[(\[]\s*[^)\]]*(?:휴관|휴업|휴무|폐관|폐업)[^)\]]*[)\]]")
+CLOSED_CHECKS = 5
+
+
+def drop_closed(rows: list[dict]) -> list[dict]:
+    """구글은 영업 중이라는데 카카오 이름에 '(휴관중)'이 붙은 국내 장소를 뺀다. 조회가 안 되면 그대로 둔다.
+    shortcut: 가까운 5곳만 확인, 경로를 3곳 넘게 조회하게 되면 함께 늘린다."""
+    key = (os.getenv("REROUTE_KAKAO_REST_KEY") or "").strip()
+    if not key or not external.allowed():
+        return rows
+
+    def closed(row):
+        at = row["coords"]
+
+        def fetch():
+            try:
+                found = httpx.get(
+                    "https://dapi.kakao.com/v2/local/search/keyword.json",
+                    headers={"Authorization": f"KakaoAK {key}"},
+                    params={"query": row["name"], "x": at["longitude"], "y": at["latitude"], "radius": 300, "size": 5},
+                    timeout=3,
+                )
+                return [d["place_name"] for d in found.raise_for_status().json()["documents"]]
+            except (httpx.HTTPError, ValueError, KeyError, TypeError):
+                return None
+
+        name = "".join(row["name"].split())
+        # 휴관 표시는 자주 바뀌지 않아 승인 직전 재확인에서도 10분 캐시를 쓴다
+        names = external.cached(("closed", row["id"]), fetch, fresh=False) or []
+        return any(CLOSED.search(n) and "".join(CLOSED.sub("", n).split()) == name for n in names)
+
+    near = [r for r in rows if r.get("coords")][:CLOSED_CHECKS]
+    with ThreadPoolExecutor(max_workers=CLOSED_CHECKS) as pool:
+        bad = {r["id"] for r, no in zip(near, pool.map(closed, near), strict=True) if no}
+    return [r for r in rows if r["id"] not in bad]

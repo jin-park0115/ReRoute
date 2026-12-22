@@ -217,8 +217,9 @@ export function AddItemPage({ r, go, onDone }: PageProps & { onDone: (p: 'chat' 
           )}
           <PlaceList title={category ? `${kind} 추천` : '취향에 맞는 추천'} recs={recs} info={info} picked={entry.place_id} onPick={(p) => setEntry({ name: p.name, place_id: p.id })} />
           <label className="mt-4 block text-sm font-bold">일정 이름
-            <input required maxLength={50} value={name} onChange={(e) => setEntry({ name: e.target.value })} placeholder="예: 협재해변 산책" className={`${field} mt-2 font-normal`} />
+            <input required maxLength={50} value={name} onChange={(e) => setEntry({ name: e.target.value })} placeholder="예: 제주시 협재해변 산책" aria-describedby="name-hint" className={`${field} mt-2 font-normal`} />
           </label>
+          <p id="name-hint" className="sub">야외 일정은 지역도 함께 적으면 날씨를 살펴 드려요.</p>
           <div className="mt-4 grid grid-cols-2 gap-2.5">
             <label className="text-sm font-bold">날짜
               <input type="date" required min={days[0]} value={day} onChange={(e) => setDay(e.target.value)} className={`${field} mt-2 font-normal`} />
