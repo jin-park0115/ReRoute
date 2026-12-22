@@ -1,5 +1,5 @@
 import { ArrowLeft, ArrowLeftRight, Backpack, Bus, CarTaxiFront, Check, Coffee, Luggage, PiggyBank, Plane, Scale, Shuffle, Sparkles, Timer, TrainFront, Zap, type LucideIcon } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { PeriodFields } from '../components/bookings/PeriodFields'
 import { chooseRoutie, myRoutie, Routie, ROUTIE_NAMES, type RoutieSheet } from '../components/chat/Routie'
 import type { Replay } from '../hooks/useReplay'
@@ -25,6 +25,7 @@ interface Props {
 export function OnboardingPage({ r, base, sharedRevision, onDone }: Props) {
   const [step, setStep] = useState(0)
   const [picked, setPicked] = useState<string[]>([])
+  useEffect(() => { window.scrollTo(0, 0) }, []) // 대화를 내려 보다 처음부터 다시 시작해도 첫 줄부터 보인다
   const [state, setState] = useState<'idle' | 'saving' | 'failed'>('idle')
   const [sheet, setSheet] = useState<RoutieSheet>(myRoutie)
   const [period, setPeriod] = useState<TripPeriod>(() => loadPeriod() ?? { start: '', end: '' })
@@ -66,7 +67,7 @@ export function OnboardingPage({ r, base, sharedRevision, onDone }: Props) {
       <div key="period" className="fade-in flex min-h-dvh flex-col pt-3">
         <div className="h-11">{back}</div>
         <h1>언제 여행을 떠나요?</h1>
-        <p className="sub">나중에 Gmail을 연결하면 이 기간의 예약을 찾을 수 있어요. 일정은 직접 추가해도 돼요.</p>
+        <p className="sub">Gmail을 연결하면 이 기간의 예약을 찾아 드려요. 나중에 바꿀 수 있어요.</p>
         <div className="mt-6 mb-4"><PeriodFields value={period} onChange={setPeriod} /></div>
         <div className={foot}>
           {state === 'failed' && (
@@ -89,7 +90,7 @@ export function OnboardingPage({ r, base, sharedRevision, onDone }: Props) {
       <div key="routie" className="fade-in flex min-h-dvh flex-col pt-3">
         <div className="h-11">{back}</div>
         <h1>함께할 루티를 골라 주세요</h1>
-        <p className="sub">여행 내내 일정을 챙겨 줄 친구예요</p>
+        <p className="sub">여행 내내 일정을 챙겨 줄 친구예요.</p>
         <div role="radiogroup" aria-label="루티 캐릭터" className="mt-5 mb-4 grid grid-cols-2 gap-3">
           {(Object.keys(ROUTIE_NAMES) as RoutieSheet[]).map((id) => {
             const on = id === sheet
@@ -122,7 +123,7 @@ export function OnboardingPage({ r, base, sharedRevision, onDone }: Props) {
             {type.axes.map((a) => <span key={a} className="rounded-full bg-chosen-bg px-4 py-2 text-sm font-semibold text-chosen">{a}</span>)}
           </div>
           <p className="mx-auto mt-6 max-w-[300px] break-keep">{type.line}</p>
-          {guessed && <p className="sub mt-4">고르지 않은 항목은 기본 설정으로 봤어요.</p>}
+          {guessed && <p className="sub mt-4">고르지 않은 항목은 가장 무난하게 봤어요. 설정에서 언제든 바꿀 수 있어요.</p>}
         </section>
         <div className={foot}>
           <button type="button" className="primary" onClick={() => move(step + 1)}>함께할 루티 고르기</button>
@@ -143,23 +144,23 @@ export function OnboardingPage({ r, base, sharedRevision, onDone }: Props) {
       </div>
       <h1>{screen.title}</h1>
       <p className="sub">{personal
-        ? '모든 여행에 쓸 기본 취향이에요. 여행마다 따로 바꿀 수 있어요.'
+        ? '마음에 드는 걸 모두 골라 주세요. 나중에 바꿀 수 있어요.'
         : '마음에 드는 걸 모두 골라 주세요'}</p>
       <div className="mt-2 mb-4">
         {[...new Set(screen.cards.map((c) => c.group))].map((group) => (
-          <section key={group} role="group" aria-labelledby={`taste-${group}`} className="mt-5">
-            <h2 id={`taste-${group}`} className="mb-2 text-sm font-bold text-sub">{GROUP_TITLES[group]}</h2>
+          <section key={group} role="group" aria-labelledby={`taste-${group}`} className="mt-7">
+            <h2 id={`taste-${group}`} className="mt-0 mb-2.5 text-base">{GROUP_TITLES[group]}</h2>
             <div className="grid grid-cols-2 gap-3">
               {screen.cards.filter((c) => c.group === group).map((c) => {
                 const on = picked.includes(c.id)
                 const Icon = ICON[c.id]
                 return (
                   <button key={c.id} type="button" aria-pressed={on} onClick={() => setPicked(toggleCard(picked, c.id))}
-                    className={`relative flex min-h-[124px] flex-col items-start rounded-3xl p-4 text-left transition-colors duration-200 ${on ? 'bg-chosen-bg text-chosen ring-2 ring-chosen' : 'bg-choice text-ink'}`}>
+                    className={`relative flex min-h-[116px] flex-col items-start rounded-3xl p-4 text-left transition-colors duration-200 ${on ? 'bg-chosen-bg text-chosen ring-2 ring-chosen' : 'bg-choice text-ink'}`}>
                     <Icon size={28} strokeWidth={1.8} aria-hidden />
                     {on && <Check size={20} strokeWidth={3} className="absolute top-4 right-4" aria-hidden />}
-                    <b className="mt-auto pt-3 text-base break-keep">{c.label}</b>
-                    <small className="mt-0.5 text-xs font-normal break-keep text-sub">{c.hint}</small>
+                    <b className="pt-3 text-base break-keep">{c.label}</b>
+                    <small className="mt-0.5 text-[13px] font-normal break-keep text-sub">{c.hint}</small>
                   </button>
                 )
               })}

@@ -35,6 +35,15 @@ function links(line: string): Part[] {
   return out
 }
 
+/** 문장 끝에 이어 붙은 말하기 예시를 떼어 낸다: "… 예: 'A', 'B'", "… 'A' 또는 'B'라고 말씀해 주세요." */
+export function sayExamples(text: string): { lead: string; examples: string[] } | null {
+  const Q = `['‘][^'‘’]+['’]`
+  const m = new RegExp(`^(.*?)\\s*(?:예: (${Q}(?:, ${Q})*)|예를 들어 (${Q})라고 (?:말씀|입력)해 주세요\\.|(${Q} 또는 ${Q})라고 말씀해 주세요\\.)$`).exec(text)
+  if (!m?.[1]) return null
+  const said = m[2] ?? m[3] ?? m[4]
+  return { lead: m[4] ? m[1] + ' 골라 주세요.' : m[1], examples: [...said.matchAll(/['‘]([^'‘’]+)['’]/g)].map(e => e[1]) }
+}
+
 /** choices: 버튼으로 다시 보여 줄 선택지 라벨, index: 버튼이 ✓로 보일 선택.
  * 번호 줄의 라벨과 선택/보류가 버튼과 똑같을 때만 본문에서 뺀다 */
 export function splitReply(text: string, choices?: string[], index?: number | null): Reply {

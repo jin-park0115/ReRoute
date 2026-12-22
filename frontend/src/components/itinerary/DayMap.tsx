@@ -33,7 +33,7 @@ export interface MapProps {
 
 export function DayMap(props: MapProps) {
   const center = props.center ?? (props.pins[0] && [props.pins[0].lat, props.pins[0].lng])
-  if (!center) return <div className="mt-4 grid place-items-center bg-chip text-sm text-sub" style={{ height: props.height ?? H }}>이 일정은 지도에 위치를 표시할 수 없어요</div>
+  if (!center) return <div className="mt-4 grid place-items-center bg-chip text-sm text-sub" style={{ height: props.height ?? H }}>지도에 표시할 장소가 없어요</div>
   return <LocatedMap {...props} center={center} />
 }
 
@@ -54,7 +54,7 @@ export function initialView(pins: Pin[], w: number, height: number, center: [num
 
 const PIN = 'grid size-7 place-items-center rounded-full border-2 border-white text-[13px] font-bold text-white shadow-[0_2px_6px_rgb(0_0_0/0.3)]'
 const pinColor = (p: Pin, routes?: MapProps['routes']) =>
-  p.tone === 'warn' ? 'bg-[#cc433c]' : routes?.suggested.includes(p.key) ? 'bg-[#1765d9]' : p.tone === 'muted' ? 'bg-[#a9b4b9]' : 'bg-[#8b7fd6]'
+  p.tone === 'warn' ? 'bg-[#d02b35]' : routes?.suggested.includes(p.key) ? 'bg-[#1765d9]' : p.tone === 'muted' ? 'bg-[#7d8b91]' : 'bg-[#7568c9]'
 
 function LocatedMap(props: MapProps & { center: [number, number] }) {
   const { pins, title, height = H, still, onPin, center, routes, focus, onClearFocus, paths } = props
@@ -114,7 +114,7 @@ function LocatedMap(props: MapProps & { center: [number, number] }) {
         for (const path of paths ?? []) {
           if (!path || path.length < 2) continue
           L.polyline(path, { color: 'white', weight: 7, opacity: 0.9 }).addTo(group)
-          L.polyline(path, { color: '#8b7fd6', weight: 4 }).addTo(group)
+          L.polyline(path, { color: '#7568c9', weight: 4 }).addTo(group)
         }
       }
       for (const p of pins) {
@@ -134,13 +134,14 @@ function LocatedMap(props: MapProps & { center: [number, number] }) {
   useEffect(() => {
     if (!ready || !map.current || !box.current) return
     const v = initialView(pins, box.current.clientWidth, height, center, focus)
-    map.current.flyTo(v.center, v.zoom, { duration: 0.6 })
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) map.current.setView(v.center, v.zoom, { animate: false })
+    else map.current.flyTo(v.center, v.zoom, { duration: 0.6 })
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focus, ready, locationKey])
   useEffect(() => { map.current?.invalidateSize() }, [height])
 
   return (
-    <div className={`relative mt-4 ring-1 ring-line ${still ? '' : 'transition-[height] duration-300 ease-out'}`} style={{ height }}>
+    <div className={`relative isolate mt-4 overflow-hidden rounded-[20px] ring-1 ring-line ${still ? '' : 'transition-[height] duration-300 ease-out'}`} style={{ height }}>
       <div ref={box} role="region" aria-label={title} data-view={`${view.center[0].toFixed(6)},${view.center[1].toFixed(6)},${view.zoom}`}
         data-original={routes && routes.original.length > 1 ? routes.original.join(' ') : undefined}
         data-suggested={routes && routes.suggested.length > 1 ? routes.suggested.join(' ') : undefined}
@@ -154,7 +155,7 @@ function LocatedMap(props: MapProps & { center: [number, number] }) {
         <button type="button" aria-label="지도 축소" onClick={() => map.current?.zoomOut()} className="grid size-11 place-items-center text-xl">−</button>
       </div>
       <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer"
-        className="absolute bottom-1 left-1.5 z-[400] rounded bg-white/80 px-1 text-[10px] text-sub">© OpenStreetMap</a>
+        className="absolute bottom-1 left-1.5 z-[400] rounded bg-white/80 px-1 text-[11px] text-ink">© OpenStreetMap</a>
       {focus && pins.some((p) => p.key === focus) && onClearFocus && (
         <button type="button" onClick={onClearFocus}
           className="absolute top-3 right-3 z-[400] min-h-11 rounded-full bg-white px-4 text-sm font-semibold shadow-[0_2px_6px_rgb(0_0_0/0.2)]">전체 보기</button>

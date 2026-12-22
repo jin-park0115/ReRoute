@@ -1,10 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
-import { ChevronRight, UserRound } from 'lucide-react'
+import { Check, ChevronRight, Plus, UserRound, X, type LucideIcon } from 'lucide-react'
 import { accountEmail } from '../../services/googleAuth'
 import { listTrips, type TripSummary } from '../../services/api'
 
-/** 머리말 햄버거 메뉴: 내 여행 목록. 고르면 그 여행의 일정과 루티 대화를 연다(새 여행 만들기는 루티에서) */
-export function TripMenu({ current, onPick, onClose }: { current?: string; onPick: (t: TripSummary) => void; onClose: () => void }) {
+export interface MenuLink { icon: LucideIcon; label: string; onClick: () => void }
+
+/** 머리말 메뉴: 여행 바꾸기·새 여행, 예약·연결·설정으로 가는 길, 계정을 한곳에 모은다 */
+export function TripMenu({ current, trips: hasTrips, links, onPick, onClose }: {
+  current?: string; trips: boolean; links: MenuLink[]
+  onPick: (t: TripSummary | string) => void; onClose: () => void
+}) {
+  const [naming, setNaming] = useState(false)
+  const [title, setTitle] = useState('')
+  const leave = (then: () => void) => { dialog.current?.close(); then() }
   const email = accountEmail()
   const dialog = useRef<HTMLDialogElement>(null)
   const start = useRef<React.Touch | null>(null)
@@ -27,11 +35,11 @@ export function TripMenu({ current, onPick, onClose }: { current?: string; onPic
   }
   useEffect(() => {
     dialog.current?.showModal()
-    load()
+    if (hasTrips) load()
   }, [])
 
   return (
-    <dialog ref={dialog} onClose={onClose} aria-label="내 여행"
+    <dialog ref={dialog} onClose={onClose} aria-label="메뉴"
       onClick={(e) => {
         const panel = e.currentTarget
         if (e.target === panel && e.clientX >= panel.getBoundingClientRect().right) dismiss(panel)
@@ -46,33 +54,64 @@ export function TripMenu({ current, onPick, onClose }: { current?: string; onPic
         const left = origin.clientX - end.clientX
         if (left >= 48 && left > 1.5 * Math.abs(end.clientY - origin.clientY)) dismiss(e.currentTarget)
       }}
-      className="trip-menu fixed inset-y-0 left-[max(0px,50%-220px)] m-0 h-dvh max-h-none w-[min(82vw,320px)] overflow-y-auto overscroll-contain touch-pan-y touch-pinch-zoom bg-[#f4f6f7] p-5 text-left backdrop:mx-auto backdrop:max-w-[440px] backdrop:bg-black/40">
-      <div className="flex min-h-full flex-col items-start">
-        <h2 className="mt-0">내 여행</h2>
-        {trips === null && <p className="sub">여행 목록을 불러오고 있어요.</p>}
-        {trips === 'error' && <button type="button" className="link" onClick={load}>목록 다시 불러오기</button>}
-        {Array.isArray(trips) && !trips.length && <p className="sub">아직 만든 여행이 없어요.</p>}
-        {Array.isArray(trips) && trips.map((t) => {
-          const here = t.id === current
-          return (
-            <button key={t.id} type="button" disabled={here} aria-current={here || undefined}
-              className={`w-full border-b border-field py-3 text-left text-sm ${here ? 'font-bold text-chosen' : ''}`}
-              onClick={() => { dialog.current?.close(); onPick(t) }}>
-              {t.needs_reselection ? <>이전 예약 여행<br /><span className="sub">예약을 다시 골라 새 여행 만들기</span></>
-                : <>{t.label || '이름 없는 여행'}{t.finished_at ? ' · 종료' : ''}{here ? ' · 지금 보는 여행' : ''}</>}
+      className="trip-menu fixed inset-y-0 left-[max(0px,50%-220px)] m-0 h-dvh max-h-none w-[min(82vw,320px)] overflow-y-auto overscroll-contain touch-pan-y touch-pinch-zoom bg-white p-5 text-left backdrop:mx-auto backdrop:max-w-[440px] backdrop:bg-black/40">
+      <div className="flex min-h-full flex-col">
+        <div className="flex items-center justify-between">
+          <h2 className="m-0">{hasTrips ? '내 여행' : '메뉴'}</h2>
+          <button type="button" aria-label="메뉴 닫기" onClick={() => dialog.current && dismiss(dialog.current)} className="-mr-2.5 grid size-11 place-items-center rounded-full text-icon">
+            <X size={20} aria-hidden />
+          </button>
+        </div>
+        {hasTrips && <section aria-label="내 여행" className="mt-1">
+          {trips === null && <p role="status" className="sub">불러오고 있어요.</p>}
+          {trips === 'error' && <button type="button" className="link" onClick={load}>목록 다시 불러오기</button>}
+          {Array.isArray(trips) && !trips.length && <p className="sub">아직 만든 여행이 없어요.</p>}
+          {Array.isArray(trips) && trips.map((t) => {
+            const here = t.id === current
+            const [name, date] = (t.label || '이름 없는 여행').split(/ · (?=\d{4}\.\d{2}\.\d{2})/u, 2)
+            return (
+              <button key={t.id} type="button" disabled={here} aria-current={here || undefined}
+                className={`-mx-2.5 flex min-h-14 w-[calc(100%+20px)] items-center gap-2 rounded-xl px-2.5 py-2 text-left ${here ? 'bg-chosen-bg text-primary' : ''}`}
+                onClick={() => leave(() => onPick(t))}>
+                <span className="min-w-0 flex-1">
+                  <b className="block truncate">{t.needs_reselection ? '예전에 만든 여행' : name}</b>
+                  <span className="block text-[13px] font-normal text-sub tabular-nums">
+                    {t.needs_reselection ? '예약을 다시 골라 새로 만들기' : [date, t.finished_at && '종료'].filter(Boolean).join(' · ')}</span>
+                </span>
+                {here && <><Check size={18} aria-hidden /><span className="sr-only">지금 보는 여행</span></>}
+              </button>
+            )
+          })}
+          {naming ? (
+            <form className="mt-2 flex gap-2" onSubmit={(e) => { e.preventDefault(); if (title.trim()) leave(() => onPick(title.trim())) }}>
+              <input autoFocus className="field min-h-11 flex-1" placeholder="예: 부산 여행" aria-label="새 여행 이름" maxLength={36}
+                value={title} onChange={(e) => setTitle(e.target.value)} />
+              <button className="btn-main shrink-0" disabled={!title.trim()}>만들기</button>
+            </form>
+          ) : (
+            <button type="button" onClick={() => setNaming(true)} className="flex min-h-12 items-center gap-2 text-sm font-semibold text-primary">
+              <Plus size={18} aria-hidden /> 새 여행 만들기
             </button>
-          )
-        })}
-        <div className="mt-auto w-full pt-6">
-          <a href="?account" className="flex items-center gap-3 border-t border-field py-3 text-sm">
-            <UserRound size={20} aria-hidden />
+          )}
+        </section>}
+        <nav aria-label="메뉴" className={hasTrips ? 'mt-3 border-t border-line pt-3' : 'mt-1'}>
+          {links.map(({ icon: Icon, label, onClick }) => (
+            <button key={label} type="button" onClick={() => leave(onClick)} className="flex min-h-13 w-full items-center gap-3 text-left font-medium">
+              <Icon size={20} strokeWidth={1.9} className="text-icon" aria-hidden /><span className="flex-1">{label}</span>
+              <ChevronRight size={17} className="text-mute" aria-hidden />
+            </button>
+          ))}
+        </nav>
+        {hasTrips && <div className="mt-auto pt-6">
+          <a href="?account" className="flex min-h-14 items-center gap-3 border-t border-line pt-3 text-sm">
+            <UserRound size={20} strokeWidth={1.9} className="text-icon" aria-hidden />
             <span className="min-w-0 flex-1">
               <b className="block truncate">{email || 'Google로 로그인'}</b>
-              {email && <span className="text-sub">계정 관리 및 로그아웃</span>}
+              {email && <span className="text-sub">계정 · 로그아웃</span>}
             </span>
-            <ChevronRight size={18} aria-hidden />
+            <ChevronRight size={17} className="text-mute" aria-hidden />
           </a>
-        </div>
+        </div>}
       </div>
     </dialog>
   )

@@ -1,5 +1,5 @@
 // 목업의 공통 조각: 머리말, 일정 줄, 배지, 하단 고정 영역, 알림, 상태 화면
-import { CalendarDays, CornerUpRight, Headset, House, Inbox, LoaderCircle, Menu, RefreshCw, SlidersHorizontal, Ticket, type LucideIcon } from 'lucide-react'
+import { CalendarDays, ChevronLeft, CornerUpRight, Headset, House, Inbox, Link2, LoaderCircle, Menu, RefreshCw, type LucideIcon } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Replay } from '../../hooks/useReplay'
 import type { Trip, TripView } from '../../services/tripView'
@@ -8,16 +8,18 @@ import type { Citation } from '../../types/records'
 export type Page = 'home' | 'itinerary' | 'messages' | 'alternatives' | 'settings' | 'bookings' | 'chat'
 export type Tone = 'warn' | 'ok' | 'neutral'
 
-/** onMenu: 내 여행 목록(계정이 있을 때만) */
-export function Header({ actionRef, onHome, onMenu, onSettings, onBookings }: {
+/** 왼쪽 메뉴에 여행 바꾸기·예약·연결·설정이 이름과 함께 모여 있다. 오른쪽은 메일·Slack 연결 하나만 둔다.
+ *  actionRef: 루티 화면이 연결 버튼(확인 필요 점 포함)을 직접 그리는 자리 */
+export function Header({ actionRef, onHome, onMenu, onConnections, alert }: {
   actionRef?: (node: HTMLSpanElement | null) => void
-  onHome: () => void; onMenu?: () => void; onSettings?: () => void; onBookings?: () => void
+  onHome: () => void; onMenu?: () => void; onConnections?: () => void
+  alert?: boolean // 연결이 빠졌거나 끊겼다
 }) {
   return (
     <header className="flex h-[66px] items-center justify-between gap-1">
-      <span className="flex items-center gap-1">
+      <span className="flex items-center gap-0.5">
         {onMenu && (
-          <button type="button" onClick={onMenu} aria-label="내 여행 목록" className="-ml-2.5 grid size-11 place-items-center rounded-full text-icon">
+          <button type="button" onClick={onMenu} aria-label="메뉴 열기" aria-haspopup="dialog" className="-ml-2.5 grid size-11 place-items-center rounded-full text-icon">
             <Menu size={22} strokeWidth={2} aria-hidden />
           </button>
         )}
@@ -25,20 +27,25 @@ export function Header({ actionRef, onHome, onMenu, onSettings, onBookings }: {
           <CornerUpRight size={22} strokeWidth={2.4} aria-hidden /> ReRoute
         </button>
       </span>
-      <span className="flex items-center gap-1">
+      <span className="-mr-2.5 flex items-center">
         <span ref={actionRef} className="contents" />
-        {onBookings && (
-          <button type="button" onClick={onBookings} aria-label="예약 확인" className="grid size-11 place-items-center rounded-full text-icon">
-            <Ticket size={20} strokeWidth={2} aria-hidden />
-          </button>
-        )}
-        {onSettings && (
-          <button type="button" onClick={onSettings} aria-label="여행 설정" className="grid size-11 place-items-center rounded-full text-icon">
-            <SlidersHorizontal size={20} strokeWidth={2} aria-hidden />
+        {onConnections && (
+          <button type="button" onClick={onConnections} aria-label={alert ? '연결 관리, 확인 필요' : '연결 관리'} className="relative grid size-11 place-items-center rounded-full text-icon">
+            <Link2 size={21} strokeWidth={2} aria-hidden />
+            {alert && <span className="absolute top-2 right-2 size-2 rounded-full bg-warn ring-2 ring-white" />}
           </button>
         )}
       </span>
     </header>
+  )
+}
+
+/** 화면 맨 위 뒤로 가기. 어디로 가는지 이름을 적는다 */
+export function BackLink({ onClick, children }: { onClick: () => void; children: ReactNode }) {
+  return (
+    <button type="button" onClick={onClick} className="-ml-1.5 flex min-h-11 items-center gap-0.5 pr-3 text-sm font-medium text-sub">
+      <ChevronLeft size={20} aria-hidden />{children}
+    </button>
   )
 }
 
@@ -48,6 +55,7 @@ export function Badge({ tone = 'warn', children }: { tone?: Tone; children: Reac
 
 export interface LineProps {
   icon: LucideIcon
+  tint?: string
   time?: ReactNode
   title: ReactNode
   detail?: ReactNode
@@ -56,17 +64,19 @@ export interface LineProps {
   action?: ReactNode
 }
 
-export function Line({ icon: Icon, time, title, detail, badge, muted, action }: LineProps) {
+export function Line({ icon: Icon, tint = 'bg-icon-bg text-icon', time, title, detail, badge, muted, action }: LineProps) {
   return (
-    <div className={`flex w-full items-center gap-3 border-b border-line py-[15px] text-left last:border-0 max-[370px]:gap-[7px] ${muted ? 'opacity-55' : ''}`}>
-      <span className="grid size-[42px] flex-none place-items-center rounded-[15px] bg-icon-bg text-icon max-[370px]:w-[34px]">
-        <Icon size={22} strokeWidth={1.8} aria-hidden />
+    <div className={`flex w-full items-start gap-3.5 border-b border-line py-4 text-left last:border-0 ${muted ? 'opacity-60' : ''}`}>
+      <span className={`mt-0.5 grid size-[42px] flex-none place-items-center rounded-[15px] max-[370px]:hidden ${tint}`}>
+        <Icon size={20} strokeWidth={1.8} aria-hidden />
       </span>
       <div className="min-w-0 flex-1">
-        <b className="block">{time && <span className="tabular-nums">{time}　</span>}{title}</b>
-        {detail && <small className="mt-[3px] block text-[13px] text-sub">{detail}</small>}
+        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+          <b className="min-w-0 text-base leading-snug">{time && <span className="mr-2 tabular-nums">{time}</span>}{title}</b>
+          {badge && <Badge tone={badge.tone}>{badge.text}</Badge>}
+        </div>
+        {detail && <small className="mt-0.5 block text-[14px] leading-snug text-sub">{detail}</small>}
       </div>
-      {badge && <Badge tone={badge.tone}>{badge.text}</Badge>}
       {action}
     </div>
   )
@@ -86,7 +96,7 @@ export function BottomBar({ page, go, cta, showChat = true }: {
       <nav className={`mt-2 flex items-end ${cta ? 'h-20' : 'h-[60px]'}`}>
         {NAV.filter(([p]) => showChat || p !== 'chat').map(([p, label, Icon]) => (
           <button key={p} type="button" onClick={() => go(p)} aria-current={page === p ? 'page' : undefined}
-            className={`min-h-11 flex-1 p-1 text-xs transition-colors duration-200 ${page === p ? 'text-link' : 'text-mute'}`}>
+            className={`min-h-11 flex-1 p-1 text-xs transition-colors duration-200 ${page === p ? 'text-primary' : 'text-mute'}`}>
             {p === 'chat' ? (
               // 가운데 챗봇만 바 위로 솟은 둥근 버튼. 색은 늘 루티 초록, 지금 탭이면 바깥 테두리로 표시
               <span className={`mx-auto mb-0.5 grid size-[58px] place-items-center rounded-full border-4 border-white bg-primary text-white shadow-[0_3px_10px_#12333340] ${page === p ? 'ring-2 ring-primary' : ''}`}>
@@ -112,7 +122,7 @@ export function useToast() {
   useEffect(() => () => window.clearTimeout(timer.current), [])
   const node = (
     <div role="status" aria-live="polite"
-      className={`fixed bottom-[175px] left-1/2 z-30 w-max max-w-[90%] -translate-x-1/2 rounded-[14px] bg-toast px-4 py-3 text-white transition-opacity duration-200 ${text ? 'opacity-100' : 'pointer-events-none opacity-0'}`}>
+      className={`fixed bottom-[175px] left-1/2 z-30 w-max max-w-[90%] -translate-x-1/2 rounded-2xl bg-toast px-4 py-3 text-sm font-medium text-white shadow-lg transition-opacity duration-200 ${text ? 'opacity-100' : 'pointer-events-none opacity-0'}`}>
       {text}
     </div>
   )
@@ -130,15 +140,15 @@ export function Evidence({ summary, steps = [], quotes = [], sources }: {
 }) {
   if (!steps.length && !quotes.length) return null
   return (
-    <details className="box">
+    <details className="fold">
       <summary>{summary}</summary>
       {steps.length > 0 && (
-        <ol className="mt-2 list-decimal space-y-1 pl-5 text-[13px] text-sub">
+        <ol className="list-decimal space-y-1 pl-5 text-[14px] text-sub">
           {steps.map((s) => <li key={s}>{s}</li>)}
         </ol>
       )}
       {quotes.map((c) => (
-        <blockquote key={c.source_record_id + c.quote} className="mt-3 border-l-2 border-field pl-3 text-[13px]">
+        <blockquote key={c.source_record_id + c.quote} className="mt-3 border-l-2 border-field pl-3 text-[14px]">
           <small className="block text-sub">{sources[c.source_record_id]?.label ?? '원문'}</small>
           “{c.quote}”
         </blockquote>
@@ -154,9 +164,8 @@ export function Centered({ children }: { children: ReactNode }) {
 export function Busy({ text }: { text: string }) {
   return (
     <Centered>
-      <LoaderCircle size={36} className="animate-spin text-primary" aria-hidden />
-      <b>{text}</b>
-      <p className="sub">잠시만 기다려 주세요.</p>
+      <LoaderCircle size={32} className="animate-spin text-primary" aria-hidden />
+      <b role="status">{text}</b>
     </Centered>
   )
 }
@@ -172,12 +181,13 @@ export function ErrorState({ onRetry }: { onRetry: () => void }) {
   )
 }
 
-export function EmptyState() {
+export function EmptyState({ onStart }: { onStart?: () => void }) {
   return (
     <Centered>
       <Inbox size={36} className="text-icon" aria-hidden />
-      <b>아직 등록된 여행이 없어요</b>
-      <p className="sub">항공권과 예약 정보가 들어오면 일정을 정리해 드릴게요.</p>
+      <b className="text-lg">아직 여행이 없어요</b>
+      <p className="sub">예약 메일을 불러오면 일정을 한 번에 정리해 드려요.</p>
+      {onStart && <button type="button" className="primary mt-2 max-w-60" onClick={onStart}>예약 불러오기</button>}
     </Centered>
   )
 }

@@ -10,19 +10,19 @@ import { FlightHeroBody, HeroFrame } from '../flight/FlightHero'
 /** 알림 종류별 위험 표시. 위험·미확정은 빨강, 질문은 초록(기다리는 중) */
 const LOOK: Record<AlertKind, { icon: LucideIcon; tag: string; pill: string }> = {
   risk: { icon: Siren, tag: '일정 변경', pill: 'bg-warn' },
-  unresolved: { icon: Siren, tag: '미확정', pill: 'bg-warn' },
-  question: { icon: CircleHelp, tag: '확인 필요', pill: 'bg-primary' },
+  unresolved: { icon: Siren, tag: '아직 확정 전', pill: 'bg-warn' },
+  question: { icon: CircleHelp, tag: '답이 필요해요', pill: 'bg-primary' },
 }
 const CTA: Record<HomeAlert['cta'], string | null> = {
-  alternatives: '대안 고르기', messages: '초안 보기', chat: '루티에게', home: null,
+  alternatives: '이동 방법 보기', messages: '문구 보기', chat: '루티에게 묻기', home: null,
 }
 
 /** 크게 보일 한 줄: 무엇이 얼마나 위험한지 */
 function headline(a: HomeAlert) {
   const n = a.item_ids.length
-  if (a.kind === 'question') return '답이 필요해요'
-  if (a.kind === 'unresolved') return '업체 변경이 안 됐어요'
-  return a.proposal_id ? `일정 ${n}건이 위험해요` : `일정 ${n}건, 직접 조정 필요`
+  if (a.kind === 'question') return '하나만 알려 주세요'
+  if (a.kind === 'unresolved') return '업체가 아직 바꾸지 못했어요'
+  return a.proposal_id ? `일정 ${n}건에 늦을 수 있어요` : `일정 ${n}건을 조정해 주세요`
 }
 
 /** 그림 위 아래쪽 흰 띠: 영향받는 일정과 다음 행동 */
@@ -35,7 +35,7 @@ function AlertBar({ a, go }: { a: HomeAlert; go: (p: Page) => void }) {
       </small>
       {cta && (
         <button type="button" onClick={() => go(a.cta as Page)}
-          className="min-h-9 flex-none rounded-xl bg-warn px-3.5 text-[13px] font-bold text-white">{cta}</button>
+          className="min-h-11 flex-none rounded-xl bg-warn px-3.5 text-sm font-bold text-white">{cta}</button>
       )}
     </div>
   )
@@ -47,7 +47,7 @@ function Slide({ a, v, go }: { a: HomeAlert; v: TripView; go: (p: Page) => void 
   const { icon: Icon, tag, pill } = LOOK[a.kind]
   return (
     <HeroFrame code={f?.location} at={v.arrival ?? f?.arrive ?? a.opened_at} tz={v.tz} footer={<AlertBar a={a} go={go} />}>
-      <span className={`inline-flex items-center gap-1 rounded-full px-2 py-[3px] text-[11px] font-bold tracking-[0.2px] text-white ${pill}`}>
+      <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[13px] font-bold text-white ${pill}`}>
         <Icon size={13} strokeWidth={2.4} aria-hidden /> {tag}
       </span>
       <b className="mt-1.5 block text-[24px] leading-[1.25] font-bold tracking-[-0.8px] [text-shadow:0_1px_8px_rgb(0_0_0/0.25)]">{headline(a)}</b>
@@ -83,16 +83,21 @@ export function HeroCarousel({ alerts, next, v, base, go, status }: {
   const drag = useRef<{ x: number; left: number; start: number } | null>(null)
   const [dragging, setDragging] = useState(false)
   // 알림 카드가 앞에, 맨 뒤는 늘 지금 일정(항공편 도착 또는 가장 가까운 다음 일정)
+  const cancelled = status?.endsWith('결항')
+  const unclear = status?.endsWith('확인 필요')
   const slides = [
     ...alerts.map((a) => ({ key: a.id, label: a.title, body: <Slide a={a} v={v} go={go} /> })),
     { key: 'next', label: '다음 일정', body: status && v.flight
-      ? <HeroFrame code={v.flight.location} at={v.flight.arrive ?? base} tz={v.tz}><b>{status}</b></HeroFrame>
+      ? <HeroFrame code={v.flight.location} at={v.flight.arrive ?? base} tz={v.tz}>
+        {cancelled || !v.flight.arrive ? <><b className="block text-sm">{v.flight.flight}</b><b className="mt-1.5 block text-[32px] leading-tight">{cancelled ? '결항됐어요' : status}</b></>
+          : <FlightHeroBody v={{ ...v, arrival: v.flight.arrive }} note={unclear ? '예약 시각이에요 · 변경 내용 확인 필요' : '예약 시각이에요'} />}
+      </HeroFrame>
       : <NextSlide next={next} v={v} base={base} /> },
   ]
   const GAP = 12 // gap-3
-  const show = (k: number) => track.current?.scrollTo({ left: k * (track.current.clientWidth + GAP), behavior: 'smooth' })
+  const show = (k: number) => track.current?.scrollTo({ left: k * (track.current.clientWidth + GAP), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
   return (
-    <section className="mt-[19px]" aria-roledescription="캐러셀" aria-label={alerts.length ? `알림 ${alerts.length}건` : '다음 일정'}>
+    <section className="mt-5" aria-roledescription="캐러셀" aria-label={alerts.length ? `알림 ${alerts.length}건` : '다음 일정'}>
       {/* 터치는 브라우저가 밀어 넘기고, 마우스는 끌어서 넘긴다. 끄는 동안은 자석 맞춤을 꺼 둔다 */}
       <div ref={track} className={`flex gap-3 overflow-x-auto select-none [scrollbar-width:none] ${dragging ? 'cursor-grabbing' : 'snap-x snap-mandatory cursor-grab'}`}
         onPointerDown={(e) => {
@@ -126,10 +131,12 @@ export function HeroCarousel({ alerts, next, v, base, go, status }: {
         ))}
       </div>
       {slides.length > 1 && (
-        <div className="mt-2 flex justify-center gap-1.5">
+        <div className="mt-1 flex justify-center">
           {slides.map((s, k) => (
             <button key={s.key} type="button" aria-label={`${k + 1}번째 카드: ${s.label}`} aria-current={k === index} onClick={() => show(k)}
-              className={`h-1.5 rounded-full transition-all ${k === index ? 'w-4 bg-warn' : 'w-1.5 bg-field'}`} />
+              className="grid min-h-8 min-w-6 place-items-center">
+              <span className={`block h-1.5 rounded-full transition-all ${k === index ? 'w-4 bg-warn' : 'w-1.5 bg-input'}`} />
+            </button>
           ))}
         </div>
       )}

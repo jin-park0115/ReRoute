@@ -4,26 +4,29 @@ import type { RoadLeg } from '../../services/api'
 import type { ReactNode } from 'react'
 import { duration, minutesBetween } from '../../services/tripView'
 import type { LineProps } from '../common/ui'
+import { TINT } from '../common/labels'
 import { Badge } from '../common/ui'
 
 export type TimelineRow = LineProps & { at: string; key: string; category: string; delayed?: boolean }
 export interface TimelineDay { key: string; label: string; date: string; rows: TimelineRow[] }
 
-// 일정 종류 표시 색. 먹고 마시는 곳은 한눈에 구분되게 따뜻한 색
-const TINT: Record<string, string> = {
-  식당: 'bg-[#fff0e3] text-[#b4531a]', 카페: 'bg-[#f6ede4] text-[#8a5a32]',
-  항공: 'bg-[#e8f1fd] text-[#1d5fb8]', 숙소: 'bg-[#efeafd] text-[#5b49b8]', 렌터카: 'bg-[#e6f4ef] text-[#20765a]',
+/** 며칠째인지. 일정이 없는 날이 끼어도 날짜대로 센다 */
+export function dayNo(days: TimelineDay[], day: TimelineDay) {
+  const first = Math.min(...days.map(d => Date.parse(d.key)))
+  const n = Math.round((Date.parse(day.key) - first) / 86_400_000) + 1
+  return Number.isFinite(n) ? n : days.indexOf(day) + 1
 }
 
+// 일정 종류 표시 색. 먹고 마시는 곳은 한눈에 구분되게 따뜻한 색
 function Gap({ leg, from, to }: { leg?: RoadLeg; from: TimelineRow; to: TimelineRow }) {
   if (!leg) return <div className="h-5" />
   const short = leg.minutes - minutesBetween(from.at, to.at)
   const distance = leg.meters && (leg.meters < 1000 ? leg.meters + 'm' : +(leg.meters / 1000).toFixed(1) + 'km')
   return (
-    <div className={`ml-[60px] flex min-h-10 items-center gap-1.5 pl-3 text-[13px] font-medium ${short > 0 ? 'text-[#b45309]' : 'text-sub'}`}>
-      <Car size={15} className="shrink-0" aria-hidden />
-      <span className="break-keep">차량 약 {duration(leg.minutes)}{distance && ` · ${distance}`}{short > 0 && ` · ${duration(short)} 부족`}</span>
-    </div>
+    <p className={`ml-[60px] flex min-h-10 items-center gap-1.5 pl-3 text-sm font-medium ${short > 0 ? 'text-warn' : 'text-sub'}`}>
+      <Car size={16} className="shrink-0" aria-hidden />
+      <span>차로 약 {duration(leg.minutes)}{distance && ` · ${distance}`}{short > 0 && ` · ${duration(short)} 부족해요`}</span>
+    </p>
   )
 }
 
@@ -32,7 +35,7 @@ function Row({ row, n, past, next, children, onNumber }: {
 }) {
   const tone = row.badge?.tone
   const risk = tone === 'warn' || row.delayed
-  const dot = `grid size-7 place-items-center rounded-full text-[13px] font-bold ${next ? 'ring-4 ring-[#ebe8ff]' : ''} ${row.muted ? 'bg-field text-white' : risk ? 'bg-[#cc433c] text-white' : 'bg-[#8b7fd6] text-white'}`
+  const dot = `grid size-7 place-items-center rounded-full text-[13px] font-bold ${next ? 'ring-4 ring-[#ebe8ff]' : ''} ${row.muted ? 'bg-field text-white' : risk ? 'bg-[#d02b35] text-white' : 'bg-[#7568c9] text-white'}`
   return (
     <div aria-current={next ? 'step' : undefined} className={`relative flex min-h-[76px] gap-3 ${past && !risk ? 'saturate-50' : ''}`}>
       <div className="z-[1] flex w-12 flex-none flex-col items-center self-start bg-white pt-3 pb-1.5">
@@ -40,7 +43,7 @@ function Row({ row, n, past, next, children, onNumber }: {
           ? <button type="button" onClick={onNumber} aria-label={`${n}번 지도에서 보기`}
             className={`${dot} relative transition-transform active:scale-90 before:absolute before:-inset-2 before:content-['']`}>{n}</button>
           : <span className={dot}>{n}</span>}
-        <small className={`mt-1.5 text-center text-[13px] font-semibold tabular-nums ${risk ? 'text-[#b45309]' : 'text-ink'}`}>{row.time}</small>
+        <small className={`mt-1.5 text-center text-[13px] font-semibold tabular-nums ${risk ? 'text-warn' : 'text-ink'}`}>{row.time}</small>
       </div>
       {/* 카드를 눌러도 지도로(안의 지우기 단추는 제외). 키보드는 번호 단추로 */}
       <div onClick={onNumber && ((e) => { if (!(e.target as Element).closest('button')) onNumber() })}
@@ -75,17 +78,17 @@ export function Timeline({ days, renderRow, single, onNumber, now, nextKey, legs
     <>
       {!single && days.length > 1 && (
         <nav className="-mx-[21px] mt-4 flex gap-2 overflow-x-auto px-[21px] [scrollbar-width:none]" aria-label="날짜">
-          {days.map((d, k) => (
+          {days.map((d) => (
             <button key={d.key} type="button" onClick={() => jump(d.key)}
-              className="min-h-9 flex-none rounded-full bg-chip px-3.5 text-[13px] font-semibold">
-              day {k + 1} <span className="font-normal text-sub">{d.date}</span>
+              className="min-h-11 flex-none rounded-full bg-chip px-4 text-sm font-semibold">
+              {dayNo(days, d)}일차 <span className="font-normal text-sub">{d.date}</span>
             </button>
           ))}
         </nav>
       )}
-      {days.map((d, k) => (
+      {days.map((d) => (
         <section key={d.key} id={`day-${d.key}`} className="scroll-mt-4">
-          {!single && <h2 className="flex items-baseline gap-1.5">day {k + 1} <span className="text-[15px] font-normal text-sub">{d.date}{d.label && ` · ${d.label}`}</span></h2>}
+          {!single && <h2 className="flex items-baseline gap-1.5">{dayNo(days, d)}일차 <span className="text-[15px] font-normal text-sub">{d.date}{d.label && ` · ${d.label}`}</span></h2>}
           <div className="relative">
             {d.rows.map((row, n) => {
               const following = d.rows[n + 1]

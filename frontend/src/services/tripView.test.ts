@@ -62,7 +62,7 @@ describe('내 일정의 공항 이동 경로 비교', () => {
     expect(via).toHaveLength(3)
     expect(html).toContain('data-view=')
     expect(html).toContain('목록 올리기')
-    expect(html).not.toContain('위치 미확인')
+    expect(html).not.toContain('위치를 찾지 못해')
     expect(line(html, 'suggested')).toEqual([via[0], via[2]])
     expect(html).toContain('2번 바른렌터카 제주공항점 일정 보기')
     expect(html).toContain('21:40 도착 예상 · 42,000원')
@@ -72,7 +72,7 @@ describe('내 일정의 공항 이동 경로 비교', () => {
 
   it('실제 장소 위치가 없거나 겹치면 지도 위에 추정 경로를 만들지 않는다', () => {
     const raw = draw(view('S1', 1))
-    expect(raw).toContain('위치 미확인')
+    expect(raw).toContain('위치를 찾지 못해 지도에 없어요')
     expect(raw).toContain('id="row-CAR-1-old"')
     expect(raw).toContain('data-view="33.510400,126.491400')
     expect(raw).toContain('목록 올리기')
@@ -84,12 +84,12 @@ describe('내 일정의 공항 이동 경로 비교', () => {
     const state = located()
     const hotel = state.items.find(i => i.type === 'hotel')!
     hotel.place_coords = state.items.find(i => i.type === 'rental')!.place_coords
-    expect(draw(state)).toContain('같은 위치')
+    expect(draw(state)).toContain('가까운 장소가 겹쳐 있어요')
     expect(draw(state)).toContain('data-view=')
     expect(draw(state)).not.toContain('data-original')
     expect(draw(state)).not.toContain('data-suggested')
     hotel.place_coords = { latitude: 89, longitude: 0 }
-    expect(draw(state)).toContain('위치 미확인')
+    expect(draw(state)).toContain('위치를 찾지 못해 지도에 없어요')
     expect(draw(state)).toContain('data-view=')
     expect(draw(state)).not.toContain('data-suggested')
     expect(draw(state)).not.toContain('번 해솔 스테이 일정 보기')
@@ -110,7 +110,7 @@ describe('내 일정의 공항 이동 경로 비교', () => {
     const state = structuredClone(view('S1', 1))
     state.items.find(i => i.type === 'flight')!.location = 'XXX'
     const html = draw(state)
-    expect(html).toContain('위치가 확인된 장소가 없어 목록만 표시해요.')
+    expect(html).toContain('장소 위치를 찾지 못해 목록만 보여 드려요.')
     expect(html).not.toContain('장소 순서만')
     expect(html).not.toContain('data-view=')
     expect(html).not.toContain('목록 올리기')
@@ -120,7 +120,7 @@ describe('내 일정의 공항 이동 경로 비교', () => {
   it('승인 후에는 숙소까지 반영된 경로만 그린다', () => {
     for (const pos of [2, 3]) {
       const html = draw(located(pos))
-      expect(html).toContain('승인한 경로')
+      expect(html).toContain('바꾼 경로')
       expect(line(html, 'suggested')).toHaveLength(2)
       expect(line(html, 'original')).toBeUndefined()
       expect(html).toContain('id="row-move"')
@@ -157,12 +157,12 @@ it('23:30 도착이 다음 날 00:30으로 밀리면 그날로 옮기고, 도착
   state.arrivals = { [flight.id]: '2027-05-25T00:30:00+09:00' }
   const html = itinerary(state, '2027-05-24T16:00:00Z')
   expect(html).not.toContain('value="2027-05-24"')
-  expect(html).toContain('5.25/화 · 오늘')
+  expect(html).toMatch(/5\.25 화.{0,40}오늘/)
   expect(html).toContain(`id="row-${flight.id}"`)
   expect(html.indexOf('id="row-early"')).toBeGreaterThan(html.indexOf(`id="row-${flight.id}"`))
   expect(html).toContain('23:30</s> 00:30')
-  expect(itinerary(state, '2027-05-24T14:59:00Z')).toContain('5.25/화 · 내일')
-  expect(itinerary(state, '2027-05-01T00:00:00Z')).not.toMatch(/ · (오늘|내일)/)
+  expect(itinerary(state, '2027-05-24T14:59:00Z')).toMatch(/5\.25 화.{0,40}내일/)
+  expect(itinerary(state, '2027-05-01T00:00:00Z')).not.toMatch(/오늘|내일/)
 })
 
 it('승인된 KE9002의 두 공항을 모두 포함하고 미등록 출발 공항은 핀을 생략한다', () => {
@@ -198,7 +198,7 @@ it('핀 없는 지도는 여행지 중심을 쓰고 좌표도 없으면 지도 �
     expect(html).not.toContain('지도 데이터 © Google')
   }
   const empty = renderToStaticMarkup(createElement(DayMap, props))
-  expect(empty).toContain('이 일정은 지도에 위치를 표시할 수 없어요')
+  expect(empty).toContain('지도에 표시할 장소가 없어요')
   expect(empty).not.toContain('data-view=')
 })
 
@@ -379,7 +379,7 @@ it('약속과 예산을 함께 만족하는 후보가 없으면 제외 이유와
   expect(itinerary).not.toContain('늦은 체크인')
   expect(html).toContain('22:10 도착, 10분 지각')
   expect(html).toContain('예산 초과')
-  expect(html).toContain('렌터카 문의 초안 확인하기')
+  expect(html).toContain('렌터카 업체에 보낼 문구 보기')
   expect(html).not.toContain('이동 계획이 정해졌어요')
   expect(html).not.toContain('늦은 체크인')
 })
@@ -421,18 +421,18 @@ it('폭우·강풍·모의 태풍을 구분하고 이동 보류 때는 대체 �
     const advice = v.weather![0]
     const html = renderToStaticMarkup(createElement(WeatherNotice, { advice, tz: v.tz }))
     expect(html).toContain(label)
-    expect(html).toContain('내부 판단')
+    expect(html).toContain('실제 날씨와 다를 수 있으니 특보는 기상청에서 확인')
     if (id === 'S27') {
       expect(html).toContain('09:30')
-      expect(html).toContain('풍속 최대 3m/s')
-      expect(html).toContain('돌풍 최대 6m/s')
-      expect(html).not.toContain('낮아지고')
+      expect(html).toContain('바람 최대 3m/s')
+      expect(html).toContain('순간 최대 6m/s')
+      expect(html).not.toContain('낮아져요')
     } else {
       expect(html).not.toContain('시작해 보는')
     }
     if (id === 'S28') {
       expect(html).toContain('실제 발령 아님')
-      expect(html).toContain('외부 이동 추천 보류')
+      expect(html).toContain('지금은 이동을 추천하지 않아요')
     }
   }
 })
