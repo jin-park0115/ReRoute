@@ -1,7 +1,9 @@
 """여행별 야외 일정 감시. 네트워크를 기다리는 동안 다른 여행과 채팅을 막지 않는다."""
 
 import logging
+import math
 import os
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from threading import Event, Thread
@@ -9,7 +11,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from reroute import external
-from reroute.pipeline import open_meteo
+from reroute.pipeline import open_meteo, routes
 from reroute.tools.timeutil import as_utc
 from reroute.types import Item
 
@@ -17,9 +19,8 @@ logger = logging.getLogger(__name__)
 
 
 def enabled() -> bool:
-    # 백그라운드 스레드라 요청의 시연 암호를 볼 수 없다: 공개 서버에서는 계속 꺼 둔다
-    # 날씨 실시간 감시는 서버 전체 작업이라 공개 서버에서는 계속 끈다(지도 조회만 상한으로 연다)
-    return os.getenv("REROUTE_WEATHER_LIVE") == "1" and external.allowed() and not external.public()
+    # 이 스레드는 키 없는 무료 예보만, 지역별로 30분에 한 번 부른다. 유료 지도·모델은 화면 요청(/weather/recommend)에서만 쓴다
+    return os.getenv("REROUTE_WEATHER_LIVE") == "1" and external.allowed()
 
 
 def clock() -> datetime:
@@ -83,6 +84,50 @@ def start(session, item_id: str, area: str, now: datetime):
     # 기존 장소와 야외 여부는 보존한다. 알림을 켠 일정만 별도 지역으로 조회한다.
     item.weather_area = area
     watches[item_id] = Watch(uuid4().hex, area)
+
+
+OUTDOOR = re.compile("해변|해수욕장|바닷가|해안|산책|등산|오름|올레|둘레길|트레킹|공원|정원|수목원|휴양림|폭포|캠핑|피크닉|야외")
+INDOOR = re.compile("실내|박물관|미술관|갤러리|전시|카페|식당|맛집|호텔|숙소|온라인|회의|아쿠아|영화|공항")
+NEAR_KM = 40  # 이보다 멀면 다른 지역 예보라 자동으로 고르지 않는다
+
+
+def outdoor(item) -> bool:
+    """야외라고 저장됐거나 이름이 분명한 일정만. 애매하면 사용자가 직접 고른다."""
+    if (known := getattr(item, "outdoor", None)) is not None:
+        return known is True
+    name = getattr(item, "name", None) or ""
+    return bool(OUTDOOR.search(name)) and not INDOOR.search(name)
+
+
+def area_for(item) -> str | None:
+    """저장된 좌표에서 가까운 예보 지역, 좌표가 없으면 이름·장소에 적힌 지역. 없으면 고르지 않는다."""
+    if at := routes.point(item):
+        def km(center):
+            return 111 * math.hypot(center[0] - at["latitude"],
+                                    (center[1] - at["longitude"]) * math.cos(math.radians(center[0])))
+        area = min(open_meteo.AREAS, key=lambda a: km(open_meteo.AREAS[a]))
+        return area if km(open_meteo.AREAS[area]) <= NEAR_KM else None
+    text = f"{getattr(item, 'location', None) or ''} {getattr(item, 'name', None) or ''}"
+    # '서귀포시 성산읍'처럼 둘 다 있으면 더 좁은 이름(제주 성산)을 쓴다
+    return next((a for a in sorted(open_meteo.AREAS, key=lambda a: " " not in a) if a.split()[-1] in text), None)
+
+
+def auto(session) -> bool:
+    """분명한 야외 일정을 묻지 않고 감시한다. 사용자가 끈 일정은 다시 켜지 않는다."""
+    real = session.get("clock") in ("live", "gmail") or session.get("scenario_id") == "weather-live"
+    if session.get("finished_at") or not real or not enabled():  # 예제의 고정 날짜에는 실제 예보를 붙이지 않는다
+        return False
+    now, added = clock(), False
+    for item in session["state"].items:
+        if (item.id in session.get("weather_watches", {}) or getattr(item, "weather_off", False)
+                or not outdoor(item) or not (area := area_for(item))):
+            continue
+        try:
+            start(session, item.id, area, now)
+            added = True
+        except (ValueError, TypeError):
+            continue
+    return added
 
 
 def restore(session):

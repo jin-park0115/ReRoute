@@ -1,5 +1,5 @@
 import { CloudRain } from 'lucide-react'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { dayLabel, hhmm } from '../../services/tripView'
 import type { Item, WeatherPanelStatus } from '../../types/records'
 import { WeatherNotice } from '../common/WeatherNotice'
@@ -11,9 +11,10 @@ const STATUS = {
   error: '예보를 가져오지 못했어요. 잠시 뒤 자동으로 다시 확인해요.',
 }
 
-export function WeatherPanel({ data, items, tz, busy, error, onChange }: {
+export function WeatherPanel({ data, items, tz, busy, error, onChange, recommendation }: {
   data: WeatherPanelStatus; items: Item[]; tz: string; busy: boolean; error?: string
   onChange: (action: 'start' | 'stop', id: string, area: string) => Promise<boolean>
+  recommendation?: (w: WeatherPanelStatus['watches'][number]) => ReactNode
 }) {
   const [selected, setSelected] = useState('')
   const [area, setArea] = useState('')
@@ -47,7 +48,7 @@ export function WeatherPanel({ data, items, tz, busy, error, onChange }: {
             </div>
             <p>{dayLabel(item.at, tz)} {hhmm(item.at, tz)}</p>
             {w.status !== 'ok' ? <p className="sub">{STATUS[w.status]}</p>
-              : w.advice ? <WeatherNotice advice={w.advice} tz={tz} />
+              : w.advice ? <>{recommendation?.(w)}<WeatherNotice advice={w.advice} tz={tz} recommended={w.recommend?.status === 'ready'} /></>
                 : <p className="mt-1">강수 확률 최대 <b>{w.peak_pct}%</b> · 알림 기준 미만</p>}
             {w.checked && <p className="sub">마지막 조회 {dayLabel(w.checked, tz)} {hhmm(w.checked, tz)}</p>}
           </div>
