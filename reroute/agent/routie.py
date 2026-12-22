@@ -31,6 +31,7 @@ from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 
 from reroute.agent import agent, chat, config, indoor_chat, nearby_chat, travel_choices
+from reroute.pipeline import reschedule
 from reroute.tools import policy
 from reroute.types import TripState
 
@@ -163,6 +164,15 @@ def make_tools(ctx: TurnContext) -> list[StructuredTool]:
             return {"error": "minutes와 at 중 하나만 주세요. 0분은 변경이 아니에요."}
         return _intent(ctx, "propose_edit", "edit", item_id=item_id, minutes=minutes, at=at)
 
+    def propose_late_moves() -> dict:
+        """비행기가 늦어 지킬 수 없는 약속들을 갈 수 있는 새 시각으로 옮기는 카드 하나(실행 아님). 뒤 약속이 밀리면 함께 옮긴다.
+        새 시각은 코드가 계산한다. 옮길 시각을 말하지 않고 늦는 약속을 옮겨·조정해 달라거나 언제로 옮길지 물을 때 쓴다.
+        사용자가 새 시각이나 분을 말했으면 propose_edit."""
+        out = reschedule.offer(ctx.state, ctx.now, lookup=bool(ctx.s.get("gmail")))
+        if not out:
+            return {"error": "비행기 때문에 지킬 수 없는 약속이 없어요. 옮길 시각을 사용자에게 물어보세요."}
+        return ctx.add("propose_late_moves", out, "lookup")
+
     def propose_add(title: str, at: str) -> dict:
         """새 일정 추가 제안 카드(실행 아님). at=ISO 시각(여행 시간대). 날짜·시각이 애매하면 부르지 말고 되묻는다."""
         return _intent(ctx, "propose_add", "add", title=title[:40], at=at)
@@ -214,7 +224,7 @@ def make_tools(ctx: TurnContext) -> list[StructuredTool]:
         return _intent(ctx, "answer_pending_question", "answer", field=asked[-1], value=value)
 
     fns: list[Callable] = [get_trip_status, search_trip_knowledge, get_booking_card, list_transport_options,
-                           get_lodging_transport, propose_edit, propose_add, propose_alternative_decision,
+                           get_lodging_transport, propose_edit, propose_late_moves, propose_add, propose_alternative_decision,
                            propose_option, pick_from_last_list, recommend_places, report_self_delay,
                            answer_pending_question]
     return [StructuredTool.from_function(f) for f in fns]
@@ -246,7 +256,8 @@ PROMPT = """너는 렌터카 자유여행자의 여행 비서 '루티'다. 사�
     질문이 하나면 계획 도구를 쓰지 않는다. 계획 완료 표시만을 위해 다시 부르지 않는다.
 11. 조건이 붙은 요청은 조회 결과로 조건을 확인한다. 조건이 맞지 않으면 변경을 제안하지 않고 확인한 결과만 보여 준다.
 12. 같은 도구를 같은 인자로 다시 부르지 않는다. 이미 받은 결과를 쓴다.
-13. 변경할 시간·분이 사용자 말에 없으면 변경 도구를 부르지 말고, 조회 결과와 함께 clarification으로 원하는 시간을 묻는다."""
+13. 변경할 시간·분이 사용자 말에 없으면 변경 도구를 부르지 말고, 조회 결과와 함께 clarification으로 원하는 시간을 묻는다.
+    단, 비행기가 늦어 지킬 수 없는 약속을 옮기려는 말이면 시각을 묻지 말고 propose_late_moves로 갈 수 있는 시각을 제안한다."""
 
 _ALLOWED_EXTRA = {"write_todos"}  # 복합 요청 계획. 파일 도구·서브에이전트(task)는 루티에 주지 않는다
 
@@ -437,7 +448,8 @@ def assemble(ctx: TurnContext, reply: RoutieReply) -> dict | None:
 
 TOOL_LABEL = {"get_trip_status": "일정 상태 확인", "search_trip_knowledge": "예약·규정 자료 찾기",
               "get_booking_card": "대체 항공편 확인", "list_transport_options": "이동 대안 비교",
-              "get_lodging_transport": "숙소 가는 길 계산", "propose_edit": "변경안 준비", "propose_add": "추가안 준비",
+              "get_lodging_transport": "숙소 가는 길 계산", "propose_edit": "변경안 준비",
+              "propose_late_moves": "늦는 약속의 새 시각 계산", "propose_add": "추가안 준비",
               "propose_alternative_decision": "선택안 준비", "propose_option": "설정 변경안 준비",
               "pick_from_last_list": "후보 고르기", "recommend_places": "갈 곳 찾기",
               "report_self_delay": "늦음 영향 계산", "answer_pending_question": "답 반영 준비"}
