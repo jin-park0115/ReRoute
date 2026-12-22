@@ -892,17 +892,38 @@ def _self_delay(intent: Intent, state: TripState, now: datetime | None, out: dic
     return delay_followup(state, reported_at, intent.minutes, out)
 
 
+def delay_withdrawn(text: str) -> bool:
+    """늦는다고 했던 말을 거두는 말: '이제 안 늦어', '늦는다고 한 거 취소해줘'. 묻거나 조건·다른 부탁이 섞이면 아니다."""
+    t = " ".join(text.split())
+    if re.search(r"늦는\s*(?:다고\s*(?:한|했던)\s*)?(?:거|것|말)\S*\s*(?:취소|없던)", t):
+        return True
+    return bool(re.match(r"(?:(?:아니|아|이제|이젠|다행히|나|난|나는|저|전|저는)[\s,]+)*"
+                         r"(?:안\s*늦(?:어|을|는|었)|늦지\s*않(?:아|을|겠)|지각\s*안\s*(?:해|할)|제시간에\s*(?:도착|갈|가))", t)
+                and not re.search(r"[?]|까요?$|나요?$|려면|하면|으면|지만|는데|말고|그리고|줘|주세요|바꿔|미뤄|옮겨|당겨", t))
+
+
 def delay_followup(state: TripState, reported_at: datetime, minutes: int, out: dict[str, Any], *,
-                   arrival: datetime | None = None, now: datetime | None = None) -> dict[str, Any]:
-    """신고 당시의 도착 예정 시각을 유지하며, 바뀐 일정과 남은 위험을 다시 비교한다."""
-    impact = calc.person_delay(state, reported_at, minutes, arrival=arrival)
+                   arrival: datetime | None = None, now: datetime | None = None,
+                   item_id: str | None = None) -> dict[str, Any]:
+    """신고 당시의 도착 예정 시각을 유지하며, 바뀐 일정과 남은 위험을 다시 비교한다.
+    out["_delay"]: 기억해 둘 신고. 카드가 없어도 준다(늦지 않는다고 답한 뒤 일정을 바꿔도 다시 계산하게)."""
+    impact = calc.person_delay(state, reported_at, minutes, arrival=arrival, first_id=item_id)
+    if at := impact.new_times.get("delay_arrival"):
+        first_id = item_id or next(k.removeprefix("arrive.") for k in impact.new_times if k.startswith("arrive."))
+        out["_delay"] = {"reported_at": reported_at, "minutes": minutes, "arrival": at, "item_id": first_id}
     steps = "\n".join(f"• {s}" for s in impact.calc_steps)
     delay_impact = {"at_risk": impact.at_risk, "unconfirmed": impact.unconfirmed}
     out["_delay_impact"] = delay_impact
-    unsure = [i.display_name for i in state.items if i.id in impact.unconfirmed]
+    guessed = calc.assumed_late(impact)
+    maybe = [i.display_name for i in state.items if i.id in guessed]
+    unsure = [i.display_name for i in state.items if i.id in impact.unconfirmed and i.id not in guessed]
     if calc.FLIGHT_NEXT in impact.calc_steps[:1] or not impact.at_risk:
         if calc.FLIGHT_NEXT in impact.calc_steps[:1]:
             out["reply"] = steps
+        elif maybe:
+            rest = f" {', '.join(unsure)}에 맞는지는 이동 시간을 몰라 확인이 필요해요." if unsure else ""
+            out["reply"] = (f"{minutes}분 늦으면 앞 일정에 {schedule.DEFAULT_MIN}분 머문다고 볼 때 "
+                            f"{', '.join(maybe)}에 늦을 수 있어요.{rest}\n{steps}")
         elif unsure:  # 이동 시간을 모르면 '괜찮다'고 하지 않는다
             out["reply"] = f"{minutes}분 늦으면 이동 시간을 몰라 {', '.join(unsure)}에 맞는지는 확인이 필요해요.\n{steps}"
         else:
@@ -926,11 +947,9 @@ def delay_followup(state: TripState, reported_at: datetime, minutes: int, out: d
     if done["card"]:
         done["card"]["text"] = head + done["card"]["text"]
         done["reply"] = done["card"]["text"]
-        done["_delay"] = {"reported_at": reported_at, "minutes": minutes,
-                          "arrival": impact.new_times["delay_arrival"]}
     else:
         done["reply"] = head + done["reply"]
-    done["_delay_impact"] = delay_impact
+    done["_delay"], done["_delay_impact"] = out["_delay"], delay_impact
     return done
 
 

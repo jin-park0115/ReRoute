@@ -103,7 +103,7 @@ def _arrivals(s, items, now):
                 yield Signal("risk_" + item.type,
                              f"{after:%m/%d %H:%M} 도착 예정 · {at:%H:%M} {label}에 {impact_text}",
                              item.id, ("contact", "verify"), item.id in state.traveler.get("must_keep", []))
-        if needs_transfer and (impact.transfer_time_unknown or impact.unconfirmed):
+        if needs_transfer and (impact.transfer_time_unknown or calc.exit_unknown(impact)):
             yield Signal("transfer", f"{after:%H:%M} 도착 후 이동 시간 미확인", flight.id, ("verify",))
 
 

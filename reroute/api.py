@@ -282,12 +282,12 @@ def _news(state: TripState, event: Event, d: Decision) -> dict | None:
     impacts = [d.impact] if d.impact else _impacts(event, state)
     common = set.intersection(*(set(i.at_risk) for i in impacts))  # 수하물을 모르면 두 갈래 모두 위험한 것만
     unknown = (len({frozenset(i.at_risk) for i in impacts}) > 1
-               or any(i.transfer_time_unknown or i.unconfirmed for i in impacts))
+               or any(i.transfer_time_unknown or calc.exit_unknown(i) for i in impacts))
     return {"flight": event.flight, "flight_id": flight.id,
             "before": event.before.isoformat(), "after": event.after.isoformat(),
             "at_risk": [i for i in impacts[0].at_risk if i in common], "unknown": unknown,
             # 앞 일정에 60분 머문다고 볼 때만 늦는 일정
-            "maybe": [i.id for i in state.items if i.type != "flight" and any(i.id in x.unconfirmed for x in impacts)],
+            "maybe": [i.id for i in state.items if any(i.id in calc.assumed_late(x) for x in impacts)],
             # 계산에 쓴 일정의 판. 채팅으로 옮긴 일정도 그 뒤에 다시 계산했으면 위험으로 답한다
             "revisions": {i.id: i.revision for i in state.items if i.id in common}}
 
@@ -958,8 +958,7 @@ def _trip(s: dict) -> dict:
         if s.get("place_taxi"):
             extra["has_place_taxi"] = True
     if delay := s.get("active_delay"):  # 저장해 두지 않고 지금 일정으로 계산한다: 어느 길로 바뀌어도 옛 위험이 남지 않는다
-        impact = _delay_impact(state, delay)
-        extra["delay_impact"] = {"at_risk": impact.at_risk, "unconfirmed": impact.unconfirmed}
+        extra["delay_impact"] = _delay_ahead(s, _delay_impact(state, delay))
     if "slack_watch" in s or "slack_replay" in s or s.get("slack_plans"):
         extra["slack"] = slack_cards.panel(s, _now(s))  # 채팅 질문은 /slack/watch 조회 때만 올린다(대화 순서가 섞이지 않게)
         extra["slack"]["asked"] = len(s.get("slack_asked", []))
@@ -1570,7 +1569,26 @@ def _save_chat_card(s: dict, card: dict | None, delay: dict | None) -> None:
 
 
 def _delay_impact(state, delay: dict):
-    return calc.person_delay(state, delay["reported_at"], delay["minutes"], arrival=delay["arrival"])
+    return calc.person_delay(state, delay["reported_at"], delay["minutes"], arrival=delay["arrival"], first_id=delay.get("item_id"))
+
+
+def _delay_ahead(s: dict, impact) -> dict:
+    """아직 닿지 않은 일정만: 신고는 여행 내내 남으므로 지나간 일정에 '지각'을 계속 붙이지 않는다."""
+    now = _now(s)
+    ahead = {k.removeprefix("arrive.") for k, at in impact.new_times.items() if k.startswith("arrive.") and at > now}
+    maybe = [i for i in calc.assumed_late(impact) if i in ahead]
+    return {"at_risk": [i for i in impact.at_risk if i in ahead], "unconfirmed": [i for i in impact.unconfirmed if i in ahead],
+            **({"maybe": maybe} if maybe else {})}
+
+
+def _forget_delay(s: dict, text: str) -> dict | None:
+    """'이제 안 늦어': 기억해 둔 지각 신고와 그 카드를 거둔다."""
+    if not s.get("active_delay") or not chat.delay_withdrawn(text):
+        return None
+    s.pop("active_delay")
+    _clear_delay_cards(s)
+    return {"intent": {"kind": "self_delay"}, "by": "rules", "llm_calls": 0, "card": None, "action": None,
+            "reply": "늦는다고 하신 말은 거둘게요. 일정은 바꾸지 않았어요."}
 
 
 def _clear_delay_cards(s: dict) -> None:
@@ -1852,8 +1870,9 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
         # 직전에 물은 '오전인가요, 오후인가요?'의 답이면 원래 말에 넣어 처리한다. 대화에는 사용자가 한 말을 남긴다
         half = chat.half_answer(body.text, s.get("chat_options")) if button is None else None
         said = half["said"] if half else body.text
-        out = None if half else taxi_chat.reply(s, said, button, now=_now(s))
-        taxi_reply = out is not None
+        forgot = _forget_delay(s, said) if button is None and not half else None
+        out = forgot or (None if half else taxi_chat.reply(s, said, button, now=_now(s)))
+        taxi_reply = out is not None and not forgot
         # cached(녹화 재생)에는 아직 에이전트 녹화가 없어 기존 해석 녹화를 쓴다. 최종 재녹화 때 함께 녹화(#317)
         use_agent = routie.enabled() and s["mode"] != "cached"
         # 근처 추천 목록은 규칙 처리기가 매 턴 먼저 지운다. 에이전트가 '첫 번째 거로' 같은 고르기를 처리하게 따로 쥔다
@@ -1912,12 +1931,15 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
         _say(s, "user", body.text, request_id=request_id, external=taxi_reply)
         if not out.pop("_retry_schedule", False):
             s["chat_options"] = out.get("options", [])
+        delay = out.pop("_delay", None)
         if out.pop("_delay_impact", None) is not None:
-            # 새 지각 신고가 이전 신고의 대기 카드와 표시를 대체한다.
+            # 새 지각 신고가 이전 신고의 대기 카드와 표시를 대체한다. 카드를 승인하지 않아도 늦는 것은 그대로라 바로 기억한다.
             s.pop("active_delay", None)
             _clear_delay_cards(s)
             s["chat_options"] = []
-        _save_chat_card(s, out["card"], out.pop("_delay", None))
+            if delay:
+                s["active_delay"] = delay
+        _save_chat_card(s, out["card"], delay)
         if following := out.pop("_next", None):
             s["cards"][out["card"]["card_id"]]["_next"] = following
         if out["card"] and (out["card"].get("travel") or out["card"]["action"]["type"] == "user_rejected"):
@@ -2056,11 +2078,13 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
                 s["chat_options"] = []
                 if revised:
                     text += "\n" + "\n".join(revised)
-                if delay := (card.get("_delay") or s.get("active_delay")):
+                delay = card.get("_delay") or s.get("active_delay")
+                # 신고와 상관없는 변경에는 걸리는 일정이 있을 때만 다시 말한다
+                if delay and (card.get("_delay") or any(_delay_ahead(s, _delay_impact(s["state"], delay)).values())):
                     _clear_delay_cards(s)
                     out = chat.delay_followup(s["state"], delay["reported_at"], delay["minutes"],
                                               {"reply": "", "card": None, "action": None},
-                                              arrival=delay["arrival"], now=now)
+                                              arrival=delay["arrival"], now=now, item_id=delay.get("item_id"))
                     s["active_delay"] = delay
                     text += "\n" + out["reply"]
                     next_card = out["card"]
@@ -2244,9 +2268,12 @@ def _after_change(s: dict, before, *, retell: bool = True) -> list[str]:
     """일정이 바뀐 뒤 할 일. 채팅 카드·예약 메일·Slack 합의·화면 추가와 삭제가 모두 여기를 거친다(tests/test_one_answer.py)."""
     messages = _recalculate_after_chat_edit(s, before)
     if delay := s.get("active_delay"):
-        _clear_delay_cards(s)  # 옛 일정으로 만든 제안
         old, new = _delay_impact(before, delay), _delay_impact(s["state"], delay)
-        names = [i.display_name for i in s["state"].items if i.id in set(new.at_risk) - set(old.at_risk)]
+        first = next(iter(old.at_risk), None)
+        if first is None or new.at_risk[:1] != [first] or new.new_times[f"arrive.{first}"] != old.new_times[f"arrive.{first}"]:
+            _clear_delay_cards(s)  # 옛 일정으로 만든 제안. 첫 위험이 그대로면 아직 승인할 수 있게 둔다
+        old, new = ({*v["at_risk"], *v.get("maybe", ())} for v in (_delay_ahead(s, old), _delay_ahead(s, new)))
+        names = [i.display_name for i in s["state"].items if i.id in new - old]
         if names and retell:
             messages.append(f"{delay['minutes']}분 늦는다고 하신 것을 넣으면 {', '.join(names)}에도 늦을 수 있어요.")
     return messages
@@ -2308,7 +2335,7 @@ def _recalculate_after_chat_edit(s: dict, before) -> list[str]:
             messages.append("이동편은 아직 확정되지 않았어요. 원하는 이동편을 별도로 승인해 주세요.")
         else:
             # 공항에서 나오는 시간을 모르면 거둘 이동 제안도 없었다
-            head = "바뀐 도착 시각으로 다시 확인했어요" if (data["impact"] or {}).get("unconfirmed") or step["after_event"] in quiet else "기존 이동 제안 재계산"
+            head = "바뀐 도착 시각으로 다시 확인했어요" if not data["alternatives"] and (data["impact"] or {}).get("unconfirmed") or step["after_event"] in quiet else "기존 이동 제안 재계산"
             messages.append(f"{head}: {step['reason']}")
     return messages
 
@@ -2340,7 +2367,7 @@ def _recalculate(s: dict, affected: set[str] | None = None) -> None:
         if base:
             base.pop("flight_offer", None)
         impact = calc.propagate_delay(state, event)
-        if affected is None and not impact.unconfirmed and (previous or not no_impact("flight_change", event, state)):
+        if affected is None and not calc.exit_unknown(impact) and (previous or not no_impact("flight_change", event, state)):
             impact = None  # 취향만 바뀌었다: 위험은 그대로이고 이동편만 다시 고른다
         if impact is not None and event.flight and resolve_flight(state, event) is None:
             # 다른 편으로 바꾸거나 취소한 항공편: 계산할 편이 없는 것이지 위험이 없는 것이 아니다
@@ -2352,7 +2379,7 @@ def _recalculate(s: dict, affected: set[str] | None = None) -> None:
             else:
                 d = Decision(decision="hold", reason="일정 변경 후 남은 위험을 판단하려면 일정 정보를 확인해야 해요.",
                              impact=impact)
-        elif impact is not None and impact.unconfirmed:
+        elif impact is not None and calc.exit_unknown(impact):
             d = _certain_risk(impact)
         else:
             # 개인화 지상 이동은 원문·거절 이력 검증을 거친다. 항공편은 기존 예약 검사를 유지한다.

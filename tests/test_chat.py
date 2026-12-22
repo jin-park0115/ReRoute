@@ -894,7 +894,7 @@ def test_chat_edit_resumes_delay_without_adding_it_twice(client, monkeypatch, tr
 
     first = client.post("/chat", json={"text": "늦잠 자서 1시간 늦어"}).json()
     assert "_delay" not in first and "_delay_impact" not in first
-    assert "options" not in first and "delay_impact" not in first["trip"]
+    assert "options" not in first and "APT-1" in first["trip"]["delay_impact"]["at_risk"]  # 승인하지 않아도 늦는 것은 그대로다
     assert first["card"]["action"]["changes"]["at"] == "2027-05-24T21:45:00+09:00"
     r = client.post("/chat/confirm", json={"card_id": first["card"]["card_id"], "ok": True})
     assert r.status_code == 200
@@ -932,7 +932,8 @@ def test_chat_edit_resumes_delay_without_adding_it_twice(client, monkeypatch, tr
         else:
             assert not requests
     new_report = client.post("/chat", json={"text": "10분 늦어"}).json()
-    assert "delay_impact" not in new_report["trip"]
+    assert "APT-1" in new_report["trip"]["delay_impact"]["at_risk"]  # 옛 신고(1시간)는 새 신고로 바뀐다
+    assert api._S["active_delay"]["minutes"] == 10
     assert new_report["trip"]["schedule_log"] == trip["schedule_log"]
 
 

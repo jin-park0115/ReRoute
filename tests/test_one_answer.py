@@ -294,6 +294,85 @@ def test_screen_add_tells_a_reported_delay_reaches_the_new_item(db, personal_inb
     assert "60분 늦는다고 하신 것을 넣으면 모임에도 늦을 수 있어요." in said
 
 
+def _report(db, monkeypatch, *items, now="14:00", text="나 30분 늦어"):  # noqa: F811
+    c, _ = _delayed(db, rental=True)
+    clock_now = [_at(now)]
+    monkeypatch.setattr(api, "_now", lambda s: clock_now[0])
+    for name, at in items:
+        _add(c, name, at)
+    return c, c.post("/chat", json={"text": text}).json(), clock_now
+
+
+def _add_on_screen(c, name: str, at: str) -> dict:
+    r = c.post("/items", json={"name": name, "at": _at(at).isoformat()})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _late_ids(c) -> list[str]:
+    names = {i.id: i.display_name for i in _session(c)["state"].items}
+    return [names[i] for i in trip(c)["delay_impact"]["at_risk"]]
+
+
+def test_reported_delay_is_remembered_before_the_card_is_approved(db, personal_inbox, monkeypatch):  # noqa: F811
+    c, said, _ = _report(db, monkeypatch, ("회의", "15:00"))
+    assert said["card"] and _late_ids(c) == ["회의"]
+    _restart(c)
+    assert _late_ids(c) == ["회의"]
+    r = _add_on_screen(c, "모임", "16:05")  # 회의 15:30 도착, 60분 머물면 16:30: 확정은 아니다
+    assert "30분 늦는다고 하신 것을 넣으면 모임에도 늦을 수 있어요." in r["message"]
+    shown = trip(c)["delay_impact"]
+    assert len(shown["at_risk"]) == 1 and len(shown["maybe"]) == 1
+
+
+def test_delay_card_survives_a_change_that_does_not_touch_it(db, personal_inbox, monkeypatch):  # noqa: F811
+    c, said, _ = _report(db, monkeypatch, ("회의", "15:00"))
+    assert "늦는다고 하신" not in _add_on_screen(c, "모임", "20:00")["message"]
+    _ok(c, said["card"]["card_id"])
+
+
+def test_a_delay_that_hurt_nothing_still_counts_later(db, personal_inbox, monkeypatch):  # noqa: F811
+    c, said, _ = _report(db, monkeypatch, ("모임", "19:00"), text="나 90분 늦어")
+    _ok(c, said["card"]["card_id"])  # 모임을 20:30으로 옮겨 늦는 일정이 없어졌다
+    assert _late_ids(c) == []
+    r = c.post("/chat", json={"text": "모임 19시 30분으로 바꿔줘"}).json()
+    assert "모임에 문제가 생겨요" in c.post("/chat/confirm", json={"card_id": r["card"]["card_id"], "ok": True}).json()["reply"]
+    assert _late_ids(c) == ["모임"]
+
+
+def test_items_before_the_reported_one_are_not_late(db, personal_inbox, monkeypatch):  # noqa: F811
+    c, _, _ = _report(db, monkeypatch, ("저녁", "19:00"))  # 저녁에 30분 늦는다 = 19:30 도착
+    assert "늦는다고 하신" not in _add_on_screen(c, "산책", "15:00")["message"]
+    assert _late_ids(c) == ["저녁"]
+
+
+def test_passed_items_do_not_stay_late(db, personal_inbox, monkeypatch):  # noqa: F811
+    c, _, now = _report(db, monkeypatch, ("회의", "15:00"))
+    now[0] = _at("15:31")
+    assert _late_ids(c) == []
+    now[0] = _at("15:00")
+    r = c.post("/chat", json={"text": "이제 안 늦어"}).json()
+    assert "거둘게요" in r["reply"] and "delay_impact" not in r["trip"]
+
+
+def test_unrelated_change_does_not_repeat_the_delay(db, personal_inbox, monkeypatch):  # noqa: F811
+    c, said, now = _report(db, monkeypatch, ("회의", "15:00"))
+    _ok(c, said["card"]["card_id"])
+    now[0] = _at("17:00")
+    r = c.post("/chat", json={"text": "오늘 20시 모임 추가해줘"}).json()
+    assert "늦" not in c.post("/chat/confirm", json={"card_id": r["card"]["card_id"], "ok": True}).json()["reply"]
+
+
+@pytest.mark.parametrize(("text", "withdrawn"), [
+    ("나 안 늦어", True), ("이제 안 늦어요", True), ("안 늦을 것 같아", True), ("늦지 않을 것 같아", True), ("지각 안 해", True),
+    ("30분 늦는다고 한 거 취소해줘", True), ("나 늦는 거 취소", True), ("제시간에 도착할 것 같아", True),
+    ("나 30분 늦어", False), ("안 늦을까?", False), ("안 늦으면 좋겠다", False), ("안 늦게 30분 미뤄줘", False),
+    ("안 늦으려면 몇 시에 나가?", False), ("늦었어", False), ("약속 취소해줘", False),
+])
+def test_only_a_plain_withdrawal_drops_the_delay(text, withdrawn):
+    assert chat.delay_withdrawn(text) is withdrawn
+
+
 def test_channel_agreement_updates_a_reported_delay(room):  # noqa: F811
     c, watch = room
     s, told = api._S, datetime.fromisoformat("2027-05-24T18:40:00+09:00")

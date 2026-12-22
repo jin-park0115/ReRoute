@@ -17,7 +17,7 @@ flowchart TD
     N --> W["카드에 미리 보여 주기<br/>'이어지는 일정도 확인해 주세요'"]
     D --> C["위험한 첫 일정 카드 한 장"]
     P & W & C --> H{"사용자 승인"}
-    H -- "승인" --> R["반영 → 대기 중인 제안 다시 계산<br/>→ 남은 문제 다시 알림"]
+    H -- "승인" --> R["반영 → 이동 제안 · 조용히 넘긴 지연 ·<br/>신고한 지각을 다시 계산<br/>→ 남은 문제 다시 알림"]
     R -- "다음 일정도 바꾸기" --> N
     H -- "거절" --> K["일정은 그대로"]
     classDef act fill:#dbe9ff,stroke:#1c64f2
@@ -40,7 +40,8 @@ flowchart TD
 - 차트 G의 G0에서 시작한다. "→ 차트 X" 노드에 닿으면 그 차트의 첫 노드로 가고, 그 차트가 끝나면 돌아와 다음 화살표를 따른다.
 - 갈림 노드(◇)는 노드 글자와 같은 ID의 표 줄을 입력 필드로 참/거짓을 가려, 맞는 화살표 하나만 따른다.
 - 차트 N은 반복이다. 차트 O가 만든 order의 일정마다 N1부터 N9까지 한 번씩 돌고, 한 바퀴마다 trace에 한 줄을 적는다. 한 줄이라도 건너뛰지 않는다.
-- 시각 계산은 trace에 적힌 값으로만 한다: reach = 앞의 ready + travel_min. 암산으로 여러 일정을 한꺼번에 넘기지 않는다.
+- 시각 계산은 trace에 적힌 값으로만 한다: reach = 앞의 ready + travel_min, low = 앞의 low_ready + travel_min. 암산으로 여러 일정을 한꺼번에 넘기지 않는다.
+- reach와 low를 끝까지 함께 센다. 둘이 다르면 60분 가정이 들어간 것이므로 "늦어요"(LATE)가 아니라 "늦을 것으로 예상돼요"(LATE_STAY)를 쓴다.
 - 모르는 이동 시간은 0분으로 계산하고 travel_min에 null을 적는다. 추측한 값을 넣지 않는다.
 - 늦지 않는 일정에 대해 "괜찮다"는 말을 만들지 않는다. problems가 비면 message는 null이다.
 - 일정을 직접 바꾸지 않는다. 뒤 일정을 고칠 시각도 제안하지 않는다(시각 제안은 이 규칙 밖이다).
@@ -65,7 +66,8 @@ flowchart TD
      "pickup_at": "2027-05-24T21:00:00+09:00", "duration_min": 20,           // 인수에 걸리는 분
      "opens": "08:00", "closes": "20:00", "open_24h": false, "location": "제주공항"},
     {"id": "APT-1", "type": "appointment", "status": "booked", "name": "친구와 저녁 약속",
-     "at": "2027-05-24T20:45:00+09:00", "duration_min": 60},                 // 없으면 60분
+     "at": "2027-05-24T20:45:00+09:00", "duration_min": 60,
+     "added_by": null},                                                      // 채팅·화면으로 추가했으면 "chat"
     {"id": "HTL-1", "type": "hotel", "status": "booked", "name": "해솔 스테이",
      "checkin_until": "2027-05-24T23:00:00+09:00"}
   ],
@@ -75,7 +77,8 @@ flowchart TD
   "latest_arrival": {"FLT-1": "2027-05-24T18:00:00+09:00"},                  // 항공편별 가장 최근 도착 소식. 없으면 arrive
   "traveler": {"checked_bag": true, "must_keep": ["TKT-1"], "buffer_min": 0},
   "skip": [],                   // 같은 답변에서 이미 다른 문장으로 알린 일정 id (S4)
-  "delay": null                 // person_delay일 때만: {"minutes": 30, "reported_at": "..."}
+  "delay": null,                // "나 늦어" 신고: {"minutes": 30, "reported_at": "...", "arrival": null, "item_id": null}. arrival·item_id는 처음 계산한 도착 시각과 그때의 첫 일정(다시 계산할 때만)
+  "news": []                    // 이미 판정한 항공 지연: [{"flight": "FLT-1", "after": "...", "state": "pending"}]. pending(제안 대기) | held(제안 없이 보류) | quiet(조용히 넘김)
 }
 ```
 
@@ -86,6 +89,9 @@ flowchart TD
 | 대표 시각 `when(item)` | 항공 = 출발(없으면 도착), 렌터카 = 픽업, 숙소 = 체크인 마감, 약속·입장권 = 시작(`at`) |
 | `ready` | 앞 일정을 끝내고 떠날 수 있는 가장 빠른 시각 |
 | `reach` | 이 일정에 닿는 가장 빠른 시각 = `ready` + 이동 시간 |
+| 머무는 시간을 모름 | 약속·입장권에 `duration_min`이 없거나, `added_by`가 `chat`이고 `duration_min`이 60(추가할 때 자동으로 들어간 값) |
+| `low_ready` · `low` | 머무는 시간을 모르는 일정을 60분이 아니라 **0분**으로 봤을 때의 `ready` · `reach`. 모르는 일정이 앞에 없으면 `ready` · `reach`와 같다 |
+| `sure` | 늦는 것이 확실한가. `low`로도 `limit`을 넘으면 true, 60분을 머문다고 봐야만 넘으면 false |
 | `limit` | 이 일정이 요구하는 시각. 항공 출발, 렌터카 픽업, 숙소 체크인 마감, 약속·입장권 시작 |
 | `late_min` | `reach`가 `limit`보다 늦은 분. 안 늦으면 0 |
 | `prev` | 바로 앞에서 실제로 들른 일정. 받지 못한 렌터카는 `prev`가 되지 않는다 |
@@ -98,16 +104,16 @@ flowchart TD
   "steps": ["G0", "G1", "G2", "G3", "T_CARD"],   // 차트 G·R에서 지나온 노드
   "order": ["FLT-1", "APT-1", "CAR-1", "HTL-1"], // 차트 O 결과
   "trace": [                                      // 차트 N 한 바퀴마다 한 줄
-    {"item": "CAR-1", "after": "APT-1", "travel_min": null, "reach": "05/24 21:45",
-     "limit": "05/24 21:00", "late_min": 45, "ready": "05/24 22:05"}
+    {"item": "CAR-1", "after": "APT-1", "travel_min": null, "reach": "05/24 21:45", "low": "05/24 21:45",
+     "limit": "05/24 21:00", "late_min": 45, "ready": "05/24 22:05", "low_ready": "05/24 22:05"}
   ],
-  "problems": [{"item_id": "CAR-1", "minutes": 45, "text": "..."}],   // 차트 S를 거쳐 남은 것
+  "problems": [{"item_id": "CAR-1", "minutes": 45, "sure": true, "text": "..."}],   // 차트 S를 거쳐 남은 것
   "message": "이어지는 일정도 확인해 주세요.\n• ...",                  // 문제가 없으면 null
   "action": "card"      // card(승인 받기) | silent(조용히 끝) | refuse(바꾸지 않음) | reply(답만)
 }
 ```
 
-`trace.ready`에는 시각 말고 두 값이 더 올 수 있다: `"건너뜀"`(그날 받지 못한 렌터카), `null`(도착 시각을 몰라 이어서 셀 수 없음).
+`trace.ready`와 `low_ready`에는 시각 말고 두 값이 더 올 수 있다: `"건너뜀"`(그날 받지 못한 렌터카), `null`(도착 시각을 몰라 이어서 셀 수 없음).
 
 ## 3. 플로우차트
 
@@ -161,39 +167,45 @@ O3·O4가 있는 까닭: 18:00에 도착해 19:00에 차를 받는 일정에서 
 
 ### 3.3 차트 N: 차례로 따라가며 늦는 일정 찾기
 
-시작값: `ready = null`(떠날 수 있는 시각), `landed = null`(마지막 항공편이 도착한 시각), `prev = null`.
+시작값: `ready = low_ready = null`(떠날 수 있는 시각), `landed = null`(마지막 항공편이 도착한 시각), `prev = null`.
 
 ```mermaid
 flowchart TD
     N0{"N0 [규칙]<br/>order에 남은 일정이 있나?"}
     N0 -- 아니오 --> T_WALK["T_WALK<br/>late_min 있는 일정 = 늦는 일정"]
     N0 -- "예 · 다음 일정 item" --> N1{"N1 [규칙]<br/>item과 prev가 모두 항공편?"}
-    N1 -- "예 (환승)" --> N1A["base = landed"]
-    N1 -- 아니오 --> N1B["base = ready"]
+    N1 -- "예 (환승)" --> N1A["base = low_base = landed"]
+    N1 -- 아니오 --> N1B["base = ready<br/>low_base = low_ready"]
     N1A & N1B --> N2{"N2 [규칙]<br/>base가 null?"}
-    N2 -- 예 --> N2A["reach = null · 늦음을 보지 않음"]
-    N2 -- 아니오 --> N2B["reach = base + (prev → item 이동 시간, 모르면 0)"]
-    N2A & N2B --> N3{"N3 [규칙]<br/>reach > limit?"}
-    N3 -- 예 --> N3A["late_min = reach - limit"]
+    N2 -- 예 --> N2A["reach = low = null · 늦음을 보지 않음"]
+    N2 -- 아니오 --> N2B["reach = base + (prev → item 이동 시간, 모르면 0)<br/>low = low_base + 같은 이동 시간"]
+    N2A & N2B --> N3{"N3 [규칙]<br/>limit이 있고 reach > limit?"}
     N3 -- 아니오 --> N3B["late_min = 0"]
-    N3A & N3B --> N4{"N4 [규칙]<br/>item.type"}
+    N3 -- 예 --> N3A{"N3A [규칙]<br/>late_min = reach - limit<br/>low가 reach와 같나?"}
+    N3A -- "예 · 가정 없음" --> N3C["sure = true<br/>문구 LATE"]
+    N3A -- "아니오 · 60분 가정이 들어감" --> N3D["sure = (low > limit)<br/>문구 LATE_STAY"]
+    N3B & N3C & N3D --> N4{"N4 [규칙]<br/>item.type"}
     N4 -- flight --> N5{"N5 [규칙]<br/>arrive가 있나?"}
-    N5 -- 아니오 --> N5A["ready = landed = null<br/>prev는 그대로"]
-    N5 -- 예 --> N5B["landed = latest_arrival<br/>ready = landed + bag"]
-    N4 -- rental --> N6["done = max(reach, pickup_at) + duration_min(없으면 0)"]
+    N5 -- 아니오 --> N5A["ready = low_ready = landed = null<br/>prev는 그대로"]
+    N5 -- 예 --> N5B["landed = latest_arrival<br/>ready = low_ready = landed + bag"]
+    N4 -- rental --> N6["done = max(reach, pickup_at) + duration_min(없으면 0)<br/>low_done = max(low, pickup_at) + 같은 값"]
     N6 --> N6A{"N6A [규칙]<br/>late_min > 0 이고<br/>open_24h 아님 이고 closes 있음 이고<br/>done > 픽업 날짜의 closes?"}
-    N6A -- 예 --> N6B["ready = 건너뜀: ready·prev를 바꾸지 않음<br/>문구 끝에 LATE_SHUT"]
-    N6A -- 아니오 --> N6C["ready = done"]
+    N6A -- 예 --> N6B["ready = low_ready = 건너뜀: ready·low_ready·prev를 바꾸지 않음<br/>문구 끝에 LATE이면 LATE_SHUT, LATE_STAY이면 STAY_SHUT"]
+    N6A -- 아니오 --> N6C["ready = done<br/>low_ready = low_done"]
     N4 -- hotel --> N7{"N7 [규칙]<br/>reach가 null?"}
-    N7 -- 예 --> N7A["ready·prev를 바꾸지 않음"]
-    N7 -- 아니오 --> N7B["ready = reach"]
-    N4 -- "appointment · ticket" --> N8["ready = max(reach, at) + duration_min(없으면 60)<br/>low = 머무는 시간을 모르면 0분으로 본 ready<br/>low로는 안 늦으면 확정이 아니라 예상(sure=false)"]
-    N5B & N6C & N7B & N8 --> N9["N9<br/>prev = item · trace 한 줄"]
+    N7 -- 예 --> N7A["ready·low_ready·prev를 바꾸지 않음"]
+    N7 -- 아니오 --> N7B["ready = reach<br/>low_ready = low"]
+    N4 -- "appointment · ticket" --> N8{"N8 [규칙]<br/>머무는 시간을 모르나?<br/>1.1"}
+    N8 -- 예 --> N8A["ready = max(reach, at) + 60분<br/>low_ready = max(low, at) + 0분"]
+    N8 -- 아니오 --> N8B["ready = max(reach, at) + duration_min<br/>low_ready = max(low, at) + duration_min"]
+    N5B & N6C & N7B & N8A & N8B --> N9["N9<br/>prev = item · trace 한 줄"]
     N5A & N6B & N7A --> N9B["N9B<br/>trace 한 줄"]
     N9 & N9B --> N0
 ```
 
 - **늦음이 뒤로 이어지는 곳은 `max(reach, …)`다.** 앞이 늦으면 그 일정도 늦게 끝나고, 사이에 여유가 있으면 거기서 흡수된다.
+- `reach`나 `low`가 null이면 `max(…)`는 뒤의 시각(`pickup_at`·`at`)이다.
+- **두 줄로 세는 까닭:** 얼마나 머물지 모르는 약속 뒤의 일정을 "늦어요"라고 못 박으면 틀릴 수 있다. 60분으로 센 `reach`로 늦음을 찾고, 바로 떠난 `low`로도 늦는지 봐서 확실한지(`sure`) 가린다(7절 예 8).
 - N6B: 영업이 끝나 못 받는 차를 기다리지 않는다. 뒤 일정은 그 앞 일정에서 바로 간다고 본다.
 
 ### 3.4 차트 L: 앞 단계가 사라졌나
@@ -244,24 +256,32 @@ flowchart TD
 ```mermaid
 flowchart TD
     F0{"F0 [규칙]<br/>이 편이 다른 항공편으로<br/>이어지나? (legs)"}
-    F0 -- "예 (환승)" --> F1["F1 [규칙]<br/>도착 + 환승 시간 > 다음 편 출발이면<br/>그 편이 위험"]
+    F0 -- "예 (환승)" --> F1A{"F1A [규칙]<br/>환승 시간이나 다음 편 출발 시각을<br/>모르는 편이 있나?"}
+    F1A -- 예 --> T_XFER["T_XFER<br/>보류: 환승 시간과 다음 편 출발 시각 확인 필요"]
+    F1A -- 아니오 --> F1["F1 [규칙]<br/>도착 + 환승 시간 > 다음 편 출발이면<br/>그 편이 위험"]
     F0 -- 아니오 --> F2{"F2 [규칙]<br/>쓸 수하물 시간을 모르나?"}
-    F2 -- 예 --> F2A["F2A [규칙] 가장 빠른 경우로 계산<br/>짐 찾는 시간 0분으로 차트 O·N을 돌려<br/>예약한 도착일 때보다 더 늦는 뒤 일정을 찾는다<br/>(렌터카는 4.4)"]
-    F2A --> F2B{"F2B [규칙]<br/>늦는 일정이 있나?"}
+    F2 -- 예 --> F2A["F2A [규칙] 가장 빠른 경우로 계산<br/>짐 찾는 시간 0분으로 차트 O·N을 돌려<br/>예약한 도착일 때보다 더 늦는 뒤 일정을 찾는다<br/>(렌터카는 4.4)<br/>sure가 true면 at_risk · false면 unconfirmed(확인 필요)"]
+    F2A --> F2B{"F2B [규칙]<br/>at_risk가 있나?"}
     F2B -- 아니오 --> T_HOLD["T_HOLD<br/>보류: 공항에서 나오는 시간 확인 필요"]
     F2B -- 예 --> T_SURE["T_SURE [사람]<br/>늦는 일정 알림 · 일정별 표시<br/>나머지는 '아직 확인하지 못했어요'<br/>이동편은 고르지 않음"]
-    F2 -- 아니오 --> F3{"F3 [규칙]<br/>checked_bag이 null?"}
-    F3 -- "예" --> F3A["짐 있음·없음으로 F4~F6을 두 번 돌려<br/>둘 다 위험인 일정만 남긴다"]
+    F2 -- 아니오 --> F2C{"F2C [규칙]<br/>취소 안 된 항공편이 둘 이상인데<br/>이 편이 plan에도 없고<br/>legs의 출발로도 없나?"}
+    F2C -- "예 · 이어지는 일정 없음" --> T_SILENT
+    F2C -- 아니오 --> F3{"F3 [규칙]<br/>checked_bag이 null?"}
+    F3 -- "예" --> F3A["짐 있음·없음으로 F4~F6을 두 번 돌려<br/>둘 다 위험인 일정만 위험으로 남긴다<br/>둘 다 늦지만 한쪽이라도 확실하지 않으면 확인 필요"]
     F3 -- 아니오 --> F4
     F3A --> F4["F4 [규칙]<br/>공항 출발 = 새 도착 + 수하물"]
     F4 --> F5["F5 [규칙] 공항 출발과 하나씩 비교<br/>렌터카: 인수 완료 > 영업 마감<br/>약속: 공항 출발 > 시작<br/>숙소: 공항 출발 + 택시 > 체크인 마감"]
-    F5 --> F6["F6 [규칙] 쌓이는 지연<br/>새 도착으로 차트 O·N을 돌려<br/>예약한 도착일 때보다 더 늦는 뒤 일정을 더한다<br/>(다음 항공편 앞까지 · 렌터카는 F5에서 이미 봄)"]
+    F5 --> F6["F6 [규칙] 쌓이는 지연<br/>새 도착으로 차트 O·N을 돌려<br/>예약한 도착일 때보다 더 늦는 뒤 일정을 더한다<br/>(다음 항공편 앞까지 · 렌터카는 F5에서 이미 봄)<br/>sure가 true면 위험 · false면 unconfirmed(확인 필요)"]
     F1 & F6 --> F7{"F7 [규칙]<br/>위험한 일정이 있나?"}
     F7 -- 아니오 --> T_SILENT["T_SILENT<br/>조용히 끝 (모르는 값이 있으면 묻기)"]
     F7 -- 예 --> T_RIDE["T_RIDE [사람]<br/>이동 제안 카드 · 업체 문의 초안"]
 ```
 
-**예약 메일로 만든 여행은 거의 모두 F2A로 간다.** 메일에는 짐 찾는 시간도 이동 시간도 없다. 그래도 새 도착 시각만으로 이미 늦는 일정은 확실하므로 T_SURE로 알린다(7절 예 7). 이동편은 공항에서 나오는 시각을 알아야 고를 수 있어 제안하지 않는다. T_SURE와 T_HOLD 모두 모델을 부르지 않는다. 다만 항공사 메일이면 어느 일정을 먼저 조정할지 고르는 모델 호출이 따로 있을 수 있다([model-calls-flow.md](model-calls-flow.md) 4.4).
+**예약 메일로 만든 여행은 공항에서 숙소까지 실제 이동편을 찾았는지에 따라 갈린다.** 메일에는 짐 찾는 시간도 이동 시간도 없다. F0 전에 코드가 이동편을 조회해 하나라도 찾으면 공항에서 나오는 시간을 예상값(짐 있음 20분 · 없음 10분, 해외에서 오면 45분 더함)으로 채워 F3으로 간다. 숙소가 없거나 둘 이상, 체크인 마감이 예약한 도착 뒤 하루 안이 아님, 모르는 공항, 조회 실패면 채우지 않고 F2A로 간다. F2A에서도 새 도착 시각만으로 이미 늦는 일정은 확실하므로 T_SURE로 알린다(7절 예 7). 이동편은 공항에서 나오는 시각을 알아야 고를 수 있어 제안하지 않는다. T_XFER·T_SURE·T_HOLD 모두 모델을 부르지 않는다. T_SURE·T_HOLD·T_SILENT로 끝난 소식도 버리지 않는다: 일정이 바뀌면 차트 R의 R4에서 다시 본다. 다만 항공사 메일이면 어느 일정을 먼저 조정할지 고르는 모델 호출이 따로 있을 수 있다([model-calls-flow.md](model-calls-flow.md) 4.4).
+
+**이동 제안 카드는 확실한 위험(`at_risk`)이 있을 때만 나온다.** 60분 가정으로만 늦는 일정은 그 카드의 계산 줄과 화면에 "지각 가능 · 앞 일정 60분 가정"으로만 보인다. 항공 지연에서 이런 일정이 생기려면 머무는 시간을 모르는 앞 일정이 먼저 확실히 늦어야 하므로, 위험 없이 이것만 있는 경우는 없다.
+
+`unconfirmed`에 항공편이 들어 있으면 "공항에서 나오는 시간을 모름"(F2A), 항공편이 없으면 "60분 가정으로만 늦음"이다. 코드는 `calc.exit_unknown`·`calc.assumed_late` 두 함수로만 가린다.
 
 F6이 있는 까닭: 공항에서 바로 가면 약속에 맞지만 **차를 받고 가면 늦는** 경우를 F5는 못 본다(7절 예 1).
 
@@ -269,22 +289,35 @@ F6이 있는 까닭: 공항에서 바로 가면 약속에 맞지만 **차를 받
 
 ```mermaid
 flowchart TD
-    D0["D0 [규칙]<br/>지금 이후 일정을 시각 순서로<br/>plan에 있는 것 + 채팅·예약 메일로 만든 것"]
-    D0 --> D1{"D1 [규칙]<br/>첫 일정이 항공편?"}
+    D0["D0 [규칙]<br/>신고한 시각(reported_at) 이후 일정을 시각 순서로<br/>plan에 있는 것 + 채팅·예약 메일로 만든 것<br/>(같은 시각이면 plan 순서가 먼저)<br/>다시 계산할 때는 delay.item_id가 아니면서<br/>arrival - minutes보다 이른 일정을 뺀다"]
+    D0 --> D0A{"D0A [규칙]<br/>남은 일정이 있나?"}
+    D0A -- 아니오 --> T_FINE
+    D0A -- 예 --> D1{"D1 [규칙]<br/>첫 일정이 항공편?"}
     D1 -- 예 --> T_AIR["T_AIR [사람]<br/>항공사에 확인하라고 답함"]
-    D1 -- 아니오 --> D2["D2 [규칙]<br/>첫 도착 = 첫 일정 시각 + 늦는 분<br/>숙소가 처음이면 지금 + 늦는 분"]
-    D2 --> D3["D3 [규칙] 차례로 따라감<br/>렌터카: 인수 완료 > 마감이면 위험 · 마감을 모르면 픽업에 늦을 때 위험<br/>약속·입장권: 도착 > 시작이면 위험<br/>숙소: 도착 > 체크인 마감이면 위험"]
+    D1 -- 아니오 --> D1A{"D1A [규칙]<br/>전에 계산한 도착 시각이 있나?<br/>(delay.arrival · 일정이 바뀐 뒤 다시 계산)"}
+    D1A -- 예 --> D2A["D2A [규칙]<br/>첫 도착 = delay.arrival<br/>늦는 분을 또 더하지 않는다"]
+    D1A -- 아니오 --> D2["D2 [규칙]<br/>첫 도착 = 첫 일정 시각 + 늦는 분<br/>숙소가 처음이면 신고한 시각 + 늦는 분"]
+    D2 & D2A --> D3["D3 [규칙] 차례로 따라감 · 도착을 두 줄로 센다<br/>머무는 시간을 모르면 ready는 60분, low는 0분 (차트 N의 N8과 같음)<br/>렌터카: 인수 완료 > 마감이면 늦음<br/>· 픽업 시각에 늦는데 마감을 모르거나<br/>업체가 확정한 시각이면 마감 전이라도 늦음<br/>약속·입장권: 도착 > 시작이면 늦음<br/>숙소: 도착 > 체크인 마감이면 늦음<br/>low로도 늦으면 위험 · ready로만 늦으면 예상"]
     D3 --> D4{"D4 [규칙]<br/>항공편을 만났거나<br/>숙소 다음이 이튿날 일정인가?"}
     D4 -- "아니오 · 다음 일정" --> D3
     D4 -- "예 · 또는 남은 일정 없음" --> D5{"D5 [규칙]<br/>위험한 일정이 있나?"}
     D5 -- 예 --> D6{"D6 [규칙]<br/>첫 위험 일정까지<br/>이동 시간을 모르나?"}
     D6 -- 예 --> T_ASK["T_ASK [사람]<br/>이동 시간·도착 예정 시각 확인 요청"]
-    D6 -- 아니오 --> T_FIRST["T_FIRST [사람]<br/>첫 위험 일정 카드 한 장만<br/>'이걸 바꾼 뒤 다시 계산해 드릴게요'"]
-    D5 -- 아니오 --> D7{"D7 [규칙]<br/>모르는 이동 시간이 있었나?"}
+    D6 -- 아니오 --> T_FIRST["T_FIRST [사람]<br/>첫 위험 일정 카드 한 장만<br/>위험이 둘 이상이면 '이걸 바꾼 뒤 다시 계산해 드릴게요'"]
+    D5 -- 아니오 --> D5A{"D5A [규칙]<br/>예상(60분 가정으로만 늦음)인<br/>일정이 있나?"}
+    D5A -- 예 --> T_MAYBE["T_MAYBE [사람]<br/>카드 없이 '앞 일정에 60분 머문다고 볼 때 늦을 수 있어요'"]
+    D5A -- 아니오 --> D7{"D7 [규칙]<br/>모르는 이동 시간이 있었나?"}
     D7 -- 예 --> T_UNSURE["T_UNSURE [사람]<br/>확인이 필요하다고 답함"]
     D7 -- 아니오 --> T_FINE["T_FINE [사람]<br/>'괜찮아요' (이 경우에만)"]
-    T_FIRST -. "승인" .-> D0
+    T_FIRST -. "승인" .-> DR["→ 차트 R · R0"]
 ```
+
+**신고는 말한 순간부터 `delay`로 기억한다.** 카드를 승인하지 않았거나, 늦는 일정이 없어 카드가 없었어도 그렇다. 그 뒤 일정이 바뀔 때마다 차트 R의 R8에서 다시 계산한다. 도착 시각을 정할 수 없는 두 경우(T_AIR, 남은 일정 없음)만 기억하지 않는다.
+
+- 새로 "40분 늦어"라고 하면 앞의 신고를 대체한다.
+- "이제 안 늦어", "늦는다고 한 거 취소해줘"라고 하면 신고와 그 카드를 거둔다. 묻거나("안 늦을까?") 다른 부탁이 섞인 말은 거두는 말로 보지 않는다.
+- 도착 예정 시각이 지난 일정에는 위험 표시를 붙이지 않는다.
+- 신고했을 때의 첫 일정보다 앞 시간에 새로 넣은 일정은 늦는다고 하지 않는다. "저녁에 30분 늦어"는 오후 산책 이야기가 아니다.
 
 ### 3.8 차트 R: 승인한 뒤
 
@@ -296,18 +329,36 @@ flowchart TD
     R1 -- 예 --> T_STALE["T_STALE [사람]<br/>적용하지 않고 다시 보여 달라고 안내"]
     R1 -- 아니오 --> R2["R2 [규칙]<br/>적용 · schedule_log에 before/after 남김"]
     R2 --> R3["R3 [규칙]<br/>지금 일정으로 차트 O → N → L → S 다시<br/>(remove는 건너뜀)"]
-    R3 --> R4{"R4 [규칙]<br/>대기 중인 이동 제안의<br/>위험·시각·후보가 달라졌나?"}
-    R4 -- 아니오 --> T_DONE
-    R4 -- 예 --> R5["R5 [규칙]<br/>예전 제안을 거둔다"]
+    R3 --> R4{"R4 [규칙]<br/>news에 다시 볼 항공 지연이 있나?<br/>(더 새 소식이 있는 편은 뺌)"}
+    R4 -- 없음 --> R8
+    R4 -- "quiet" --> R4A{"R4A [규칙]<br/>차트 F로 다시 계산해<br/>새로 위험해진 일정이 있나?"}
+    R4 -- "pending · held" --> R4B{"R4B [규칙]<br/>위험·확인 필요·시각·후보 중<br/>달라진 것이 있나?"}
+    R4A -- "아니오 · 계속 조용히" --> R8
+    R4B -- 아니오 --> R8
+    R4A & R4B -- 예 --> R5["R5 [규칙]<br/>대기 중인 예전 제안이 있으면 거둔다"]
     R5 --> R6{"R6 [규칙]<br/>그 소식의 항공편이<br/>다른 편으로 바뀌었거나 취소됐나?"}
     R6 -- 예 --> R6A["RE_GONE<br/>'위험이 없다'고 하지 않음"]
     R6 -- 아니오 --> R7{"R7 [규칙]<br/>차트 F로 위험이 남았나?"}
     R7 -- "아니오 · 모르는 값 없음" --> R7A["RE_CLEAR"]
     R7 -- "아니오 · 모르는 값 있음" --> R7B["RE_UNSURE"]
-    R7 -- 예 --> R7C["새 이동 제안 카드<br/>짐 찾는 시간을 모르면 카드 없이 T_SURE"]
-    R6A & R7A & R7B & R7C --> T_DONE["T_DONE [사람]<br/>바꾼 결과 + 이어지는 일정 + 제안 재계산 결과"]
+    R7 -- 예 --> R7C["새 이동 제안 카드<br/>방금 바꾼 일정에 맞는 이동편이 새로 생겼으면 RE_RIDE<br/>짐 찾는 시간을 모르면 카드 없이 T_SURE"]
+    R6A & R7A & R7B & R7C --> R8{"R8 [규칙]<br/>기억해 둔 '나 늦어' 신고(delay)가 있나?"}
+    R8 -- 아니오 --> T_DONE["T_DONE [사람]<br/>바꾼 결과 + 이어지는 일정 + 제안 재계산 결과<br/>+ 신고한 지각 재계산 결과"]
+    R8 -- 예 --> R9["R9 [규칙]<br/>→ 차트 D · D0 다시 (delay.arrival 그대로)<br/>첫 위험 일정이나 그 도착 시각이 달라졌으면<br/>옛 신고 카드를 거둔다"]
+    R9 --> R10{"R10 [규칙]<br/>채팅 카드를 승인한 것인가?"}
+    R10 -- 예 --> R10B{"R10B [규칙]<br/>신고 카드를 승인했거나<br/>아직 닿지 않은 일정 중 위험·예상·확인 필요가 있나?"}
+    R10B -- 아니오 --> R11B
+    R10B -- 예 --> R10A["차트 D의 답과 다음 카드를 다시 말한다"]
+    R10 -- "아니오 · 예약 메일 · Slack · 화면" --> R11{"R11 [규칙]<br/>아직 닿지 않은 일정 중<br/>바꾸기 전에는 없던 위험이나 예상이 생겼나?"}
+    R11 -- 예 --> R11A["DELAY_ADD"]
+    R11 -- 아니오 --> R11B["말하지 않음<br/>화면의 위험 표시만 새로 계산"]
+    R10A & R11A & R11B --> T_DONE
     T_DONE -. "사용자가 다음 일정도 바꾸자고 함" .-> GG["→ 차트 G · G0<br/>처음부터 다시"]
 ```
+
+**어느 길로 바뀌어도 R4부터 끝까지 돈다.** 채팅 카드, 예약 메일 카드, Slack 합의, 화면 추가와 삭제가 모두 `api._after_change` 하나를 지난다.
+
+R4는 `news`의 소식마다 한 번씩 돌고, 다 돈 뒤 R8로 간다.
 
 **항공편이 연달아 늦어질 때:** 두 번째 소식은 새 제안을 만든다. 첫 번째 제안을 승인하면 "근거가 바뀌었다"며 적용하지 않고 거둔다. 두 번째 것만 승인된다.
 
@@ -364,8 +415,8 @@ booking_card는 겹쳐도 거절하지 않는다. 업체에서 **이미 바뀐 �
 | 상황 | 처리 |
 |---|---|
 | `reach`와 `limit`이 같은 시각 | 늦지 않음 |
-| 약속의 `duration_min`이 없음(채팅·화면으로 추가해 60분이 저장된 것 포함) | 차트 N은 60분으로 보고 "예상"이라고 표현, 차트 D는 0분 |
-| 60분 가정으로만 늦는 일정, 공항에서 나오는 시간을 모름 | `at_risk`가 아니라 `unconfirmed`에 넣는다 |
+| 약속의 `duration_min`이 없음(채팅·화면으로 추가해 60분이 저장된 것 포함) | 차트 N은 60분으로 보고 "예상"이라고 표현. 차트 D도 같다 |
+| 60분 가정으로만 늦는 일정(`sure`가 false) | 어느 차트에서나 `at_risk`가 아니라 `unconfirmed`. 다만 새 시각을 추천할 때는 이런 시각도 피한다 |
 | 차트 D에서 업체가 확정한 픽업 시각을 넘김 | 영업 마감 전이라도 위험 → 업체 확인 필요 |
 | 지연 때 늦는 일정이 없었는데 나중에 일정을 추가·이동함 | 그 지연으로 다시 계산해 화면·채팅에 같은 위험을 보인다 |
 | 렌터카의 `duration_min`이 없음 | 0분 |
@@ -409,6 +460,8 @@ booking_card는 겹쳐도 거절하지 않는다. 업체에서 **이미 바뀐 �
 | 라벨 | 항공 `출발`, 렌터카 `픽업`, 숙소 `체크인 마감`, 약속·입장권 `시작` |
 | 까닭 | `prev`가 항공편이면 `공항에서 나오면`, 아니면 `{prev 이름}을/를 마치면` |
 | LATE_SHUT | LATE 뒤에 ` 영업 종료({closes}) 전에 받기 어려워요.` |
+| LATE_STAY | `{이름}({라벨} {limit HH:MM}): 앞 일정에 60분 머문다고 보면 {reach}{이동 시간을 모르면 "(이동 시간 제외)"}이라 {길이} 늦을 것으로 예상돼요.` (정각이면 `이라` 대신 `라`). `sure`가 true면 뒤에 ` 바로 떠나도 늦어요.` |
+| STAY_SHUT | LATE_STAY 뒤에 ` 영업 종료({closes}) 전에 받기 어려울 수 있어요.` |
 | LOST_FLIGHT | `취소한 항공편 다음 일정이 그대로 남아 있어요: {이름들, 쉼표, 최대 5개}. 그대로 갈 수 있는지 확인해 주세요.` |
 | LOST_WAIT | `{이름}(시작 {시각}): 렌터카를 받기 전이에요. 이동 방법을 확인해 주세요.` |
 | LOST_CAR | `{이름}(시작 {시각}): 렌터카가 없어요. 이동 방법을 확인해 주세요.` |
@@ -418,8 +471,10 @@ booking_card는 겹쳐도 거절하지 않는다. 업체에서 **이미 바뀐 �
 | RE_GONE | `항공편이 바뀌거나 취소돼 이전 이동 제안을 거뒀어요. 이어지는 일정을 확인해 주세요.` |
 | RE_CLEAR | `일정 변경 후 남은 위험이 없어요.` |
 | RE_UNSURE | `일정 변경 후 남은 위험을 판단하려면 일정 정보를 확인해야 해요.` |
+| RE_RIDE | `{이동편} 이용이 새로 가능해졌어요. {이유}` 다음 줄에 `이동편은 아직 확정되지 않았어요. 원하는 이동편을 별도로 승인해 주세요.` |
+| DELAY_ADD | `{분}분 늦는다고 하신 것을 넣으면 {새로 위험이나 예상이 된 일정 이름들, 쉼표}에도 늦을 수 있어요.` |
 
-RE_ 문구 앞에는 `기존 이동 제안 재계산: `이 붙는다. 각 문제 줄 앞에는 `• `이 붙는다.
+RE_GONE·RE_CLEAR·RE_UNSURE와 새 이동 제안·T_SURE의 사유 앞에는 머리말이 붙는다: 공항에서 나오는 시간을 모르거나 조용히 넘겼던 소식(`quiet`)이면 `바뀐 도착 시각으로 다시 확인했어요: `, 아니면 `기존 이동 제안 재계산: `. RE_RIDE와 DELAY_ADD에는 머리말이 없다. 각 문제 줄 앞에는 `• `이 붙는다.
 
 ## 7. 예시 (코드로 돌린 결과)
 
@@ -431,10 +486,10 @@ RE_ 문구 앞에는 `기존 이동 제안 재계산: `이 붙는다. 각 문제
 
 ```json
 {"trace": [
-  {"item": "FLT-1", "after": null, "travel_min": null, "reach": null, "limit": null, "late_min": 0, "ready": "05/24 20:10"},
-  {"item": "CAR-1", "after": "FLT-1", "travel_min": 15, "reach": "05/24 20:25", "limit": "05/24 19:00", "late_min": 85, "ready": "05/24 20:45"},
-  {"item": "APT-1", "after": "CAR-1", "travel_min": 30, "reach": "05/24 21:15", "limit": "05/24 20:45", "late_min": 30, "ready": "05/24 22:15"},
-  {"item": "HTL-1", "after": "APT-1", "travel_min": 20, "reach": "05/24 22:35", "limit": "05/24 23:00", "late_min": 0, "ready": "05/24 22:35"}
+  {"item": "FLT-1", "after": null, "travel_min": null, "reach": null, "low": null, "limit": null, "late_min": 0, "ready": "05/24 20:10", "low_ready": "05/24 20:10"},
+  {"item": "CAR-1", "after": "FLT-1", "travel_min": 15, "reach": "05/24 20:25", "low": "05/24 20:25", "limit": "05/24 19:00", "late_min": 85, "ready": "05/24 20:45", "low_ready": "05/24 20:45"},
+  {"item": "APT-1", "after": "CAR-1", "travel_min": 30, "reach": "05/24 21:15", "low": "05/24 21:15", "limit": "05/24 20:45", "late_min": 30, "ready": "05/24 22:15", "low_ready": "05/24 22:15"},
+  {"item": "HTL-1", "after": "APT-1", "travel_min": 20, "reach": "05/24 22:35", "low": "05/24 22:35", "limit": "05/24 23:00", "late_min": 0, "ready": "05/24 22:35", "low_ready": "05/24 22:35"}
 ]}
 ```
 
@@ -452,10 +507,10 @@ KE1219(21:30 도착)로 바꾼다. O4A로 항공편은 원래 자리(18:00)에 �
 
 ```json
 {"trace": [
-  {"item": "FLT-1", "after": null, "travel_min": null, "reach": null, "limit": null, "late_min": 0, "ready": "05/24 21:50"},
-  {"item": "CAR-1", "after": "FLT-1", "travel_min": 15, "reach": "05/24 22:05", "limit": "05/24 19:00", "late_min": 185, "ready": "건너뜀"},
-  {"item": "APT-1", "after": "FLT-1", "travel_min": null, "reach": "05/24 21:50", "limit": "05/24 20:45", "late_min": 65, "ready": "05/24 22:50"},
-  {"item": "HTL-1", "after": "APT-1", "travel_min": null, "reach": "05/24 22:50", "limit": "05/24 23:00", "late_min": 0, "ready": "05/24 22:50"}
+  {"item": "FLT-1", "after": null, "travel_min": null, "reach": null, "low": null, "limit": null, "late_min": 0, "ready": "05/24 21:50", "low_ready": "05/24 21:50"},
+  {"item": "CAR-1", "after": "FLT-1", "travel_min": 15, "reach": "05/24 22:05", "low": "05/24 22:05", "limit": "05/24 19:00", "late_min": 185, "ready": "건너뜀", "low_ready": "건너뜀"},
+  {"item": "APT-1", "after": "FLT-1", "travel_min": null, "reach": "05/24 21:50", "low": "05/24 21:50", "limit": "05/24 20:45", "late_min": 65, "ready": "05/24 22:50", "low_ready": "05/24 22:50"},
+  {"item": "HTL-1", "after": "APT-1", "travel_min": null, "reach": "05/24 22:50", "low": "05/24 22:50", "limit": "05/24 23:00", "late_min": 0, "ready": "05/24 22:50", "low_ready": "05/24 22:50"}
 ]}
 ```
 
@@ -475,10 +530,10 @@ KE1219(21:30 도착)로 바꾼다. O4A로 항공편은 원래 자리(18:00)에 �
 
 ```json
 {"trace": [
-  {"item": "FLT-1", "after": null, "travel_min": null, "reach": null, "limit": null, "late_min": 0, "ready": "05/24 18:20"},
-  {"item": "APT-1", "after": "FLT-1", "travel_min": null, "reach": "05/24 18:20", "limit": "05/24 20:45", "late_min": 0, "ready": "05/24 21:45"},
-  {"item": "CAR-1", "after": "APT-1", "travel_min": null, "reach": "05/24 21:45", "limit": "05/24 21:00", "late_min": 45, "ready": "05/24 22:05"},
-  {"item": "HTL-1", "after": "CAR-1", "travel_min": null, "reach": "05/24 22:05", "limit": "05/24 23:00", "late_min": 0, "ready": "05/24 22:05"}
+  {"item": "FLT-1", "after": null, "travel_min": null, "reach": null, "low": null, "limit": null, "late_min": 0, "ready": "05/24 18:20", "low_ready": "05/24 18:20"},
+  {"item": "APT-1", "after": "FLT-1", "travel_min": null, "reach": "05/24 18:20", "low": "05/24 18:20", "limit": "05/24 20:45", "late_min": 0, "ready": "05/24 21:45", "low_ready": "05/24 21:45"},
+  {"item": "CAR-1", "after": "APT-1", "travel_min": null, "reach": "05/24 21:45", "low": "05/24 21:45", "limit": "05/24 21:00", "late_min": 45, "ready": "05/24 22:05", "low_ready": "05/24 22:05"},
+  {"item": "HTL-1", "after": "CAR-1", "travel_min": null, "reach": "05/24 22:05", "low": "05/24 22:05", "limit": "05/24 23:00", "late_min": 0, "ready": "05/24 22:05", "low_ready": "05/24 22:05"}
 ]}
 ```
 
@@ -498,11 +553,11 @@ KE1219(21:30 도착)로 바꾼다. O4A로 항공편은 원래 자리(18:00)에 �
 
 ```json
 {"trace": [
-  {"item": "FLT-1", "after": null, "travel_min": null, "reach": null, "limit": null, "late_min": 0, "ready": "05/24 21:20"},
-  {"item": "CAR-1", "after": "FLT-1", "travel_min": 15, "reach": "05/24 21:35", "limit": "05/24 19:00", "late_min": 155, "ready": "건너뜀"},
-  {"item": "APT-1", "after": "FLT-1", "travel_min": null, "reach": "05/24 21:20", "limit": "05/24 20:45", "late_min": 35, "ready": "05/24 22:20"},
-  {"item": "APT-2", "after": "APT-1", "travel_min": null, "reach": "05/24 22:20", "limit": "05/24 21:50", "late_min": 30, "ready": "05/24 23:20"},
-  {"item": "HTL-1", "after": "APT-2", "travel_min": null, "reach": "05/24 23:20", "limit": "05/24 23:00", "late_min": 20, "ready": "05/24 23:20"}
+  {"item": "FLT-1", "after": null, "travel_min": null, "reach": null, "low": null, "limit": null, "late_min": 0, "ready": "05/24 21:20", "low_ready": "05/24 21:20"},
+  {"item": "CAR-1", "after": "FLT-1", "travel_min": 15, "reach": "05/24 21:35", "low": "05/24 21:35", "limit": "05/24 19:00", "late_min": 155, "ready": "건너뜀", "low_ready": "건너뜀"},
+  {"item": "APT-1", "after": "FLT-1", "travel_min": null, "reach": "05/24 21:20", "low": "05/24 21:20", "limit": "05/24 20:45", "late_min": 35, "ready": "05/24 22:20", "low_ready": "05/24 22:20"},
+  {"item": "APT-2", "after": "APT-1", "travel_min": null, "reach": "05/24 22:20", "low": "05/24 22:20", "limit": "05/24 21:50", "late_min": 30, "ready": "05/24 23:20", "low_ready": "05/24 23:20"},
+  {"item": "HTL-1", "after": "APT-2", "travel_min": null, "reach": "05/24 23:20", "low": "05/24 23:20", "limit": "05/24 23:00", "late_min": 20, "ready": "05/24 23:20", "low_ready": "05/24 23:20"}
 ]}
 ```
 
@@ -572,10 +627,10 @@ KE1207 18:00 도착 → 하늘렌터카 19:00 → 야간 공연 20:30 → 해솔
 
 ```json
 {"trace": [
-  {"item": "BOOK-1", "after": null, "travel_min": null, "reach": null, "limit": null, "late_min": 0, "ready": "05/24 21:00"},
-  {"item": "BOOK-2", "after": "BOOK-1", "travel_min": null, "reach": "05/24 21:00", "limit": "05/24 19:00", "late_min": 120, "ready": "05/24 21:00"},
-  {"item": "BOOK-3", "after": "BOOK-2", "travel_min": null, "reach": "05/24 21:00", "limit": "05/24 20:30", "late_min": 30, "ready": "05/24 22:00"},
-  {"item": "BOOK-4", "after": "BOOK-3", "travel_min": null, "reach": "05/24 22:00", "limit": "05/24 23:00", "late_min": 0, "ready": "05/24 22:00"}
+  {"item": "BOOK-1", "after": null, "travel_min": null, "reach": null, "low": null, "limit": null, "late_min": 0, "ready": "05/24 21:00", "low_ready": "05/24 21:00"},
+  {"item": "BOOK-2", "after": "BOOK-1", "travel_min": null, "reach": "05/24 21:00", "low": "05/24 21:00", "limit": "05/24 19:00", "late_min": 120, "ready": "05/24 21:00", "low_ready": "05/24 21:00"},
+  {"item": "BOOK-3", "after": "BOOK-2", "travel_min": null, "reach": "05/24 21:00", "low": "05/24 21:00", "limit": "05/24 20:30", "late_min": 30, "ready": "05/24 22:00", "low_ready": "05/24 21:00"},
+  {"item": "BOOK-4", "after": "BOOK-3", "travel_min": null, "reach": "05/24 22:00", "low": "05/24 21:00", "limit": "05/24 23:00", "late_min": 0, "ready": "05/24 22:00", "low_ready": "05/24 21:00"}
 ]}
 ```
 
@@ -587,6 +642,34 @@ KE1207 18:00 도착 → 하늘렌터카 19:00 → 야간 공연 20:30 → 해솔
 ```
 
 위험한 일정은 `["BOOK-2", "BOOK-3"]`이고 T_SURE로 끝난다. 숙소는 늦는다고 확정할 수 없어 "아직 확인하지 못했어요"로 남는다. 이동편은 제안하지 않는다.
+
+**예 8. 얼마나 머물지 모르는 일정 뒤 (차트 N, N8A·N3D)**
+
+예 7과 같은 여행인데 렌터카 마감이 23:50, 체크인 마감이 21:40이다. 야간 공연에 얼마나 머물지 모른다. 도착이 20:45로 늦어졌다. 숙소에는 공연을 60분 보면 21:45(`reach`), 바로 떠나면 20:45(`low`)에 닿는다. `low`로는 안 늦으므로 `sure`는 false다.
+
+```json
+{"trace": [
+  {"item": "BOOK-1", "after": null, "travel_min": null, "reach": null, "low": null, "limit": null, "late_min": 0, "ready": "05/24 20:45", "low_ready": "05/24 20:45"},
+  {"item": "BOOK-2", "after": "BOOK-1", "travel_min": null, "reach": "05/24 20:45", "low": "05/24 20:45", "limit": "05/24 19:00", "late_min": 105, "ready": "05/24 20:45", "low_ready": "05/24 20:45"},
+  {"item": "BOOK-3", "after": "BOOK-2", "travel_min": null, "reach": "05/24 20:45", "low": "05/24 20:45", "limit": "05/24 20:30", "late_min": 15, "ready": "05/24 21:45", "low_ready": "05/24 20:45"},
+  {"item": "BOOK-4", "after": "BOOK-3", "travel_min": null, "reach": "05/24 21:45", "low": "05/24 20:45", "limit": "05/24 21:40", "late_min": 5, "ready": "05/24 21:45", "low_ready": "05/24 20:45"}
+]}
+```
+
+사용자가 보는 문장:
+
+```text
+야간 공연(시작 20:30): 하늘렌터카를 마치면 빨라야 20:45(이동 시간 제외)이라 15분 늦어요.
+해솔 스테이(체크인 마감 21:40): 앞 일정에 60분 머문다고 보면 21:45(이동 시간 제외)이라 5분 늦을 것으로 예상돼요.
+```
+
+렌터카는 픽업에 늦지만 영업 중이라 위험이 아니다(4.4). 위험한 일정은 `["BOOK-3"]`이고 숙소는 `unconfirmed`로 둔다.
+
+도착이 21:50이면 바로 떠나도 체크인 마감을 넘긴다. `sure`는 true, 숙소도 위험이고 문장은 이렇게 바뀐다.
+
+```text
+해솔 스테이(체크인 마감 21:40): 앞 일정에 60분 머문다고 보면 22:50(이동 시간 제외)이라 1시간 10분 늦을 것으로 예상돼요. 바로 떠나도 늦어요.
+```
 
 ## 8. 아직 남은 빈틈
 
@@ -601,6 +684,7 @@ KE1207 18:00 도착 → 하늘렌터카 19:00 → 야간 공연 20:30 → 해솔
 ## 9. LLM에게 넘길 때 확인할 것
 
 1. 0절 프롬프트와 이 문서 전체를 함께 준다. 입력은 1절 모양 하나씩 준다.
-2. 받은 JSON의 `trace`에서 `reach = 앞 줄 ready + travel_min`이 모두 맞는지 코드로 다시 계산한다. 한 줄이라도 다르면 버린다.
-3. `message`의 분 숫자가 `problems.minutes`와 같은지 본다.
-4. LLM 답으로 일정을 바로 바꾸지 않는다. 실제 서비스에서는 이 계산을 코드가 하고, LLM은 결과를 읽어 말로 전하는 데만 쓴다.
+2. 받은 JSON의 `trace`에서 `reach = 앞 줄 ready + travel_min`, `low = 앞 줄 low_ready + travel_min`이 모두 맞는지 코드로 다시 계산한다. 한 줄이라도 다르면 버린다.
+3. `low`가 `reach`와 다른데 "늦어요."로 끝맺거나, 같은데 "예상돼요"라고 하면 버린다("바로 떠나도 늦어요."는 `sure`가 true일 때만 맞다).
+4. `message`의 분 숫자가 `problems.minutes`와 같은지 본다.
+5. LLM 답으로 일정을 바로 바꾸지 않는다. 실제 서비스에서는 이 계산을 코드가 하고, LLM은 결과를 읽어 말로 전하는 데만 쓴다.

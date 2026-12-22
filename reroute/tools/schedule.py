@@ -186,9 +186,11 @@ def _latest_after(state: TripState, flight: Item) -> str:
 
 
 def _impact(state: TripState):
-    """지금 알고 있는 도착 시각으로 다시 계산(propagate_delay 규칙 그대로). 편이 여럿이면 위험을 합친다."""
+    """지금 알고 있는 도착 시각으로 다시 계산(propagate_delay 규칙 그대로). 편이 여럿이면 위험을 합친다.
+    60분 가정으로만 늦는 일정도 넣는다: 그런 시각을 추천하거나 '위험이 사라졌다'고 하지 않게."""
     impacts = [calc.impact_for_flight(state, flight, _latest_after(state, flight))
                for flight in _plan_flights(state)]
+    impacts = [i.model_copy(update={"at_risk": list(dict.fromkeys(i.at_risk + calc.assumed_late(i)))}) for i in impacts]
     if len(impacts) <= 1:
         return impacts[0] if impacts else None
     merged = impacts[0].model_copy(deep=True)

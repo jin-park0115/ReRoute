@@ -332,6 +332,16 @@ describe('mergeTrip: 챗봇이 바꾼 것을 다른 화면에', () => {
     const of = (id: string) => delayWarning({ ...v, impact, openRisks: ['CAR-1'] }, v.items.find((i) => i.id === id)!)
     expect([of('CAR-1'), of('APT-1'), of('FLT-1'), of('HTL-1')])
       .toEqual(['픽업 위험', '지각 가능 · 앞 일정 60분 가정', undefined, undefined])
+    // 공항에서 나오는 시간을 알면(항공편이 없음) 이동 제안이 위험을 맡고, 이동편을 승인하면 가정도 거둔다
+    const known = { ...impact, unconfirmed: ['APT-1'] }
+    const label = (stage: 'intervene' | 'approved', id: string) =>
+      delayWarning({ ...v, stage, impact: known, openRisks: ['CAR-1'] }, v.items.find((i) => i.id === id)!)
+    expect([label('intervene', 'CAR-1'), label('intervene', 'APT-1'), label('approved', 'APT-1')])
+      .toEqual([undefined, '지각 가능 · 앞 일정 60분 가정', undefined])
+    // 내가 늦는다고 한 경우도 같은 표시를 쓴다
+    const mine = { ...v, impact: null, delayImpact: { at_risk: [], unconfirmed: ['APT-1', 'HTL-1'], maybe: ['APT-1'] } }
+    expect(['APT-1', 'HTL-1'].map((id) => delayWarning(mine, v.items.find((i) => i.id === id)!)))
+      .toEqual(['지각 가능 · 앞 일정 60분 가정', '이동 시간 확인 필요'])
   })
 
   it('승인하면 다음 소식(업체 회신)도 이어지고, 바꾼 약속은 그대로 남는다', () => {

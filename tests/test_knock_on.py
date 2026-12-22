@@ -8,7 +8,7 @@ from reroute.agent import chat
 from reroute.gates.prefilter import gate_in
 from reroute.pipeline import booking_sync as bs
 from reroute.pipeline.booking_sync import Notice
-from reroute.tools import calc, knock_on, schedule
+from reroute.tools import alternatives, calc, knock_on, schedule
 from reroute.tools.loader import load_trip_state
 from reroute.types import Event, Item
 
@@ -244,6 +244,53 @@ def booked_trip(closes=None):
         Item(id="BOOK-5", type="flight", flight="KE1208", arrive=t("20:00", 25).isoformat()),
     ]
     return state
+
+
+def exit_known(stay=None, added_by=None, deadline="21:40"):
+    """공항에서 20분이면 나오고, 공연에 머무는 시간은 stay(없으면 모름)."""
+    state = booked_trip("23:50")
+    flight, car, show, hotel, _ = state.items
+    flight.baggage_min_checked = flight.baggage_min_none = 20
+    show.duration_min, show.added_by, hotel.checkin_until = stay, added_by, t(deadline).isoformat()
+    state.items = [flight, car, show, hotel]
+    return state
+
+
+@pytest.mark.parametrize("bag", [True, False, None])
+@pytest.mark.parametrize(("stay", "added_by", "risks", "maybe"), [
+    (None, None, ["BOOK-3"], ["BOOK-4"]),  # 60분 머문다고 봐야만 숙소에 늦는다
+    (60, "chat", ["BOOK-3"], ["BOOK-4"]),  # 추가할 때 자동으로 들어간 60분
+    (60, None, ["BOOK-3", "BOOK-4"], []),  # 예약이 정한 60분
+])
+def test_only_certain_lateness_is_a_risk(bag, stay, added_by, risks, maybe):
+    state = exit_known(stay, added_by)
+    state.traveler["checked_bag"] = bag
+    event = delay(state, "20:25")  # 20:45에 나와 20:30 공연은 확실히 늦고, 60분 보면 숙소는 21:45
+    impact = calc.propagate_delay(state, event)
+    assert (impact.at_risk, calc.assumed_late(impact), calc.exit_unknown(impact)) == (risks, maybe, False)
+    # 공항에서 나오는 시간은 아니까 보류하지 않고 이동편을 고른다
+    assert gate_in(event, state)["pass"]
+    kept, late, unknown = alternatives._schedule(state, impact)
+    assert "BOOK-4" not in kept and ("BOOK-4" in unknown) is bool(maybe) and ("BOOK-4" in late) is not bool(maybe)
+    state.notified = [{"event_id": "E", "key": {"trip_id": state.trip_id, "flight": "KE1207", "flight_date": "2027-05-24", "after": t("20:25").isoformat()}}]
+    assert schedule._impact(state).at_risk == ["BOOK-3", "BOOK-4"]  # 시각을 추천할 때는 늦을 수 있는 것도 피한다
+
+
+@pytest.mark.parametrize(("stay", "added_by", "risks", "maybe"), [
+    (60, "chat", ["APT-1"], ["HTL-1"]), (None, None, ["APT-1"], ["HTL-1"]), (60, None, ["APT-1", "HTL-1"], []),
+])
+def test_person_delay_uses_the_same_stay_rule(stay, added_by, risks, maybe):
+    state = load_trip_state()
+    state.items = [i for i in state.items if i.id in ("APT-1", "HTL-1")]
+    item(state, "APT-1").duration_min, item(state, "APT-1").added_by = stay, added_by
+    item(state, "HTL-1").checkin_until = t("22:00").isoformat()
+    leg(state, "APT-1", "HTL-1", 10)
+    impact = calc.person_delay(state, t("20:00"), 30)  # 약속 21:15 도착, 60분 머물면 숙소 22:25
+    assert (impact.at_risk, calc.assumed_late(impact)) == (risks, maybe)
+    assert any("머문다고 볼 때만 늦음" in s for s in impact.calc_steps) is bool(maybe)
+    state.items[0].at = t("21:15").isoformat()
+    said = chat.delay_followup(state, t("20:00"), 0, {"reply": "", "card": None, "action": None}, arrival=t("21:15"))["reply"]
+    assert ("머문다고 볼 때 해솔 스테이에 늦을 수 있어요" in said) is bool(maybe) and "괜찮아요" not in said
 
 
 @pytest.mark.parametrize("bag", [True, False, None])

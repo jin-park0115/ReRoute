@@ -160,7 +160,7 @@ export interface Alternative {
 
 export interface Draft { kind: DraftKind; text: string; citations: Citation[]; needs_vendor_confirmation: boolean }
 
-export interface DelayImpact { at_risk: string[]; unconfirmed: string[] }
+export interface DelayImpact { at_risk: string[]; unconfirmed: string[]; maybe?: string[] }
 
 export interface Snapshot {
   approved_ride?: {

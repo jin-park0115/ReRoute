@@ -3,7 +3,7 @@ import { itemKind, VENDOR, rejectionSummary } from '../components/common/labels'
 import { BottomBar, Evidence, Line, type LineProps, type PageProps } from '../components/common/ui'
 import { HeroCarousel } from '../components/home/HeroCarousel'
 import { deriveAlerts, itemTime, missedItems, needsNewTime, nextItem, openAlerts } from '../services/alerts'
-import { activeWeather, allMissCheckin, altName, dayKey, dayLabel, delayWarning, hhmm, minutesBetween, when, type Trip, type TripView } from '../services/tripView'
+import { activeWeather, allMissCheckin, altName, dayKey, dayLabel, delayWarning, exitUnknown, hhmm, minutesBetween, when, type Trip, type TripView } from '../services/tripView'
 import type { Item } from '../types/records'
 import { WeatherNotice } from '../components/common/WeatherNotice'
 import { WeatherRecommendation } from '../components/common/WeatherRecommendation'
@@ -85,11 +85,11 @@ export function HomePage({ r, trip, go, demo }: PageProps) {
   const noMeetingRoute = v.stage === 'intervene' && v.offer?.alternatives.some((a) => a.kind !== 'flight' && a.kept != null)
     && !v.offer.alternatives.some((a) => a.pass)
   const needsDelayFollowup = !!(v.delayImpact?.at_risk.length || v.delayImpact?.unconfirmed.length)
-  const taxiHelp = v.stage === 'normal' && !weatherOnly && v.impact?.at_risk.length && !v.impact.unconfirmed?.length && Object.keys(r.personalTrip?.taxi_airports ?? {}).length
+  const taxiHelp = v.stage === 'normal' && !weatherOnly && v.impact?.at_risk.length && !exitUnknown(v.impact, v.items) && Object.keys(r.personalTrip?.taxi_airports ?? {}).length
   // 개인 Gmail 항공사 메일: 영향 계산을 보류해도 지연·결항 자체는 '예정대로'로 덮지 않는다
   const mail = r.personalTrip?.gmail_monitor?.notice
   // 공항에서 나오는 시간을 몰라 확실히 늦는 일정만 찾은 경우에도 메일의 새 도착 시각과 우선 조치를 먼저 보여 준다
-  const mailChange = v.stage === 'normal' && (!v.impact?.at_risk.length || v.impact.unconfirmed?.length) && mail && !mail.unclear
+  const mailChange = v.stage === 'normal' && (!v.impact?.at_risk.length || exitUnknown(v.impact, v.items)) && mail && !mail.unclear
     && (mail.cancelled || (!!mail.after && !!mail.before && Date.parse(mail.after) !== Date.parse(mail.before))) ? mail : null
   const [title, sub] = needsDelayFollowup
     ? ['지각 영향으로\n확인할 일정이 있어요', '루티에서 남은 일정과 다음 조치를 확인해 주세요.']

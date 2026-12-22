@@ -294,7 +294,7 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
   // 챗봇으로 시각을 바꾼 일정은 기록의 위험 판단이 옛 시각 기준이라 쓰지 않는다
   // 이동 제안이 없어도 확실히 늦는 일정(공항에서 나오는 시간 모름)은 표시한다
   // 그 계산은 일정을 고칠 때마다 서버가 다시 하므로 옮긴 일정도 그대로 믿는다
-  const offerRisks = impact?.unconfirmed?.length && !offer ? impact.at_risk.filter((id) => byId(id) && byId(id)?.status !== 'cancelled')
+  const offerRisks = exitUnknown(impact, snap.items) && impact && !offer ? impact.at_risk.filter((id) => byId(id) && byId(id)?.status !== 'cancelled')
     : offer && impact ? impact.at_risk.filter((id) => !done.has(byId(id)?.status ?? '') && !byId(id)?.chat_edited) : []
   const delayImpact = snap.delay_impact
   const reportedRisks = delayImpact?.at_risk.filter((id) => byId(id)?.status !== 'cancelled') ?? []
@@ -318,16 +318,22 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
   }
 }
 
+/** 공항에서 나오는 시간을 몰라 확실히 늦는 일정만 찾은 계산인지. 항공편이 아닌 확인 필요 일정은 앞 일정에 60분 머문다고 볼 때만 늦는다 */
+export const exitUnknown = (impact: Impact | null | undefined, items: Item[]) =>
+  !!impact?.unconfirmed?.some((id) => items.find((i) => i.id === id)?.type === 'flight')
+
 export function delayWarning(v: TripView, item: Item): string | undefined {
   if (item.status === 'cancelled') return
   // 공항에서 나오는 시간을 모르면 이동 제안이 없다: 확실히 늦는 일정은 종류와 관계없이 여기서 표시한다
-  if (v.delayImpact?.at_risk.includes(item.id) || (v.impact?.unconfirmed?.length && v.openRisks.includes(item.id))) {
+  if (v.delayImpact?.at_risk.includes(item.id) || (exitUnknown(v.impact, v.items) && v.openRisks.includes(item.id))) {
     if (item.type === 'hotel') return '마감 초과 위험'
     if (item.type === 'rental') return '픽업 위험'
     return '지각 예상'
   }
   // 앞 일정에 60분 머문다고 볼 때만 늦는 일정(항공편은 짐 찾는 시간을 모른다는 표시라 뺀다)
-  if (item.type !== 'flight' && v.impact?.unconfirmed?.includes(item.id)) return '지각 가능 · 앞 일정 60분 가정'
+  // 이동편을 승인했으면 그 도착 시각을 따른다
+  if (v.delayImpact?.maybe?.includes(item.id)
+    || (item.type !== 'flight' && v.stage !== 'approved' && v.impact?.unconfirmed?.includes(item.id))) return '지각 가능 · 앞 일정 60분 가정'
   if (v.delayImpact?.unconfirmed.includes(item.id)) return '이동 시간 확인 필요'
 }
 
