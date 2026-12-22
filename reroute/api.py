@@ -827,6 +827,9 @@ def _trip(s: dict) -> dict:
                 if e.get("source") in ("email", "kac") and step.get("news"):
                     if e["source"] == "email" and step["decision"] != "silent_duplicate":
                         notice = dict(step["news"])
+                        # 연속 공지의 before는 직전 공지 시각이다. 화면은 예약한 도착 시각과 비교한다
+                        if notice.get("before") and (flight := resolve_flight(state, Event.model_validate(e))):
+                            notice["before"] = parse_aware(flight.arrive).isoformat()
                         if saved := s.get("gmail_priorities", {}).get(e["source_record_id"]):
                             event, plan = saved
                             # 모델을 부르지 않았거나(시연·한도) 실패해도 이미 지나는 일정은 알린다

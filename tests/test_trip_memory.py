@@ -2510,6 +2510,7 @@ def test_offline_gmail_correction_keeps_only_remaining_conflicts(background_mail
         result = trip(c)
         notice = result["gmail_monitor"]["notice"]
         assert notice["after"].endswith(f"{after}:00+09:00")
+        assert notice["before"].endswith("10:40:00+09:00")  # 홈의 늦어짐·앞당겨짐은 직전 공지가 아니라 예약 시각 기준
         return notice.get("priority", "")
 
     assert "19:00 약속" in change("10:40", "20:40", "first")
