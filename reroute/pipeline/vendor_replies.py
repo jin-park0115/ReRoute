@@ -18,7 +18,9 @@ _TOPIC = re.compile(r"인수|픽업|렌[터트]카|체크인|입실|숙소|저�
 _DAY = re.compile(r"(?<!\d)(?:(\d{4})\s*[년./-]\s*)?(\d{1,2})\s*(?:월\s*|[./-])(\d{1,2})일?(?!\d)|다음\s*날|익일|내일")
 _CLOCK = re.compile(r"(?<!\d)([01]?\d|2[0-3]):([0-5]\d)(?!\d)")
 _CUTOFF = re.compile(r"마감|마지막\s*주문|라스트\s*오더|영업\s*종료")
-_NO = re.compile(r"불가|어렵|어려|안\s*(?:돼|됩|되)|할\s*수\s*없|가능하지\s*않")
+_NO = re.compile(
+    r"불가|어렵|어려|안\s*(?:돼|됩|되)|(?:할|될|드릴|하실)\s*수\s*없|가능하지\s*않"
+    r"|(?:드리|(?:연장|변경|조정|확정)\s*(?:하|되))지\s*못")
 _DONE = re.compile(r"(?:변경|조정|연장|확정)\s*(?:했|하였|됐|되었|됩니다|처리되었|해\s*드렸|완료)")
 _UNCERTAIN = re.compile(r"했는지|됐는지|확인\s*중|완료\s*(?:전|하려면)|잘못|오류|예정|신청|요청|경우|아닙|않|취소")
 _REQUEST = re.compile(
@@ -27,7 +29,9 @@ _REQUEST = re.compile(
 _REVOKES_PRIOR = re.compile(
     r"(?:앞서|기존|이전|먼저|종전|이미|당초).{0,12}확정.{0,18}(?:시간|시각|픽업|인수|마감|연장|변경)\s*(?:으로|로)")
 _NO_MORE_CHANGES = re.compile(r"(?:추가\s*변경|재변경|다시\s*변경)")
-_OPTIONAL = re.compile(r"(?:연장|변경|조정)\s*(?:이?\s*가능|(?:할|해\s*드릴)\s*(?:수\s*있|까요))")
+_OPTIONAL = re.compile(
+    r"(?:연장|변경|조정)\s*[이도]?\s*가능"
+    r"|(?:(?:연장|변경|조정)\s*(?:할|(?:해|도와)\s*드릴)|늦춰\s*드릴)\s*(?:수\s*있|까요)")
 _BOUNDARY = re.compile(r"\s*(?:이후|이전|보다|넘|부터|뒤|전(?:에|\s)|후(?:에|\s))")
 _OFFER = re.compile(r"가능|할\s*수\s*있|제안|권해|권장|추천|괜찮")
 _ADVICE = re.compile(r"수하물|이동|문의|연락|권장|권해|입실|도착|확인해")
@@ -210,7 +214,7 @@ def consume(s, mail):
         return False  # 예약 취소·철회는 기존 일정 맞추기에서 처리한다.
     topic = _TOPIC.search(subject + body)
     reply = _REPLY.search(subject) and (topic or keys)
-    update = (topic and refs and (_DONE.search(body) or _OFFER.search(body) or _NO.search(body))
+    update = (topic and refs and (_DONE.search(body) or _OFFER.search(body) or _OPTIONAL.search(body) or _NO.search(body))
               and not re.search(r"예약\s*확정|신규\s*예약", subject))
     if not (reply or update):
         return False

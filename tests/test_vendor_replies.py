@@ -274,6 +274,7 @@ def test_hotel_cutoff_change(session, receive, change, gap):
 
 @pytest.mark.parametrize("denial", [
     "14:30 변경 불가 및 16:00 가능",
+    "14:30으로 변경해 드릴 수 없습니다. 대신 16:00 가능합니다.",
     "앞서 확정한 픽업 시간으로는 변경이 불가합니다. 대신 16:00 가능합니다.",
 ])
 def test_denial_closes_card_and_rejects_stale_approval(session, receive, monkeypatch, denial):
@@ -395,6 +396,7 @@ def test_confirmed_location_after_request(session, receive):
 @pytest.mark.parametrize("proposal", [
     "으로 연장 가능합니다", "으로 연장할 수 있습니다", "으로 연장할까요",
     "까지 연장해 드릴 수 있습니다", "까지 연장해 드릴까요", "까지 연장해드릴 수 있어요",
+    "까지 연장도 가능합니다", "까지 연장 도와드릴 수 있습니다", "까지 늦춰 드릴 수 있습니다",
 ])
 def test_optional_extension_is_not_a_deadline(session, receive, proposal):
     subject = "중문 숙소 회신 (JM-2201)"
@@ -403,6 +405,27 @@ def test_optional_extension_is_not_a_deadline(session, receive, proposal):
     text = str(vr.summary(session, NOW))
     assert "23:00 입실 가능 · 업체 확정 필요" in text and "80분" in text
     assert "140분" not in text and not session["cards"]
+
+
+@pytest.mark.parametrize("denial", [
+    "까지 연장해 드릴 수 없습니다", "으로 변경해 드릴 수 없습니다", "까지 연장해드리지 못합니다",
+    "까지 연장해 드릴 수 없어요", "까지 늦춰 드릴 수 없습니다", "까지 연장이 될 수 없습니다",
+])
+def test_hotel_denial_preserves_actual_deadline(session, receive, denial):
+    subject = "중문 숙소 회신 (JM-2201)"
+    receive(mail(subject, "체크인 마감은 22:00입니다."))
+    receive(mail(subject, f"체크인 마감을 23:00{denial}.", 2))
+    text = str(vr.summary(session, NOW))
+    assert "23:00 요청 불가" in text and "22:00" in text and "80분" in text
+    assert "140분" not in text and "업체 확정 필요" not in text and not session["cards"]
+
+
+def test_polite_refusal_closes_previous_pickup(session, receive):
+    subject = "한라렌터카 회신 (HL-0115)"
+    receive(mail(subject, "픽업을 14:30으로 변경했습니다."))
+    assert len(session["cards"]) == 1
+    receive(mail(subject, "14:30으로 변경해 드릴 수 없습니다.", 2))
+    assert not session["cards"] and "14:30 요청 불가" in str(vr.summary(session, NOW))
 
 
 @pytest.mark.parametrize("change", [
