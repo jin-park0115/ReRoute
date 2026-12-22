@@ -15,8 +15,8 @@ import type { WeatherPanelStatus } from '../types/records'
 import { ChatLog } from '../components/chat/ChatLog'
 import { splitReply } from './chatText'
 import { WeatherPanel } from '../components/chat/WeatherPanel'
-import type { ChatMessage, RecordIndex, Run, ServerTrip, StateRecord } from '../types/records'
 import { deriveAlerts, openAlerts } from './alerts'
+import type { ChatMessage, Item, RecordIndex, Run, ServerTrip, StateRecord } from '../types/records'
 import { ApiError, confirmCard, mergeTrip } from './api'
 import { parseLog } from './records'
 import { deriveView, servedApproval } from './tripView'
@@ -797,4 +797,69 @@ it('영향 계산이 보류된 지연 메일은 도착 전 일정을 목록에 �
   expect(late).not.toContain('지각 예상') // 20:45 약속은 새 도착 뒤
   // S3: 19:10 도착, 19:00 픽업이지만 20:00 마감 전이라 위험 없음으로 계산했다
   expect(home(load('S3'), 2, notice('2027-05-24T19:10:00+09:00'))).not.toContain('변경 필요')
+})
+
+it('내 일정은 늦어진 비행기 도착을 먼저 보이고, 도착 전에 잡혀 있던 일정을 그 뒤에 둔다', () => {
+  const day = (t: string) => `2027-05-24T${t}:00+09:00`
+  const s1 = load('S1')
+  const [step] = s1.record.steps
+  const plan = (car: object) => {
+    const items = [
+      { id: 'FLT-1', type: 'flight', status: 'booked', flight: 'RR901', location: 'CJU', arrive: day('10:40') },
+      { id: 'CAR-1', type: 'rental', status: 'booked', name: '한라렌터카 노형점', pickup_at: day('14:30'), closes: '21:00', ...car },
+      { id: 'USR-1', type: 'appointment', status: 'booked', name: '동문 흑돼지집', at: day('19:00') },
+      { id: 'HTL-1', type: 'hotel', status: 'booked', name: '숙소', checkin_until: day('22:00') },
+    ] as Item[]
+    const run = { ...s1, record: { ...s1.record, steps: [{ ...step, items, proposals: [], shown: { impact: null, alternatives: [], drafts: [] },
+      event: { ...step.event, flight: 'RR901', before: day('10:40'), after: day('20:40') } }] },
+      log: [{ ...s1.log[0], decision: 'hold', reason: '공항 수하물 소요 시간 확인 필요' }] } as unknown as Run
+    const r = { view: deriveView(run, 1, index.trip), run, pos: 1, actions: [], weather: { linked: false },
+      personalTrip: { gmail_monitor: { missing: [], notice: { flight: 'RR901', before: day('10:40'), after: day('20:40') } } } } as unknown as Replay
+    return renderToStaticMarkup(<ItineraryPage r={r} go={() => {}} trip={index.trip} demo toast={() => {}} />)
+  }
+  const order = (html: string) => [...html.matchAll(/id="row-([^"]+)"/g)].map((m) => m[1])
+  const html = plan({})
+  expect(order(html)).toEqual(['FLT-1', 'CAR-1', 'USR-1', 'HTL-1'])
+  expect(html).toMatch(/<s[^>]*>14:30<\/s>/)
+  expect(html).toMatch(/<s[^>]*>19:00<\/s>/)
+  expect(html).toContain('변경 필요')
+  expect(html).toContain('연락 필요')
+  expect(html).not.toContain('마감 초과 위험') // 22:00 체크인은 도착 뒤
+  // 업체가 확정했어도 도착 전이면 같다. 이미 물어본 픽업은 회신 대기로 보인다
+  expect(plan({ status: 'rescheduled', vendor_status: 'confirmed' })).toContain('변경 필요')
+  expect(plan({ vendor_status: 'waiting' })).toContain('업체 확인 대기')
+  // 도착 뒤로 정한 픽업은 시각 순서대로, 취소선 없이
+  const fixed = plan({ status: 'rescheduled', vendor_status: 'confirmed', pickup_at: day('21:00') })
+  expect(order(fixed)).toEqual(['FLT-1', 'USR-1', 'CAR-1', 'HTL-1'])
+  expect(fixed).not.toContain('변경 필요')
+})
+
+it('왕복이면 늦어진 편에만 새 도착 시각을 쓴다', () => {
+  const day = (d: number, t: string) => `2027-05-${d}T${t}:00+09:00`
+  const s1 = load('S1')
+  const [step] = s1.record.steps
+  const items = [
+    { id: 'OUT', type: 'flight', status: 'booked', flight: 'RR901', location: 'CJU', arrive: day(24, '10:40') },
+    { id: 'BACK', type: 'flight', status: 'booked', flight: 'RR902', location: 'GMP', arrive: day(26, '18:00') },
+  ] as Item[]
+  const screens = (...news: [string, string][]) => {
+    const steps = news.map(([flight, after], k) => ({ ...step, after_event: `E${k}`, items, proposals: [],
+      shown: { impact: null, alternatives: [], drafts: [] }, event: { ...step.event, flight, after, occurred_at: day(23, '09:00') } }))
+    const run = { ...s1, record: { ...s1.record, steps }, log: steps.map((s) => ({ ...s1.log[0], event_id: s.after_event, decision: 'hold', reason: '확인 필요' })) } as unknown as Run
+    const view = deriveView(run, steps.length, index.trip)
+    const r = { view, run, pos: steps.length, actions: [], weather: { linked: false } } as unknown as Replay
+    const props = { r, go: () => {}, trip: index.trip, demo: true }
+    return { view, home: renderToStaticMarkup(<HomePage {...props} />), plan: renderToStaticMarkup(<ItineraryPage {...props} toast={() => {}} />) }
+  }
+  const out = screens(['RR901', day(24, '20:40')])
+  expect(out.view.arrivals).toEqual({ OUT: day(24, '20:40'), BACK: day(26, '18:00') })
+  expect(out.plan).toContain('5월 24일(월) – 5월 26일(수)')
+  expect(out.plan).not.toContain('id="row-BACK"') // 오는 편은 26일 목록에 있다
+  // 오는 편이 늦어져도 홈 카드의 가는 편은 예약한 시각 그대로다
+  const back = screens(['RR902', day(26, '21:00')])
+  expect(back.view.arrival).toBe(day(24, '10:40'))
+  expect(back.home).toContain('10:40')
+  expect(back.home).toContain('예정대로 도착')
+  // 둘 다 늦어지면 각자의 새 시각
+  expect(screens(['RR901', day(24, '20:40')], ['RR902', day(26, '21:00')]).view.arrivals).toEqual({ OUT: day(24, '20:40'), BACK: day(26, '21:00') })
 })
