@@ -2322,22 +2322,22 @@ def test_tab_gmail_reads_unseen_news_across_pages(background_mail, monkeypatch):
             return {"messages": [{"id": i} for i in g.ids[::-1][4:]]}
         mid = path.split("/")[1]
         reads.append(mid)
-        if mid == "last" and not failed:
+        if mid == "first" and not failed:
             failed = True
             raise httpx.ReadTimeout("다시 시도")
         return g.mails[mid]
 
     monkeypatch.setattr(api.personal_gmail, "_get", get)
     first = trip(g.client)
-    assert reads == g.ids[:8]
-    assert first["gmail_monitor"]["notice"]["after"].endswith("11:40:00+09:00")
+    assert reads == g.ids[::-1][:8]
+    assert first["gmail_monitor"]["notice"] == {"flight": "RR901", "unclear": True}
     now[0] += 61
     assert trip(g.client)["gmail_monitor"]["error"] == "unavailable"
     now[0] += 61
     assert trip(g.client)["gmail_monitor"]["notice"]["after"].endswith("13:10:00+09:00")
     now[0] += 61
     trip(g.client)
-    assert reads == [*g.ids, "last"]
+    assert reads == [*reversed(g.ids), "first"]
     # 새 메일과 서버 재시작 뒤의 복구 모두 확인한다.
     g.add("latest", "2027년 1월 15일 RR901편 도착 시각 13:10에서 14:10으로 변경")
     now[0] += 61
@@ -2346,9 +2346,57 @@ def test_tab_gmail_reads_unseen_news_across_pages(background_mail, monkeypatch):
     trip_memory._active.clear()
     trip(g.client)
     now[0] += 61
-    assert trip(g.client)["gmail_monitor"]["notice"]["after"].endswith("11:40:00+09:00")
+    assert trip(g.client)["gmail_monitor"]["notice"] == {"flight": "RR901", "unclear": True}
     now[0] += 61
     assert trip(g.client)["gmail_monitor"]["notice"]["after"].endswith("14:10:00+09:00")
+
+
+def test_tab_gmail_prioritizes_latest_delay_after_restart(background_mail, monkeypatch):
+    g = background_mail
+    gmail(g.client, "fake-A")
+    for i in range(40):
+        g.add(f"other{i}", "무관한 변경 공지")
+    g.add("latest", "2027년 1월 15일 RR901편 도착 시각 10:40에서 20:40으로 변경")
+    reads = []
+
+    def get(client, path, **params):
+        if path == "profile":
+            return {"emailAddress": "a@example.test"}
+        if path == "messages":
+            return {"messages": [{"id": i} for i in reversed(g.ids)]}
+        mid = path.split("/")[1]
+        reads.append(mid)
+        return g.mails[mid]
+
+    monkeypatch.setattr(api.personal_gmail, "_get", get)
+    for restart in (False, True):
+        if restart:
+            trip_memory._active.clear()
+            trip(g.client)  # 저장된 여행을 먼저 복원한 뒤 조회 차례가 온다.
+            reads.clear()
+        assert trip(g.client)["gmail_monitor"]["notice"]["after"].endswith("20:40:00+09:00")
+        assert reads == g.ids[::-1][:8]
+
+
+def test_offline_gmail_push_preempts_pending_batch(background_mail, monkeypatch):
+    from reroute import gmail_watch as watch
+
+    g = background_mail
+    for i in range(12):
+        g.add(f"other{i}", "무관한 변경 공지")
+    assert g.client.post("/gmail/watch", headers=g.headers).is_success
+    monkeypatch.setattr(watch.gmail_push, "added_since",
+                        lambda users, cursor: (set(g.ids[int(cursor) - 100:]), str(g.cursor)))
+    watch.drain()
+    row, = g.rows.values()
+    assert len(watch._open(row)["pending"]) == 4
+    g.add("latest", "2027년 1월 15일 RR901편 도착 시각 10:40에서 20:40으로 변경")
+    assert g.signal().is_success
+    g.now += 5
+    watch.drain()
+    assert trip(g.client)["gmail_monitor"]["notice"]["after"].endswith("20:40:00+09:00")
+    assert [mid for mid in g.called if mid in g.ids] == [*g.ids[:8], "latest", *g.ids[8:12]]
+    assert row["cursor"] == str(g.cursor) and not watch._open(row)["pending"]
 
 
 @pytest.mark.parametrize("expired", [False, True])

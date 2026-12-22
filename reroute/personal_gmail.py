@@ -32,7 +32,7 @@ class NewsPoll:
 
 
 def news_ids(fetch, added=None) -> list[str]:
-    """검색 결과의 ID만 페이지 끝까지 모은다. 오래된 공지부터 처리해 연속 지연을 잇는다."""
+    """검색 결과의 ID만 페이지 끝까지 모아 오래된 순으로 반환한다."""
     args = {"q": _NEWS, "maxResults": 100}
     ids = {}
     tokens = set()
@@ -88,7 +88,9 @@ def inbox(request: Request, store, *, news: NewsPoll | None = None) -> list[gmai
                 return _get(client, "messages", **params)
 
             if news:
-                ids = [mid for mid in news_ids(page) if record_id(store.owner, mid) not in news.seen][:NEWS_BATCH]
+                # 최신 미처리 공지부터 가져오고, 묶음 안에서는 수신 시각 순으로 판정한다.
+                ids = [mid for mid in reversed(news_ids(page))
+                       if record_id(store.owner, mid) not in news.seen][:NEWS_BATCH]
             else:
                 ids = [row["id"] for row in page(q=_BOOKING, maxResults=25).get("messages", [])]
             senders = gmail.load_senders()

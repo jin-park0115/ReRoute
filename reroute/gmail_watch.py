@@ -275,25 +275,26 @@ def _sync(row, data):
     ids = list(data["pending"])
     last_recovery = data.get("last_recovery")
     recover = last_recovery is None or time() - last_recovery >= _RECOVERY_SECONDS
-    if not ids:
-        try:
-            added, cursor = gmail_push.added_since(users, cursor)
-        except HttpError as exc:
-            if exc.resp.status != 404:
-                raise
-            cursor = baseline
-            recover = True
-        else:
-            if added and not recover:
-                ids.extend(_candidates(users, added))
+    # 저장할 때 이번 Push 신호가 소비되므로 대기열이 있어도 새 이력을 먼저 반영한다.
+    try:
+        added, cursor = gmail_push.added_since(users, cursor)
+    except HttpError as exc:
+        if exc.resp.status != 404:
+            raise
+        cursor = baseline
+        added = set()
+        recover = True
     # 일반 푸시나 남은 묶음 처리가 검색 색인 지연 복구를 미루지 않게 한다.
     if recover:
         matches = _candidates(users, None)
+        ids[:0] = [mid for mid in matches if mid in added]
         ids.extend(matches)
         # 최근 128개만 기억하면 129번째부터 매 복구 때 같은 메일이 다시 처리된다.
         current = {personal_gmail.record_id(data["owner"], mid) for mid in matches}
         data["recent"] = [rid for rid in data["recent"] if rid in current]
         data["last_recovery"] = int(time())
+    elif added:
+        ids[:0] = _candidates(users, added)
     seen = set(data["recent"])
     data["pending"] = [mid for mid in dict.fromkeys(ids)
                        if personal_gmail.record_id(data["owner"], mid) not in seen]
