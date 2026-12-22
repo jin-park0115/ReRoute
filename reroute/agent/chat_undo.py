@@ -57,6 +57,8 @@ def confirm(state: TripState, action: dict, now: datetime) -> schedule.Result:
         return schedule.Result(False, _STALE)
     last = state.schedule_log[-1]
     before = last["before"]
+    if (count := last.get("batch") or 1) > 1:
+        return _undo_batch(state, state.schedule_log[-count:], now)
     if before is None:
         result = schedule.remove_item(state, action["item_id"])
     else:
@@ -93,6 +95,22 @@ def confirm(state: TripState, action: dict, now: datetime) -> schedule.Result:
             result.message += f" · {reason}"
     entry["undo"] = True
     return result
+
+
+def _undo_batch(state: TripState, entries: list[dict], now: datetime) -> schedule.Result:
+    """함께 옮긴 약속을 옮긴 순서의 반대로 모두 되돌린다. 하나라도 안 되면 아무것도 바꾸지 않는다."""
+    out, lines = state, []
+    for entry in reversed(entries):
+        item = next((i for i in out.items if i.id == entry["item_id"]), None)
+        if item is None or parse_aware(item.at) != parse_aware(entry["after"]):
+            return schedule.Result(False, _STALE)
+        r = schedule.edit_item(out, item.id, {"at": entry["before"]}, now, item.revision)
+        if not r.ok:
+            return r
+        out = r.state
+        out.schedule_log[-1].update(undo=True, batch=len(entries))
+        lines.append(r.message)
+    return schedule.Result(True, "\n".join(lines), out)
 
 
 def preview(state: TripState, now: datetime, text: str = "") -> dict:

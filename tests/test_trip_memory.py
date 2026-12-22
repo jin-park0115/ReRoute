@@ -3168,6 +3168,19 @@ def test_withdrawn_offer_keeps_its_mail_in_the_chain_after_restart(background_ma
     assert c.post("/chat", json={"text": "비행기 어떻게 됐어?"}).is_success  # 철회된 제안이 여행과 함께 저장된다
     trip_memory._active.clear()
     assert now() == before
+    # 약속을 바꾸면 같은 소식의 추천을 다시 만들고 앞 추천은 철회로 남는다. 최신 공지까지 끝난 일로 보면 22:30으로 돌아간다.
+    card = c.post("/chat", json={"text": "저녁 약속 30분 미뤄줘"}).json()["card"]
+    assert c.post("/chat/confirm", json={"card_id": card["card_id"], "ok": True}).is_success
+    edited = now()
+    assert edited == (["withdrawn", "withdrawn", "pending_approval"], "20:40", before[2])
+    for _ in range(2):
+        trip_memory._active.clear()
+        assert now() == edited
+        assert now() == edited  # 다음 조회에서 같은 추천을 또 만들지 않는다
+    # 거절한 뒤에는 앞의 철회 기록 때문에 추천을 되살리지 않는다
+    assert c.post("/reject", json={"proposal_id": trip(c)["proposals"][-1]["proposal_id"]}).is_success
+    trip_memory._active.clear()
+    assert "pending_approval" not in now()[0]
 
 
 def test_old_duplicate_does_not_clear_an_ambiguous_delay(background_mail):

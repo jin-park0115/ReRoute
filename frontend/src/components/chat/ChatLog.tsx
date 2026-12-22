@@ -57,7 +57,7 @@ export function ChatLog({ animateLatest, chat, tz, heldAt, busy, onConfirm, onCh
         {i === heldAt && <div className="mb-2"><Badge>바뀌지 않음</Badge></div>}
         {!card ? <ReplyBody checkin={body.checkin} booking={body.booking} lines={reply.lines} /> : <div className="space-y-1 break-words">
           {reply.lines.map((parts, k) => (
-            <p key={k} className={k === 0 && card ? 'font-semibold' : undefined}><Line parts={parts} edit={k === 0 && card.action.type === 'edit_item'} /></p>
+            <p key={k} className={k === 0 && card ? 'font-semibold' : undefined}><Line parts={parts} edit={card.action.type === 'move_items' || (k === 0 && card.action.type === 'edit_item')} /></p>
           ))}
         </div>}
         {choosing && (
@@ -144,7 +144,7 @@ function Line({ parts, edit }: { parts: Part[]; edit: boolean }) {
 function confirmLabel(card: NonNullable<ChatMessage['card']>, label: string) {
   if (card.action.type === 'user_rejected') return card.travel ? '추천 거절하고 선호 대안 저장' : '거절하기'
   if (card.action.over_budget) return label  // '예산 넘어도 추가': 예산 초과를 알고 고르게
-  return card.travel || ['edit_item', 'add_item'].includes(card.action.type) ? '앱 일정에 반영' : label
+  return card.travel || ['edit_item', 'add_item', 'move_items'].includes(card.action.type) ? '앱 일정에 반영' : label
 }
 
 const localTime = (at: string | null, tz: string) => at

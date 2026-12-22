@@ -68,7 +68,7 @@ export function GmailNotice({ monitor, compact = false, inSheet = false, onAtten
     }
   }, [watching, unavailable, tripId, enabled, busy, watch?.status, watch?.version])
 
-  const panel = !inSheet && <FlightNotice monitor={monitor} />
+  const panel = !inSheet && <FlightNotice monitor={monitor} brief />
   const paused = !watching && !unavailable && (until <= now || monitor.error === 'reconnect')
   const attention = paused || unavailable || watch?.status === 'reconnect' || monitor.error === 'unavailable'
   useEffect(() => { onAttention?.(attention) }, [attention, onAttention])
@@ -101,11 +101,13 @@ export function flightStatus(monitor?: Monitor, n = monitor?.notice) {
   if (monitor.checking) return '항공편 변경 조회 중'
 }
 
-export function FlightNotice({ monitor }: { monitor: Monitor }) {
-  const notices = flightNotices(monitor)
+/** brief: 도착 시각과 위험을 이미 보여 주는 화면(홈·내 일정)에서는 한 편의 지연을 되풀이하지 않는다. 자세한 안내는 루티에 둔다 */
+export function FlightNotice({ monitor, brief = false }: { monitor: Monitor; brief?: boolean }) {
+  const all = flightNotices(monitor)
+  const notices = all.filter(n => !brief || all.length > 1 || n.cancelled || n.unclear || !n.after)
   const status = flightStatus(monitor)
   return <>
-    {!notices.length && status && <p role="status" className="box my-2 text-sm">{status}</p>}
+    {!all.length && status && <p role="status" className="box my-2 text-sm">{status}</p>}
     {notices.map(notice => <section key={notice.flight_id ?? notice.flight} role="status" className="box my-2 text-sm">
       <b>항공사 메일 · {notice.flight} {notice.cancelled ? '결항 안내' :
         notice.unclear || !notice.after ? '변경 내용 확인 필요' : '도착 예정 ' + notice.after.slice(5, 16).replace('T', ' ')}</b>
