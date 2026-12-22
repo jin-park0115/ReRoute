@@ -503,7 +503,8 @@ def _gmail_news(s: dict, demo_key: str | None, mails=None, *, detected=(), plans
         plan = (plans or {}).get(event.source_record_id)
         if plan and (saved := s.get("gmail_priorities", {}).get(event.source_record_id)) and not saved[1]:
             s["gmail_priorities"][event.source_record_id] = (saved[0], plan)
-        if event.event_id in closed or event.source_record_id in seen:
+        # 끝난 제안의 공지도 이어 보기에는 넣는다. 빼면 뒤 공지가 끊겨 지금 추천까지 사라진다
+        if event.source_record_id in seen or event.event_id in closed and not notice_chain.linkable(event):
             seen.add(event.source_record_id)
             continue
         if (mails is not None and event.type in ("flight_arrival_changed", "flight_cancelled") and event.before

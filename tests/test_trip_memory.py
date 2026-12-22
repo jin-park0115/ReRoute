@@ -2877,6 +2877,38 @@ def test_reversed_gmail_notices_settle_on_the_linked_time(background_mail, toget
     assert trip(c)["gmail_monitor"]["notice"] == notice
 
 
+def test_withdrawn_offer_keeps_its_mail_in_the_chain_after_restart(background_mail, db, monkeypatch):
+    """철회된 제안의 공지를 건너뛰면 뒤 공지가 이어지지 않아, 재시작 뒤 지금 추천까지 사라졌다."""
+    from reroute import gmail_watch as watch
+    from reroute.pipeline import routes
+
+    ride = {"minutes": 50, "fare": 39200, "basis": "출발 시각 예측", "provider": "카카오내비"}
+    monkeypatch.setattr(routes, "leg_for_mode", lambda *a, **k: ride if a[4] == "taxi" else None)
+    g = background_mail
+    c = g.client
+    db[0][c.headers["X-Trip-Id"]]["itinerary"]["items"] += [
+        {"id": "USR-1", "type": "appointment", "name": "저녁", "at": "2027-01-15T19:00:00+09:00"},
+        {"id": "H-1", "type": "hotel", "name": "숙소", "location": "서귀포시", "checkin_until": "2027-01-15T22:00:00+09:00",
+         "place_coords": {"latitude": 33.24, "longitude": 126.41}}]
+    trip_memory._active.clear()
+    assert c.post("/gmail/watch", headers=g.headers).is_success
+    watch.drain()
+    _changes(g, ("a", "10:40", "13:10"), ("b", "13:10", "20:40"), ("c", "20:40", "22:30"), ("d", "22:30", "20:40"))
+    g.signal()
+    watch.drain()
+
+    def now():
+        result = trip(c)
+        notice = result["gmail_monitor"]["notice"]
+        return [p["status"] for p in result["proposals"]], notice.get("after", "")[11:16], result["proposals"][-1]["source_event_id"]
+
+    before = now()
+    assert before[:2] == (["withdrawn", "pending_approval"], "20:40")
+    assert c.post("/chat", json={"text": "비행기 어떻게 됐어?"}).is_success  # 철회된 제안이 여행과 함께 저장된다
+    trip_memory._active.clear()
+    assert now() == before
+
+
 def test_old_duplicate_does_not_clear_an_ambiguous_delay(background_mail):
     from reroute import gmail_watch as watch
 
