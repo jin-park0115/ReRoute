@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { gmailExpiresAt } from '../../services/googleAuth'
-import { GmailNotice } from './GmailNotice'
+import { FlightNotice, GmailNotice } from './GmailNotice'
 
 vi.mock('../../services/googleAuth', () => ({ gmailExpiresAt: vi.fn() }))
 
@@ -58,11 +58,13 @@ it('저장소 장애를 감지 성공이나 권한 만료로 안내하지 않는
   expect(html).not.toContain('새 메일 확인이 멈췄어요')
 })
 
-it('탭에서 감지한 지연에도 먼저 조정할 일정을 표시한다', () => {
+it('지연의 자세한 안내는 루티에만 두고, 결항과 확인할 변경은 다른 화면에도 표시한다', () => {
   vi.mocked(gmailExpiresAt).mockReturnValue(Date.now() + 60000)
-  const html = renderToStaticMarkup(<GmailNotice compact monitor={{ missing: [],
-    notice: { flight: 'RR901', after: '2027-01-15T12:40:00+09:00', priority: '12:10 약속을 먼저 확인하세요.' } }} />)
-  expect(html).toContain('12:40')
-  expect(html).toContain('12:10 약속')
-  expect(html).not.toContain('자동 감지 중')
+  const late = { missing: [], notice: { flight: 'RR901', after: '2027-01-15T12:40:00+09:00', priority: '12:10 약속을 먼저 확인하세요.' } }
+  expect(renderToStaticMarkup(<GmailNotice monitor={late} />)).toBe('')
+  const chat = renderToStaticMarkup(<FlightNotice monitor={late} />)
+  expect(chat).toContain('12:40')
+  expect(chat).toContain('12:10 약속')
+  for (const [notice, text] of [[{ flight: 'RR901', cancelled: true }, '결항 안내'], [{ flight: 'RR901', unclear: true }, '변경 내용 확인 필요']] as const)
+    expect(renderToStaticMarkup(<GmailNotice monitor={{ missing: [], notice }} />)).toContain(text)
 })
