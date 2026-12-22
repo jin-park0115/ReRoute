@@ -90,10 +90,13 @@ def inputs(event, state, gate):
         return
     flight = resolve_flight(state, event)
     proof = evidence(event)
-    if not flight or not proof or (not cancelled and (not event.after or event.after <= event.before)):
+    if not flight or not proof:
         return
     zone = ZoneInfo(state.tz)
     arrival = parse_aware(flight.arrive).astimezone(zone)
+    # 정정 공지의 변경 전 시각은 직전 공지 기준이다. 남은 지연은 예약 시각으로 판단한다.
+    if not cancelled and (not event.after or event.after <= arrival):
+        return
     targets = _targets(state, flight, arrival)
     rows, subjects = [], [flight.id, flight.arrive]
     for item in state.items:
@@ -170,14 +173,27 @@ def run(context, limit):
     return plan
 
 
+def _missed(context, skip=0):
+    """새 도착 시각(또는 결항)으로 이미 지나는 일정. 코드가 계산한 사실이라 모델 없이도 보여 준다."""
+    rows = context["schedule"]
+    return sorted((rows[i - 1] for i in context["options"] if i != skip and rows[i - 1]["kind"] != "verify"),
+                  key=lambda r: r["time"] or "")
+
+
 def advice(context, plan):
-    if not context or plan["context"] != fingerprint(context):
+    """plan이 없거나 모델이 정하지 못해도 지나는 일정과 문의처는 코드로 알린다. 무엇을 먼저 할지는 모델이 정한 때만 말한다."""
+    if not context or (plan and plan["context"] != fingerprint(context)):
         return "일정이 달라져 이전 판단을 보류했어요. 최신 일정을 확인하세요."
-    if plan["status"] not in ("chosen", "verify") or plan["choice"] not in context["options"]:
-        return "우선 조치를 정하지 못했어요. 항공사 안내와 다음 예약을 확인하세요."
+    cancelled = context["notice"]["type"] == "flight_cancelled"
+    if not plan or plan["status"] not in ("chosen", "verify") or plan["choice"] not in context["options"]:
+        if missed := _missed(context):
+            head = "결항으로 다시 확인할 일정" if cancelled else "새 도착 시각 전에 이미 시작되거나 마감되는 일정"
+            return f"{head}: " + " · ".join(f"{r['time']} {_FIELDS[r['kind']][1]}({_GUIDE[r['kind']]})" for r in missed)
+        if context["schedule"][0]["kind"] != "verify":
+            return "우선 조치를 정하지 못했어요. 항공사 안내와 다음 예약을 확인하세요."
+        plan = {**plan, "choice": 1} if plan else {"choice": 1}
     row = context["schedule"][plan["choice"] - 1]
     kind = row["kind"]
-    cancelled = context["notice"]["type"] == "flight_cancelled"
     if kind == "verify":
         if cancelled:
             return "항공사에 대체편과 새 도착 시각을 먼저 확인하세요."
@@ -187,4 +203,7 @@ def advice(context, plan):
             return "위탁 수하물 여부와 공항에서 출발할 수 있는 시각을 먼저 확인하세요."
         return "공항에서 출발할 수 있는 시각과 다음 일정까지의 이동 시간을 먼저 확인하세요."
     prefix = "결항으로 다시 확인할 일정" if cancelled else "도착 전에 이미 시작되거나 마감되는 일정"
-    return f"{prefix}은 {row['time']} {_FIELDS[kind][1]}이에요. {_GUIDE[kind]}"
+    text = f"{prefix}은 {row['time']} {_FIELDS[kind][1]}이에요. {_GUIDE[kind]}"
+    if others := _missed(context, skip=plan["choice"]):
+        text += " 함께 확인할 일정: " + ", ".join(f"{r['time']} {_FIELDS[r['kind']][1]}" for r in others)
+    return text

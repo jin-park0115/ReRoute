@@ -64,6 +64,7 @@ from reroute.pipeline import (
     booking_sync,
     ground_rides,
     map_places,
+    notice_chain,
     routes,
     slack_cards,
     slack_events,
@@ -221,19 +222,27 @@ def _background_gmail(row, data, known):
     memory.restore(state)
     prefs.apply_preferences(state, prefs.defaults("custom"), row["shared"], memory.explicit_keys())
     closed = {p.source_event_id for p in state.proposals}
-    latest, cancelled = {}, set()
-    for record in data["events"]:
-        event = Event.model_validate(record)
+    latest, cancelled, chains = {}, set(), notice_chain.Chains()
+    records = [Event.model_validate(record) for record in data["events"]]
+    # 이번에 새로 읽은 메일을 뒤에 두어, 이미 판단한 공지와 이번에 바뀐 공지를 구분한다
+    for event in sorted(records, key=lambda e: e.source_record_id not in known):
         flight = resolve_flight(state, event)
         if not flight or flight.id in cancelled:
             continue
+        fresh = event.source_record_id not in known
+        if notice_chain.linkable(event):
+            event = chains.add(flight.id, parse_aware(flight.arrive), event)
+            if event is None:
+                if flight.id in chains.unclear:
+                    latest.pop(flight.id, None)
+                continue
         gate = gate_in(event, state)
         if event.type == "flight_cancelled" and event.before:
             cancelled.add(flight.id)
         if gate["decision"] == "silent_duplicate":
             continue
         latest.pop(flight.id, None)
-        if event.source_record_id in known or event.event_id in closed:
+        if not fresh or event.event_id in closed:
             continue
         if context := gmail_priority.inputs(event, state, gate):
             latest[flight.id] = event.source_record_id, context
@@ -430,6 +439,9 @@ def _bookings(demo_key: str | None, period: tuple[date, date] | None = None) -> 
     return gmail_api.booking_cards(_gmail_mode(demo_key), period)
 
 
+_CHECK = "-CHECK"  # 이어지지 않은 공지의 확인 요청. 뒤에 이어지면 화면에서 내린다
+
+
 def _gmail_news(s: dict, demo_key: str | None, mails=None, *, detected=(), plans=None) -> None:
     """Gmail로 만든 여행의 미처리 소식을 관문으로 보낸다."""
     if not s.get("gmail") or s.get("finished_at"):
@@ -437,6 +449,8 @@ def _gmail_news(s: dict, demo_key: str | None, mails=None, *, detected=(), plans
     seen = s.setdefault("gmail_seen", set())
     closed = {p.source_event_id for p in s["state"].proposals if p.status != "pending_approval"}
     events = gmail_api.news(s) if mails is None else gmail_api.news(s, mails=mails)
+    chains = s.setdefault("gmail_chains", notice_chain.Chains())
+    waiting = set(chains.unclear)
     for event in chain(detected, events):
         plan = (plans or {}).get(event.source_record_id)
         if plan and (saved := s.get("gmail_priorities", {}).get(event.source_record_id)) and not saved[1]:
@@ -449,18 +463,32 @@ def _gmail_news(s: dict, demo_key: str | None, mails=None, *, detected=(), plans
                 and flight.id in s.get("cancelled_arrivals", set())):
             seen.add(event.source_record_id)
             continue
+        mail, flight = event, resolve_flight(s["state"], event) if notice_chain.linkable(event) else None
+        if flight:
+            old = chains.adopted.get(flight.id)
+            event = chains.add(flight.id, parse_aware(flight.arrive), mail)
+            if event is None or event.event_id in closed:
+                seen.add(mail.source_record_id)
+                continue
+            plan = (plans or {}).get(event.source_record_id)
         s["mode"] = "cached" if mails is not None else _gmail_mode(demo_key)
         try:
             _process(s, event, personal=mails is not None, saved_plan=plan)
         except HTTPException:  # 하루 호출 상한: 메일은 남겨 두고 다음 요청에서 다시 처리한다
+            if flight:
+                chains.undo(flight.id, mail, old)
             return
-        seen.add(event.source_record_id)
+        seen.add(mail.source_record_id)
         if event.type == "vendor_reply" and event.item and event.body:
             # 업체 회신의 확정 시각·대안 시각·취소는 일정 맞추기로도 본다(문의 카드 판단은 위에서 그대로)
             notice = booking_sync.update_notice(event.body, s["state"], s.setdefault("provenance", {}), event.occurred_at,
                                                 event.event_id, item_id=event.item, source="vendor_reply")
             if notice is not None:
                 s.setdefault("booking_notices", []).append(notice)
+    for flight_id in sorted(chains.unclear - waiting - s.get("cancelled_arrivals", set())):
+        # 이번에 읽은 메일을 모두 이어 봐도 시각을 정하지 못했다: 이전 시각으로 안심시키지 않고 확인을 요청한다
+        last = max(chains.notices[flight_id].values(), key=lambda e: e.occurred_at)
+        _process(s, last.model_copy(update={"type": "flight_change_unclear", "event_id": last.event_id + _CHECK}))
     _booking_sync(s, gmail_api.booking_notices(s, _gmail_mode(demo_key)))
 
 
@@ -778,6 +806,11 @@ def _user_event(s: dict, type_: str, **fields) -> Decision:
     return decision
 
 
+def _unclear_flight(s: dict, event: Event) -> bool:
+    flight = resolve_flight(s["state"], event)
+    return bool(flight and "gmail_chains" in s and flight.id in s["gmail_chains"].unclear)
+
+
 def _trip(s: dict) -> dict:
     state = s["state"]
     extra = {}
@@ -793,13 +826,19 @@ def _trip(s: dict) -> dict:
                 extra["gmail_monitor"]["watch"] = s.get("gmail_watch", {"status": "off"})
             for step in reversed(s["steps"]):
                 e = step.get("event", {})
+                if e.get("event_id", "").endswith(_CHECK) and not _unclear_flight(s, Event.model_validate(e)):
+                    continue
                 if e.get("source") in ("email", "kac") and step.get("news"):
                     if e["source"] == "email" and step["decision"] != "silent_duplicate":
                         notice = dict(step["news"])
-                        if (saved := s.get("gmail_priorities", {}).get(e["source_record_id"])) and saved[1]:
+                        # 연속 공지의 before는 직전 공지 시각이다. 화면은 예약한 도착 시각과 비교한다
+                        if notice.get("before") and (flight := resolve_flight(state, Event.model_validate(e))):
+                            notice["before"] = parse_aware(flight.arrive).isoformat()
+                        if saved := s.get("gmail_priorities", {}).get(e["source_record_id"]):
                             event, plan = saved
-                            context = gmail_priority.inputs(event, state, {"pass": True})
-                            notice["priority"] = gmail_priority.advice(context, plan)
+                            # 모델을 부르지 않았거나(시연·한도) 실패해도 이미 지나는 일정은 알린다
+                            if context := gmail_priority.inputs(event, state, {"pass": True}):
+                                notice["priority"] = gmail_priority.advice(context, plan)
                         extra["gmail_monitor"]["notice"] = notice
                     break
         extra.update(instance_id=s["instance_id"], options=trip_memory.Memory.capture(state).options,
@@ -1035,6 +1074,11 @@ def post_approve(request: Request, body: ApproveIn | None = None, demo_key: str 
     with _session(request, demo_key) as s:
         s["mode"] = _mode(demo_key)
         _airport_check(s)
+        for p in s["state"].proposals:
+            notice = s.get("events", {}).get(p.source_event_id)
+            if (p.status == "pending_approval" and (body or ApproveIn()).proposal_id in (p.proposal_id, "first_proposal")
+                    and notice and _unclear_flight(s, notice)):
+                raise HTTPException(409, "항공편 도착 시각이 서로 다른 안내가 있어요. 항공사에서 확인한 뒤 다시 승인해 주세요.")
         return _answer(s, _user_event(s, "user_approved", proposal_ref=(body or ApproveIn()).proposal_id))
 
 
@@ -1779,7 +1823,7 @@ def _confirm_booking(s: dict, body) -> JSONResponse:
     status, next_card = 200, None
     if not body.ok:
         text = "취소했어요. 바뀐 것은 없어요."
-        s.setdefault("booking_declined", set()).add(booking_sync.key(suggestion))
+        s.setdefault("booking_declined", set()).update(booking_sync.declined_keys(suggestion))
         if suggestion.action == "same_item":
             follow = booking_sync.as_new(suggestion, s["state"])
             next_card = _booking_card(follow)
