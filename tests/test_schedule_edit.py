@@ -89,7 +89,24 @@ def test_outside_opening_hours_refused(s1):
 
 def test_new_risk_is_warned(s1):
     r = schedule.add_item(s1, {"name": "공항 근처 저녁", "at": "2027-05-24T19:30:00+09:00", "duration_min": 30}, NOW)
-    assert r.ok and "USR-1" in r.at_risk and "지각 위험" in r.message
+    assert r.ok and "USR-1" in r.at_risk and "19:30에는 갈 수 없어요. 공항에서 20:50에 나올" in r.message
+
+
+def test_impossible_time_is_said_first_for_any_trip(s1):
+    """시각·이름이 달라도 계산한 값으로 말하고, 출발 전 약속은 못 간다고 단정하지 않는다."""
+    flight = next(i for i in s1.items if i.id == "FLT-1")
+    flight.depart = "2027-05-24T12:00:00+09:00"
+
+    def add(at):
+        return schedule.add_item(s1, {"name": "해변 산책", "at": f"2027-05-24T{at}:00+09:00", "duration_min": 20}, NOW)
+
+    late = add("16:10")
+    assert "16:10에는 갈 수 없어요" in late.message and schedule.confirm_ask(late, "USR-1") == "그래도 이렇게 바꿀까요?"
+    flight.depart = "2027-05-24T17:00:00+09:00"
+    early = add("16:10")
+    assert "갈 수 없어요" not in early.message and "지각 위험이 있어요" in early.message
+    ok = add("21:55")
+    assert "갈 수 없어요" not in ok.message and schedule.confirm_ask(ok, "USR-1") == "이렇게 바꿀까요?"
 
 
 def test_stale_revision_changes_nothing(s1):
