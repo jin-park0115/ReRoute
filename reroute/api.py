@@ -459,6 +459,13 @@ def _gmail_news(s: dict, demo_key: str | None, mails=None, *, detected=(), plans
     _booking_sync(s, gmail_api.booking_notices(s, _gmail_mode(demo_key)))
 
 
+def _booking_card(suggestion: booking_sync.Suggestion) -> dict:
+    buttons = (["같은 예약이에요", "다른 예약이에요"] if suggestion.action == "same_item"
+               else ["앱 일정에 반영", "취소"])
+    return {"text": suggestion.text, "action": {"type": "booking_sync", "kind": suggestion.action},
+            "buttons": buttons}
+
+
 def _booking_sync(s: dict, notices: list) -> None:
     """예약 소식 → 판정 → 확인 카드(docs/schedule-sources-scenarios.md). 앱 일정은 승인할 때만 바뀐다.
     같은 예약에 새 소식이 오면 그 예약의 이전 카드는 닫는다(H1: 예전 카드를 승인해 옛 값이 들어가지 않게)."""
@@ -509,7 +516,7 @@ def _booking_sync(s: dict, notices: list) -> None:
             continue
         if not suggestion.needs_card:
             continue
-        card = {"text": suggestion.text, "action": {"type": "booking_sync", "kind": suggestion.action}}
+        card = _booking_card(suggestion)
         _save_chat_card(s, card, None)
         pending[card["card_id"]] = suggestion
         _say(s, "assistant", suggestion.text, card=card, external=True)
@@ -1742,7 +1749,7 @@ def _confirm_booking(s: dict, body) -> JSONResponse:
         s.setdefault("booking_declined", set()).add(booking_sync.key(suggestion))
         if suggestion.action == "same_item":
             follow = booking_sync.as_new(suggestion, s["state"])
-            next_card = {"text": follow.text, "action": {"type": "booking_sync", "kind": follow.action}}
+            next_card = _booking_card(follow)
             _save_chat_card(s, next_card, None)
             s["booking_suggestions"][next_card["card_id"]] = follow
             text += " " + follow.text
