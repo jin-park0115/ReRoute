@@ -173,7 +173,7 @@ def test_arrival_pushed_past_midnight_blocks_from_planned_day(at, blocked):
 
 def test_buffer_kept_when_travel_time_is_unknown(client):
     client.post("/options", json={"name": "buffer_min", "value": 30})
-    assert client.post("/items", json={"name": "점심", "at": "2027-05-26T14:00"}).status_code == 200  # 끝나는 시각을 모르면 시작을 기준으로 본다
+    assert client.post("/items", json={"name": "점심", "at": "2027-05-26T13:00"}).status_code == 200  # 14:00에 끝난다(기본 60분)
     for at, ok in (("2027-05-26T14:29", False), ("2027-05-26T14:30", True)):
         assert ("HAMDEOK-BEACH" in ids(client.get(URL, params={"at": at, "category": "sea"}))) is ok
         r = client.post("/items", json={"name": "함덕", "at": at, "place_id": "HAMDEOK-BEACH"})
