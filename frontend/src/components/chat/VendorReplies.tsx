@@ -22,16 +22,15 @@ export function VendorReplies({ items, tz, busy, onReplay }: {
         <div className="flex flex-wrap items-center gap-2">
           <strong>{item.name || '렌터카'}</strong>
           <Badge tone={VENDOR[status].tone}>{VENDOR[status].text}</Badge>
-          {id && <Badge tone="neutral">시연 기록</Badge>}
         </div>
         {at && <p>{waiting ? '회신 마감' : '확정 픽업'} · <time dateTime={at}>{dayLabel(at, tz).split(' · ')[0]} {hhmm(at, tz)}</time></p>}
         {id && waiting && (
           <>
-            <p className="sub">재생할 결과를 고르면 시연 시각이 해당 시점까지 이동해요. 실제 예약은 바뀌지 않아요.</p>
+            <p className="sub">체험용 여행이에요. 업체의 답을 골라 다음 상황을 볼 수 있어요. 실제 예약은 바뀌지 않아요.</p>
             <div className="flex flex-wrap gap-2">
               {outcomes.map(([key, label]) => (
                 <button key={key} type="button" disabled={busy} onClick={() => onReplay(id, key)}
-                  className="min-h-11 rounded-xl border border-field px-3 disabled:opacity-45">{label}</button>
+                  className="btn">{label}</button>
               ))}
             </div>
           </>

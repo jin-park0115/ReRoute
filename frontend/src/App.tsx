@@ -1,3 +1,4 @@
+import { Link2, MessageSquareText, Plus, RotateCcw, Route, SlidersHorizontal, Ticket } from 'lucide-react'
 import { useEffect, useEffectEvent, useState } from 'react'
 import { GmailNotice } from './components/bookings/GmailNotice'
 import { DemoPanel } from './components/common/DemoPanel'
@@ -14,7 +15,8 @@ import { ItineraryPage } from './pages/ItineraryPage'
 import { MessagesPage } from './pages/MessagesPage'
 import { OnboardingPage } from './pages/OnboardingPage'
 import { SettingsPage } from './pages/SettingsPage'
-import { API_URL, chooseTrip, getTrip, keepSlackTab, type OnboardingTrip, type TripSummary } from './services/api'
+import { API_URL, chooseTrip, getTrip, keepSlackTab, type OnboardingTrip, type SlackStatus, type TripSummary } from './services/api'
+import { ConnectHint, useConnectHint } from './components/chat/ConnectHint'
 import { TripMenu } from './components/common/TripMenu'
 import { personal } from './services/session'
 import { loadGmail, resumeBookings, resumeLegacyId } from './services/googleAuth'
@@ -27,13 +29,13 @@ const view = params.get('view')
 
 export default function App() {
   useEffect(keepSlackTab, [])
-  if (!demo && view !== 'routie' && view !== 'onboarding') return <FirstScreen />
+  if (!demo && view !== 'onboarding' && (view !== 'routie' || personal)) return <FirstScreen known={view === 'routie'} />
   return <ReplayHome startOnboarding={!demo && view === 'onboarding'} />
 }
 
 /** 첫 화면: 서버가 아직 온보딩 전이라고 하면 취향 설정(#167)부터, 아니면 루티.
  *  서버가 자고 있거나 꺼져 있으면 오래 기다리지 않고(5초) 루티를 연다 */
-function FirstScreen() {
+function FirstScreen({ known }: { known: boolean }) { // known: 온보딩을 마치고 루티를 바로 연 주소
   const [onboarding, setOnboarding] = useState(false)
   const [checked, setChecked] = useState(!API_URL)
   useEffect(() => {
@@ -41,13 +43,13 @@ function FirstScreen() {
     let active = true
     // 새로고침해도 서버의 Gmail 세션(처음 연결부터 55분)을 이어 받는다
     const mail = personal ? loadGmail().catch(() => undefined) : undefined
-    Promise.all([Promise.race([getTrip(), new Promise<null>((done) => { window.setTimeout(() => done(null), 5000) })]), mail]).then(([t]) => {
+    Promise.all([known ? null : Promise.race([getTrip(), new Promise<null>((done) => { window.setTimeout(() => done(null), 5000) })]), mail]).then(([t]) => {
       if (!active) return
       setOnboarding(!!t && needsOnboarding(t))
       setChecked(true)
     }, () => { if (active) setChecked(true) })
     return () => { active = false }
-  }, [])
+  }, [known])
   if (!checked) return <main className="mx-auto min-h-dvh max-w-[440px] bg-white px-[21px]"><Busy text="여행 준비를 하고 있어요" /></main>
   return <ReplayHome startOnboarding={onboarding} />
 }
@@ -63,6 +65,8 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
   const [legacyId, setLegacyId] = useState(resumeLegacyId)
   const [headerSlot, setHeaderSlot] = useState<HTMLSpanElement | null>(null)
   const [menu, setMenu] = useState(false)
+  const [linking, setLinking] = useState<Page | null>(null) // 연결 관리를 연 화면. 닫으면 그 화면으로 돌아간다
+  const [restartAsked, setRestartAsked] = useState(false)
   const [askBooking, setAskBooking] = useState(false)
   const [filling, setFilling] = useState<'connect' | 'add' | null>(null) // 루티 탭 안에서 일정을 채우는 중: 읽을 곳 고르기·직접 추가
   const [addFrom, setAddFrom] = useState<'chat' | 'itinerary'>('chat') // 직접 추가를 연 곳: '나중에 할게요'로 돌아간다
@@ -75,7 +79,14 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
     setPage(p)
     setLegacyId(undefined)
     setFilling(null)
+    setLinking(null)
     window.scrollTo(0, 0)
+  }
+  // 연결 시트는 감지 상태를 이어받는 루티 화면이 갖고 있어 그 위에 띄운다
+  const openConnections = () => {
+    if (!canLeave()) return
+    navigate('chat')
+    setLinking(page)
   }
 
   // 기록을 바꾸거나 처음부터 재생하면 화면 상태를 비운다(다른 시연의 편집·선택이 섞이지 않게)
@@ -136,9 +147,9 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
   }
 
   // 햄버거 메뉴에서 고른 여행으로 바꾼다. 예전 버전 여행은 예약을 다시 골라 새로 만든다
-  const pickTrip = async (t: TripSummary) => {
+  const pickTrip = async (t: TripSummary | string) => {
     if (!canLeave()) return
-    if (t.needs_reselection) {
+    if (typeof t !== 'string' && t.needs_reselection) {
       navigate('bookings')
       setLegacyId(t.id)
       return
@@ -146,31 +157,39 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
     try {
       const opened = await chooseTrip(t)
       r.sync(opened)
-      navigate('home')
+      navigate(typeof t === 'string' ? 'chat' : 'home')
       askTaste(opened)
     } catch (e) {
       toast(e instanceof Error ? e.message : '여행을 열지 못했어요.')
     }
   }
 
+  // Slack을 쓸 수 있는지는 루티 화면이 감지 상태를 읽어야 안다. 읽은 뒤에는 다른 화면에서도 기억한다
+  const [slack, setSlack] = useState<{ id?: string; status?: SlackStatus }>({})
+  const mine = r.personalTrip as OnboardingTrip | null
+  const slackHere = mine && slack.id === mine.instance_id ? slack.status : undefined
+  const { hint, missing } = useConnectHint(personal && !!API_URL && !demo ? mine && { ...mine, slack: slackHere ?? mine.slack } : null)
   const v = r.view
   const trip = r.load.status === 'ready' ? r.load.index.trip : null
   let body
-  if (page === 'bookings') body = <BookingsPage legacyId={legacyId} go={go} onCreate={(t) => { r.sync(t); askTaste(t) }} /> // 여행 기록과 따로 읽는다
+  if (page === 'bookings') body = <BookingsPage legacyId={legacyId} go={go} onCreate={(t) => { r.sync(t); askTaste(t) }} onAdd={r.view ? () => { go('chat'); setFilling('add') } : undefined} /> // 여행 기록과 따로 읽는다
   else if (r.load.status === 'loading') body = <Busy text="여행 정보를 불러오고 있어요" />
   else if (r.load.status === 'error') body = <ErrorState onRetry={r.retry} />
-  else if (!v || !trip) body = <EmptyState />
-  else if (r.busy) body = <Busy text={r.busy === 'rechecking' ? '승인 전에 최신 항공 정보를 다시 확인하고 있어요' : '새 소식이 일정에 주는 영향을 확인하고 있어요'} />
+  else if (!v || !trip) body = <EmptyState onStart={API_URL ? () => go('bookings') : undefined} />
+  else if (r.busy) body = <Busy text={r.busy === 'rechecking' ? '최신 항공 정보를 확인하고 있어요' : '바뀐 소식을 일정에 맞춰 보고 있어요'} />
   else {
     const props = { r, trip, go, demo }
     body = page === 'itinerary' ? <ItineraryPage {...props} toast={toast} onAdd={() => { go('chat'); setFilling('add'); setAddFrom('itinerary') }} />
       : page === 'messages' ? <MessagesPage {...props} toast={toast} edits={edits} setEdits={setEdits} />
         : page === 'alternatives' ? <AlternativesPage key={r.session} {...props} />
-          : page === 'chat' && filling === 'add' ? <AddItemPage {...props} onDone={(p) => { setAskBooking(false); go(p === 'chat' ? addFrom : p); setAddFrom('chat') }} />
-          : page === 'chat' && filling === 'connect' ? <ConnectPage go={go} onGmail={() => { setAskBooking(false); go('bookings') }} />
-          : page === 'chat' ? <ChatPage headerSlot={headerSlot} key={r.session} {...props} askBooking={askBooking}
+          : page === 'chat' && filling === 'add' ? <AddItemPage {...props} from={addFrom} onDone={(p) => { setAskBooking(false); go(p === 'chat' ? addFrom : p); setAddFrom('chat') }} />
+          : page === 'chat' && filling === 'connect' ? <ConnectPage go={go} onGmail={() => { setAskBooking(false); go('bookings') }}
+            onSlack={() => { setAskBooking(false); setFilling(null); setLinking('chat') }} />
+          : page === 'chat' ? <ChatPage headerSlot={headerSlot} key={r.session} {...props} askBooking={askBooking} linking={!!linking}
+            needsLink={missing} onSlack={setSlack} onLinked={() => { const back = linking; setLinking(null); if (back && back !== 'chat') navigate(back) }}
             onReselect={id => { go('bookings'); setLegacyId(id) }} onConnect={() => { setFilling('connect'); window.scrollTo(0, 0) }}
             onAdd={() => { setFilling('add'); setAddFrom('chat'); window.scrollTo(0, 0) }}
+            restartAsked={restartAsked} onRestartAsked={() => setRestartAsked(false)}
             onRestart={(t) => { setAskBooking(false); setTaste(t.traveler) }} onOpenTrip={askTaste} />
           : page === 'settings' ? <SettingsPage key={r.session} {...props} toast={toast} />
           : <HomePage {...props} />
@@ -179,7 +198,7 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
 
   if (taste && trip && v) {
     return (
-      <main className="mx-auto min-h-dvh max-w-[440px] bg-white px-[21px] min-[600px]:shadow-[0_0_55px_#173c431a] max-[370px]:px-3.5">
+      <main className="mx-auto min-h-dvh max-w-[440px] bg-white px-[21px] min-[600px]:shadow-[0_0_40px_#16252b0f] max-[370px]:px-3.5">
         {taste === 'checking' ? <Busy text="여행 준비를 하고 있어요" />
           : <OnboardingPage r={r} base={taste} onDone={(saved) => {
             // 예약으로 만든 여행은 이미 일정이 있으니 예약이 있는지 묻지 않고 일정을 보여 준다
@@ -195,17 +214,29 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
   }
 
   return (
-    <main className="mx-auto min-h-dvh max-w-[440px] bg-white px-[21px] pb-[calc(184px+env(safe-area-inset-bottom))] min-[600px]:shadow-[0_0_55px_#173c431a] max-[370px]:px-3.5">
+    <main className="mx-auto min-h-dvh max-w-[440px] bg-white px-[21px] pb-[calc(184px+env(safe-area-inset-bottom))] min-[600px]:shadow-[0_0_40px_#16252b0f] max-[370px]:px-3.5">
       {demo && <DemoPanel r={r} />}
-      <Header actionRef={setHeaderSlot} onHome={() => go('home')} onMenu={personal && API_URL ? () => setMenu(true) : undefined} onSettings={trip ? () => go('settings') : undefined}
-        onBookings={() => go('bookings')} />
-      {personal && !demo && page !== 'bookings' && page !== 'chat' && r.personalTrip?.gmail_monitor &&
+      <Header actionRef={setHeaderSlot} onHome={() => go('home')} onMenu={() => setMenu(true)}
+        onConnections={API_URL && trip && v && !demo && (page !== 'chat' || filling) ? openConnections : undefined} alert={missing} />
+      {personal && !demo && page !== 'bookings' && (page !== 'chat' || filling) && r.personalTrip?.gmail_monitor &&
         <GmailNotice key={r.personalTrip.instance_id} monitor={r.personalTrip.gmail_monitor}
-          compact={page === 'settings'} tripId={r.personalTrip.instance_id} onUpdate={r.busy ? undefined : r.sync} />}
-      {r.connectionError && <p role="alert" className="box text-warn">{r.connectionError}</p>}
+          compact quiet tripId={r.personalTrip.instance_id} onUpdate={r.busy ? undefined : r.sync} />}
+      {/* 끊긴 Gmail은 홈에서 위 안내가 이미 알린다 */}
+      {hint && trip && v && !filling && (page === 'chat' || (page === 'home' && hint.kind !== 'broken')) && <ConnectHint hint={hint} onOpen={openConnections} />}
+      {r.connectionError && <p role="alert" className="mb-3 rounded-2xl bg-warn-bg px-4 py-3 text-sm text-warn">{r.connectionError}</p>}
       {body}
       {bare && <BottomBar page={page} go={go} />}
-      {menu && <TripMenu current={r.personalTrip?.instance_id} onClose={() => setMenu(false)} onPick={pickTrip} />}
+      {menu && <TripMenu current={r.personalTrip?.instance_id} trips={personal && !!API_URL} onClose={() => setMenu(false)} onPick={pickTrip}
+        links={[
+          { icon: Ticket, label: '예약 불러오기', onClick: () => go('bookings') },
+          ...(API_URL && trip && v && !demo ? [{ icon: Plus, label: '일정 직접 추가', onClick: () => { if (!canLeave()) return; navigate('chat'); setFilling('add'); setAddFrom(page === 'chat' ? 'chat' : 'itinerary') } }] : []),
+          ...(v?.offer ? [{ icon: Route, label: '이동 방법 비교', onClick: () => go('alternatives') }] : []),
+          ...(v?.offer?.drafts.length ? [{ icon: MessageSquareText, label: '보낼 연락 문구', onClick: () => go('messages') }] : []),
+          ...(API_URL && trip && v && !demo ? [{ icon: Link2, label: 'Gmail·Slack 연결', onClick: openConnections }] : []),
+          ...(trip ? [{ icon: SlidersHorizontal, label: '여행 설정', onClick: () => go('settings') }] : []),
+          ...(API_URL && r.personalTrip && r.personalTrip.scenario_id !== 'custom' && !r.personalTrip.expires_at
+            ? [{ icon: RotateCcw, label: '체험 처음부터 다시 하기', onClick: () => { if (!canLeave()) return; navigate('chat'); setRestartAsked(true) } }] : []),
+        ]} />}
       {toastNode}
     </main>
   )

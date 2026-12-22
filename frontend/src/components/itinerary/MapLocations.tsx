@@ -56,27 +56,27 @@ export function MapLocations({ items, lookup }: { items: Item[]; lookup: ReturnT
   const hasPlaces = pending.some(i => results[i.id]?.choices?.length)
   const hasMissing = pending.some(i => !results[i.id]?.choices?.length && !results[i.id]?.maps_query)
   return <section className="mt-2 rounded-2xl bg-chip px-4 py-3 text-sm" aria-label="일정 위치 확인">
-    <p role="status" className="text-sub">{busy ? '지도에서 위치를 확인하고 있어요.'
-      : error ? '일부 위치를 확인하지 못했어요.'
-      : hasPlaces ? '일정에 맞는 장소를 골라 주세요.'
-      : hasMissing ? '위치를 확인할 수 없는 일정은 목록에만 표시해요.'
+    <p role="status" className="text-sub">{busy ? '장소 위치를 찾고 있어요.'
+      : error ? '일부 장소의 위치를 찾지 못했어요.'
+      : hasPlaces ? '맞는 장소를 골라 주세요.'
+      : hasMissing ? '위치를 찾지 못한 일정은 목록에만 보여 드려요.'
       : pending.length ? '해외 일정은 Google 지도에서 확인해 주세요.'
-      : '현재 화면에서만 위치를 표시해요.'}</p>
+      : '찾은 위치를 지도에 표시했어요.'}</p>
     {!!Object.keys(picked).length || hasPlaces
-      ? <p className="mt-1 text-xs text-sub">카카오 장소 검색 · 위치는 여행에 저장하지 않아요.</p> : null}
+      ? <p className="mt-1 text-xs text-sub">장소 검색 카카오</p> : null}
     {pending.map(i => {
       const result = results[i.id]
-      if (result?.maps_query) return <a className="mt-2 block rounded-xl bg-white p-3 font-bold text-primary"
+      if (result?.maps_query) return <a className="mt-2 block rounded-xl bg-white p-3 font-bold underline underline-offset-4"
         key={i.id} target="_blank" rel="noopener noreferrer" href={googleMapsUrl(result.maps_query)}>
-        {i.name || i.location} · Google 지도에서 열기 ↗</a>
+        {i.name || i.location} · Google 지도에서 열기</a>
       return result?.choices?.length ? <div className="mt-2" key={i.id}>
         <b>{i.name || i.location}</b>
         {result.choices.map((choice, n) => <button type="button" key={n} disabled={busy}
-          className="mt-1 block min-h-11 w-full rounded-xl bg-white p-2 text-left text-primary"
+          className="mt-1 block min-h-11 w-full rounded-xl bg-white px-3 py-2 text-left"
           onClick={() => choose(i.id, choice)}>{choice.label}</button>)}
       </div> : null
     })}
-    {!busy && (hasMissing || error) && <button type="button" className="mt-1 min-h-9 font-bold text-primary"
+    {!busy && (hasMissing || error) && <button type="button" className="mt-1 min-h-11 font-semibold underline underline-offset-4"
       onClick={retry}>위치 다시 찾기</button>}
   </section>
 }

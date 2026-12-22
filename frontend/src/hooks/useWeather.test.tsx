@@ -118,7 +118,7 @@ it('자동 요청이 실패하면 반복하지 않고 [다시 확인하기]로�
   expect(s.onTrip).toHaveBeenCalledTimes(1)
   expect(recommendWeather).toHaveBeenCalledTimes(2)
   expect(s.text()).toContain(card.title)
-  expect(s.text()).toContain('루티 추천')
+  expect(s.button('다른 걸로')).toBeTruthy()
 })
 
 it('[다른 걸로]는 적은 이유와 함께 다시 고르고, 기다리는 동안 비교 중이라고 알린다', async () => {
@@ -136,7 +136,7 @@ it('[다른 걸로]는 적은 이유와 함께 다시 고르고, 기다리는 �
   await s.settle()
   expect(recommendWeather).toHaveBeenCalledExactlyOnceWith(
     { trip_key: 'A', item_id: 'I1', key: 'K1', action: 'retry', feedback: '박물관은 별로야', card_id: 'C1' })
-  expect(s.text()).toContain('비교하고 있어요')
+  expect(s.text()).toContain('찾아보고 있어요')
 })
 
 it('승인하면 카드를 확정하고 새 여행을 넘기며, 409면 이유를 보이고 여행을 다시 읽는다', async () => {

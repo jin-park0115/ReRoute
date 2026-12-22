@@ -1,5 +1,5 @@
 import { DRAFT_ORDER } from '../components/common/labels'
-import { BottomBar, type PageProps } from '../components/common/ui'
+import { BackLink, BottomBar, type PageProps } from '../components/common/ui'
 import { DraftCard } from '../components/messages/DraftCard'
 
 type Edits = Record<string, string>
@@ -16,10 +16,11 @@ export function MessagesPage({ r, go, toast, edits, setEdits }: PageProps & {
   return (
     <>
       <div className="fade-in">
-        <h1>연락 초안</h1>
-        <p className="sub">내용을 편집하고 복사해 직접 보내세요. 앱에서 메시지를 보내지 않아요.</p>
+        <BackLink onClick={() => go('home')}>홈</BackLink>
+        <h1>보낼 문구</h1>
+        <p className="sub">복사해서 직접 보내 주세요. 앱이 대신 보내지는 않아요.</p>
         {!drafts.length && (
-          <div className="box"><b>지금 보낼 연락이 없어요</b><p className="sub">일정에 문제가 생기면 바로 쓸 문구를 준비해 드릴게요.</p></div>
+          <div className="py-16 text-center"><b className="text-base">지금은 보낼 문구가 없어요</b><p className="sub">일정이 바뀌면 바로 보낼 수 있게 준비해 드려요.</p></div>
         )}
         {drafts.map((d) => {
           const key = `${d.kind}-${d.text}`
@@ -27,7 +28,7 @@ export function MessagesPage({ r, go, toast, edits, setEdits }: PageProps & {
             onChange={(text) => setEdits((e) => ({ ...e, [key]: text }))} />
         })}
       </div>
-      <BottomBar page="messages" go={go} />
+      <BottomBar page="home" go={go} />
     </>
   )
 }

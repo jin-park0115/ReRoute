@@ -21,7 +21,7 @@ export function FlightChoice({ option: a, tz, items, required, selected, recomme
   const other = names(a.unconfirmed?.filter((id) => !required.includes(id)))
   return (
     <button type="button" aria-pressed={selected} disabled={!pending && !selected} onClick={select}
-      className={`mt-3 w-full rounded-[18px] border-2 p-4 text-left ${selected ? 'border-chosen bg-chosen-bg' : 'border-choice'} disabled:opacity-55`}>
+      className={`mt-3 w-full rounded-[18px] border-2 p-4 text-left ${selected ? 'border-chosen bg-chosen-bg' : 'border-choice'} disabled:opacity-60`}>
       <span className="flex items-center justify-between">
         <span className="flex items-center gap-2">
           {selected ? <CircleCheck className="text-chosen" size={20} aria-hidden /> : <Circle size={20} aria-hidden />}
@@ -36,12 +36,12 @@ export function FlightChoice({ option: a, tz, items, required, selected, recomme
           <span>{hhmm(a.airport_arrive, tz)} <small className="text-sm">공항 도착</small></span>
         </span>
       )}
-      <span className="mt-1 block text-sm font-normal text-sub">택시 직행 시 {hhmm(a.arrive, tz)} 숙소 도착 예상</span>
+      <span className="mt-1 block text-sm font-normal text-sub">택시로 바로 가면 {hhmm(a.arrive, tz)} 숙소 도착</span>
       <span className="mt-2 block text-sm tabular-nums">{altCost(a)}</span>
-      <span className="mt-3 grid gap-1 border-t border-choice pt-3 text-sm font-normal">
-        {!!a.kept?.length && <span>유지 가능 · {names(a.kept)}</span>}
-        {!!a.at_risk?.length && <span>위험 · {names(a.at_risk)}</span>}
-        {must && <span className="font-semibold"><Badge tone="warn">필수 일정 확인 필요</Badge> {must}</span>}
+      <span className="mt-3 grid gap-1 border-t border-field pt-3 text-sm font-normal">
+        {!!a.kept?.length && <span>그대로 갈 수 있어요 · {names(a.kept)}</span>}
+        {!!a.at_risk?.length && <span className="text-warn">늦을 수 있어요 · {names(a.at_risk)}</span>}
+        {must && <span className="font-semibold"><Badge tone="warn">꼭 지킬 일정 확인 필요</Badge> {must}</span>}
         {other && <span>확인 필요 · {other}</span>}
       </span>
     </button>

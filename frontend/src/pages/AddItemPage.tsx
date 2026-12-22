@@ -1,6 +1,6 @@
-import { ArrowLeft, Check, Coffee, Fish, Landmark, MapPin, Palette, ShoppingBag, Sparkles, Trees, Users, Utensils, Waves, type LucideIcon } from 'lucide-react'
+import { Check, Coffee, Fish, Landmark, MapPin, Palette, ShoppingBag, Sparkles, Trees, Users, Utensils, Waves, type LucideIcon } from 'lucide-react'
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { BottomBar, type PageProps } from '../components/common/ui'
+import { BackLink, BottomBar, type PageProps } from '../components/common/ui'
 import { addItem, API_URL, ApiError, getPlaceRecommendations, setOption } from '../services/api'
 import { INTERESTS } from '../services/onboarding'
 import { dayKey } from '../services/tripView'
@@ -12,6 +12,7 @@ export const PLACE_ICON: Record<PlaceCategory, LucideIcon> = {
 export const KINDS: { label: string; icon: LucideIcon; category?: PlaceCategory }[] = [
   ...INTERESTS.map(({ id, label }) => ({ label, icon: PLACE_ICON[id], category: id })), { label: '약속', icon: Users }, // 약속은 추천하지 않는다
 ]
+const PLACEHOLDER = '예: 제주시 협재해변 산책'
 const PRICE: Record<PriceTier, string> = { low: '1만 원 이하', mid: '3만 원 이하', high: '3만 원 넘게' }
 // 장소 취향(#297)은 온보딩이 아니라 장소를 고르는 이 화면에서 묻는다. 머무는 시간 90·60·30분
 const PACES: [PlaceTaste['pace'], string][] = [['slow', '느긋하게 90분'], ['normal', '보통 60분'], ['fast', '알차게 30분']]
@@ -44,13 +45,13 @@ export function TasteRow({ taste, busy, onPick }: {
 }) {
   const row = (name: keyof PlaceTaste, label: string, items: [string, string][]) => (
     <div role="group" aria-label={label} className="mt-3">
-      <p className="mb-1.5 text-xs font-bold text-sub">{label}</p>
+      <p className="mb-1.5 text-[13px] font-bold text-sub">{label}</p>
       <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${items.length}, minmax(0, 1fr))` }}>
         {items.map(([value, text]) => {
           const on = taste?.[name] === value
           return (
             <button key={value} type="button" aria-pressed={on} disabled={busy} onClick={() => !on && onPick(name, value)}
-              className={`min-h-10 rounded-xl px-1 text-[13px] break-keep ${on ? 'bg-chosen-bg font-bold text-chosen ring-2 ring-chosen' : 'bg-choice text-ink'}`}>
+              className={`min-h-11 rounded-xl px-1 text-[13px] break-keep ${on ? 'bg-chosen-bg font-bold text-chosen ring-2 ring-chosen' : 'bg-choice text-ink'}`}>
               {text}
             </button>
           )
@@ -76,12 +77,12 @@ export function PlaceList({ title, recs, info, picked, onPick }: { title: string
   )
   if (recs === 'failed') return <p role="status" className="mt-4 text-sm text-warn">추천을 불러오지 못했어요</p>
   if (!recs.length) return info?.need_area && !info.reason ? null
-    : <p role="status" className="sub mt-4 text-sm break-keep">{info?.reason ?? '자료 없음'} · 직접 입력해서 넣을 수 있어요</p>
+    : <p role="status" className="sub mt-4 text-sm break-keep">{info?.reason && info.reason !== '자료 없음' ? info.reason : '조건에 맞는 장소를 찾지 못했어요'} · 직접 입력해서 넣을 수 있어요</p>
   return (
     <div role="group" aria-label={title} className="mt-4 grid gap-2">
       <div>
         <p className="text-sm font-bold">{title}</p>
-        {info && <p className="sub mt-0.5 text-xs break-keep">{info.live
+        {info && <p className="sub mt-0.5 text-[13px] break-keep">{info.live
           ? `${info.area} 근처에서 ${info.total}곳을 찾아, 이 시각에 갈 만한 곳을 골랐어요. 장소·이동 카카오, 영업시간 Google`
           : `예시 장소 ${info.total}곳 중 시간과 예산이 맞는 ${info.available}곳에서 골랐어요`}</p>}
       </div>
@@ -93,10 +94,10 @@ export function PlaceList({ title, recs, info, picked, onPick }: { title: string
             className={`fade-in motion-reduce:animate-none! relative flex flex-col items-start rounded-2xl p-4 text-left ${on ? 'bg-chosen-bg text-chosen ring-2 ring-chosen' : 'bg-choice text-ink'}`}>
             {on && <Check size={18} strokeWidth={3} className="absolute top-4 right-4" aria-hidden />}
             <b className="text-base break-keep">{p.name}</b>
-            <small className="mt-0.5 flex items-center gap-1 text-xs text-sub"><MapPin size={12} aria-hidden />{p.location}</small>
-            <small className="mt-1 text-xs text-sub">머무는 시간 {p.duration_min}분 · {travel} · {p.price_tier ? PRICE[p.price_tier] : '가격 정보 없음'}</small>
-            {p.hours_known !== undefined && <small className="mt-1 text-xs text-sub">{!p.hours_known ? '영업시간 미확인' : p.opens ? `영업 ${p.opens}~${p.closes}` : '24시간 영업'}</small>}
-            {p.match && <small className="mt-1 text-xs font-bold text-chosen">관심사({p.match})와 맞아요</small>}
+            <small className="mt-0.5 flex items-center gap-1 text-[13px] text-sub"><MapPin size={12} aria-hidden />{p.location}</small>
+            <small className="mt-1 text-[13px] text-sub">머무는 시간 {p.duration_min}분 · {travel} · {p.price_tier ? PRICE[p.price_tier] : '가격 정보 없음'}</small>
+            {p.hours_known !== undefined && <small className="mt-1 text-[13px] text-sub">{!p.hours_known ? '영업시간 미확인' : p.opens ? `영업 ${p.opens}~${p.closes}` : '24시간 영업'}</small>}
+            {p.match && <small className="mt-1 text-[13px] font-bold text-chosen">관심사({p.match})와 맞아요</small>}
           </button>
         )
       })}
@@ -104,10 +105,9 @@ export function PlaceList({ title, recs, info, picked, onPick }: { title: string
   )
 }
 
-const field = 'min-h-[52px] w-full min-w-0 rounded-2xl border border-field bg-white px-4 text-base'
 
 /** 예약이 없을 때 일정을 직접 넣는다(#167). 겹치거나 지난 시각은 서버가 막고 이유를 알려 준다 */
-export function AddItemPage({ r, go, onDone }: PageProps & { onDone: (p: 'chat' | 'itinerary') => void }) {
+export function AddItemPage({ r, go, from, onDone }: PageProps & { from: 'chat' | 'itinerary'; onDone: (p: 'chat' | 'itinerary') => void }) {
   const v = r.view!
   const days = v.items.flatMap((i) => i.arrive ?? i.pickup_at ?? i.at ?? i.checkin_until ?? []).map((at) => dayKey(at, v.tz)).sort()
   const [kind, setKind] = useState('')
@@ -182,17 +182,16 @@ export function AddItemPage({ r, go, onDone }: PageProps & { onDone: (p: 'chat' 
   return (
     <>
       <div className="fade-in">
-        <button type="button" className="link flex min-h-11 items-center gap-1" onClick={() => go('chat')}><ArrowLeft size={18} aria-hidden /> 루티로</button>
-        <h1>무엇을 하고 싶어요?</h1>
-        <p className="sub">골라서 시간만 정하면 일정에 넣어 드려요.</p>
+        <BackLink onClick={() => onDone('chat')}>{from === 'chat' ? '루티' : '내 일정'}</BackLink>
+        <h1>어떤 일정을 넣을까요?</h1>
 
-        <form onSubmit={add}>
+        <form id="add-item" onSubmit={add}>
           <div role="group" aria-label="일정 종류" className="mt-5 grid grid-cols-3 gap-2">
             {KINDS.map(({ label, icon: Icon }) => {
               const on = kind === label
               return (
                 <button key={label} type="button" aria-pressed={on} onClick={() => { setKind(on ? '' : label); setEntry({ name: on ? '' : label }) }}
-                  className={`flex min-h-[68px] flex-col items-center justify-center gap-1.5 rounded-2xl text-[13px] ${on ? 'bg-chosen-bg text-chosen ring-2 ring-chosen' : 'bg-choice text-ink'}`}>
+                  className={`flex min-h-[72px] flex-col items-center justify-center gap-1.5 rounded-2xl text-[13px] ${on ? 'bg-chosen-bg text-chosen ring-2 ring-chosen' : 'bg-choice font-medium text-ink'}`}>
                   <Icon size={22} strokeWidth={1.8} aria-hidden />{label}
                 </button>
               )
@@ -206,9 +205,9 @@ export function AddItemPage({ r, go, onDone }: PageProps & { onDone: (p: 'chat' 
           {recommending && <TasteRow taste={taste} busy={saving} onPick={pickTaste} />}
           {askArea ? (
             <div className="mt-4">
-              <label className="text-sm font-bold">어느 지역에서 찾을까요?
+              <label className="text-sm font-semibold">어느 지역에서 찾을까요?
                 <input value={region} maxLength={40} placeholder="예: 부산 해운대" onChange={(e) => setRegion(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); findNear() } }} className={`${field} mt-2 font-normal`} />
+                  onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); findNear() } }} className="field mt-1.5" />
               </label>
               <button type="button" disabled={!region.trim()} onClick={findNear} className="mt-2 min-h-11 w-full rounded-2xl bg-choice text-sm font-bold disabled:opacity-45">이 지역에서 찾기</button>
             </div>
@@ -216,22 +215,19 @@ export function AddItemPage({ r, go, onDone }: PageProps & { onDone: (p: 'chat' 
             <button type="button" className="link mt-3 min-h-11 text-sm" onClick={() => setChanging(true)}>다른 지역에서 찾기</button>
           )}
           <PlaceList title={category ? `${kind} 추천` : '취향에 맞는 추천'} recs={recs} info={info} picked={entry.place_id} onPick={(p) => setEntry({ name: p.name, place_id: p.id })} />
-          <label className="mt-4 block text-sm font-bold">일정 이름
-            <input required maxLength={50} value={name} onChange={(e) => setEntry({ name: e.target.value })} placeholder="예: 제주시 협재해변 산책" aria-describedby="name-hint" className={`${field} mt-2 font-normal`} />
+          <label className="mt-6 block text-sm font-semibold">일정 이름
+            <input required maxLength={50} value={name} onChange={(e) => setEntry({ name: e.target.value })} placeholder={PLACEHOLDER} aria-describedby="name-hint" className="field mt-1.5" />
           </label>
-          <p id="name-hint" className="sub">야외 일정은 지역도 함께 적으면 날씨를 살펴 드려요.</p>
-          <div className="mt-4 grid grid-cols-2 gap-2.5">
-            <label className="text-sm font-bold">날짜
-              <input type="date" required min={days[0]} value={day} onChange={(e) => setDay(e.target.value)} className={`${field} mt-2 font-normal`} />
+          <p id="name-hint" className="sub">지역을 함께 적으면 날씨도 챙겨 드려요.</p>
+          <div className="mt-5 grid grid-cols-2 gap-2.5">
+            <label className="text-sm font-semibold">날짜
+              <input type="date" required min={days[0]} value={day} onChange={(e) => setDay(e.target.value)} className="field mt-1.5" />
             </label>
-            <label className="text-sm font-bold">시각
-              <input type="time" required value={time} onChange={(e) => setTime(e.target.value)} className={`${field} mt-2 font-normal`} />
+            <label className="text-sm font-semibold">시각
+              <input type="time" required value={time} onChange={(e) => setTime(e.target.value)} className="field mt-1.5" />
             </label>
           </div>
-          {error && <p role="alert" className="mt-3 text-sm text-warn">{error}</p>}
-          <button type="submit" disabled={busy || !name.trim()} className="mt-4 min-h-[52px] w-full rounded-2xl border border-primary text-primary disabled:opacity-45">
-            {busy ? '넣고 있어요' : '일정에 넣기'}
-          </button>
+          {error && <p role="alert" className="mt-4 rounded-2xl bg-warn-bg p-4 text-sm text-warn">{error}</p>}
         </form>
 
         <ul aria-live="polite" className="mt-5">
@@ -240,9 +236,11 @@ export function AddItemPage({ r, go, onDone }: PageProps & { onDone: (p: 'chat' 
           ))}
         </ul>
       </div>
-      <BottomBar page="chat" go={go} cta={added.length
-        ? <button type="button" className="primary" onClick={() => onDone('itinerary')}>{added.length}개 넣었어요 · 내 일정 보기</button>
-        : <button type="button" className="link min-h-11 w-full text-center" onClick={() => onDone('chat')}>나중에 할게요</button>} />
+      <BottomBar page={from} go={go} cta={<>
+        <button type="submit" form="add-item" disabled={busy || !name.trim()} className="primary">{busy ? '넣고 있어요' : '일정에 넣기'}</button>
+        <button type="button" className="link w-full text-center text-sub" onClick={() => onDone(added.length ? 'itinerary' : 'chat')}>
+          {added.length ? `${added.length}개 넣었어요 · 내 일정 보기` : '나중에 할게요'}</button>
+      </>} />
     </>
   )
 }

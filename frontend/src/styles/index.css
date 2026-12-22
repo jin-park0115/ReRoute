@@ -7,8 +7,8 @@
   --color-primary: #006f62;
   --color-link: #007365;
   --color-ink: #152c36;
-  --color-sub: #587079;
-  --color-mute: #687d85;
+  --color-sub: #546c75;
+  --color-mute: #61757d;
   --color-page: #e6ecec;
   --color-surface: #f3f7f7;
   --color-chip: #eff5f5;
@@ -16,15 +16,18 @@
   --color-icon: #315465;
   --color-line: #edf1f2;
   --color-field: #cddadc;
-  --color-warn-bg: #fff0e8;
-  --color-warn: #a53d1e;
+  --color-input: #84949a;
+  --color-warn-bg: #fff0f0;
+  --color-warn: #d02b35;
+  --color-alert-bg: #ffe7e7;
+  --color-alert: #d02b35;
   --color-ok-bg: #e2f6ee;
   --color-ok: #09755f;
   --color-hero: #ffebd6;
   --color-hero-old: #735f56;
   --color-choice: #e3ebec;
   --color-chosen-bg: #edfaf6;
-  --color-chosen: #008571;
+  --color-chosen: #007a68;
   --color-toast: #15343c;
 }
 
@@ -33,25 +36,44 @@
     margin: 0;
     background: var(--color-page);
     color: var(--color-ink);
-    font: 15px/1.5 var(--font-sans);
-    letter-spacing: -0.45px;
+    font: 0.9375rem/1.5 var(--font-sans);
+    letter-spacing: -0.03em;
     word-break: keep-all;
+    overflow-wrap: break-word;
     -webkit-tap-highlight-color: transparent;
   }
   button, textarea { font: inherit; color: inherit; letter-spacing: inherit; }
   button { cursor: pointer; font-weight: 700; }
   button:not(:disabled):active { transform: scale(.98); }
   button:disabled { cursor: not-allowed; }
-  h1 { font-size: 25px; font-weight: 700; letter-spacing: -1.3px; line-height: 1.36; }
-  h2 { font-size: 18px; font-weight: 700; letter-spacing: -.8px; margin: 23px 0 6px; }
+  h1 { font-size: 1.5625rem; font-weight: 700; letter-spacing: -.052em; line-height: 1.36; }
+  h2 { font-size: 1.125rem; font-weight: 700; letter-spacing: -.044em; margin: 23px 0 6px; }
   :focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; border-radius: 6px; }
 }
 
 @layer components {
-  .sub { color: var(--color-sub); font-size: 13px; margin-top: 5px; }
+  .sub { color: var(--color-sub); font-size: 0.8125rem; margin-top: 5px; }
   .box { background: var(--color-surface); border-radius: 18px; padding: 17px; margin-top: 16px; }
-  .box > summary { cursor: pointer; font-weight: 700; font-size: 14px; min-height: 24px; }
-  .link { color: var(--color-link); font-size: 14px; padding: 12px 0; min-height: 44px; text-align: left; }
+  /* 루티가 먼저 알리는 중요한 소식(결항·지연·놓칠 일정). 흰 바탕에 코랄 테두리로 띄우고, 코랄은 표시와 꼭 볼 말에만 쓴다 */
+  .alert {
+    --color-warn: var(--color-alert); --color-primary: var(--color-alert);
+    background: white; border: 1.5px solid #ffc5c6; border-radius: 18px; padding: 16px; margin-top: 16px; box-shadow: 0 6px 18px #ff5a6420;
+  }
+  .alert .box { background: none; padding: 0; margin: 0; }
+  .box > summary { cursor: pointer; font-weight: 600; font-size: 0.875rem; min-height: 24px; }
+  /* 본문에 접혀 있는 근거: 상자 없이 한 줄 */
+  .fold { margin-top: 8px; }
+  .fold > summary {
+    display: flex; min-height: 44px; cursor: pointer; align-items: center; gap: 4px; list-style: none;
+    color: var(--color-sub); font-size: 0.8125rem; font-weight: 500;
+  }
+  .fold > summary::-webkit-details-marker { display: none; }
+  .fold > summary::after {
+    content: ""; width: 7px; height: 7px; margin: -3px 0 0 5px; border: solid currentColor; border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg); transition: transform 150ms;
+  }
+  .fold[open] > summary::after { transform: rotate(225deg); margin-top: 4px; }
+  .link { color: var(--color-ink); font-size: 0.875rem; padding: 12px 0; min-height: 44px; text-align: left; }
   .badge {
     display: inline-block; flex: none; white-space: nowrap; border-radius: 8px; padding: 4px 8px;
     font-size: 12px; font-weight: 700; color: var(--color-warn); background: var(--color-warn-bg);
@@ -62,7 +84,33 @@
     width: 100%; min-height: 52px; border-radius: 16px; padding: 16px; font-size: 16px;
     background: var(--color-primary); color: white; transition: background-color 200ms;
   }
-  .primary:disabled { background: #b8c7c9; }
+  .primary:disabled { background: #dbe4e5; color: #51656c; }
+  /* 카드 안 버튼: 하나만 초록(btn-main), 나머지는 옅은 회색(btn) */
+  .btn, .btn-main {
+    display: inline-flex; min-height: 44px; align-items: center; justify-content: center; gap: 6px;
+    border-radius: 12px; padding: 8px 16px; font-size: 0.875rem; font-weight: 700; text-align: center;
+    transition: background-color 150ms;
+  }
+  .btn { background: white; color: var(--color-ink); border: 1px solid var(--color-field); }
+  .btn:enabled:hover { background: var(--color-surface); }
+  .btn-main { background: var(--color-primary); color: white; }
+  .btn:disabled, .btn-main:disabled { opacity: .5; }
+  .field {
+    display: block; width: 100%; min-width: 0; min-height: 44px; border: 1px solid var(--color-input); border-radius: 12px;
+    background: white; padding: 0 12px; font-size: 1rem; font-weight: 400; color: var(--color-ink);
+  }
+  .field:focus-visible { border-color: var(--color-primary); outline: 2px solid var(--color-primary); outline-offset: -2px; border-radius: 12px; }
+  .switch {
+    position: relative; flex: none; width: 50px; height: 30px; cursor: pointer; appearance: none; border-radius: 999px;
+    background: var(--color-input); transition: background-color 150ms;
+  }
+  .switch::before {
+    content: ""; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: white; transition: transform 150ms;
+  }
+  .switch:checked { background: var(--color-primary); }
+  .switch:checked::before { transform: translateX(20px); }
+  .switch:disabled { opacity: .5; }
+  .switch:focus-visible { border-radius: 999px; }
   .fade-in { animation: fade-in 200ms ease-out; }
 }
 
@@ -121,6 +169,17 @@
 /* 루티 캐릭터: 시트의 칸 넘기기와 따로, 몸 전체가 천천히 둥실거린다 */
 .routie-float { animation: routie-float 3.2s ease-in-out infinite; cursor: pointer; }
 @keyframes routie-float { 50% { transform: translateY(-4px); } }
+/* 급한 소식 말풍선: 처음 뜰 때 불빛만 세 번 천천히 깜빡이고 멈춘다 */
+.siren { transform-origin: left bottom; animation: siren-pop 320ms cubic-bezier(.3, 1.4, .6, 1); }
+.siren-leave { animation: siren-leave 260ms ease-in forwards; }
+.siren-light { animation: siren-light 900ms ease-in-out 200ms 3; }
+@keyframes siren-pop { from { opacity: 0; transform: scale(.6); } }
+@keyframes siren-leave { to { opacity: 0; transform: scale(.8); } }
+/* 닫은 안내 카드는 접히며 사라진다 */
+.shutter { display: grid; grid-template-rows: 1fr; transition: grid-template-rows 260ms ease, opacity 200ms ease; }
+.shutter > * { min-height: 0; overflow: hidden; }
+.shutter-down { grid-template-rows: 0fr; opacity: 0; }
+@keyframes siren-light { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .routie-float { animation: none !important; } }
 
 @media (prefers-reduced-motion: reduce) {
