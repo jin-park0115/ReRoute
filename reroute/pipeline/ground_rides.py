@@ -9,10 +9,11 @@ from reroute.pipeline.airport_taxi import AIRPORTS, arrival_code
 from reroute.tools import calc
 from reroute.tools.flight_match import resolve_flight
 from reroute.tools.timeutil import as_utc, parse_aware
-from reroute.types import Event, TripState
+from reroute.types import Event, Impact, TripState
 
 EXIT_MIN = {"baggage_min_checked": 20, "baggage_min_none": 10}  # 예상값: 제주 예제와 같다(사용자 결정). 화면에 '예상값'으로 밝힌다
-ENTRY_MIN = 45  # 예상값: 국제선 입국심사. ICAO 권고 상한이고 인천공항 실측이 아니다(붐비면 80분 넘게 걸린 보도도 있다)
+# 국제선은 ICAO가 입국 절차 전체의 처리 목표로 제시한 45분을 위 시간에 더한다. 합계 65분/55분은 보수적으로 잡은 예상값이고 실측이 아니다
+ENTRY_MIN = 45
 
 
 def _asked(state: TripState, event: Event) -> tuple[TripState, Event | None]:
@@ -47,6 +48,15 @@ def refresh(state: TripState, event: Event) -> None:
         for key, value in missing.items():
             setattr(booked, key, value)
         booked.baggage_assumed = True
+
+
+DEPARTED = "공항 출발 예상 시각이 지나 이동편을 추천하지 않아요. 지금 위치에서 이동 방법을 확인해 주세요."
+
+
+def departed(impact: Impact) -> bool:
+    """공항 출발 예상 시각이 실제 현재 시각보다 앞인지. 모르면 False."""
+    leave = impact.new_times.get("airport_exit") or impact.new_times.get("if_bag.airport_exit")
+    return bool(leave) and as_utc(leave) < routes.clock()
 
 
 def _options(state: TripState, event: Event, flight, known: list[dict]) -> list[dict]:

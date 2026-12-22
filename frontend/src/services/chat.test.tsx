@@ -746,6 +746,12 @@ it('Gmail 여행은 조회한 이름과 요금을 보여 주고 서버 제안을
   expect(merged.run.log[0].at_risk).toEqual(first.shown.impact!.at_risk)
   for (const text of [why.title, '추가 예산 30,000원 · 환승 2회까지', '17분', '9,500원', '대중교통', '요금 미확인', '택시로 일정에 반영하기']) expect(html).toContain(text)
   expect(html).not.toContain('NaN')
+  // 출발 시각이 지나 만료된 제안은 다시 고를 수 없다
+  const last = { after_event: 'API-1', decision: 'hold', reason: '공항 출발 예상 시각이 지나', llm_calls: 0, shown: { ...first.shown, alternatives: [], drafts: [], impact: null } }
+  const gone = mergeTrip(s1, 0, { ...trip, proposals: [{ ...proposal, status: 'expired' }], steps: [...trip.steps, last] } as unknown as ServerTrip, true)!
+  const expired = deriveView(gone.run, gone.pos, index.trip)
+  expect(expired).toMatchObject({ stage: 'withdrawn', offer: null })
+  expect(expired.last?.reason).toContain('출발 예상 시각이 지나')
 })
 
 it('개인 Gmail 지연 메일은 영향 계산을 보류해도 홈에서 예정대로라고 하지 않는다', () => {

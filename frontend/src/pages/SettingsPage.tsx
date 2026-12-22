@@ -40,7 +40,7 @@ function nowText(t: OnboardingTrip, trip: Trip) {
   const p = t.proposals.at(-1)
   const id = p?.status === 'rejected' ? t.preferences_log.at(-1)?.chosen : p?.alternative_id
   const name = id && (trip.alternatives.find((a) => a.id === id)?.name ?? id.replace('ALT-FLIGHT-', ''))
-  if (!p || p.status === 'withdrawn' || !name) return { label: '지금 추천', name: '없음', note: '지금 추천할 이동 방법이 없어요.' }
+  if (!p || p.status === 'withdrawn' || p.status === 'expired' || !name) return { label: '지금 추천', name: '없음', note: '지금 추천할 이동 방법이 없어요.' }
   return p.status === 'pending_approval' ? { label: '이 설정으로 추천해요', name, note: '설정을 바꿔 저장하면 추천을 다시 계산해요.' }
     : { label: '이미 정한 이동 방법', name, note: '설정을 바꿔도 이미 정한 방법은 그대로예요.' }
 }

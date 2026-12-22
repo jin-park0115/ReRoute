@@ -223,7 +223,7 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
     const created = offerStep.proposals.findLast((p) => (p.source_event_id ?? p.proposal_id.replace(/^PRP-/, '')) === offerStep.after_event)
       ?? offerStep.proposals.findLast((p) => !before.some((q) => q.proposal_id === p.proposal_id))
     const proposal = (created && snap.proposals.find((p) => p.proposal_id === created.proposal_id)) ?? null
-    if (proposal?.status !== 'withdrawn') {
+    if (proposal?.status !== 'withdrawn' && proposal?.status !== 'expired') {
       offer = {
         alternatives: offerStep.shown.alternatives,
         drafts: offerStep.shown.drafts,
@@ -268,7 +268,7 @@ export function deriveView(run: Run, pos: number, trip: Trip): TripView {
     }
   }
 
-  const withdrawn = snap.proposals.some((p) => p.status === 'withdrawn') && !offer
+  const withdrawn = snap.proposals.some((p) => p.status === 'withdrawn' || p.status === 'expired') && !offer
   const stage: Stage = question ? 'question'
     : status === 'approved' ? 'approved'
       : status === 'rejected' ? 'rejected'

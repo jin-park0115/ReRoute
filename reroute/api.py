@@ -78,7 +78,7 @@ from reroute.pipeline.gmail import read_folder
 from reroute.pipeline.gmail_flow import _unrecorded, decide
 from reroute.pipeline.gmail_flow import agent_lock as _LOCK
 from reroute.pipeline.runner import snapshot
-from reroute.pipeline.state import withdraw
+from reroute.pipeline.state import find_proposal, move, withdraw
 from reroute.tools import calc, first_pick, followup, policy, schedule, weather
 from reroute.tools.alternatives import find_alternatives, no_meeting_route
 from reroute.tools.booking_trip import build_trip
@@ -310,6 +310,24 @@ def _decide(s: dict, event: Event, state: TripState, gate: dict) -> Decision:
     return agent.run(event, state, s["mode"])
 
 
+def _expired_ride(s: dict, event: Event) -> Decision | None:
+    """출발 시각이 지난 이동편을 승인하거나 대신 고르면 제안을 만료하고 보류한다. 버튼과 채팅 승인이 모두 지난다."""
+    if not s.get("gmail") or not (event.type == "user_approved" or getattr(event, "chosen_instead", None)):
+        return None
+    proposal = find_proposal(s["state"], event.proposal_ref)
+    if not proposal or proposal.alternative_id.startswith("ALT-FLIGHT-"):
+        return None
+    if proposal.status == "expired":  # 다시 눌러도 같은 이유로 답한다
+        return Decision(decision="hold", reason=ground_rides.DEPARTED)
+    if proposal.status != "pending_approval":
+        return None
+    notice = s["events"].get(proposal.source_event_id)
+    if not notice or not ground_rides.departed(calc.propagate_delay(s["state"], notice)):
+        return None
+    move(proposal, "status", "expired")
+    return Decision(decision="hold", reason=ground_rides.DEPARTED)
+
+
 def _process(s: dict, event: Event, *, personal=False, saved_plan=None) -> Decision:
     """runner.replay의 이벤트 한 건 처리와 같은 순서: 동행 채널 필터 / 관문 → 에이전트."""
     # shortcut: runner.replay 루프 안의 분기를 옮겨 둠, runner에 '이벤트 한 건 처리' 함수가 생기면 그걸 부른다
@@ -369,7 +387,7 @@ def _process(s: dict, event: Event, *, personal=False, saved_plan=None) -> Decis
             for p in pending_for_flight(event, state):
                 withdraw(state, p.proposal_id)
         try:
-            d = _decide(s, event, state, gate)
+            d = _expired_ride(s, event) or _decide(s, event, state, gate)
         except CacheMiss:  # 녹화 재생인데 이 이벤트의 녹화가 없다(X3d): 요청 전체를 실패시키지 않고 이 이벤트만 보류
             d = Decision(decision="hold", reason="녹화된 모델 응답이 없어 보류해요(유료 호출 없음)")
         except agent.provider_errors():  # 모델 제공자 오류·시간 초과(X8): 이 이벤트만 보류
@@ -2058,10 +2076,9 @@ def _recalculate(s: dict, affected: set[str] | None = None) -> None:
                     d.reason += f" · {choice.reason}"
                     d.proposal.source_event_id = source
                     d.proposal.rental_item_ids = [x.item_id for x in d.drafts if x.kind == "vendor_request"]
-        if s.get("gmail") and not d.proposal and d.decision != "silent_no_impact" and d.impact:
-            left = d.impact.new_times.get("airport_exit") or d.impact.new_times.get("if_bag.airport_exit")
-            if left and left < ground_rides.routes.clock():
-                d.reason = "공항 출발 예상 시각이 지나 이동편을 추천하지 않아요. 지금 위치에서 이동 방법을 확인해 주세요."
+        if (s.get("gmail") and not d.proposal and d.decision != "silent_no_impact" and d.impact
+                and ground_rides.departed(d.impact)):
+            d.reason = ground_rides.DEPARTED
         unavailable = s.setdefault("unavailable", set())
         if d.proposal:
             if private or affected is not None or any(p.proposal_id == d.proposal.proposal_id for p in state.proposals):

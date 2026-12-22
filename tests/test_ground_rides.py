@@ -1,4 +1,5 @@
 """Gmail 여행의 지연 추천: 실제 조회한 택시·대중교통만 후보로 쓴다. 외부 지도는 가짜로 바꾼다."""
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 
 import pytest
@@ -214,6 +215,41 @@ def test_departed_ride_is_not_recommended_again(rides, monkeypatch, clock, left)
     assert bool(pending) == bool(s["state"].alternatives) == bool(step["shown"]["alternatives"]) == left
     assert ("출발 예상 시각이 지나" in step["reason"]) != left
     assert len(rides[1]) == 2
+
+
+@pytest.mark.parametrize("path", ["approve", "chat", "other"])
+@pytest.mark.parametrize(("clock", "ok"), [("20:50", True), ("20:51", False), ("21:55", False)])
+def test_departed_ride_cannot_be_approved(rides, monkeypatch, path, clock, ok):
+    s = session(trip())
+    api._process(s, delay())
+    proposal = s["state"].proposals[-1]
+    ref = proposal.proposal_id
+    s["alerts"] = [{"status": "open", "kind": "risk", "proposal_id": ref, "event_id": "EVT-mail"}]
+    s["cards"]["C"] = {"text": "", "buttons": [], "action": {"type": "user_approved", "proposal_ref": ref}}
+    monkeypatch.setattr(api, "_session", lambda *a, **k: nullcontext(s))
+    monkeypatch.setattr(api, "_trip", lambda s: {})  # 저장된 여행의 화면 정보는 이 테스트와 무관하다
+    monkeypatch.setattr(routes, "clock", lambda: AT(f"2027-01-15T{clock}:00+09:00"))
+    monkeypatch.setenv("REROUTE_MODE", "cached")
+    url, body = {"approve": ("/approve", {"proposal_id": ref}), "chat": ("/chat/confirm", {"card_id": "C", "ok": True}),
+                 "other": ("/reject", {"proposal_id": ref, "reason": "custom", "chosen_instead": "ALT-TAXI"})}[path]
+    client = TestClient(api.app)
+    answer = client.post(url, json=body)
+    assert answer.status_code == (200 if ok else 409)
+    assert proposal.status == ("rejected" if path == "other" else "approved") if ok else proposal.status == "expired"
+    assert ("출발 예상 시각이 지나" in answer.text) != ok
+    assert s["alerts"][0]["status"] == "cleared"
+    if not ok:
+        assert not s["state"].preferences_log and len(rides[1]) == 2
+        again = client.post("/approve", json={"proposal_id": ref})
+        assert again.status_code == 409 and "출발 예상 시각이 지나" in again.text
+
+
+def test_departed_recommendation_can_still_be_rejected(rides, monkeypatch):
+    s = session(trip())
+    api._process(s, delay())
+    monkeypatch.setattr(routes, "clock", lambda: AT("2027-01-15T21:55:00+09:00"))
+    d = api._user_event(s, "user_rejected", proposal_ref=s["state"].proposals[-1].proposal_id, reason="custom", chosen_instead=None)
+    assert d.decision == "record_rejection"
 
 
 @pytest.mark.parametrize(("airport", "origin", "minutes", "label"), [
