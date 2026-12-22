@@ -828,3 +828,24 @@ def test_sensitive_scenario_run_records_keep_no_number(gemma, monkeypatch, tmp_p
     assert {line["event_id"]: line["decision"] for line in out["log"]}["EVT-E38-2"] == "change_proposed"
     for path in (out["path"], out["path"].with_suffix(".state.json")):
         assert "1234-5678" not in path.read_text(encoding="utf-8"), path.name
+
+
+@pytest.mark.parametrize("text,label,decision,after", [
+    # 확정했다는 말을 부정함, 전해 들은 항공 소식, 말한 사람 혼자의 약속: 모델이 확정이라 읽어도 확정하지 않는다
+    ("저녁 약속 8시로 확정된 거 아니야", L("confirmed", "APT-1", "05-24 20:00", "8시로 확정된", "확정된 거 아니야"), "change_proposed", None),
+    ("비행기 9시로 바꿨대, 저녁 약속은 그대로", L("confirmed", "FLT-1", "05-24 21:00", "9시로", "바꿨대"), "change_proposed", None),
+    ("나 저녁 약속 취소했어. 이제 너희랑 놀 수 있어", L("confirmed", "APT-1", "취소", "저녁 약속 취소했어", "취소했어"),
+     "clue_only_unverified", None),
+    # "10분 전"은 그 시각에서 뺀다. 70분은 없는 분이다
+    ("약속 8시 15분 전으로 미루자", L("proposed", "APT-1", None, "8시 15분 전으로"), "change_proposed", "19:45"),
+    ("저녁 약속 7시 10분 전으로 당기자", L("proposed", "APT-1", None, "7시 10분"), "change_proposed", "18:50"),
+    ("저녁 약속 8시 70분 전으로 하자", L("proposed", "APT-1", None, "8시 70분 전으로"), "change_proposed", None),
+])
+def test_not_settled_and_minutes_before(gemma, text, label, decision, after):
+    gemma["label"] = label
+    d, _ = _run(text)
+    assert d.decision == decision
+    if after:
+        assert f"{d.schedule_change.after:%H:%M}" == after
+    if "70분" in text:
+        assert d.schedule_change.after is None

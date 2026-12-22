@@ -23,6 +23,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
 
+from reroute.tools import clock
 from reroute.tools.loader import DATA, ROOT, load_trip_state
 from reroute.tools.timeutil import local_time
 from reroute.types import Event, TripState
@@ -228,7 +229,7 @@ def flight_booking(mail: Mail, tz: str, *, read=None) -> dict | None:
 
 
 def _booking_rule(mail: Mail, tz: str) -> dict | None:
-    text = reply_text(mail.text)
+    text = _24h(reply_text(mail.text))
     route = re.search(r"편명:\s*([A-Z0-9]{2}\d{3,4})\s+[^()]+\(([A-Z]{3})\)\s*→\s*[^()]+\(([A-Z]{3})\)", text)
     if not route:
         return None
@@ -245,16 +246,8 @@ def _booking_rule(mail: Mail, tz: str) -> dict | None:
 
 
 def _24h(text: str) -> str:
-    """'오후 6:00'·'6:00 PM'을 '18:00'으로. 시각은 코드가 해석한다."""
-    def ko(m):
-        h = int(m[2]) % 12 + (12 if m[1] == "오후" else 0)
-        return f"{h:02d}:{m[3]}"
-
-    def en(m):
-        h = int(m[1]) % 12 + (12 if m[3].lower() == "pm" else 0)
-        return f"{h:02d}:{m[2]}"
-    text = re.sub(r"(오전|오후)\s*(\d{1,2}):(\d{2})", ko, text)
-    return re.sub(r"\b(\d{1,2}):(\d{2})\s*([AaPp][Mm])\b", en, text)
+    """'오후 6:00'·'6:00 PM'·'오후 6시'를 '18:00'으로. 시각은 코드가 해석한다."""
+    return clock.hhmm(text)
 
 
 def _row_time(label: re.Pattern, lines: list[str]) -> str | None:

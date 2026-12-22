@@ -146,6 +146,7 @@ class Delay(BaseModel, extra="forbid"):
     reported_at: AwareDatetime
     minutes: int
     arrival: AwareDatetime
+    item_id: str | None = None  # 신고했을 때의 첫 일정
 
 
 class PlaceBefore(BaseModel, extra="forbid"):

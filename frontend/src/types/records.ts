@@ -96,7 +96,7 @@ export interface Item {
 
 export interface Proposal { source_event_id?: string; proposal_id: string; alternative_id: string; status: ProposalStatus }
 
-export interface Impact { at_risk: string[]; calc_steps: string[]; new_times: Record<string, IsoTime> }
+export interface Impact { at_risk: string[]; calc_steps: string[]; new_times: Record<string, IsoTime>; unconfirmed?: string[] }
 export interface WeatherAdvice {
   // S25 등 기존 녹화에는 기상별 판정 필드가 없다.
   suggested_wind_ms?: number | null
@@ -161,7 +161,7 @@ export interface Alternative {
 
 export interface Draft { kind: DraftKind; text: string; citations: Citation[]; needs_vendor_confirmation: boolean }
 
-export interface DelayImpact { at_risk: string[]; unconfirmed: string[] }
+export interface DelayImpact { at_risk: string[]; unconfirmed: string[]; maybe?: string[] }
 
 export interface Snapshot {
   approved_ride?: {

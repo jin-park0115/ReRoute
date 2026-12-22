@@ -126,7 +126,7 @@ def test_severe_correction_blocks_an_open_card(monkeypatch):
     monkeypatch.setattr(api, "_mode", lambda _: "cached")
     client = TestClient(api.app)
     trip = client.post("/reset", json={"scenario_id": "S27"}).json()
-    response = client.post("/chat", json={"text": "애월 해안 산책 10시로 바꿔줘"}).json()
+    response = client.post("/chat", json={"text": "애월 해안 산책 오전 10시로 바꿔줘"}).json()
     card = response["card"]
     _, (event,) = load_scenario_inputs("S27")
     event.forecast["issued_at"] = "2027-05-25T09:02:00+09:00"

@@ -160,7 +160,7 @@ def inputs(event, state, gate):
         return
     cancelled = event.type == "flight_cancelled"
     if not gate["pass"] and not (gate["decision"] == "hold" and (
-            cancelled or gate["reason"] == "공항 수하물 소요 시간 확인 필요")):
+            cancelled or gate["reason"] == calc.BAGGAGE_UNKNOWN)):
         return
     flight = resolve_flight(state, event)
     proof = evidence(event)

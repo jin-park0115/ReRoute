@@ -7,7 +7,7 @@ import { BottomBar, Evidence, Line, type LineProps, type PageProps } from '../co
 import { HeroCarousel } from '../components/home/HeroCarousel'
 import { FlightNotice, flightNotices, flightStatus, Priority } from '../components/bookings/GmailNotice'
 import { deriveAlerts, itemTime, missedItems, needsNewTime, nextItem, openAlerts } from '../services/alerts'
-import { activeWeather, allMissCheckin, altName, dayKey, dayLabel, delayWarning, hhmm, minutesBetween, when, type Trip, type TripView } from '../services/tripView'
+import { activeWeather, allMissCheckin, altName, dayKey, dayLabel, delayWarning, exitUnknown, hhmm, minutesBetween, when, type Trip, type TripView } from '../services/tripView'
 import type { Item } from '../types/records'
 
 const HEAD: Record<TripView['stage'], (v: TripView, trip: Trip) => [string, string]> = {
@@ -116,7 +116,8 @@ export function HomePage({ r, trip, go, demo }: PageProps) {
   const hasRisk = !!v.impact?.at_risk.length
   const marked = hasRisk || !!Object.keys(monitor?.notice?.warnings ?? {}).length // 아래 일정 줄마다 주의가 붙는다
   const weatherOnly = hasWeather && v.stage === 'normal' && !hasRisk && !needsDelayFollowup && !mailChange && !mail?.unclear
-  const taxiHelp = v.stage === 'normal' && hasRisk && !mail?.cancelled && Object.keys(r.personalTrip?.taxi_airports ?? {}).length
+  // 공항에서 나오는 시간을 몰라 확실히 늦는 일정만 찾은 경우에는 택시 견적보다 메일의 새 도착 시각과 우선 조치를 먼저 보여 준다
+  const taxiHelp = v.stage === 'normal' && hasRisk && !exitUnknown(v.impact, v.items) && !mail?.cancelled && Object.keys(r.personalTrip?.taxi_airports ?? {}).length
   const [title, sub] = needsDelayFollowup
     ? [mailTitle ?? '지각 영향으로\n확인할 일정이 있어요', '루티에서 남은 일정과 다음 조치를 확인해 주세요.']
     : noMeetingRoute
