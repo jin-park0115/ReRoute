@@ -1,7 +1,7 @@
 """날씨 추천: 외부 예보·지도·모델은 모두 가짜다."""
 
 from datetime import UTC, datetime, timedelta
-from threading import Thread
+from threading import Barrier, Thread
 
 import httpx
 import pytest
@@ -15,7 +15,7 @@ from reroute.pipeline import indoor_search
 from reroute.pipeline import open_meteo as meteo
 from reroute.tools.weather import Forecast
 from reroute.types import Item
-from tests.test_routie import _call, _model
+from tests.test_routie import _call, _calls, _model
 
 NOW = datetime(2027, 5, 25, 0, tzinfo=UTC)  # 서울 09시
 AT = "2027-05-25T11:00:00+09:00"
@@ -257,31 +257,127 @@ def _pick(trip, model, **kw):
     return weather_pick.pick(api._S, walk(), advice, NOW, mode="replay", model=model, **kw)["view"]
 
 
+READ = _call("read_situation")  # 1=제외, 2=그대로. 다음 도구 결과부터 3번
+CULTURE = _call("search_indoor_places", {"kind": "culture"}, "2")
+
+
+def _answer(choice, *evidence, i="9"):
+    return _call("WeatherChoice", {"choice": choice, "evidence": list(evidence)}, i)
+
+
 def test_agent_choice_and_reasons_are_used(trip):
-    model = _model(_call("read_situation"), _call("compare_options", i="2"),
-                   _call("WeatherChoice", {"choice": 2, "evidence": ["fare", "travel"]}, "3"))
-    view = _pick(trip, model)
+    view = _pick(trip, _model(READ, CULTURE, _answer(4, "fare", "travel")))
     assert view["selection"] == "agent" and "바다 갤러리" in view["title"]
     assert view["reasons"] == ["오가는 택시 비용은 약 8,600원이에요.", "택시로 가는 데 5분, 돌아오는 데 6분 걸려요."]
 
 
-def test_evidence_can_only_be_an_id():
-    options = [{"facts": {"fare": "약 8,600원"}}, {"facts": {"avoid": "피할 수 있어요."}}]
-    schema = weather_pick.answer_schema(options)
-    assert schema.model_json_schema()["properties"]["evidence"]["items"]["enum"] == ["fare", "avoid"]
+def test_agent_decides_what_to_look_up(trip):
+    """규칙은 박물관부터 찾지만, 에이전트가 카페만 알아보면 지도도 카페만 부른다."""
+    view = _pick(trip, _model(READ, _call("search_indoor_places", {"kind": "cafe"}, "2"), _answer(3, "indoor")))
+    assert view["selection"] == "agent" and "언덕 카페" in view["title"] and trip["searches"] == ["cafe"]
+
+
+def test_agent_keeps_looking_without_repeating_a_search(trip):
+    trip["museum"] = []
+    view = _pick(trip, _model(READ, _call("check_time_change", i="1"), CULTURE, CULTURE,
+                              _call("search_indoor_places", {"kind": "cafe"}, "4"), _answer(3, "travel")))
+    assert "언덕 카페" in view["title"] and trip["searches"] == ["museum", "cafe"]
+
+
+def test_skip_says_nothing_found_only_after_looking_everywhere(trip):
+    trip["museum"] = trip["cafe"] = []
+    lost = "조건에 맞는 다른 시간이나 실내 장소를 찾지 못했어요."
+    view = _pick(trip, _model(READ, CULTURE, _answer(1, "avoid")))
+    assert view["kind"] == "skip" and lost not in view["reasons"] and view["can_retry"]
+    view = _pick(trip, _model(READ, _call("check_time_change", i="1"), CULTURE,
+                              _call("search_indoor_places", {"kind": "cafe"}, "4"), _answer(1, "avoid")))
+    assert view["selection"] == "agent" and lost in view["reasons"]
+
+
+def test_rejected_kind_is_not_searched(trip):
+    view = _pick(trip, _model(READ, _call("search_indoor_places", {"kind": "cafe"}, "2"), CULTURE, _answer(3, "indoor")),
+                 feedback=["카페는 싫어"])
+    assert view["selection"] == "agent" and trip["searches"] == ["museum"]
+
+
+def test_answer_sent_with_a_search_is_not_trusted(trip):
+    """검색 결과를 보기 전에 찍은 번호는 우연히 맞아도 버린다."""
+    view = _pick(trip, _model(READ, _calls(("search_indoor_places", {"kind": "culture"}),
+                                           ("WeatherChoice", {"choice": 4, "evidence": ["travel"]}))))
+    assert view["selection"] == "rule" and "감귤 박물관" in view["title"]
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_refused_or_failed_search_does_not_count_as_looking(trip, failed):
+    if failed:
+        trip["cafe"] = None
+    view = _pick(trip, _model(READ, _call("search_indoor_places", {"kind": "cafe"}, "2"), _answer(1, "avoid")),
+                 feedback=[] if failed else ["카페는 싫어"])
+    assert view["selection"] == "rule" and view["kind"] == "place" and trip["searches"][-1] == "museum"
+
+
+def test_searches_asked_together_run_together(trip, monkeypatch):
+    both, real = Barrier(2, timeout=5), indoor_chat._records
+
+    def slow(*a, **k):
+        both.wait()  # 하나씩 돌면 여기서 시간이 초과돼 추천이 규칙으로 바뀐다
+        return real(*a, **k)
+
+    monkeypatch.setattr(indoor_chat, "_records", slow)
+    view = _pick(trip, _model(READ, _calls(("search_indoor_places", {"kind": "culture"}), ("search_indoor_places", {"kind": "cafe"})),
+                              _answer(3, "indoor")))
+    assert view["selection"] == "agent" and sorted(trip["searches"]) == ["cafe", "museum"]
+
+
+def test_hidden_subagent_cannot_pass_the_model_limit(trip, monkeypatch):
+    calls = [_call("task", {"description": "x", "subagent_type": "general-purpose"}),
+             *(_call("check_time_change", i=str(n)) for n in range(2, 13)), AIMessage(content="끝")]
+    model, left = _model(*calls), [True]
+    monkeypatch.setattr(routie, "make_model", lambda mode: model)
+    advice = row(trip["client"])["advice"]
+    view = weather_pick.pick(api._S, walk(), advice, NOW, mode="replay", reserve=lambda: bool(left and left.pop()))["view"]
+    assert view["selection"] == "rule" and len(list(model.messages)) == len(calls) - 1
+
+
+@pytest.mark.parametrize("reason", ["", "feedback", "interests", "next"])
+def test_agent_is_asked_only_when_there_is_something_to_weigh(trip, monkeypatch, reason):
+    trip["rain"] = lambda hour: 90 if hour < 13 else 10
+    if reason == "interests":
+        api._S["state"].traveler["interests"] = ["미술"]
+    if reason == "next":
+        api._S["state"].items.append(Item(id="NEXT", type="appointment", name="점심", at="2027-05-25T17:00:00+09:00",
+                                          duration_min=60, status="booked"))
+    asked = []
+    monkeypatch.setattr(weather_pick, "_ask", lambda *a, **k: asked.append(1))
+    view = _pick(trip, _model(), feedback=["늦추기 싫어"] if reason == "feedback" else [])
+    assert bool(asked) == bool(reason) and view["kind"] == "time"
+
+
+def test_rule_does_not_search_places_when_time_works(trip):
+    trip["rain"] = lambda hour: 90 if hour < 13 else 10
+    c = trip["client"]
+    row(c)
+    card = recommend(c)["card"]
+    assert card["kind"] == "time" and card["can_retry"] and not trip["searches"]
+    assert recommend(c, "retry")["card"]["kind"] == "place" and trip["searches"] == ["museum"]
+
+
+def test_evidence_can_only_be_a_known_id():
     with pytest.raises(ValueError):
-        schema(choice=1, evidence=["약 8,600원"])  # 실제 모델이 id 대신 문장을 적던 답
+        weather_pick.WeatherChoice(choice=1, evidence=["약 8,600원"])  # 실제 모델이 id 대신 문장을 적던 답
 
 
 @pytest.mark.parametrize("calls", [
-    [_call("read_situation"), _call("compare_options", i="2"), _call("WeatherChoice", {"choice": 9, "evidence": ["fare"]}, "3")],
-    [_call("read_situation"), _call("compare_options", i="2"), _call("WeatherChoice", {"choice": 1, "evidence": ["ocean_view"]}, "3")],
-    [_call("WeatherChoice", {"choice": 2, "evidence": ["fare"]})],  # 선택지를 읽지 않음
+    [READ, CULTURE, _answer(99, "fare")],
+    [READ, CULTURE, _answer(5, "fare")],  # 알아보지 않은 카페
+    [READ, CULTURE, _answer(3, "less_rain")],  # 그 선택지에 없는 근거
+    [READ, _answer(1, "avoid")],  # 아무것도 알아보지 않음
+    [_answer(3, "fare")],
     [AIMessage(content="갤러리로 가세요")],
 ])
 def test_unverified_answer_falls_back_to_rule(trip, calls):
     view = _pick(trip, _model(*calls))
-    assert view["selection"] == "rule" and "감귤 박물관" in view["title"]
+    assert view["selection"] == "rule" and "감귤 박물관" in view["title"] and trip["searches"] == ["museum"]
 
 
 def test_daily_limit_stops_the_model(trip, monkeypatch):
