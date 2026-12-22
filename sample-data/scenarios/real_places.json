@@ -1,20 +1,37 @@
 {
-  "_note": "시연 본편용(#233). 상호(바른렌터카·해솔 스테이)는 가상이고 주소·거리·요금·시각은 2026-12-22에 조회한 실제 장소 기준이다. 렌터카: 제주시 제성1길 75, 19:45 마감·셔틀 약 10분(jeju.com/rentcar/company/daum/directions). 숙소: 서귀포시 중문관광로 222. 택시: 카카오내비 2027-05-24 20:50 출발 예측 40.2km·46.2분·38,500원. 리무진: 601번 공항 21:02 → 컨벤션센터 22:13, 4,500원(jeju.com/blog/flight-jeju-limousine-bus-600), 대기 12분 + 버스 71분 + 도보 5분(가정) = 88분. 박물관: 서귀포시 안덕면 산록남로762번길 69. 시내버스는 밤 시간표를 확인하지 못해 넣지 않았다. 촬영 전에 시간표와 영업시간을 다시 확인한다.",
+  "_note": "시연 본편용(#233). 장소 이름·주소·위치·거리·요금·시각은 2026-12-22에 조회한 실제 장소 기준이다(위치는 카카오맵). 예약, 업체 회신, 숙소의 23:00 체크인 마감은 시연용으로 지어낸 것이고 실제 업체와 관계없다. 렌터카: 제주다움렌터카, 19:45 마감·셔틀 약 10분(jeju.com/rentcar/company/daum/directions). 숙소: 제주 부영호텔&리조트, 22시 이후 체크인은 미리 연락. 저녁: 삼미흑돼지 중문점, 서귀포시 색달중앙로 33, 숙소에서 차로 2.6km·5분. 다음 날: 렌터카 → 한담마을 장한철산책로 17.9km·31분 → 본태박물관 25.1km·34분. 택시: 카카오내비 2027-05-24 20:50 출발 예측 40.2km·46.2분·38,500원. 리무진: 601번 공항 21:02 → 컨벤션센터 22:13, 4,500원(jeju.com/blog/flight-jeju-limousine-bus-600), 대기 12분 + 버스 71분 + 도보 5분(가정) = 88분. 시내버스는 밤 시간표를 확인하지 못해 넣지 않았다. 촬영 전에 시간표와 영업시간을 다시 확인한다.",
   "scenarios": [
     {
       "scenario_id": "S34",
       "title": "(시연) 실제 장소 · 예산 1만 원 → 601번 리무진 승인 → Slack에서 반대가 풀린 뒤 약속 22:40",
       "state_overrides": {
         "traveler.max_extra_cost": 10000,
+        "items.CAR-1.name": "제주다움렌터카",
         "items.CAR-1.closes": "19:45",
         "items.CAR-1.location": "제주특별자치도 제주시 제성1길 75",
+        "items.CAR-1.place_coords": { "latitude": 33.498422, "longitude": 126.47883 },
+        "items.HTL-1.name": "제주 부영호텔&리조트",
         "items.HTL-1.location": "제주특별자치도 서귀포시 중문관광로 222",
-        "items.APT-1.location": "해솔 스테이 정문",
+        "items.HTL-1.place_coords": { "latitude": 33.242497, "longitude": 126.423139 },
+        "items.APT-1.location": "삼미흑돼지 중문점",
+        "items.APT-1.place_coords": { "latitude": 33.258579, "longitude": 126.413451 },
+        "items.TKT-1.name": "본태박물관 입장권",
         "items.TKT-1.location": "제주특별자치도 서귀포시 안덕면 산록남로762번길 69",
-        "plan": ["FLT-1", "CAR-1", "HTL-1", "APT-1", "TKT-1"],
+        "items.TKT-1.place_coords": { "latitude": 33.303771, "longitude": 126.39248 },
+        "add_items": [
+          {
+            "id": "APT-2", "type": "appointment", "name": "한담마을 장한철산책로",
+            "at": "2027-05-25T10:30:00+09:00", "duration_min": 60, "outdoor": true,
+            "location": "제주특별자치도 제주시 애월읍 애월리 2489-3",
+            "place_coords": { "latitude": 33.46198, "longitude": 126.310569 }, "status": "booked"
+          }
+        ],
+        "plan": ["FLT-1", "CAR-1", "HTL-1", "APT-1", "APT-2", "TKT-1"],
         "legs": [
           { "from": "FLT-1", "to": "CAR-1", "travel_min": 10, "note": "수하물 뒤 렌터카 셔틀" },
-          { "from": "HTL-1", "to": "APT-1", "travel_min": 0, "note": "숙소 정문 합류" }
+          { "from": "HTL-1", "to": "APT-1", "travel_min": 5, "note": "숙소에서 저녁 식당" },
+          { "from": "CAR-1", "to": "APT-2", "travel_min": 31, "note": "인수한 렌터카" },
+          { "from": "APT-2", "to": "TKT-1", "travel_min": 34, "note": "인수한 렌터카" }
         ],
         "alternatives": [
           {
