@@ -21,6 +21,7 @@ BUDGETS = {"low": 1, "mid": 2, "high": 3, "any": 3}  # 가격대 상한(low 1만
 TIERS = {"low": 1, "mid": 2, "high": 3}
 LIMIT = 3
 NO_DATA = "자료 없음"
+OVERNIGHT_MIN = 6 * 60  # 날짜가 달라도 이 안에 붙어 있으면 바로 앞뒤 일정으로 본다. 더 벌어지면 숙소에서 쉬었다 출발한다
 
 
 def load_candidates() -> dict[str, Any]:
@@ -45,9 +46,10 @@ def _times(item: Item, state: TripState) -> tuple[datetime, datetime] | None:
 
 
 def _neighbors(state: TripState, start: datetime, end: datetime) -> tuple[Item | None, Item | None]:
-    """같은 날의 바로 앞·뒤 일정. 그날 앞 일정이 없으면 숙소에서 출발한다고 본다."""
-    day = start.date()
-    timed = [(i, t) for i in state.items if (t := _times(i, state)) and t[0].date() == day]
+    """바로 앞·뒤 일정. 같은 날이거나 자정을 끼고 이어진 것만 보고, 앞 일정이 없으면 숙소에서 출발한다고 본다."""
+    timed = [(i, t) for i in state.items if (t := _times(i, state))
+             and (start.date() in (t[0].date(), t[1].date())
+                  or min(abs(schedule._mins(start, t[1])), abs(schedule._mins(t[0], end))) <= OVERNIGHT_MIN)]
     before = max(((i, t) for i, t in timed if as_utc(t[1]) <= as_utc(start)), key=lambda x: as_utc(x[1][1]), default=None)
     after = min(((i, t) for i, t in timed if as_utc(t[0]) >= as_utc(end)), key=lambda x: as_utc(x[1][0]), default=None)
     hotel = next((i for i in state.items if i.type == "hotel" and i.status != "cancelled"), None)
@@ -61,6 +63,9 @@ def check_place(state: TripState, place: dict, start: datetime, stay: int, now: 
     """
     if start.weekday() in place.get("closed_weekdays", ()):  # shortcut: 매주 쉬는 요일만 본다, 공휴일 대체 휴관·매월 휴무는 휴무 날짜 자료가 생기면
         return f"{place['name']} 휴무일({'월화수목금토일'[start.weekday()]}요일)이라 갈 수 없어요.", None
+    budget = state.traveler.get("place_budget") or "any"
+    if TIERS.get(place.get("price_tier"), 0) > BUDGETS[budget]:  # 가격을 모르는 곳은 여기서 막지 않는다
+        return f"{place['name']}의 가격대가 정해 둔 장소 예산을 넘어요.", None
     end = add_minutes(start, stay)
     item = Item(id="PLACE-CHECK", type="appointment", name=place["name"], at=start.isoformat(), duration_min=stay,
                 **{k: place[k] for k in ("opens", "closes") if place.get(k)})

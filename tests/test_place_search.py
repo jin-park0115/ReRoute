@@ -103,10 +103,66 @@ def test_real_travel_time_and_hours_decide(maps):
 
 
 def test_google_must_be_the_same_place(maps):
-    for other, lat, known in (("다른 미술관", 35.16, False), ("가 미술관 별관", 35.162, False), ("부산 가 미술관", 35.16, True)):
+    for other, lat, known in (("다른 미술관", 35.16, False), ("가 미술관 별관", 35.1604, False), ("부산 가 미술관", 35.16, True),
+                              ("가 미술관", 35.1624, False)):
         external._CACHE.clear()
         maps["google"]["가 미술관"] = google(other) | {"location": {"latitude": lat, "longitude": 129.06}}
         assert ps.recommend(trip(), parse_aware(AT), NOW, "art", "부산")["places"][0]["hours_known"] is known, other
+
+
+def test_same_name_nearby_does_not_depend_on_result_order():
+    place = {"id": "KAKAO-1", "name": "가 미술관", "location": "부산 중구", "category": "art", "coords": {"latitude": 35.16, "longitude": 129.06}}
+    far = google("가 미술관") | {"location": {"latitude": 35.1624, "longitude": 129.06}}  # 약 267m
+    here, twin = google("가 미술관", businessStatus="CLOSED_TEMPORARILY"), google("부산 가 미술관")
+    for rows, expected in (([far, here], here), ([here, far], here), ([here, twin], None), ([twin, here], None)):
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setenv("REROUTE_GOOGLE_PLACES_KEY", "g")
+            mp.setattr(external, "cached", lambda *a, rows=rows, **k: rows)
+            assert ps._google(place) is expected
+
+
+@pytest.mark.parametrize("at, ok", [("2027-05-27T00:05", False), ("2027-05-27T00:28", False), ("2027-05-27T00:29", True)])
+def test_buffer_counts_across_midnight(maps, monkeypatch, at, ok):
+    monkeypatch.setenv("REROUTE_MODE", "cached")
+    maps["google"]["가 미술관"] = google("가 미술관", [{"open": {"day": 0, "hour": 0, "minute": 0}}])  # 24시간
+    maps["seconds"] = 0
+    c = TestClient(app)
+    c.post("/reset", json={"scenario_id": "S1"})
+    pick = c.get("/places/recommendations", params={"at": "2027-05-25T10:00", "category": "art", "near": "부산"}).json()["places"][0]
+    c.post("/options", json={"name": "buffer_min", "value": 30})
+    assert c.post("/items", json={"name": "저녁", "at": "2027-05-26T22:59"}).status_code == 200  # 23:59에 끝난다
+    found = c.get("/places/recommendations", params={"at": at, "category": "art", "near": "부산"}).json()["places"]
+    assert bool(found) is ok
+    assert (c.post("/items", json={"name": "x", "at": at, "place_id": pick["id"]}).status_code == 200) is ok
+
+
+def test_buffer_before_next_day_item_and_after_late_landing(maps):
+    late = Item(id="F", type="flight", flight="KE1", arrive="2027-05-25T23:58:00+09:00", arrival_airport="PUS")
+    next_day = visit("2027-05-26T00:10:00+09:00")
+    for item, at in ((late, "2027-05-26T00:05:00+09:00"), (next_day, "2027-05-25T23:00:00+09:00")):
+        state = trip(item, buffer_min=30)
+        assert ps.recommend(state, parse_aware(at), NOW, "cafe", "부산")["places"] == [], at
+    # 전날 저녁에 끝난 일정은 다음 날 아침의 출발지가 아니다
+    assert ps.rules._neighbors(trip(visit("2027-05-24T19:00:00+09:00")), parse_aware(AT), parse_aware(AT))[0] is None
+
+
+def test_price_over_budget_is_refused_when_saving(maps, monkeypatch):
+    monkeypatch.setenv("REROUTE_MODE", "cached")
+    price = lambda won: {"priceRange": {"endPrice": {"currencyCode": "KRW", "units": won}}}
+    maps["google"]["가 미술관"] = google("가 미술관", **price("9000"))
+    c = TestClient(app)
+    c.post("/reset", json={"scenario_id": "S1"})
+    c.post("/options", json={"name": "place_budget", "value": "low"})
+    query = {"at": "2027-05-25T10:00", "category": "art", "near": "부산"}
+    pick = c.get("/places/recommendations", params=query).json()["places"][0]
+    body = {"name": "x", "at": "2027-05-25T10:00", "place_id": pick["id"]}
+    external._CACHE.clear()
+    maps["google"]["가 미술관"] = google("가 미술관", **price("90000"))
+    refused = c.post("/items", json=body)
+    assert refused.status_code == 400 and "예산" in refused.json()["error"]
+    external._CACHE.clear()
+    maps["google"]["가 미술관"] = google("가 미술관", **price("9000"))
+    assert c.post("/items", json=body).status_code == 200
 
 
 def test_directions_follow_the_day(maps):

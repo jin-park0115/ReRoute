@@ -105,8 +105,18 @@ def _plain(name):
     return re.sub(r"\W", "", name).lower()
 
 
+def _bare(name, place) -> str:
+    """이름 앞의 지역명(부산, 제주특별자치도…)만 뗀다. 별관·지점처럼 다른 곳을 뜻하는 말은 남긴다."""
+    words = [_plain(w) for w in place["location"].split()[:3]]
+    words += [re.sub(r"(특별자치도|특별자치시|특별시|광역시|시|군|구|읍|면|동)$", "", w) for w in words]
+    name = _plain(name)
+    while word := next((w for w in sorted(words, key=len, reverse=True) if len(w) > 1 and name.startswith(w) and name != w), None):
+        name = name[len(word):]
+    return name
+
+
 def _google(place) -> dict | None:
-    """이름과 위치가 모두 맞는 구글 장소만 쓴다. 다른 곳의 영업시간을 붙이지 않는다."""
+    """이름과 위치가 모두 맞는 구글 장소가 하나로 정해질 때만 쓴다. 다른 곳의 영업시간을 붙이지 않는다."""
     key = (os.getenv("REROUTE_GOOGLE_PLACES_KEY") or "").strip()
     if not key:
         return None
@@ -125,19 +135,17 @@ def _google(place) -> dict | None:
         except routes.ERRORS:
             return None
 
-    mine, near = _plain(place["name"]), None
-    same = 1.5 if place["category"] in ("sea", "nature") else 0.3  # 해변·공원은 지도마다 찍는 점이 멀다
+    mine, same = _bare(place["name"], place), []
     for found in external.cached(("google_place", place["id"]), fetch, spend_once=False) or []:
         try:
-            other = _plain(found["displayName"]["text"])
-            far = _km(place["coords"], found["location"])
-            if mine == other and far <= same:
-                return found
-            if near is None and far <= 0.1 and (mine in other or other in mine):  # '제주특별자치도 민속자연사박물관'
-                near = found
+            if _bare(found["displayName"]["text"], place) == mine:
+                same.append((_km(place["coords"], found["location"]), found))
         except routes.ERRORS:
             continue
-    return near
+    close = [found for far, found in same if far <= 0.15]
+    if not close and place["category"] in ("sea", "nature"):  # 해변·공원은 지도마다 찍는 점이 멀다
+        close = [found for far, found in same if far <= 1.5]
+    return close[0] if len(close) == 1 else None
 
 
 def _hours(found, start: datetime, stay: int) -> dict:
@@ -206,7 +214,7 @@ def _center(state, start, stay, near) -> tuple[str, dict] | None:
 
 def verify(state, place, start, stay, now) -> tuple[str | None, int | None, dict]:
     """(못 가는 이유, 이동시간 합, 이동시간·영업시간을 채운 장소). 추천과 일정 추가가 같이 쓴다."""
-    place = {k: v for k, v in place.items() if k not in ("travel_min", "opens", "closes", "closed_weekdays", "hours_known")}
+    place = {k: v for k, v in place.items() if k not in ("travel_min", "opens", "closes", "closed_weekdays", "hours_known", "price_tier")}
     before, after = rules._neighbors(state, start, start + timedelta(minutes=stay))
     ends = [(i.id, p, i is after) for i in (before, after) if i and (p := _point(i))]
     # 직선거리를 고속도로 최고 속도(시속 120km)로 가도 늦는 곳은 조회하지 않고 뺀다
@@ -256,13 +264,11 @@ def recommend(state, at: datetime, now: datetime, category: str | None = None, n
                 pool_.setdefault(place["id"], place)
         queue, picked = list(pool_.values()), []
         out["total"] = len(queue)
-        cap = rules.BUDGETS[traveler.get("place_budget") or "any"]
         for i in range(0, min(len(queue), MAX_CHECKS), BATCH):
             batch = queue[i:i + BATCH]
             for error, travel, place in pool.map(lambda p: verify(state, p, start, stay, now), batch):
                 out["checked"] += 1
-                # 가격을 모르면 빼지 않고 '가격 정보 없음'으로 보여 준다
-                if error is None and rules.TIERS.get(place.get("price_tier"), 0) <= cap:
+                if error is None:  # 가격을 모르면 빼지 않고 '가격 정보 없음'으로 보여 준다
                     picked.append((place, travel))
             if len(picked) >= rules.LIMIT:
                 break
