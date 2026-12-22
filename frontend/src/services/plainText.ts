@@ -48,6 +48,10 @@ export function josa(text: string) {
 export function plainReply(text: string) {
   return josa(text).split('\n').map(line => line
     .replace(/^시연 기록 · (.+)$/, '$1 (체험용 예시)')
+    .replace(/^승인 적용$/, '앱 일정에 반영했어요.')
+    .replace(/^제안 \S+ 거절\([^()]*\), 기존 일정 유지(?: · (.+?) 선택\(([\d,]+원), (\d\d:\d\d) 숙소 도착 예상\))?$/, (_, ride?: string, cost?: string, at?: string) => ride
+      ? josa(`${ride}을(를) 더 좋아한다고 기억할게요. ${cost}, 숙소에는 ${at}쯤 도착해요. 기존 일정과 예약은 그대로예요.`)
+      : '추천을 받지 않았어요. 기존 일정과 예약은 그대로예요.')
     .replace(/업체에 아래 문자를 보낼게요\(시연용 모의 발송, 실제로 보내지 않아요\)\./, '업체에 보낼 문의를 적어 둘게요. 실제로 보내지는 않아요.')
     .replace('업체 변경 요청을 시연용 모의 발송으로 기록했어요.', '업체에 보낼 변경 요청을 적어 뒀어요.')
     .replace('업체에 다시 요청하는 것을 시연용 모의 발송으로 기록했어요.', '업체에 다시 보낼 요청을 적어 뒀어요. 실제로는 보내지 않았어요.')
