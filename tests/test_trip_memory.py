@@ -2605,6 +2605,21 @@ def test_personal_gmail_priority_in_open_tab(background_mail, db, monkeypatch, m
     assert len(calls) == api._used_today() == (4 if mode == "enabled" else 0)
 
 
+def test_gmail_corrected_wording_replaces_the_earlier_delay(background_mail):
+    """'변경' 대신 '정정'이라고 쓴 항공사 메일도 최신 도착 시각으로 읽는다."""
+    from reroute import gmail_watch as watch
+
+    g = background_mail
+    assert g.client.post("/gmail/watch", headers=g.headers).is_success
+    watch.drain()
+    for name, text in (("late", "10:40에서 22:30으로 변경되었습니다"), ("fixed", "22:30에서 20:40으로 정정되었습니다")):
+        g.add(name, f"2027년 1월 15일 RR901편 도착 시각이 {text}")
+        g.signal()
+        watch.drain()
+    assert trip(g.client)["gmail_monitor"]["notice"]["after"].endswith("20:40:00+09:00")
+    assert "정정" in api.personal_gmail._NEWS  # 이 말만 있는 메일도 찾아온다
+
+
 def _round_trip_delay():
     from reroute.tools.loader import load_scenario_inputs
     from reroute.types import Item

@@ -18,7 +18,7 @@ from reroute.tools.loader import load_trip_state
 log = logging.getLogger(__name__)
 _BASE = "https://gmail.googleapis.com/gmail/v1/users/me/"
 _BOOKING = "in:inbox smaller:5M newer_than:1y {예약 예매 확정 이티켓 e-ticket reservation booking confirmation itinerary}"
-_NEWS = "in:inbox smaller:5M newer_than:30d {지연 결항 변경 취소 delayed cancelled canceled rescheduled}"
+_NEWS = "in:inbox smaller:5M newer_than:30d {지연 결항 변경 정정 취소 delayed cancelled canceled rescheduled}"
 _RECONNECT = "로그인한 계정으로 Gmail 읽기를 다시 허용해 주세요."
 
 
@@ -82,7 +82,7 @@ _AI_READ: dict[str, bx.Reading | None] = {}  # ponytail: 프로세스 메모리(
 def _not_new_booking(mail: gmail.Mail) -> bool:
     """회신·취소·변경 메일은 새 예약으로 읽지 않는다(변경은 일정 맞추기가 따로 본다)."""
     return bool(re.match(r"^\s*(re|답장|회신)\s*:", mail.subject, re.IGNORECASE)
-                or re.search(r"취소|결항|변경|cancel|reschedul", mail.subject, re.IGNORECASE))
+                or re.search(r"취소|결항|변경|정정|cancel|reschedul", mail.subject, re.IGNORECASE))
 
 
 def reading(mail: gmail.Mail, ai=None) -> bx.Reading | None:
