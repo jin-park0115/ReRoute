@@ -277,6 +277,11 @@ export interface ServerTrip extends Snapshot {
   label?: string
   expires_at?: string | null
   weather?: WeatherPanelStatus
+  response_review?: {
+    key: string
+    status: 'available' | 'running' | 'ready' | 'hold' | 'retry' | 'dismissed'
+    entries: { reason: string; action: string | null }[]
+  }
   trip_id?: string
   instance_id?: string
   options?: Partial<UserOptions>

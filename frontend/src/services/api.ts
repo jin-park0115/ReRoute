@@ -496,6 +496,16 @@ export const roadPaths = (points: [number, number][]) =>
 export const deleteItem = (id: string) => call<{ message: string; trip: OnboardingTrip }>(`/items/${encodeURIComponent(id)}`, { method: 'DELETE' })
 
 export interface ChatResult { reply: string; trip: OnboardingTrip; held: boolean }
+export async function reviewChanges(trip: OnboardingTrip, action: 'review' | 'dismiss') {
+  const scope = active
+  if (!trip.response_review || (personal && scope?.id !== trip.instance_id))
+    throw new ApiError(412, '최신 여행을 다시 확인해 주세요.')
+  const { body } = await send<OnboardingTrip>('/trip/response',
+    postBody({ key: trip.response_review.key, action, consent: action === 'review' }), 50000, scope)
+  if (active?.owner !== scope?.owner || active?.id !== scope?.id || body.instance_id !== trip.instance_id)
+    throw new ApiError(412, '여행이 바뀌었어요.')
+  return body
+}
 /** 409(바뀌지 않음)도 이유가 reply에 담겨 온다. held로 구분한다 */
 async function chat(path: string, body: object): Promise<ChatResult> {
   const res = await send<Omit<ChatResult, 'held'>>(path, postBody(body))
