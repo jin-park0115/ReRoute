@@ -13,7 +13,7 @@ services:
     envVars:
       - key: REROUTE_PUBLIC  # 공개 서버 잠금(#40·#126): 기본 cached, 채팅 예외 외에는 시연 암호 필요. 반드시 1
         value: "1"
-      - key: REROUTE_CHAT_LIVE  # 여행 소유자의 채팅 의도 해석만 허용
+      - key: REROUTE_CHAT_LIVE  # 여행 소유자의 채팅(루티 Deep Agent 포함)에만 실제 모델 허용
         value: "1"
       - key: REROUTE_WEATHER_LIVE  # 야외 일정 예보 감시(Open-Meteo, 키·비용 없음). 추천의 장소·모델 호출은 아래 한도 안에서
         value: "1"

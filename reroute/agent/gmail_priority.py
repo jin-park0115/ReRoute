@@ -30,7 +30,8 @@ _GUIDE = {"rental": "렌터카 업체에 인수 시간 변경이 가능한지 �
 
 class FlightPriority(BaseModel):
     choice: int = Field(ge=0)
-    evidence: str = Field(max_length=60)
+    # 길이 제한을 두면 모델이 설명을 덧붙였을 때 맞는 선택까지 버려진다(실측). 글은 화면에 쓰지 않고 근거 확인에만 쓴다
+    evidence: str = Field(description="read_email이 준 evidence 문자열만 그대로. 이유나 설명은 쓰지 않는다")
 
 
 def evidence(event):
@@ -164,13 +165,13 @@ def run(context, limit):
                          and getattr(m, "status", "success") == "success"]
         answer = result.get("structured_response")
         if (not names.issubset(plan["tools"]) or not isinstance(answer, FlightPriority)
-                or answer.evidence != context["notice"]["evidence"]
+                or context["notice"]["evidence"] not in answer.evidence
                 or answer.choice not in [0, *context["options"]]):
             plan["status"] = "unverified"
         else:
             plan.update(choice=answer.choice, status="chosen" if answer.choice else "hold")
-    except (agent.StructuredOutputError, ValueError, RuntimeError, StopIteration, TimeoutError, *agent.provider_errors()):
-        pass
+    except (agent.StructuredOutputError, ValueError, RuntimeError, StopIteration, TimeoutError, *agent.provider_errors()) as exc:
+        plan["error"] = type(exc).__name__  # 원인 확인용. 메시지에는 요청 내용이 섞일 수 있어 종류만 남긴다
     plan["calls"] = counter.n
     return plan
 

@@ -354,3 +354,34 @@ def test_appointment_change_draft_replaces_late_notice(monkeypatch):
 def test_appointment_draft_without_event_step_stays_in_chat():
     s = {"steps": [{"decision": "monitor", "shown": {"drafts": []}}]}
     assert api._attach_appointment_draft(s, "APT-1", "문구") is False and s["steps"][0]["shown"]["drafts"] == []
+
+
+@pytest.mark.parametrize("said, choice, status", [
+    ("18:00에서 20:30", 1, "chosen"),
+    ("항공사 변경 근거: 18:00에서 20:30. " + "어느 하나를 먼저 고를 근거가 부족해 보류합니다. " * 3, 0, "hold"),  # 실측한 실패 모양
+    ("18:00에서 21:30", 1, "unverified"),  # 메일과 다른 근거는 받지 않는다
+])
+def test_gmail_priority_accepts_the_quote_with_extra_words(monkeypatch, said, choice, status):
+    from reroute.agent import gmail_priority
+
+    reads = AIMessage(content="", tool_calls=[{"name": n, "args": {}, "id": n}
+                                              for n in ("read_email", "get_trip_state", "check_options")])
+    monkeypatch.setattr(gmail_priority.agent, "make_model", lambda *a, **k: _model(
+        reads, _call("FlightPriority", {"choice": choice, "evidence": said})))
+    context = {"notice": {"type": "flight_arrival_changed", "evidence": "18:00에서 20:30"}, "schedule": [],
+               "options": [1], "checked_bag": None, "buffer_min": None}
+    plan = gmail_priority.run(context, 5)
+    assert (plan["status"], plan["calls"]) == (status, 2) and "error" not in plan
+
+
+def test_gmail_priority_records_only_the_error_type(monkeypatch):
+    """실패하면 규칙 안내로 넘기되, 원인을 찾을 수 있게 오류 종류만 남긴다(메시지는 남기지 않는다)."""
+    from reroute.agent import gmail_priority
+
+    def broken(*a, **k):
+        raise TimeoutError("메일 내용")
+
+    monkeypatch.setattr(gmail_priority.agent, "make_model", broken)
+    context = {"notice": {"type": "flight_arrival_changed", "evidence": "18:00에서 20:30"}, "schedule": [], "options": [1]}
+    plan = gmail_priority.run(context, 5)
+    assert (plan["status"], plan["error"]) == ("failed", "TimeoutError") and "메일 내용" not in str(plan)
