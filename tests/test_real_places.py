@@ -124,7 +124,7 @@ def test_vendor_reply_with_example_channel(monkeypatch, outcome, slack_first, pi
             assert reply.is_success and "22분 여유" in reply.json()["reply"], reply.text
 
         assert "demo_request_id" not in item("CAR-1")
-        assert client.post("/approve", json={"proposal_id": session["state"].proposals[0].proposal_id}).is_success
+        assert client.post("/approve", json={"proposal_id": "first_proposal"}).is_success  # 화면의 승인 버튼이 보내는 값
         assert item("CAR-1")["vendor_status"] == "waiting"
         for step in (channel, vendor) if slack_first else (vendor, channel):
             step()

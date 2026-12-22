@@ -851,9 +851,10 @@ def _user_event(s: dict, type_: str, **fields) -> Decision:
             and previous_bag is None and s["state"].traveler.get("checked_bag") is not None):
         s["overrides"].add("checked_bag")
     if decision.decision == "apply_approved" and s["scenario_id"] in DEMO_REPLY_SCENARIOS:
+        proposal = find_proposal(s["state"], event.proposal_ref)  # 화면은 "first_proposal"을 보낸다
         for item in s["state"].items:
             if (item.id == "CAR-1" and getattr(item, "vendor_status", None) == "waiting"
-                    and item.vendor_proposal_id == fields.get("proposal_ref") and not getattr(item, "vendor_history", None)):
+                    and item.vendor_proposal_id == proposal.proposal_id and not getattr(item, "vendor_history", None)):
                 # 로컬 시연은 초기화 뒤 제안 ID가 같을 수 있어 요청마다 별도 ID를 쓴다.
                 item.demo_request_id = uuid.uuid4().hex
     return decision
