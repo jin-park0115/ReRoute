@@ -1,6 +1,6 @@
-"""제출용 핵심 시나리오 5개의 실행 기록을 만든다. 저장된 응답(cached)만 써서 유료 호출이 없다.
+"""제출용 핵심 시나리오 6개의 실행 기록을 만든다. 저장된 응답(cached)만 써서 유료 호출이 없다.
 
-python scripts/core_records.py --out runs/core    # 문서(핵심_시나리오_5개_실행_기록.md)와 원본 기록
+python scripts/core_records.py --out runs/core    # 문서(핵심_시나리오_6개_실행_기록.md)와 원본 기록
 """
 
 import argparse
@@ -38,7 +38,7 @@ CORE = [
     ("S34", "행동", "지연을 먼저 알아채고 승인과 단톡방 합의까지 이어 간다"),
     ("S36", "침묵 · 정정", "중복과 영향 없는 소식에는 침묵하고, 정정되면 제안을 거둔다"),
     ("S37", "보류", "결과를 가르는 정보가 없으면 한 번만 묻는다"),
-    ("S38", "승인 거절 · 개인화", "거절을 기록하고, 예산과 이력이 바뀌면 추천도 바꾼다"),
+    ("S38", "승인 거절", "제안을 거절하면 사용자의 선택과 이유를 남긴다"),
     ("S39", "날씨", "비가 오면 다른 시간을 권하고, 위험해지면 이동을 보류한다"),
 ]
 
@@ -109,7 +109,7 @@ def weather_line(text: str) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="핵심 시나리오 5개 제출 기록")
+    parser = argparse.ArgumentParser(description="핵심 시나리오 6개 제출 기록")
     parser.add_argument("--out", type=Path, default=ROOT / "runs" / "core")
     out = parser.parse_args(argv).out
     out.mkdir(parents=True, exist_ok=True)
@@ -128,7 +128,7 @@ def main(argv: list[str] | None = None) -> int:
 
     first = results["S34"]["log"][0]
     doc = [
-        "# ReRoute 핵심 시나리오 5개 실행 기록", "", f"팀 다시짜조 · 커밋 {sha}", "",
+        "# ReRoute 핵심 시나리오 6개 실행 기록", "", f"팀 다시짜조 · 커밋 {sha}", "",
         "## 역할 분담", "",
         f"- **Deep Agents**: 지연 메일의 원문과 일정을 조회하고, 영향과 대안을 종합해 개입 여부를 판단한다. 1번에서 도구 {len(set(first['tool_calls']))}종을 쓰고 모델을 {first['llm_calls']}회 호출했다.",
         "- **코드 규칙**: 시각 계산, 중복 차단, 정정 철회, 합의 확인, 날씨 기준, 승인과 거절을 맡는다. 답이 정해진 일에 모델을 쓰지 않아 비용과 잘못된 판단을 줄이려는 의도다. 그래서 이 단계의 모델 호출은 0회다.",
@@ -136,10 +136,11 @@ def main(argv: list[str] | None = None) -> int:
         "같은 모델에 도구 없이 맡긴 일반 LLM과 비교했을 때 평가용 17건의 판단 정확도는 ReRoute 17/17, 일반 LLM 6/17이었다(2026-12-15 측정, `docs/baseline-compare.md`). 이후 코드가 바뀌었으므로 현재 커밋의 재측정값은 아니다.", "",
         "## 재현", "",
         "```bash", "python -m reroute replay S34 --mode cached   # S36, S37, S38, S39도 같다. API 키 필요 없음",
-        "python -m reroute preference-demo            # 4번의 추천 비교", "python scripts/core_records.py               # 이 문서 다시 만들기", "```", "",
+        "python -m reroute preference-demo            # 6번 개인화 비교", "python scripts/core_records.py               # 이 문서 다시 만들기", "```", "",
         "저장된 실제 모델 응답을 재생하므로 새 모델 호출은 없다. 장소, 주소, 요금, 이동 시간은 조회한 실제 정보이고 예약, 항공 안내, 대화, 예보, 업체 회신은 예제다.", "",
         "| 순서 | 번호 | 유형 | 내용 |", "| --- | --- | --- | --- |",
         *(f"| {n} | {sid} | {kind} | {title} |" for n, (sid, kind, title) in enumerate(CORE, 1)),
+        "| 6 | S34 비교 | 개인화 | 같은 지연에서 예산과 거절 이력이 바뀌면 추천도 바뀐다 |",
     ]
     for n, (sid, kind, title) in enumerate(CORE, 1):
         events = {e["event_id"]: e for e in rows[sid]["events"]}
@@ -173,12 +174,12 @@ def main(argv: list[str] | None = None) -> int:
         if sid == "S34":
             doc += ["### 결말: 앱에서 승인한 뒤", "", *(f"- {what}: {one_line(reply)}" for what, reply in ending), "",
                     "약속을 22:40으로 옮기면 승인한 리무진으로도 늦지 않는다. 지각 위험이 풀리고 렌터카는 다음 날 09:00에 받는다."]
-        if sid == "S38":
-            doc += ["### 같은 지연에서 예산과 이력만 바꾼 비교", "", "추천 순위는 코드가 계산한다(모델 호출 0회).", "",
-                    "| 바꾼 것 | 추천 | 비용 | 숙소 도착 |", "| --- | --- | --- | --- |",
-                    *(f"| {p['label']} | {p['name']} | {p['cost']:,}원 | {p['arrive'][11:16]} |" for p in prefs), "",
-                    "한 번의 거절은 기록만 하고, 같은 이유로 두 번 거절하면 그때 고른 이동편을 먼저 권한다. 기억을 지우면 원래 추천으로 돌아간다."]
-    path = out / "핵심_시나리오_5개_실행_기록.md"
+    doc += ["", "## 6. 같은 지연에서 예산과 거절 이력이 바뀌면 추천도 바뀐다 (S34 비교 · 개인화)", "",
+            "1번과 같은 여행, 같은 지연에서 사용자 조건만 하나씩 바꿨다. 추천 순위는 코드가 계산한다(모델 호출 0회).", "",
+            "| 단계 | 바꾼 것 | 추천 | 비용 | 숙소 도착 |", "| --- | --- | --- | --- | --- |",
+            *(f"| 6-{i} | {p['label']} | {p['name']} | {p['cost']:,}원 | {p['arrive'][11:16]} |" for i, p in enumerate(prefs, 1)), "",
+            "한 번의 거절은 기록만 하고, 같은 이유로 두 번 거절하면 그때 고른 이동편을 먼저 권한다. 기억을 지우면 원래 추천으로 돌아간다."]
+    path = out / "핵심_시나리오_6개_실행_기록.md"
     path.write_text("\n".join(doc).rstrip() + "\n", encoding="utf-8")
     print(path)
     return 0
