@@ -126,33 +126,40 @@ class Finder:
         self.editable = item.type in schedule.EDITABLE
         self.movable = self.editable and not advice.get("restrict_travel")
         self.kinds = [k for k in (False, True) if places and not (k and "카페" in self.no)]  # False=박물관·미술관 등, True=카페
-        self.done, self.failed, self.lock = {}, not places, Lock()  # 모델이 도구를 함께 부르면 여러 스레드에서 온다
+        self.done, self.failed = {}, not places
+        self.looked = False  # 조회가 한 번이라도 제대로 끝났는지
+        self.locks = {k: Lock() for k in ("time", False, True)}  # 도구를 함께 부르면 여러 스레드에서 온다. 종류가 다르면 동시에 조회한다
 
     def time(self) -> list[dict]:
-        with self.lock:
+        with self.locks["time"]:
             if "time" not in self.done:
                 state = self.s["state"]
                 later = indoor_chat._time_option(self.s, self.item, self.now, indoor_chat._notice(state, self.item))
                 facts, warnings = _time(later, self.item, self.advice, state.tz) if later else ({}, [])
                 self.done["time"] = [{**later, "facts": facts, "warnings": warnings}] if later else []
+                self.looked = True
             return self._open(self.done["time"])
 
     def places(self, cafe: bool) -> list[dict]:
-        with self.lock:
+        with self.locks[cafe]:
             if cafe not in self.done:
                 has_origin = bool(self.before and indoor_chat.routes.point(self.before))
                 estimated = None if has_origin else (getattr(self.item, "weather_area", None) or getattr(self.item, "location", None))
                 search = {"cafe": cafe, "roomy": True, "allow_unknown": True}
                 result = indoor_chat._places(self.s, self.item, self.now, **search)
-                self.failed = self.failed or result["failed"]
+                if result["failed"]:
+                    self.failed = True
+                else:
+                    self.looked = True
                 rows = [p for p in result["options"]
                         if not p.get("over_budget") and not self.no.intersection(p["tags"]) and p["id"] not in self.previous]
                 rows.sort(key=lambda p: not self.yes.intersection(p["tags"]))
-                self.done[cafe] = []
+                found = []
                 for p in rows[:3]:
                     facts, warnings = _place({"place": p}, self.item, self.after, self.s["state"].tz, estimated)
-                    self.done[cafe].append({"kind": "place", "place": p, "search": search, "label": p["name"],
+                    found.append({"kind": "place", "place": p, "search": search, "label": p["name"],
                                             "reason": p["reason"], "facts": facts, "warnings": warnings})
+                self.done[cafe] = found
             return self.done[cafe]
 
     def _open(self, options):
@@ -189,21 +196,27 @@ class Finder:
         return options + ([o for o in rest if option_id(o) not in self.previous] if options else rest)
 
     def by_rule(self) -> list[dict]:
-        """규칙 순서로 알아본다. 카페는 박물관·미술관이 없거나 여행자가 원할 때만 찾는다(지도 호출 절약)."""
-        if self.movable:
-            self.time()
+        """규칙 순서로 알아본다. 옮길 시간이 있으면 장소는 '다른 걸로'에서 찾고, 카페는 박물관·미술관이 없거나 여행자가 원할 때만 찾는다(지도 호출 절약)."""
+        if self.movable and not self.time():
             for cafe in reversed(self.kinds) if "카페" in self.yes else self.kinds:
                 if self.places(cafe):
                     break
         return self.found()
 
 
+def _answered_last(messages, functions) -> bool:
+    """조회와 답을 한 응답에 함께 보냈으면 결과를 읽기 전에 찍은 답이다."""
+    calls = next((names for m in reversed(messages) if m.type == "ai"
+                  and WeatherChoice.__name__ in (names := {c["name"] for c in m.tool_calls})), set())
+    return not calls & {f.__name__ for f in functions}
+
+
 def _ask(finder: Finder, situation, mode, reserve, model=None):
     """에이전트가 직접 알아보고 고른 (선택지, 근거 id). 아무것도 알아보지 않았거나 없는 선택지·근거면 None."""
-    seen, read = {}, set()
+    seen, numbering, read = {}, Lock(), set()
 
     def show(options):
-        with finder.lock:  # 도구를 함께 불러도 번호가 겹치지 않게
+        with numbering:  # 도구를 함께 불러도 번호가 겹치지 않게
             numbers = [seen.setdefault(option_id(o), len(seen) + 1) for o in options]
         return [{"no": n, "kind": o["kind"], "name": o["label"], "facts": o["facts"], "unknown": o["warnings"]}
                 for n, o in zip(numbers, options, strict=True)]
@@ -215,13 +228,11 @@ def _ask(finder: Finder, situation, mode, reserve, model=None):
 
     def check_time_change() -> dict:
         """같은 활동을 날씨가 괜찮은 다른 시간으로 옮길 수 있는지 예보와 앞뒤 일정으로 확인한다."""
-        read.add("lookup")
         rows = show(finder.time())
         return {"options": rows} if rows else {"options": [], "note": "조건에 맞는 다른 시간이 없다."}
 
     def search_indoor_places(kind: Literal["culture", "cafe"]) -> dict:
         """그 시간에 다녀올 수 있는 실내 장소를 지도에서 찾는다. culture=박물관·미술관·수족관·영화관·도서관, cafe=카페."""
-        read.add("lookup")
         cafe = kind == "cafe"
         if cafe not in finder.kinds:
             return {"options": [], "note": "여행자가 원하지 않는 종류다."}
@@ -243,7 +254,7 @@ def _ask(finder: Finder, situation, mode, reserve, model=None):
     except Exception:  # noqa: BLE001 — 제공자 오류·시간 초과·형식 오류: 유료 재호출 없이 규칙으로
         return None
     answer = result.get("structured_response")
-    if read != {"situation", "lookup"} or not isinstance(answer, WeatherChoice) or answer.choice > len(seen):
+    if not read or not finder.looked or not _answered_last(result["messages"], functions) or not isinstance(answer, WeatherChoice) or answer.choice > len(seen):
         return None
     options = finder.found()
     index = next((n for n, o in enumerate(options) if seen.get(option_id(o)) == answer.choice), None)

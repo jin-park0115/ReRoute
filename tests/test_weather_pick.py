@@ -1,7 +1,7 @@
 """날씨 추천: 외부 예보·지도·모델은 모두 가짜다."""
 
 from datetime import UTC, datetime, timedelta
-from threading import Thread
+from threading import Barrier, Thread
 
 import httpx
 import pytest
@@ -15,7 +15,7 @@ from reroute.pipeline import indoor_search
 from reroute.pipeline import open_meteo as meteo
 from reroute.tools.weather import Forecast
 from reroute.types import Item
-from tests.test_routie import _call, _model
+from tests.test_routie import _call, _calls, _model
 
 NOW = datetime(2027, 5, 25, 0, tzinfo=UTC)  # 서울 09시
 AT = "2027-05-25T11:00:00+09:00"
@@ -298,6 +298,54 @@ def test_rejected_kind_is_not_searched(trip):
     view = _pick(trip, _model(READ, _call("search_indoor_places", {"kind": "cafe"}, "2"), CULTURE, _answer(3, "indoor")),
                  feedback=["카페는 싫어"])
     assert view["selection"] == "agent" and trip["searches"] == ["museum"]
+
+
+def test_answer_sent_with_a_search_is_not_trusted(trip):
+    """검색 결과를 보기 전에 찍은 번호는 우연히 맞아도 버린다."""
+    view = _pick(trip, _model(READ, _calls(("search_indoor_places", {"kind": "culture"}),
+                                           ("WeatherChoice", {"choice": 4, "evidence": ["travel"]}))))
+    assert view["selection"] == "rule" and "감귤 박물관" in view["title"]
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_refused_or_failed_search_does_not_count_as_looking(trip, failed):
+    if failed:
+        trip["cafe"] = None
+    view = _pick(trip, _model(READ, _call("search_indoor_places", {"kind": "cafe"}, "2"), _answer(1, "avoid")),
+                 feedback=[] if failed else ["카페는 싫어"])
+    assert view["selection"] == "rule" and view["kind"] == "place" and trip["searches"][-1] == "museum"
+
+
+def test_searches_asked_together_run_together(trip, monkeypatch):
+    both, real = Barrier(2, timeout=5), indoor_chat._records
+
+    def slow(*a, **k):
+        both.wait()  # 하나씩 돌면 여기서 시간이 초과돼 추천이 규칙으로 바뀐다
+        return real(*a, **k)
+
+    monkeypatch.setattr(indoor_chat, "_records", slow)
+    view = _pick(trip, _model(READ, _calls(("search_indoor_places", {"kind": "culture"}), ("search_indoor_places", {"kind": "cafe"})),
+                              _answer(3, "indoor")))
+    assert view["selection"] == "agent" and sorted(trip["searches"]) == ["cafe", "museum"]
+
+
+def test_hidden_subagent_cannot_pass_the_model_limit(trip, monkeypatch):
+    calls = [_call("task", {"description": "x", "subagent_type": "general-purpose"}),
+             *(_call("check_time_change", i=str(n)) for n in range(2, 13)), AIMessage(content="끝")]
+    model, left = _model(*calls), [True]
+    monkeypatch.setattr(routie, "make_model", lambda mode: model)
+    advice = row(trip["client"])["advice"]
+    view = weather_pick.pick(api._S, walk(), advice, NOW, mode="replay", reserve=lambda: bool(left and left.pop()))["view"]
+    assert view["selection"] == "rule" and len(list(model.messages)) == len(calls) - 1
+
+
+def test_rule_does_not_search_places_when_time_works(trip):
+    trip["rain"] = lambda hour: 90 if hour < 13 else 10
+    c = trip["client"]
+    row(c)
+    card = recommend(c)["card"]
+    assert card["kind"] == "time" and card["can_retry"] and not trip["searches"]
+    assert recommend(c, "retry")["card"]["kind"] == "place" and trip["searches"] == ["museum"]
 
 
 def test_evidence_can_only_be_a_known_id():
