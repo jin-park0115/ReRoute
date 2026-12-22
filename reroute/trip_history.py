@@ -44,7 +44,6 @@ ITEM_FIELDS = {
     "at",
     "duration_min",
     "weather_area",
-    "weather_off",
     "outdoor",
     "place_coords",
     "opens",

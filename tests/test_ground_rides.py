@@ -334,3 +334,38 @@ def test_other_trips_never_look_up(rides, monkeypatch):
     monkeypatch.setattr(gmail_api, "trip_enabled", lambda: False)
     assert TestClient(api.app).post("/reset", json={"scenario_id": "S1"}).status_code == 200
     assert not rides[1]
+
+
+def test_second_delay_replaces_the_first_and_routie_compares_real_rides(rides):
+    """같은 편의 새 지연은 이전 추천·알림을 내리고, 루티는 조회한 값과 제외한 이유로 비교한다."""
+    found, _ = rides
+    bus = {"minutes": 71, "fare": 5650, "basis": routes.NO_TIMETABLE, "provider": "카카오맵", "kind": "버스",
+           "steps": [{"line": "1", "depart": None}]}
+    found.update(taxi={**found["taxi"], "minutes": 50, "fare": 39200},
+                 transit={**bus, "cheaper": {**bus, "minutes": 86, "fare": 1150}})
+    state = trip(checked_bag=False)
+    state.items[2].checkin_until = "2027-01-15T22:00:00+09:00"
+    s = session(state)
+    api._process(s, delay("2027-01-15T20:20:00+09:00", rid="one"))
+    later = {"occurred_at": AT("2027-01-15T09:30:00+09:00")}
+    api._process(s, delay("2027-01-15T20:40:00+09:00", before="2027-01-15T20:20:00+09:00", rid="two").model_copy(update=later))
+    old, new = s["state"].proposals
+    assert (old.status, new.status) == ("withdrawn", "pending_approval")
+    assert [a["proposal_id"] for a in api.alerts.opened(s["alerts"])] == [new.proposal_id]
+    old.status = "pending_approval"  # 고치기 전에 저장된 여행에는 이전 제안이 남아 있다
+    text = travel_choices.lodging_transport(s, include_margin=True)["reply"]
+    assert "택시 약 50분 · 예상 비용 39,200원 · 숙소 도착 예상 01/15 21:40" in text
+    assert "체크인 마감(22:00)까지 20분 여유가 있어요." in text
+    assert "버스 · 5,650원 · 제외: 체크인 마감 초과(01/15 22:01 도착" in text
+    assert "확인할 수 없어요" not in text  # 예제 여행의 콜택시·리무진을 묻지 않는다
+    only_bus = travel_choices.lodging_transport(s, modes=["시내버스"])["reply"]
+    assert "택시" not in only_bus and only_bus.count("제외:") == 2
+    assert travel_choices.reply(s, "시내버스가 20분 더 늦으면 숙소에 몇 시 도착해?")["reply"].count("제외 (추가 지연 전 계산):") == 2
+
+
+def test_assumed_bus_delay_counts_for_a_looked_up_bus(rides):
+    rides[0]["transit"]["kind"] = "버스"
+    s = session(trip())
+    api._process(s, delay())
+    text = travel_choices.reply(s, "시내버스가 20분 더 늦으면 숙소에 몇 시 도착해?")["reply"]
+    assert "20분 더 늦어지고" in text and "숙소 도착 예상 01/15 21:50" in text  # 21:30 + 20분

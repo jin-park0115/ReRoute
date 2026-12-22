@@ -17,14 +17,19 @@ def _version(state):
             deepcopy(state.alternatives), deepcopy(state.legs))
 
 
+def _pending(state):
+    """지금 승인할 수 있는 제안. 같은 편의 새 소식으로 근거가 바뀐 이전 제안은 세지 않는다."""
+    return [p for p in state.proposals if p.status == "pending_approval" and recheck(p, state)["ok"]]
+
+
 def _options(s):
     state = s["state"]
-    pending = [p for p in state.proposals if p.status == "pending_approval"]
+    pending = _pending(state)
     if len(pending) != 1:
         return None, []
     proposal = pending[0]
     event = s["events"].get(proposal.source_event_id)
-    if not event or event.type != "flight_arrival_changed" or not recheck(proposal, state)["ok"]:
+    if not event or event.type != "flight_arrival_changed":
         return None, []
     options = proposal_options(s["steps"], proposal)
     if not options:
@@ -133,6 +138,15 @@ def _lodging_reply(s, choices, modes, *, show_margin, flight_delay=0, delay=0, a
                    total=None, base=None, withdraw=False, last_train=False):
     """공항→숙소 직행 기준으로 수단별 소요 시간·비용·도착 예상을 문장으로 만든다."""
     options = {a["id"]: a for a in s["state"].alternatives}
+    excluded, late = [], {affected}
+    if s.get("gmail"):  # 조회한 이동편은 예제와 이름이 달라 종류(택시·대중교통)로 찾고, 뺀 이동편은 이유를 알린다
+        kinds = {"taxi" if "택시" in m else "public" for m in modes}
+        asked = {k: a["name"] for k, a in options.items() if a.get("mode") in kinds}
+        modes = [asked[a["id"]] for a in choices if a["id"] in asked]
+        if affected:
+            late = {n for n in modes if ("택시" in n) == ("택시" in affected)}
+        excluded = [(asked[a["id"]], a) for a in proposal_options(s["steps"], _pending(s["state"])[0])
+                    if not a["pass"] and a["id"] in asked]
     durations = []
     lines, costs = ["공항에서 숙소로 바로 가는 기준이에요."], []
     if flight_delay:
@@ -144,11 +158,12 @@ def _lodging_reply(s, choices, modes, *, show_margin, flight_delay=0, delay=0, a
         lines.append(f"수하물 총 {total}분으로 가정했어요. 기존 {base}분 대비 {difference}")
     elif delay < 0:
         lines.append(f"공항에서 기존 예상보다 {-delay}분 일찍 출발한다고 가정했어요.")
-    elif delay and (affected is None or affected in modes):
+    elif delay and (affected is None or late & set(modes)):
         basis = f"{affected} 탑승" if affected else ("수하물 수령" if flight_delay else "공항 출발")
         lines.append(f"{basis}이 {delay}분 더 늦어지고 이동 시간은 같다고 가정했어요.")
     for mode in dict.fromkeys(modes):
-        rows = [a for a in choices if options.get(a["id"], {}).get("name", "").startswith(mode)]
+        rows = ([a for a in choices if options.get(a["id"], {}).get("name") == mode]
+                or [a for a in choices if options.get(a["id"], {}).get("name", "").startswith(mode)])
         if len(rows) != 1:
             lines.append(f"{mode}의 현재 비용과 도착 시각은 확인할 수 없어요.")
             continue
@@ -158,17 +173,21 @@ def _lodging_reply(s, choices, modes, *, show_margin, flight_delay=0, delay=0, a
         timing = "소요 시간 확인 필요" if minutes is None else f"약 {minutes}분"
         if minutes is not None:
             durations.append((minutes, mode))
-        shift = flight_delay + (delay if affected is None or affected == mode else 0)
+        shift = flight_delay + (delay if affected is None or mode in late else 0)
         eta = add_minutes(parse_aware(row["arrive"]), shift).isoformat()
         lines.append(f"{mode} {timing} · 예상 비용 {row['cost']:,}원 · 숙소 도착 예상 {chat._hm(eta, s['state'], '%m/%d %H:%M')}")
         if show_margin:
             lines.append(_checkin_margin(s["state"], eta))
+    for name, row in excluded:
+        cost = "요금 확인 필요" if row["cost"] is None else f"{row['cost']:,}원"
+        basis = " (추가 지연 전 계산)" if delay or flight_delay else ""
+        lines.append(f"{name} · {cost} · 제외{basis}: {row['reason']}")
     if len(durations) == 2:
         (fast, name), (slow, _) = sorted(durations)
         lines.append(f"{name} 이용 시 {slow - fast}분 더 빨라요." if fast != slow else "예상 소요 시간은 같아요.")
     if len(costs) == 2:
         lines.append(f"비용 차이는 {abs(costs[0] - costs[1]):,}원이에요.")
-    if last_train or "리무진" in modes or "시내버스" in modes:
+    if last_train or any("택시" not in m for m in modes):
         lines.append("실제 운행 여부와 막차 시각은 확인이 필요해요.")
     return "\n".join(lines)
 

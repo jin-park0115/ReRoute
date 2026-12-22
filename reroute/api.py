@@ -43,6 +43,7 @@ from reroute import travel_preferences as prefs
 from reroute.agent import (
     agent,
     booking_extract,
+    change_response,
     chat,
     chat_sequence,
     chat_undo,
@@ -60,7 +61,7 @@ from reroute.agent.cache import CacheMiss
 from reroute.config import resolve_mode
 from reroute.gates import channel_filter
 from reroute.gates.prefilter import _impacts, gate_in, is_new, no_impact
-from reroute.gates.recheck import pending_for_flight, superseded_question
+from reroute.gates.recheck import pending_for_flight, recheck, superseded_question
 from reroute.pipeline import (
     airport_taxi,
     booking_sync,
@@ -258,23 +259,31 @@ def _news(state: TripState, event: Event, d: Decision) -> dict | None:
     '영향 없음'은 관문이 계산만 하고 impact를 넘기지 않아 같은 계산(_impacts)으로 다시 센다(AI 호출 0회).
     확인된 결항 소식은 앞선 지연 소식을 덮는다(결항 뒤에 "도착이 바뀌었어요"라고 하지 않게)."""
     if event.type == "flight_cancelled":
-        ok = event.sender_verified and d.decision != "silent_duplicate" and resolve_flight(state, event)
-        return {"flight": event.flight, "cancelled": True} if ok else None
+        flight = event.sender_verified and d.decision != "silent_duplicate" and resolve_flight(state, event)
+        return {"flight": event.flight, "flight_id": flight.id, "cancelled": True} if flight else None
     if event.type == "flight_change_unclear":  # 확인된 같은 편의 새 변경인데 시각을 못 읽음: 이전 소식으로 안심시키지 않는다
-        return {"flight": event.flight, "unclear": True} if event.sender_verified and resolve_flight(state, event) else None
+        flight = event.sender_verified and resolve_flight(state, event)
+        if not flight:
+            return None
+        notice = {"flight": event.flight, "unclear": True}
+        # 같은 편명이 여럿일 때만 예약을 구분한다. 단일 편명은 기존 응답을 유지한다.
+        if sum(getattr(i, "flight", None) == event.flight for i in state.items) > 1:
+            notice["flight_id"] = flight.id
+        return notice
     if (event.type != "flight_arrival_changed" or not (event.before and event.after) or d.decision == "silent_duplicate"
-            or not resolve_flight(state, event)):
+            or not (flight := resolve_flight(state, event))):
         return None
     if d.decision == "hold" and not d.impact:
         # 확인된 최신 변경인데 영향 판단을 못 했으면 '확인 중'으로 남긴다: 이전 소식의 '다 지킬 수 있어요'로 안심시키지 않게.
         # 확인 안 된 발신자는 관문에서 막힌 소식이라 남기지 않는다
-        return ({"flight": event.flight, "before": event.before.isoformat(), "after": event.after.isoformat(),
+        return ({"flight": event.flight, "flight_id": flight.id,
+                 "before": event.before.isoformat(), "after": event.after.isoformat(),
                  "at_risk": [], "unknown": True} if event.sender_verified else None)
     impacts = [d.impact] if d.impact else _impacts(event, state)
     common = set.intersection(*(set(i.at_risk) for i in impacts))  # 수하물을 모르면 두 갈래 모두 위험한 것만
     unknown = (len({frozenset(i.at_risk) for i in impacts}) > 1
                or any(i.transfer_time_unknown or i.unconfirmed for i in impacts))
-    return {"flight": event.flight, "flight_id": resolve_flight(state, event).id,
+    return {"flight": event.flight, "flight_id": flight.id,
             "before": event.before.isoformat(), "after": event.after.isoformat(),
             "at_risk": [i for i in impacts[0].at_risk if i in common], "unknown": unknown}
 
@@ -364,7 +373,8 @@ def _process(s: dict, event: Event, *, personal=False, saved_plan=None) -> Decis
                             "decision": d.decision, "reason": d.reason, "tool_calls": d.tool_calls,
                             "llm_calls": d.llm_calls, "body": event.body, "shown": shown(state, event, d)})
             del history[:-24]
-        if (d.decision == "intervene" and d.weather and "chat" in s and not s.get("restoring")
+        # 실시간 예보는 추천 카드가 대신한다. 같은 내용을 대화 글로 또 남기지 않는다
+        if (d.decision == "intervene" and d.weather and "chat" in s and not s.get("restoring") and not getattr(event, "weather_item", None)
                 and not (s["chat"] and s["chat"][-1].get("card"))):
             items = {i.id: i for i in state.items}
             open_names = [a.name for a in d.weather if a.item_id in items
@@ -435,6 +445,9 @@ def _process(s: dict, event: Event, *, personal=False, saved_plan=None) -> Decis
             # 같은 예제의 같은 이벤트라도 새 제안은 이전 승인·거절 요청과 구분한다.
             d.proposal.proposal_id = f"PRP-{uuid.uuid4().hex}"
             s["events"][source.event_id] = source
+        for old in state.proposals:  # 같은 편의 새 소식으로 다시 추천했다: 승인할 수 없게 된 이전 제안은 내린다
+            if old.status == "pending_approval" and recheck(old, state)["changed"]:
+                withdraw(state, old.proposal_id)
         state.proposals.append(d.proposal)
     s["steps"].append({
         "after_event": event.event_id, "decision": d.decision, "reason": d.reason,
@@ -443,6 +456,7 @@ def _process(s: dict, event: Event, *, personal=False, saved_plan=None) -> Decis
         **({"personalized": _taste(state)} if s.get("gmail") and d.proposal else {}),
         **({"gmail_priority": {"status": plan["status"], "choice": plan["choice"],
                                "calls": plan["calls"], "tools": plan["tools"],
+                               **({"error": plan["error"]} if "error" in plan else {}),
                                "origin": "watch" if saved_plan else "tab"}} if plan else {}),
         # 챗봇 상태 답용 도착 변경 요약: 지연이 와도 예약 상태는 그대로라 이것으로 알린다
         **({"news": news} if (news := _news(state, event, d)) else {}),
@@ -845,14 +859,14 @@ def _user_event(s: dict, type_: str, **fields) -> Decision:
 
 
 def _weather_panel(s: dict) -> dict:
-    """감시 상태에 일정별 추천을 붙인다. 분명한 야외 일정은 여기서 자동으로 감시에 넣는다."""
+    """감시 상태에 일정별 추천을 붙인다. 감시할 일정은 여기서 자동으로 넣는다."""
     if weather_monitor.auto(s) and _weather is not None:
         _weather.wake.set()
     data, picks = weather_monitor.panel(s), s.setdefault("weather_picks", {})
     items = {i.id: i for i in s["state"].items}
     for row in data["watches"]:
         item, advice = items[row["item_id"]], row["advice"]
-        if row["status"] != "ok" or not advice:
+        if row["status"] != "ok" or not advice or row["unclear"]:  # 야외인지 답하기 전에는 추천하지 않는다
             row["recommend"] = {"key": "", "status": "none", "card": None}
             continue
         # 예보 숫자만 조금 바뀌면 닫은 추천을 다시 띄우지 않는다. 위험 종류·이동 보류·대안 시각이 달라지면 새 추천이다
@@ -872,6 +886,17 @@ def _weather_panel(s: dict) -> dict:
                 status = "expired"
         row["recommend"] = {"key": key, "status": status, "card": card}
     return data
+
+
+def _resolved_check(s, step):
+    event = step.get("event", {})
+    return event.get("event_id", "").endswith(_CHECK) and not _unclear_flight(s, Event.model_validate(event))
+
+
+def _review_rows(s, slack):
+    # #355 도착 시각이 그대로면 확인 보류만 해제되고 새 단계가 생기지 않는다.
+    current = [step for step in s["steps"] if not _resolved_check(s, step)]
+    return change_response.collect({**s, "steps": current}, slack, _now(s))
 
 
 def _unclear_flight(s: dict, event: Event) -> bool:
@@ -974,6 +999,10 @@ def _trip(s: dict) -> dict:
     if "slack_watch" in s or "slack_replay" in s or s.get("slack_plans"):
         extra["slack"] = slack_cards.panel(s, _now(s))  # 채팅 질문은 /slack/watch 조회 때만 올린다(대화 순서가 섞이지 않게)
         extra["slack"]["asked"] = len(s.get("slack_asked", []))
+    if os.getenv("REROUTE_RESPONSE_AGENT") == "1" and (rows := _review_rows(s, extra.get("slack"))):
+        extra["response_review"] = change_response.view(s, rows)
+        if extra["response_review"]["status"] == "running" and monotonic() >= s["change_response"]["until"]:
+            extra["response_review"]["status"] = "available"
     return {"scenario_id": s["scenario_id"], "mode": s["mode"], "trip_id": state.trip_id, "tz": state.tz,
             "onboarded": s["onboarded"], "traveler": state.traveler,
             **snapshot(state), **extra, "steps": s["steps"], "chat": s["chat"],
@@ -1079,6 +1108,68 @@ def post_trip_paths(request: Request, body: PathsIn) -> dict:
     return result
 
 
+class ReviewIn(BaseModel):
+    key: str = Field(pattern=r"^[0-9a-f]{64}$")
+    action: Literal["review", "dismiss"]
+    consent: bool = Field(default=False, strict=True)
+
+
+def _review_changes(rows, demo_key, request):
+    """모델 호출 전 한도를 잡고 다른 여행의 요청은 계속 처리한다."""
+    reserve = None
+    if _mode(demo_key) == "cached":
+        # 공개 화면은 시연 키를 보내지 않는다. 로그인한 여행만 기존 루티 한도를 함께 쓴다.
+        if (os.getenv("REROUTE_CHAT_LIVE") != "1" or resolve_mode().mode == "cached"
+                or not (store := trip_memory.connect(request))):
+            return change_response.run(rows)
+        reserve = store.reserve_chat_call
+    with _budget_lock:
+        limit = max(0, min(change_response.MAX_CALLS, DAILY_LLM_CALLS - _used_today()))
+        day = _USED["day"]
+        _USED["calls"] += limit
+    plan = change_response.run(rows, limit, reserve)
+    with _budget_lock:
+        if day == _USED["day"]:
+            _USED["calls"] -= limit - plan["calls"]
+    return plan
+
+
+@app.post("/trip/response")
+def review_changes(request: Request, body: ReviewIn, demo_key: str | None = DemoKey) -> dict:
+    """한 묶음으로 검토만 한다. 개별 카드의 승인·거절은 각 처리기에서 다시 검증한다."""
+    if os.getenv("REROUTE_RESPONSE_AGENT") != "1":
+        raise HTTPException(404, "변경 검토가 꺼져 있어요.")
+    if body.action == "review" and not body.consent:
+        raise HTTPException(422, "이번 검토에 사용할 정보에 동의해 주세요.")
+
+    def current(s):
+        slack = slack_cards.panel(s, _now(s)) if "slack_watch" in s or "slack_replay" in s else None
+        rows = _review_rows(s, slack)
+        if not rows or change_response.fingerprint(s, rows) != body.key:
+            raise HTTPException(412, "변경 소식이 달라졌어요. 최신 여행을 확인해 주세요.")
+        return rows
+
+    with _session(request, demo_key, require_open=True) as s:
+        rows = current(s)
+        saved = s.get("change_response", {})
+        if body.action == "dismiss":
+            s["change_response"] = {"key": body.key, "status": "dismissed"}
+            return _trip(s)
+        if (saved.get("key") == body.key and saved["status"] != "retry"
+                and (saved["status"] != "running" or monotonic() < saved["until"])):
+            return _trip(s)
+        token = uuid.uuid4().hex
+        s["change_response"] = {"key": body.key, "status": "running", "token": token, "until": monotonic() + 60}
+
+    plan = _review_changes(rows, demo_key, request)
+    with _session(request, demo_key, require_open=True) as s:
+        current(s)
+        if s.get("change_response", {}).get("token") != token:
+            raise HTTPException(412, "이 검토는 더 이상 유효하지 않아요.")
+        s["change_response"] = {"key": body.key, **plan}
+        return _trip(s)
+
+
 @app.get("/trip")
 def get_trip(request: Request, demo_key: str | None = DemoKey) -> dict:
     with _session(request, demo_key) as s:
@@ -1150,7 +1241,7 @@ def demo_reply(request: Request, body: DemoReplyIn) -> JSONResponse:
 
 
 class WeatherIn(BaseModel, extra="forbid"):
-    action: Literal["start", "stop"]
+    action: Literal["start", "outdoor", "indoor"]  # 루티의 질문에 대한 답: 지역(start), 야외인지 실내인지. 끄기는 없다
     item_id: str
     area: str = ""
     trip_key: str | None = None
@@ -1172,24 +1263,16 @@ def post_weather_watch(request: Request, body: WeatherIn):
     with _session(request, None, require_open=True) as s:
         if body.trip_key and body.trip_key != (s.get("instance_id") or s["state"].trip_id):
             raise HTTPException(412, "여행이 바뀌었어요. 현재 여행의 일정을 다시 확인해 주세요.")
-        if body.action == "stop":
-            weather_monitor.stop(s, body.item_id)
-            _weather_off(s, body.item_id, True)
-        else:
-            try:
+        try:
+            if body.action == "start":
                 weather_monitor.start(s, body.item_id, body.area, weather_monitor.clock())
-            except ValueError as exc:
-                raise HTTPException(422, str(exc)) from None
-            _weather_off(s, body.item_id, False)
+            else:
+                weather_monitor.answer(s, body.item_id, body.action == "outdoor")
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
         result = _weather_panel(s)
     monitor.wake.set()
     return result
-
-
-def _weather_off(s: dict, item_id: str, off: bool) -> None:
-    for item in s["state"].items:
-        if item.id == item_id and (off or hasattr(item, "weather_off")):
-            item.weather_off = off
 
 
 class RecommendIn(BaseModel, extra="forbid"):
@@ -1778,8 +1861,10 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
         button = (body.card_id, body.choice) if body.choice is not None else None
         out = taxi_chat.reply(s, body.text, button, now=_now(s))
         taxi_reply = out is not None
+        # 소유권을 확인한 여행의 채팅만 실제 모델을 쓴다. 후속 이벤트 모드(s["mode"])는 유지한다.
+        mode, store = _live_mode(request, s, s["mode"])
         # cached(녹화 재생)에는 아직 에이전트 녹화가 없어 기존 해석 녹화를 쓴다. 최종 재녹화 때 함께 녹화(#317)
-        use_agent = routie.enabled() and s["mode"] != "cached"
+        use_agent = routie.enabled() and mode != "cached"
         # 근처 추천 목록은 규칙 처리기가 매 턴 먼저 지운다. 에이전트가 '첫 번째 거로' 같은 고르기를 처리하게 따로 쥔다
         held = {k: s[k] for k in ("nearby_pending",) if k in s}
         if not out:
@@ -1793,9 +1878,6 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
             if use_agent and out and out.get("intent", {}).get("kind") == "sequence" and not out.get("card"):
                 out = None  # 규칙이 카드 없이 '하나씩 말해 달라'고만 할 문장은 루티가 나눠 처리한다(#317)
         if out is None:
-            # 소유권을 확인한 여행의 의도 해석만 허용한다. 후속 이벤트 모드는 유지한다.
-            mode, store = _live_mode(request, s, s["mode"])
-
             def reserve() -> bool:
                 # 모델을 부르기 직전에 1회를 잡는다(_session 잠금 안). 실패한 외부 요청도 한도에 포함한다.
                 # 채팅 예외는 재시작에도 유지되는 Supabase 카운터까지 통과해야 한다.
@@ -1811,7 +1893,7 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
             news = _chat_news(s)
             cards = active_booking_cards(s["state"], s["steps"])
             tried = (routie.turn(s, query, _now(s), mode, reserve, news, cards, held=held)
-                     if use_agent and mode != "cached" else None)
+                     if use_agent else None)
             if tried and "reply" in tried:
                 out = tried
                 for key, value in (out.pop("_session_set", None) or {}).items():  # 도구가 사본에서 만든 후속 선택 목록
