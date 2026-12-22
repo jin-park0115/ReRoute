@@ -4,7 +4,7 @@
 "1월 15일에 제주 가자", "첫날 저녁 7시에 흑돼지 먹자" 같은 말을 버리지 않고 기획 기록으로 남긴다.
 남기는 것: 날짜·시각·무엇(장소·활동 낱말)·제안한 사람·동의/반대한 사람. 원문은 남기지 않는다(#119).
 일정은 바꾸지 않는다. 나중에 사용자가 여행 일정을 만들 때 이 기록을 보고 고른다.
-답글 연결에 필요한 정보는 감지 중에만 쓰고, 여행에는 표시용 기획 기록만 저장한다.
+답글 연결 정보는 감지 중에만 쓰고, 여행에는 표시용 기획 기록과 동행자별 마지막 의견 시각을 저장한다.
 """
 
 import re
@@ -56,6 +56,7 @@ class SavedPlan(BaseModel):
     at: AwareDatetime
     agreed: list[Alias]
     objected: list[Alias]
+    vote_at: dict[Alias, AwareDatetime] = Field(default_factory=dict)
 
     @computed_field
     @property
@@ -76,17 +77,39 @@ def valid_rows(rows):
             continue
 
 
-def validated(rows) -> list[SavedPlan]:
+def record_vote(row: dict, who: str, key: str, sent: datetime | None) -> None:
+    """수신 순서와 무관하게 같은 동행자가 더 늦게 보낸 의견만 반영한다."""
+    times = row.setdefault("vote_at", {})
+    other = row["objected" if key == "agreed" else "agreed"]
+    if who in times and (sent is None or sent <= parse_aware(times[who])):
+        return
+    if sent is None and who in other:
+        return  # 시각이 없는 이전 형식으로는 입장을 뒤집지 않는다.
+    if sent is not None:
+        times[who] = sent.isoformat()  # 같은 의견을 반복해도 마지막 시각은 갱신한다.
+    if who not in row[key]:
+        row[key].append(who)
+    if who in other:
+        other.remove(who)
+
+
+def validated(rows, *, reconnected_at: datetime | None = None) -> list[SavedPlan]:
     """원문과 임의의 요약을 버린다."""
     valid: dict[str, SavedPlan] = {}
     for _, plan in valid_rows(rows):
         old = valid.get(plan.event_id)
         if old and (old.at, old.who, old.summary) == (plan.at, plan.who, plan.summary):
-            # 재연결하면 원글만 먼저 올 수 있다. 답글을 다시 읽은 사람만 입장을 바꾼다.
-            plan = plan.model_copy(update={
-                "agreed": list(dict.fromkeys([w for w in old.agreed if w not in plan.objected] + plan.agreed)),
-                "objected": list(dict.fromkeys([w for w in old.objected if w not in plan.agreed] + plan.objected)),
-            })
+            # 재연결 시 원글과 일부 답글만 읽어도 다른 사람의 의견은 유지한다.
+            merged = old.model_dump(mode="json")
+            for key, voters in (("agreed", plan.agreed), ("objected", plan.objected)):
+                for who in voters:
+                    sent = plan.vote_at.get(who)
+                    # 구버전은 의견 시각이 없다. 과거 답글로는 최신 여부를 알 수 없다.
+                    if (reconnected_at and who not in old.vote_at and (who in old.agreed or who in old.objected)
+                            and (sent is None or sent <= reconnected_at)):
+                        continue
+                    record_vote(merged, who, key, sent)
+            plan = SavedPlan.model_validate(merged)
         valid[plan.event_id] = plan
     return sorted(valid.values(), key=lambda p: p.at)[-MAX_PLANS:]
 
@@ -192,10 +215,7 @@ def _answer(event: Event, state: TripState, text: str, sent: datetime, lines: li
             return None
         target = by_id[picked]
     key = "agreed" if stance == "agree" else "objected"
-    if who and who not in target[key]:
-        target[key].append(who)
-        other = target["objected" if key == "agreed" else "agreed"]
-        if who in other:
-            other.remove(who)
+    if who:
+        record_vote(target, who, key, sent)
     verb = "동의" if key == "agreed" else "반대"
     return Decision(decision="silent_no_impact", reason=f"{LABEL} · {summary(target)}에 {verb} · 일정은 그대로")

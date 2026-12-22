@@ -68,7 +68,8 @@ def saved_plans(session):
     saved = session.get("slack_plans", [])
     if watch := session.get("slack_watch"):
         with watch.lock:
-            return trip_plan.validated([*(watch.archive if watch.archive is not None else saved), *watch.plans])
+            archive = watch.archive if watch.archive is not None else saved
+            return trip_plan.validated([*archive, *watch.plans], reconnected_at=watch.archive_at)
     return trip_plan.validated([*saved, *trip_plan.plans(session["state"])])
 
 
@@ -91,7 +92,7 @@ class Watch:
         self.changes = []
         self.proofs = {}
         self.plans = []
-        self.archive = self.write_plans = None
+        self.archive = self.archive_at = self.write_plans = None
         self.persisted = []
         self.save_failed = False
         self.push = False
@@ -104,7 +105,7 @@ class Watch:
         """감지 잠금 안에서 순서대로 기록한다. 일시 장애 시 같은 결과를 다시 쓴다."""
         if not self.write_plans:
             return
-        plans = trip_plan.validated([*self.archive, *self.plans])
+        plans = trip_plan.validated([*self.archive, *self.plans], reconnected_at=self.archive_at)
         if plans == self.persisted and not self.save_failed:
             return
         self.save_failed = not self.write_plans(plans)
@@ -189,6 +190,7 @@ class Watch:
             since, self.range_label = _history(lookback, start, state.tz)
             if open_plans:
                 self.archive, self.write_plans = open_plans()
+                self.archive_at = start  # 감지를 멈춘 뒤에도 과거 답글과 새 의견을 구분한다.
                 self.persisted = self.archive
             self.generation = uuid4().hex
             signal = self.signal = Event()
