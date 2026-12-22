@@ -26,7 +26,14 @@ def main(argv: list[str] | None = None) -> int:
     demo.add_argument("--mode", choices=["scripted", "replay"],
                       help="Deep Agents 실행 방식. scripted는 테스트 모델, replay는 과금 가능. 기본은 규칙만 실행")
     demo.add_argument("--langsmith", action="store_true", help="네 시점을 한 트레이스로 전송 (기본 scripted)")
+    pref = sub.add_parser("preference-demo", help="S34의 같은 지연에서 예산·거절 이력만 바꾸며 추천 비교 (모델 호출 없음)")
+    pref.add_argument("--out", type=Path, default=runner.RUNS / "demo", help="비교 기록 폴더")
     a = p.parse_args(argv)
+    if a.cmd == "preference-demo":
+        from reroute.pipeline import preference_demo
+
+        preference_demo.run_demo(a.out)
+        return 0
     if a.cmd == "memory-demo":
         from reroute.pipeline.memory_demo import run_demo
 

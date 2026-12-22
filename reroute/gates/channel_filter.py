@@ -1147,7 +1147,7 @@ def _schedule(event: Event, state: TripState, change: ScheduleChange, cite: list
         head += f" · {shown}"
     if change.status == "confirmed":
         return Decision(decision="change_confirmed", citations=cite, schedule_change=change,
-                        reason=f"{head} (확정) · 반영은 '이렇게 바꿀까요?' 확인 카드(#33)를 거쳐서만")
+                        reason=f"{head} (확정) · 반영은 '이렇게 바꿀까요?' 확인 카드를 거쳐서만")
     if change.status == "proposed":
         return Decision(decision="change_proposed", citations=cite, schedule_change=change,
                         reason=f"{head} (제안) · 알림만, 일정 그대로")

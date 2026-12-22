@@ -1,0 +1,360 @@
+{
+ "scenario_id": "S37",
+ "budget": 10000,
+ "initial": {
+  "preferences_log": [],
+  "proposals": [],
+  "items": [
+   {
+    "id": "FLT-1",
+    "type": "flight",
+    "status": "booked",
+    "revision": 1,
+    "flight": "KE1207",
+    "arrive": "2027-05-24T18:00:00+09:00",
+    "location": "CJU",
+    "baggage_min_checked": 20,
+    "baggage_min_none": 10
+   },
+   {
+    "id": "CAR-1",
+    "type": "rental",
+    "status": "booked",
+    "revision": 1,
+    "name": "제주다움렌터카",
+    "pickup_at": "2027-05-24T19:00:00+09:00",
+    "opens": "08:00",
+    "closes": "19:45",
+    "duration_min": 20,
+    "location": "제주특별자치도 제주시 제성1길 75",
+    "place_coords": {
+     "latitude": 33.498422,
+     "longitude": 126.47883
+    }
+   },
+   {
+    "id": "APT-1",
+    "type": "appointment",
+    "status": "booked",
+    "revision": 1,
+    "name": "친구와 저녁 약속",
+    "at": "2027-05-24T20:45:00+09:00",
+    "duration_min": 60,
+    "location": "삼미흑돼지 중문점",
+    "place_coords": {
+     "latitude": 33.258579,
+     "longitude": 126.413451
+    }
+   },
+   {
+    "id": "HTL-1",
+    "type": "hotel",
+    "status": "booked",
+    "revision": 1,
+    "name": "제주 부영호텔&리조트",
+    "checkin_until": "2027-05-24T23:00:00+09:00",
+    "location": "제주특별자치도 서귀포시 중문관광로 222",
+    "place_coords": {
+     "latitude": 33.242497,
+     "longitude": 126.423139
+    }
+   },
+   {
+    "id": "TKT-1",
+    "type": "ticket",
+    "status": "booked",
+    "revision": 1,
+    "name": "본태박물관 입장권",
+    "at": "2027-05-25T14:00:00+09:00",
+    "location": "제주특별자치도 서귀포시 안덕면 산록남로762번길 69",
+    "place_coords": {
+     "latitude": 33.303771,
+     "longitude": 126.39248
+    }
+   },
+   {
+    "id": "APT-2",
+    "type": "appointment",
+    "status": "booked",
+    "revision": 1,
+    "name": "한담마을 장한철산책로",
+    "at": "2027-05-25T10:30:00+09:00",
+    "duration_min": 60,
+    "outdoor": true,
+    "location": "제주특별자치도 제주시 애월읍 애월리 2489-3",
+    "place_coords": {
+     "latitude": 33.46198,
+     "longitude": 126.310569
+    }
+   }
+  ],
+  "notified": []
+ },
+ "steps": [
+  {
+   "after_event": "EVT-S37-1",
+   "event": {
+    "event_id": "EVT-S37-1",
+    "source": "email",
+    "source_record_id": "msg-s37-ke1207",
+    "sender_verified": true,
+    "trip_id": "TRIP-JEJU-01",
+    "type": "flight_arrival_changed",
+    "flight": "KE1207",
+    "before": "2027-05-24T18:00:00+09:00",
+    "after": "2027-05-24T19:00:00+09:00",
+    "tz": "Asia/Seoul",
+    "occurred_at": "2027-05-24T14:05:00+09:00",
+    "sender": "noreply@airline.example",
+    "body": "KE1207편 제주 도착 예정 시각이 18:00에서 19:00으로 변경되었습니다."
+   },
+   "shown": {
+    "drafts": [],
+    "impact": null,
+    "alternatives": []
+   },
+   "model_origin": {
+    "provider": 0,
+    "cache": 0
+   },
+   "preferences_log": [],
+   "proposals": [],
+   "items": [
+    {
+     "id": "FLT-1",
+     "type": "flight",
+     "status": "booked",
+     "revision": 1,
+     "flight": "KE1207",
+     "arrive": "2027-05-24T18:00:00+09:00",
+     "location": "CJU",
+     "baggage_min_checked": 20,
+     "baggage_min_none": 10
+    },
+    {
+     "id": "CAR-1",
+     "type": "rental",
+     "status": "booked",
+     "revision": 1,
+     "name": "제주다움렌터카",
+     "pickup_at": "2027-05-24T19:00:00+09:00",
+     "opens": "08:00",
+     "closes": "19:45",
+     "duration_min": 20,
+     "location": "제주특별자치도 제주시 제성1길 75",
+     "place_coords": {
+      "latitude": 33.498422,
+      "longitude": 126.47883
+     }
+    },
+    {
+     "id": "APT-1",
+     "type": "appointment",
+     "status": "booked",
+     "revision": 1,
+     "name": "친구와 저녁 약속",
+     "at": "2027-05-24T20:45:00+09:00",
+     "duration_min": 60,
+     "location": "삼미흑돼지 중문점",
+     "place_coords": {
+      "latitude": 33.258579,
+      "longitude": 126.413451
+     }
+    },
+    {
+     "id": "HTL-1",
+     "type": "hotel",
+     "status": "booked",
+     "revision": 1,
+     "name": "제주 부영호텔&리조트",
+     "checkin_until": "2027-05-24T23:00:00+09:00",
+     "location": "제주특별자치도 서귀포시 중문관광로 222",
+     "place_coords": {
+      "latitude": 33.242497,
+      "longitude": 126.423139
+     }
+    },
+    {
+     "id": "TKT-1",
+     "type": "ticket",
+     "status": "booked",
+     "revision": 1,
+     "name": "본태박물관 입장권",
+     "at": "2027-05-25T14:00:00+09:00",
+     "location": "제주특별자치도 서귀포시 안덕면 산록남로762번길 69",
+     "place_coords": {
+      "latitude": 33.303771,
+      "longitude": 126.39248
+     }
+    },
+    {
+     "id": "APT-2",
+     "type": "appointment",
+     "status": "booked",
+     "revision": 1,
+     "name": "한담마을 장한철산책로",
+     "at": "2027-05-25T10:30:00+09:00",
+     "duration_min": 60,
+     "outdoor": true,
+     "location": "제주특별자치도 제주시 애월읍 애월리 2489-3",
+     "place_coords": {
+      "latitude": 33.46198,
+      "longitude": 126.310569
+     }
+    }
+   ],
+   "notified": [
+    {
+     "event_id": "EVT-S37-1",
+     "revision": 2
+    },
+    {
+     "event_id": "Q-EVT-S37-1",
+     "revision": null
+    }
+   ]
+  },
+  {
+   "after_event": "EVT-S37-2",
+   "event": {
+    "event_id": "EVT-S37-2",
+    "source": "user",
+    "source_record_id": "answer-s37",
+    "sender_verified": false,
+    "trip_id": "TRIP-JEJU-01",
+    "type": "user_answer",
+    "flight": null,
+    "before": null,
+    "after": null,
+    "tz": "Asia/Seoul",
+    "occurred_at": "2027-05-24T14:10:00+09:00",
+    "field": "traveler.checked_bag",
+    "value": false,
+    "body": "아니요, 위탁 수하물은 없어요."
+   },
+   "shown": {
+    "drafts": [],
+    "impact": {
+     "at_risk": [],
+     "calc_steps": [
+      "19:00 + 수하물 10분 = 19:10 공항 출발",
+      "19:10 + 셔틀 10분 = 19:20 카운터 + 인수 20분 = 19:40 인수 완료 예상 ≤ 19:45 마감 → 픽업 가능",
+      "19:10 + 택시 47분(카카오내비 예측) = 19:57 숙소 도착 ≤ 23:00 체크인 마감"
+     ],
+     "new_times": {
+      "FLT-1": "2027-05-24T19:00:00+09:00",
+      "airport_exit": "2027-05-24T19:10:00+09:00",
+      "rental_counter": "2027-05-24T19:20:00+09:00",
+      "pickup_done": "2027-05-24T19:40:00+09:00",
+      "taxi_hotel_arrival": "2027-05-24T19:57:00+09:00"
+     }
+    },
+    "alternatives": []
+   },
+   "model_origin": {
+    "provider": 0,
+    "cache": 0
+   },
+   "preferences_log": [],
+   "proposals": [],
+   "items": [
+    {
+     "id": "FLT-1",
+     "type": "flight",
+     "status": "booked",
+     "revision": 1,
+     "flight": "KE1207",
+     "arrive": "2027-05-24T18:00:00+09:00",
+     "location": "CJU",
+     "baggage_min_checked": 20,
+     "baggage_min_none": 10
+    },
+    {
+     "id": "CAR-1",
+     "type": "rental",
+     "status": "booked",
+     "revision": 1,
+     "name": "제주다움렌터카",
+     "pickup_at": "2027-05-24T19:00:00+09:00",
+     "opens": "08:00",
+     "closes": "19:45",
+     "duration_min": 20,
+     "location": "제주특별자치도 제주시 제성1길 75",
+     "place_coords": {
+      "latitude": 33.498422,
+      "longitude": 126.47883
+     }
+    },
+    {
+     "id": "APT-1",
+     "type": "appointment",
+     "status": "booked",
+     "revision": 1,
+     "name": "친구와 저녁 약속",
+     "at": "2027-05-24T20:45:00+09:00",
+     "duration_min": 60,
+     "location": "삼미흑돼지 중문점",
+     "place_coords": {
+      "latitude": 33.258579,
+      "longitude": 126.413451
+     }
+    },
+    {
+     "id": "HTL-1",
+     "type": "hotel",
+     "status": "booked",
+     "revision": 1,
+     "name": "제주 부영호텔&리조트",
+     "checkin_until": "2027-05-24T23:00:00+09:00",
+     "location": "제주특별자치도 서귀포시 중문관광로 222",
+     "place_coords": {
+      "latitude": 33.242497,
+      "longitude": 126.423139
+     }
+    },
+    {
+     "id": "TKT-1",
+     "type": "ticket",
+     "status": "booked",
+     "revision": 1,
+     "name": "본태박물관 입장권",
+     "at": "2027-05-25T14:00:00+09:00",
+     "location": "제주특별자치도 서귀포시 안덕면 산록남로762번길 69",
+     "place_coords": {
+      "latitude": 33.303771,
+      "longitude": 126.39248
+     }
+    },
+    {
+     "id": "APT-2",
+     "type": "appointment",
+     "status": "booked",
+     "revision": 1,
+     "name": "한담마을 장한철산책로",
+     "at": "2027-05-25T10:30:00+09:00",
+     "duration_min": 60,
+     "outdoor": true,
+     "location": "제주특별자치도 제주시 애월읍 애월리 2489-3",
+     "place_coords": {
+      "latitude": 33.46198,
+      "longitude": 126.310569
+     }
+    }
+   ],
+   "notified": [
+    {
+     "event_id": "EVT-S37-1",
+     "revision": 2
+    },
+    {
+     "event_id": "Q-EVT-S37-1",
+     "revision": null
+    },
+    {
+     "event_id": "EVT-S37-2",
+     "revision": null
+    }
+   ]
+  }
+ ]
+}
