@@ -176,17 +176,33 @@ def _booking_mail(s: dict, mail: gmail.Mail, why: str, source: str = "email", *,
                                         mail.received_at, "EVT-" + mail.record_id.upper(), item_id=mail.item, source=source)
     if notice is not None:
         s.setdefault("booking_notices", []).append(notice)
-    elif why.startswith("예약 메일"):
-        if personal:
-            # 개인 메일은 시연 모델·공용 캐시·재시도 큐로 보내지 않는다.
+    elif personal:
+        # 개인 메일은 시연 모델·공용 캐시·재시도 큐로 보내지 않는다.
+        reading = None
+        if new_booking := why.startswith("예약 메일"):
             try:
                 reading = personal_gmail.read_booking(mail)
             except (ValueError, OverflowError):
-                return
-            if reading:
-                _append_booking(s.setdefault("booking_notices", []), mail, reading, s["state"])
+                pass
+        if reading:
+            _append_booking(s.setdefault("booking_notices", []), mail, reading, s["state"])
         else:
-            s.setdefault("booking_inbox", []).append(mail)
+            _note_unread(s, mail, new_booking)
+    elif why.startswith("예약 메일"):
+        s.setdefault("booking_inbox", []).append(mail)
+
+
+def _note_unread(s: dict, mail: gmail.Mail, new_booking: bool) -> None:
+    """규칙이 못 읽은 개인 메일은 사용자가 직접 보게 알린다(메일마다 한 번). 여행을 만들기 전 메일은 만들 때 이미 봤고,
+    우리 예약 이야기가 아닌 메일(광고 등)은 알리지 않는다."""
+    since, told = s.get("scenario_time") or s.get("created_at"), s.setdefault("booking_told", {})
+    if mail.record_id in told or (since and mail.received_at <= since):
+        return
+    if not (new_booking and not personal_gmail.not_new_booking(mail)
+            or booking_sync.mentions(f"{mail.subject}\n{mail.text}", s["state"], s.setdefault("provenance", {}))):
+        return
+    told[mail.record_id] = None
+    s.setdefault("booking_unread", []).append(mail.subject)
 
 
 def _append_booking(notices, mail, reading, state):

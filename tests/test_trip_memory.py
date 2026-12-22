@@ -1016,6 +1016,52 @@ def test_gmail_token_stays_on_server_behind_httponly_cookie(db, personal_inbox, 
     assert a.get("/gmail/session").json()["expires_at"] == 0
 
 
+def test_booking_record_is_saved_with_the_trip_and_survives_restart(db, personal_inbox):
+    """예약 카드에 답한 내용과 값의 출처는 여행과 함께 저장된다(#209 4단계). 다른 계정의 여행에는 섞이지 않는다."""
+    from reroute.pipeline.booking_sync import Notice
+
+    rows, flags = db
+    flags["rental"] = ""
+    c = start()
+    gmail(c, "fake-A")
+    dates = {"start": "2027-01-15", "end": "2027-01-16"}
+    selected = {card["id"]: {} for card in c.get("/bookings", params=dates).json()["cards"]}
+    created = c.post("/trip", json={"selected": selected, **dates}).json()
+    uid = c.headers["X-Trip-Id"] = created["instance_id"]
+    assert "bookings" not in rows[uid]["itinerary"]
+    car = next(i for i in created["items"] if i["type"] == "rental")
+
+    def session():
+        return next(s for s in trip_memory._active.values() if s["instance_id"] == uid)
+
+    def news(hour, sent, event_id):
+        at = datetime.fromisoformat(f"2027-01-15T{hour}:00+09:00")
+        return Notice("time_change", "rental", car["name"], datetime.fromisoformat(f"2026-12-22T{sent}:00+09:00"), event_id,
+                      at, reservation_id="SECRET-77", item_id=car["id"])
+
+    def answer(notice, ok):
+        api._booking_sync(session(), [notice])
+        (card_id,) = session()["booking_suggestions"]
+        response = c.post("/chat/confirm", json={"card_id": card_id, "ok": ok})
+        assert response.status_code == 200, response.text
+
+    accepted, declined = news("13:00", "11:00", "EVT-YES"), news("15:00", "12:00", "EVT-NO")
+    answer(accepted, True)
+    answer(declined, False)
+    record = rows[uid]["itinerary"]["bookings"]
+    assert record["sources"][car["id"]]["event_id"] == "EVT-YES" and len(record["declined"]) == 1
+    assert "SECRET-77" not in str(rows)
+
+    trip_memory._active.clear()  # 서버 재시작
+    assert next(i for i in trip(c)["items"] if i["id"] == car["id"])["pickup_at"].startswith("2027-01-15T13:00")
+    api._booking_sync(session(), [news("12:30", "10:00", "EVT-OLDER"), accepted, declined])
+    assert not session()["booking_suggestions"]
+
+    b = start("B")
+    trip(b)
+    assert all("bookings" not in (row["itinerary"] or {}) for key, row in rows.items() if key != uid)
+
+
 def test_gmail_session_survives_server_restart(db, personal_inbox, monkeypatch):
     """배포·Render 잠들기로 서버가 다시 시작해도 남은 55분 동안은 끊기지 않는다(메모리에 두면 끊겼다)."""
     from cryptography.fernet import Fernet

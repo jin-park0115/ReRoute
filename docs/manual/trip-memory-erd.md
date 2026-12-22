@@ -50,7 +50,8 @@ erDiagram
 
 - `travel_preferences.options`에 `preferred_transport`, `decide_style`, `buffer_min`, `max_extra_cost`, `checked_bag`, `heavy_luggage`, `allow_flight_change` 중 사용자가 지정한 항목을 저장한다.
 - `trip_memory.memory`는 `options`, 거절 이력 `rejections`, 삭제한 제안 ID `cleared`를 담는다. `options`에는 공통 취향 7종, 환승 상한, 운전 가능 여부, 필수 일정, 알림 방식이 들어갈 수 있다. 여행별 지정값은 `overrides`와 `overrides_version`으로 구분한다.
-- `trip_memory.itinerary`는 `trip_id`, `label`, `tz`, `items`, `plan`, `legs`, `scenario_time`, `clock`, `approved`, `settled`를 담는다. `settled`에는 처리가 끝난 제안의 ID, 상태, 대안, 원래 사건과 요청 대상이 남는다. 업체 요청은 일정 항목의 `vendor_proposal_id`와 `vendor_requested_at`으로 회신과 연결한다. 이 안의 `trip_id`는 시나리오 내부 값이다. 다른 테이블에서 참조하는 여행 UUID는 `trip_memory.id`다.
+- `trip_memory.itinerary`는 `trip_id`, `label`, `tz`, `items`, `plan`, `legs`, `scenario_time`, `clock`, `approved`, `settled`, 선택적 `bookings`를 담는다. `settled`에는 처리가 끝난 제안의 ID, 상태, 대안, 원래 사건과 요청 대상이 남는다. 업체 요청은 일정 항목의 `vendor_proposal_id`와 `vendor_requested_at`으로 회신과 연결한다. 이 안의 `trip_id`는 시나리오 내부 값이다. 다른 테이블에서 참조하는 여행 UUID는 `trip_memory.id`다.
+- `trip_memory.itinerary.bookings`는 예약 메일과 일정을 맞춘 기록이다. `sources`는 일정마다 값을 누가 언제 말했는지(출처, 시각, 메일 해시 ID, 예약번호 해시, 취소한 쪽), `declined`는 거절한 카드의 해시, `told`는 못 읽었다고 알린 메일의 해시 ID를 담는다. 메일 제목과 본문은 넣지 않는다. 종료한 여행에는 남기지 않는다. [판정 규칙](../schedule-sources-llm-rules.md)
 - `trip_memory.chat_log`는 `id`, `role`, `text`, `at`, `historical_card`, 선택적 `request_id`를 가진 메시지의 배열이다. 같은 사용자라도 제주와 일본의 여행 UUID가 다르면 서로 다른 행에 쌓인다.
 - `trip_memory.slack_plans`는 Slack 감지에서 뽑은 기획의 `event_id`, `day`, `day_label`, `time`, `topic`, `summary`, `who`, `at`, `agreed`, `objected`를 담는다. 사람은 익명 이름이고 대화 원문은 넣지 않는다. 일정 버전 `revision`과 따로 저장한다. 종료된 여행에서는 바꿀 수 없다. [저장 방식](slack-watch.md#연결과-감지)
 - `finished_at`이 비어 있으면 진행 중이다. 종료 시각부터 720시간 뒤 해당 행과 연결된 예약 선택을 삭제한다. [보관 정책과 복원 방법](trip-memory.md)
