@@ -22,6 +22,7 @@ export function AlternativesPage({ r, trip, go, demo }: PageProps) {
   const [selected, setSelected] = useState(v.chosen?.id ?? passed[0]?.id)
   const pick = passed.find((a) => a.id === selected)
   const hotel = v.items.find((i) => i.type === 'hotel')
+  const rental = v.items.some((i) => i.type === 'rental' && i.status !== 'cancelled')
   const exit = v.impact?.new_times.airport_exit
   const hasFlight = offer?.alternatives.some((a) => a.kind === 'flight')
 
@@ -33,6 +34,8 @@ export function AlternativesPage({ r, trip, go, demo }: PageProps) {
   const action = !pick || !pending ? undefined : pick.id === offer?.recommended
     ? r.actions.find((a) => a.event.type === 'user_approved')
     : r.actions.find((a) => a.event.type === 'user_rejected' && a.event.chosen_instead === pick.id) ?? tasteReject
+  // 추천안에 대한 설명이라 다른 방법을 고르거나 결정한 뒤에는 숨긴다
+  const why = pending && pick?.id === offer?.recommended ? offer?.why : undefined
   const name = pick ? altName(trip, pick) : ''
 
   const flightPick = pick?.kind === 'flight'
@@ -62,9 +65,10 @@ export function AlternativesPage({ r, trip, go, demo }: PageProps) {
         <p className="sub">
           {exit && hasFlight && pending && '기존 항공편 기준 '}
           {exit && (!hasFlight || pending) && `${hhmm(exit, v.tz)} ${airport(v.flight?.location)}공항 출발 · `}
-          추가 예산 {won(v.budget ?? 0)} · 환승 {v.maxTransfers}회까지
+          {v.budget != null && `추가 예산 ${won(v.budget)} · `}환승 {v.maxTransfers}회까지
         </p>
 
+        {why && <div className="box"><b>{why.title}</b><p className="sub">{why.detail}</p></div>}
         {!offer && <div className="box"><b>지금은 비교할 이동 방법이 없어요</b><p className="sub">일정에 변경이 생기면 대안을 찾아 드릴게요.</p></div>}
         {offer && !passed.length && (
           <div className="box">
@@ -93,7 +97,7 @@ export function AlternativesPage({ r, trip, go, demo }: PageProps) {
         {hasFlight && ground.some(visible) && <h2>기존 항공편 유지 후 이동</h2>}
         {ground.filter(visible).map((a) => {
           const on = a.id === selected
-          const min = altTravelMin(trip, a.id)
+          const min = altTravelMin(trip, a)
           return (
             <button key={a.id} type="button" aria-pressed={on} disabled={!pending && !on}
               onClick={() => pending && setSelected(a.id)}
@@ -120,7 +124,7 @@ export function AlternativesPage({ r, trip, go, demo }: PageProps) {
 
         {onlyBest && <button type="button" className="link" onClick={() => setAll(true)}>다른 방법 {passed.length - 1}개도 보기</button>}
 
-        {pick && (
+        {pick && !why && (
           <div className="box">
             {hotel?.checkin_until && <b>체크인까지 {minutesBetween(pick.arrive, hotel.checkin_until)}분 여유가 있어요</b>}
             <p className="sub">{pick.reason}</p>
@@ -148,8 +152,8 @@ export function AlternativesPage({ r, trip, go, demo }: PageProps) {
             : rejecting ? '추천을 거절하고 선호만 기록해요. 일정과 예약은 바뀌지 않아요.'
             : pending && !action ? '선택할 수 있는 이동 방법을 확인해 주세요.'
             : flightPick ? '항공사에 보낼 변경 문의는 연락 초안에서 확인할 수 있어요.'
-            : pending ? '반영하면 앱 일정이 바뀌고 렌터카 업체 회신을 기다려요. 예약 변경과 메시지 발송은 직접 해 주세요.'
-            : '이동 계획이 정해졌어요. 렌터카와 약속은 연락 초안에서 확인해 주세요.'}
+            : pending ? `반영하면 앱 일정이 바뀌${rental ? '고 렌터카 업체 회신을 기다려요' : '어요'}. 예약 변경과 메시지 발송은 직접 해 주세요.`
+            : `이동 계획이 정해졌어요. ${rental ? '렌터카와 ' : ''}약속은 연락 초안에서 확인해 주세요.`}
         </p>}
       </div>
       <BottomBar page="alternatives" go={go} cta={offer && passed.length ? (

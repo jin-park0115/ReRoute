@@ -238,6 +238,18 @@ def _calls(*calls, i="c"):
     return AIMessage(content="", tool_calls=[{"name": n, "args": a, "id": f"{i}{k}"} for k, (n, a) in enumerate(calls)])
 
 
+@pytest.mark.parametrize(("name", "args"), [
+    ("task", {"description": "x", "subagent_type": "general-purpose"}), ("write_file", {"file_path": "/a", "content": "x"}), ("ls", {"path": "/"})])
+def test_hidden_tools_are_blocked_when_called(name, args):
+    """목록에서 숨긴 도구를 모델이 지어내 불러도 실행하지 않는다."""
+    model = _model(_call(name, args), _call("RoutieReply", {"result_ids": []}, "2"))
+    graph = routie.build_chat_agent([], model, routie._Budget(None, False, routie._Count()))
+    out = graph.invoke({"messages": [{"role": "user", "content": "x"}]})
+    blocked = next(m for m in out["messages"] if m.type == "tool" and m.tool_call_id == "1")
+    assert blocked.status == "error" and "쓸 수 없는 도구" in blocked.content
+    assert out["structured_response"] and not out.get("files")
+
+
 def test_compound_plans_then_chains_and_records_steps(monkeypatch):
     plan = {"todos": [{"content": "항공 지연 확인", "status": "in_progress"},
                       {"content": "약속에 늦으면 변경안 준비", "status": "pending"}]}

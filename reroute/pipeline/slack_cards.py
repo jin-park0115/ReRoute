@@ -227,6 +227,15 @@ def panel(session, now: datetime):
     return shown
 
 
+def pending_item(session, card_id):
+    """검토용 합의 카드의 기존 일정만 연결한다. 새 약속의 장소는 반환하지 않는다."""
+    for signature, cid in session.get("slack_pending", {}).items():
+        if cid == card_id:
+            target = signature[3][1]
+            return target if isinstance(target, str) else None
+    return None
+
+
 def confirm(session, card_id, ok, now):
     """여행 잠금 안에서 호출한다. 다시 읽기부터 적용까지 감지 작업의 갱신도 잠시 막는다."""
     signature = next((sig for sig, cid in session.get("slack_pending", {}).items() if cid == card_id), None)

@@ -133,7 +133,7 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
   const ride = !offer || offer.proposal?.proposal_id === v.ride?.proposal_id ? v.ride : undefined
   const t: Record<string, string> = { ...v.impact?.new_times, ...ride?.pickup, ...(ride && { airport_exit: ride.depart }) }
   const c = v.chosen ?? (ride && !v.offer ? {
-    id: ride.alternative_id, cost: ride.cost, transfers: ride.transfers, arrive: ride.arrive,
+    id: ride.alternative_id, name: ride.name, cost: ride.cost, transfers: ride.transfers, arrive: ride.arrive,
     pass: true, reason: '', kind: 'ground' as const,
   } : null)
   const missedCheckin = allMissCheckin(offer)
@@ -229,9 +229,9 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
     }
   }
   if (applied && applied.kind !== 'flight' && t.airport_exit) {
-    const min = ride ? minutesBetween(ride.depart, ride.arrive) : altTravelMin(trip, applied.id)
+    const min = ride ? minutesBetween(ride.depart, ride.arrive) : altTravelMin(trip, applied)
     rows.push({ key: 'move', at: t.airport_exit, icon: MapPin, time: hhmm(t.airport_exit, tz), title: `공항 출발 · ${altName(trip, applied)}`,
-      detail: [min && `${min}분`, applied.transfers ? `환승 ${applied.transfers}회` : '환승 없음', won(applied.cost)].filter(Boolean).join(' · ') })
+      detail: [min && `${min}분`, applied.transfers ? `환승 ${applied.transfers}회` : '환승 없음', altCost(applied)].filter(Boolean).join(' · ') })
   }
 
   const itemOf = (key: string) => v.items.find((i) => key === i.id || key.startsWith(i.id + '-'))

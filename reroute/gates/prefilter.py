@@ -38,6 +38,12 @@ def gate_in(event: Event, state: TripState) -> dict[str, Any]:
     return {"pass": True, "decision": None, "reason": "새 소식"}
 
 
+def is_new(event: Event, state: TripState) -> bool:
+    """발신자·예약이 확인된 새 소식인지. gate_in보다 먼저 외부를 조회할 때 쓰고, 상태는 바꾸지 않는다."""
+    n = normalize(event, state)
+    return n.status == "accept" and not dedupe(n, state.model_copy(deep=True))
+
+
 def _impacts(event: Event, state: TripState) -> list[Impact]:
     if state.traveler.get("checked_bag") is not None:
         return [calc.propagate_delay(state, event)]

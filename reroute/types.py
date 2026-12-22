@@ -118,7 +118,7 @@ class Alternative(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     id: str
-    cost: int
+    cost: int | None  # None이면 요금 미확인. 이런 후보는 통과하지 않는다
     transfers: int
     arrive: datetime  # 숙소 도착 예상. 항공편은 공항에서 택시 직행 기준.
     passed: bool = Field(alias="pass")
