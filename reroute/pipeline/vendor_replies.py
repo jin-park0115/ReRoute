@@ -21,6 +21,11 @@ _CUTOFF = re.compile(r"마감|마지막\s*주문|라스트\s*오더|영업\s*종
 _NO = re.compile(r"불가|어렵|어려|안\s*(?:돼|됩|되)|할\s*수\s*없|가능하지\s*않")
 _DONE = re.compile(r"(?:변경|조정|연장|확정)\s*(?:했|하였|됐|되었|됩니다|처리되었|해\s*드렸|완료)")
 _UNCERTAIN = re.compile(r"했는지|됐는지|확인\s*중|완료\s*(?:전|하려면)|잘못|오류|예정|신청|요청|경우|아닙|않|취소")
+_REQUEST = re.compile(
+    r"(?:변경|조정|연장|확정)\s*(?:을?\s*(?:원하|희망|요청(?!하신)|신청)|해\s*주(?:세|시|실|십)|부탁|바랍|할까요|하시려면"
+    r"|(?:했|됐|하였|되었)(?:으면|다가|는지|다는)|(?:처리\s*)?완료\s*(?:전|하려면))")
+_REVOKES_PRIOR = re.compile(r"(?:앞서|기존|이전|먼저|종전|이미|당초).{0,12}확정.{0,18}(?:시간|시각|픽업|인수|마감|연장|변경)")
+_BOUNDARY = re.compile(r"\s*(?:이후|이전|넘|부터|뒤|전(?:에|\s)|후(?:에|\s))")
 _OFFER = re.compile(r"가능|할\s*수\s*있|제안|권해|권장|추천|괜찮")
 _ADVICE = re.compile(r"수하물|이동|문의|연락|권장|권해|입실|도착|확인해")
 
@@ -53,7 +58,17 @@ def body_text(mail):
     # 예약 시각을 먼저 시:분으로 통일해야 '오후 2시 30분'의 오후도 함께 반영된다.
     text = re.sub(r"(?<!\d)" + booking_sync._TIME + r"(?!\d|간)",
                   lambda m: "{:02d}:{:02d}".format(*booking_sync._clock(m)), text)
+    text = re.sub(r"저녁\s*(?=(?:0?[1-9]|1[0-2]):)", "오후 ", text)
+    text = re.sub(r"(\d:\d\d\s*[aApP][mM])(?=[가-힣])", r"\1 ", text)
     return gmail._24h(text).strip()
+
+
+def change_request(text):
+    """기존 예약 파서가 고른 변경 문장만 검사한다. 뒤에 붙은 문의 안내는 무시한다."""
+    for line in re.split(r"[.!?。]\s+|[;\n]", text):
+        if booking_sync._PLACE.search(line) or booking_sync._DATE_DONE.search(line) or booking_sync._DONE.search(line):
+            return bool(_REQUEST.search(line))
+    return False
 
 
 def links(state, selected, mails):
@@ -87,19 +102,25 @@ def _day(match, base, received):
     return base.date().replace(year=year, month=int(match[2]), day=int(match[3]))
 
 
-def _read(text, base, received):
+def _read(text, base, received, *, hotel):
     """거절과 대안을 한 통에 줄 수 있어 시각별로 분리한다. 날짜가 모호하면 제안하지 않는다."""
     day = base.date()
     valid = {day, day + timedelta(days=1)}
-    if any(_day(m, base, received) not in valid for m in _DAY.finditer(text)):
+    dates = list(_DAY.finditer(text))
+    if any(_day(m, base, received) not in valid for m in dates):
         return None  # 다른 날짜를 기존 파서가 예약일로 잘못 붙이지 않도록 한다.
     rows = {}
     for line in re.split(r"[.!?。]\s+|[;\n]", text):
-        if not _CLOCK.search(line):
+        marks = list(_CLOCK.finditer(line))
+        before = line[:marks[0].start()] if marks else line
+        if _NO.search(before):
+            rows.setdefault("denied", [])
+            if _REVOKES_PRIOR.search(before):
+                rows["withdrawn"] = []
+        if not marks:
             for match in _DAY.finditer(line):
                 day = _day(match, base, received)
             continue
-        marks = list(_CLOCK.finditer(line))
         cursor = 0
         changing_cutoff = False
         for n, mark in enumerate(marks):
@@ -110,14 +131,20 @@ def _read(text, base, received):
             suffix = line[cursor:marks[n + 1].start() if n + 1 < len(marks) else None]
             at = base.replace(year=day.year, month=day.month, day=day.day, hour=int(mark[1]), minute=int(mark[2]),
                               second=0, microsecond=0)
-            cutoff = changing_cutoff or _CUTOFF.search(prefix[-14:])
+            cutoff = changing_cutoff or _CUTOFF.search(prefix[-14:]) or (hotel and "연장" in suffix)
+            if hotel and not dates and base.hour >= 18 and at.hour < 6:
+                at += timedelta(days=1)
             changing_cutoff = bool(cutoff and re.match(r"\s*에서", suffix))
             if re.match(r"\s*(?:도착|출발|에서|부터|기준)", suffix) or re.search(r"(?:공항|항공편)\s*(?:도착)?\s*$", prefix):
                 continue
             firm = _DONE.search(suffix) and not re.search(r"문의|가능", suffix)
             if _NO.search(suffix):
+                # '23:00 이후 입실 불가'는 허용 범위의 경계다. '23:00까지 연장 불가'는 해당 시각의 거절이다.
+                if _BOUNDARY.match(suffix):
+                    rows.setdefault("advice", [])
+                    continue
                 kind = "denied"
-            elif _UNCERTAIN.search(suffix) and (firm or cutoff or "변경" in suffix):
+            elif _REQUEST.search(suffix) or (_UNCERTAIN.search(suffix) and (firm or cutoff or "변경" in suffix)):
                 kind = "advice"
             elif cutoff or re.match(r"\s*(?:에\s*)?(?:마감|영업 종료|마지막 주문)", suffix):
                 kind = "cutoff_change" if firm else "cutoff"
@@ -129,8 +156,6 @@ def _read(text, base, received):
             else:
                 continue
             rows.setdefault(kind, []).append(at)
-    if _NO.search(text) and "denied" not in rows:
-        rows["denied"] = []
     if not rows and _ADVICE.search(text) and not re.search(r"변경|연장|조정", text):
         rows["advice"] = []
     return {kind: Reply(received, tuple(dict.fromkeys(times))) for kind, times in rows.items()}
@@ -168,12 +193,12 @@ def consume(s, mail):
         return True
     zone = ZoneInfo(state.tz)
     try:
-        fresh = _read(body, at.astimezone(zone), mail.received_at.astimezone(zone))
+        fresh = _read(body, at.astimezone(zone), mail.received_at.astimezone(zone), hotel=item.type == "hotel")
     except (ValueError, OverflowError):
         return True
     if fresh is None:
         return True
-    if booking_sync._PLACE.search(body) and not _UNCERTAIN.search(body):
+    if booking_sync._PLACE.search(body) and not _UNCERTAIN.search(body) and not change_request(body):
         notice = booking_sync.update_notice(body, state, s.get("provenance", {}), mail.received_at,
                                             "EVT-" + mail.record_id.upper(), item_id=key, source="vendor_reply")
         if notice:
@@ -206,6 +231,13 @@ def consume(s, mail):
     return True
 
 
+def _revoked(s, key, when, received):
+    """시각 없는 명시적 번복도 수신 시각으로 비교해 뒤늦게 읽은 과거 확정을 막는다."""
+    denied = s.get("vendor_denials", {}).get(key, {}).get(when)
+    withdrawn = s.get("vendor_replies", {}).get(key, {}).get("withdrawn")
+    return (denied is not None and denied >= received) or (withdrawn is not None and withdrawn.received >= received)
+
+
 def invalidated(s, suggestion):
     """같은 예약과 시각을 업체가 뒤에 거절했으면 묶음 카드도 승인할 수 없다."""
     if suggestion.action == "bulk":
@@ -213,8 +245,7 @@ def invalidated(s, suggestion):
     notice = suggestion.notice
     if suggestion.action not in ("update", "offer") or not notice or not notice.at:
         return False
-    denied = s.get("vendor_denials", {}).get(suggestion.item_id, {}).get(notice.at)
-    return denied is not None and denied >= notice.observed_at
+    return _revoked(s, suggestion.item_id, notice.at, notice.observed_at)
 
 
 def _arrival(s, day, zone):
@@ -257,7 +288,9 @@ def summary(s, now):
         if (cutoff := rows.get("cutoff")) and len(cutoff.times) == 1 and (limit := cutoff.times[0]) > now:
             label = {"rental": "인수 마감", "hotel": "체크인 마감"}.get(item.type, "마감")
             text = f"{label} {limit:%m/%d %H:%M}"
-            if arrival:
+            if _revoked(s, item.id, limit, cutoff.received):
+                text = f"{label} 시각은 업체에 다시 확인해 주세요."
+            elif arrival:
                 minutes = int((limit - arrival).total_seconds() // 60)
                 gap = f"{minutes}분 남음" if minutes > 0 else "마감 전 도착 어려움"
                 text += f" · 항공편 도착 예정 {arrival:%H:%M} 기준 {gap} (수하물·이동 시간 제외)"

@@ -526,7 +526,8 @@ def _gmail_news(s: dict, demo_key: str | None, mails=None, *, detected=(), plans
             # 업체 회신의 확정 시각·대안 시각·취소는 일정 맞추기로도 본다(문의 카드 판단은 위에서 그대로)
             notice = booking_sync.update_notice(event.body, s["state"], s.setdefault("provenance", {}), event.occurred_at,
                                                 event.event_id, item_id=event.item, source="vendor_reply")
-            if notice is not None:
+            if notice is not None and not (notice.kind in ("time_change", "place_change")
+                                           and vendor_replies.change_request(event.body)):
                 s.setdefault("booking_notices", []).append(notice)
     for flight_id in sorted(chains.unclear - waiting - s.get("cancelled_arrivals", set())):
         # 이번에 읽은 메일을 모두 이어 봐도 시각을 정하지 못했다: 이전 시각으로 안심시키지 않고 확인을 요청한다

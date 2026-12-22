@@ -183,8 +183,11 @@ def _booking_mail(s: dict, mail: gmail.Mail, why: str, source: str = "email", *,
     """확인된 메일 중 일정 맞추기 대상: 예약 변경·취소·철회·장소 변경 메일(규칙)을 먼저 보고, 아니면 새 예약 메일(나중에 모델로 읽음).
     취소 메일에도 '예약'이란 말이 있어 새 예약으로 읽히지 않게 변경 규칙을 먼저 본다."""
     body = vendor_replies.body_text(mail) if personal and s.get("vendor_links") else mail.text
-    notice = booking_sync.update_notice(f"{mail.subject}\n{body}", s["state"], s.setdefault("provenance", {}),
+    text = f"{mail.subject}\n{body}"
+    notice = booking_sync.update_notice(text, s["state"], s.setdefault("provenance", {}),
                                         mail.received_at, "EVT-" + mail.record_id.upper(), item_id=mail.item, source=source)
+    if personal and notice and notice.kind in ("time_change", "place_change") and vendor_replies.change_request(text):
+        return
     if notice is not None:
         s.setdefault("booking_notices", []).append(notice)
     elif why.startswith("예약 메일"):

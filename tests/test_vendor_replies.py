@@ -272,7 +272,11 @@ def test_hotel_cutoff_change(session, receive, change, gap):
     assert "22:00" in session["state"].items[2].checkin_until
 
 
-def test_denial_closes_card_and_rejects_stale_approval(session, receive, monkeypatch):
+@pytest.mark.parametrize("denial", [
+    "14:30 변경 불가 및 16:00 가능",
+    "앞서 확정한 픽업 시간으로는 변경이 불가합니다. 대신 16:00 가능합니다.",
+])
+def test_denial_closes_card_and_rejects_stale_approval(session, receive, monkeypatch, denial):
     from fastapi.testclient import TestClient
 
     monkeypatch.setattr(api, "_S", session)
@@ -281,7 +285,7 @@ def test_denial_closes_card_and_rejects_stale_approval(session, receive, monkeyp
     receive(mail("한라렌터카 회신 (HL-0115)", "14:30으로 변경했습니다."))
     cid, = session["booking_suggestions"]
     old, card = session["booking_suggestions"][cid], session["cards"][cid]
-    receive(mail("한라렌터카 회신 (HL-0115)", "14:30 변경 불가 및 16:00 가능", 2))
+    receive(mail("한라렌터카 회신 (HL-0115)", denial, 2))
     assert not session["cards"] and not session["booking_suggestions"]
     assert all(not m.get("card") for m in session["chat"])
     assert "16:00" in str(vr.summary(session, NOW))
@@ -294,9 +298,10 @@ def test_denial_closes_card_and_rejects_stale_approval(session, receive, monkeyp
 
 
 @pytest.mark.parametrize("order", ["one", "reverse", "separate"])
-def test_denial_wins_over_older_mail(session, receive, order):
+@pytest.mark.parametrize("denial", ["14:30 변경 불가 및 16:00 가능", "앞서 확정한 픽업 시간으로는 변경이 불가합니다."])
+def test_denial_wins_over_older_mail(session, receive, order, denial):
     accepted = mail("한라렌터카 회신 (HL-0115)", "14:30으로 변경했습니다.")
-    denied = mail("한라렌터카 회신 (HL-0115)", "14:30 변경 불가 및 16:00 가능", 2)
+    denied = mail("한라렌터카 회신 (HL-0115)", denial, 2)
     if order == "separate":
         receive(denied)
         receive(accepted)
@@ -305,3 +310,64 @@ def test_denial_wins_over_older_mail(session, receive, order):
     assert not session["cards"]
     receive(mail("한라렌터카 회신 (HL-0115)", "14:30으로 변경 확정했습니다.", 3))
     assert len(session["cards"]) == 1
+
+
+@pytest.mark.parametrize("wording", [
+    "변경해 주세요.", "변경을 원하시면 답장해 주세요.", "변경했으면 합니다.",
+    "변경했다가 11:40으로 돌려놓았습니다.",
+])
+@pytest.mark.parametrize("linked", [True, False])
+def test_change_request_cannot_become_a_card(session, receive, wording, linked):
+    subject = "한라렌터카 회신 (HL-0115)" if linked else "한라렌터카 변경 안내"
+    receive(mail(subject, "한라렌터카 픽업을 14:30으로 " + wording))
+    assert not session["cards"] and not session["booking_suggestions"]
+    assert "11:40" in session["state"].items[0].pickup_at
+
+
+@pytest.mark.parametrize("subject,firm,limit,clock", [
+    ("중문 숙소 회신 (JM-2201)", "체크인 마감을 23:00으로 연장했습니다.", "23:00 이후 입실은 불가합니다.", "23:00"),
+    ("한라렌터카 회신 (HL-0115)", "픽업을 14:30으로 변경했습니다.", "14:30 이전 방문은 어렵습니다.", "14:30"),
+])
+@pytest.mark.parametrize("separate", [False, True])
+def test_boundary_is_not_denial(session, receive, subject, firm, limit, clock, separate):
+    if separate:
+        receive(mail(subject, firm))
+        receive(mail(subject, limit, 2))
+    else:
+        receive(mail(subject, firm + " " + limit))
+    card, = session["booking_suggestions"].values()
+    assert clock in card.value
+    assert "요청 불가" not in str(vr.summary(session, NOW))
+
+
+@pytest.mark.parametrize("hour,date,gap", [
+    ("00:30", "01-16", "230분"), ("1월 16일 00:30", "01-16", "230분"),
+    ("1월 15일 00:30", "01-15", "도착 어려움"),
+])
+def test_hotel_cutoff_rollover(session, receive, hour, date, gap):
+    receive(mail("중문 숙소 회신 (JM-2201)", f"체크인 마감을 {hour}으로 연장했습니다."))
+    card, = session["booking_suggestions"].values()
+    assert f"{date}T00:30" in card.value
+    assert gap in str(vr.summary(session, NOW))
+
+
+@pytest.mark.parametrize("clock,gap", [("23:00", "140분"), ("00:30", "230분")])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_withdrawn_hotel_extension(session, receive, clock, gap, reverse):
+    subject = "중문 숙소 회신 (JM-2201)"
+    accepted = mail(subject, f"체크인 마감을 22:00에서 {clock}으로 연장했습니다.")
+    denied = mail(subject, f"{clock}까지 연장은 불가합니다.", 2)
+    for row in ([denied, accepted] if reverse else [accepted, denied]):
+        receive(row)
+    assert not session["cards"]
+    summary = str(vr.summary(session, NOW))
+    assert gap not in summary and "도착 어려움" not in summary and "마감" in summary and "확인" in summary
+    receive(mail(subject, f"체크인 마감을 {clock}으로 연장했습니다. 재확정입니다.", 3))
+    assert len(session["cards"]) == 1 and gap in str(vr.summary(session, NOW))
+
+
+@pytest.mark.parametrize("wording,expected", [("저녁 8시", "20:00"), ("2:30 PM", "14:30")])
+def test_vendor_daypart(session, receive, wording, expected):
+    receive(mail("한라렌터카 회신 (HL-0115)", f"픽업을 {wording}으로 변경했습니다."))
+    card, = session["booking_suggestions"].values()
+    assert expected in card.value
