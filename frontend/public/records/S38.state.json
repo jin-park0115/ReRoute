@@ -1,6 +1,6 @@
 {
  "scenario_id": "S38",
- "budget": 10000,
+ "budget": 50000,
  "initial": {
   "preferences_log": [],
   "proposals": [],
@@ -92,11 +92,11 @@
  },
  "steps": [
   {
-   "after_event": "EVT-S34-1",
+   "after_event": "EVT-S38-1",
    "event": {
-    "event_id": "EVT-S34-1",
+    "event_id": "EVT-S38-1",
     "source": "email",
-    "source_record_id": "msg-s34-ke1207",
+    "source_record_id": "msg-s38-ke1207",
     "sender_verified": true,
     "trip_id": "TRIP-JEJU-01",
     "type": "flight_arrival_changed",
@@ -112,10 +112,10 @@
     "drafts": [
      {
       "kind": "schedule_diff",
-      "text": "[변경 일정표]\n- 항공 KE1207 도착: 오늘 18:00 → 오늘 20:30 (항공사 안내)\n- 렌터카 제주다움렌터카 픽업: 오늘 19:00 → 내일 09:00 요청 예정 (업체 확인 전)\n- 숙소 이동: 렌터카 → 리무진 버스, 오늘 22:18 도착 예상 (약 4,500원)\n- 친구와 저녁 약속 오늘 20:45: 늦을 가능성 높음",
+      "text": "[변경 일정표]\n- 항공 KE1207 도착: 오늘 18:00 → 오늘 20:30 (항공사 안내)\n- 렌터카 제주다움렌터카 픽업: 오늘 19:00 → 내일 09:00 요청 예정 (업체 확인 전)\n- 숙소 이동: 렌터카 → 택시, 오늘 21:37 도착 예상 (약 38,500원)\n- 친구와 저녁 약속 오늘 20:45: 늦을 가능성 높음",
       "citations": [
        {
-        "source_record_id": "msg-s34-ke1207",
+        "source_record_id": "msg-s38-ke1207",
         "quote": "18:00에서 20:30"
        }
       ],
@@ -126,7 +126,7 @@
       "text": "[제주다움렌터카 픽업 변경 요청]\n안녕하세요. 예약(번호는 원문에서 확인되지 않음, 보내기 전에 확인 필요) 건으로 연락드립니다.\n항공편 KE1207 도착이 오늘 20:30으로 늦어져 오늘 19:00 픽업이 어렵습니다(영업 마감 19:45).\n픽업을 내일 09:00로 바꿀 수 있는지 확인 부탁드립니다.",
       "citations": [
        {
-        "source_record_id": "msg-s34-ke1207",
+        "source_record_id": "msg-s38-ke1207",
         "quote": "18:00에서 20:30"
        }
       ],
@@ -135,10 +135,10 @@
      },
      {
       "kind": "late_notice",
-      "text": "미안해, 비행기 도착이 오늘 20:30으로 늦어져서 오늘 20:45 약속에 늦을 것 같아. 공항에서 나오면 바로 다시 연락할게.",
+      "text": "미안해, 비행기 도착이 오늘 20:30으로 늦어져서 오늘 20:45 약속에 늦을 것 같아. 택시로 가면 숙소에 오늘 21:37쯤 도착해. 약속 시간을 다시 맞출 수 있을까?",
       "citations": [
        {
-        "source_record_id": "msg-s34-ke1207",
+        "source_record_id": "msg-s38-ke1207",
         "quote": "18:00에서 20:30"
        }
       ],
@@ -167,27 +167,27 @@
     },
     "alternatives": [
      {
+      "id": "ALT-TAXI",
+      "cost": 38500,
+      "transfers": 0,
+      "arrive": "2027-05-24T21:37:00+09:00",
+      "pass": true,
+      "reason": "조건 충족 · 38,500원 · 환승 0회 · 21:37 도착, 카카오내비 예측 · 추천(가장 빠른 도착)",
+      "name": "택시",
+      "travel_min": 47
+     },
+     {
       "id": "ALT-LIMO",
       "cost": 4500,
       "transfers": 0,
       "arrive": "2027-05-24T22:18:00+09:00",
       "pass": true,
-      "reason": "조건 충족 · 4,500원 · 환승 0회 · 22:18 도착, 601번 21:02 출발 시간표 기준 · 추천(가장 빠른 도착)",
+      "reason": "조건 충족 · 4,500원 · 환승 0회 · 22:18 도착, 601번 21:02 출발 시간표 기준",
       "name": "리무진 버스",
       "travel_min": 88
-     },
-     {
-      "id": "ALT-TAXI",
-      "cost": 38500,
-      "transfers": 0,
-      "arrive": "2027-05-24T21:37:00+09:00",
-      "pass": false,
-      "reason": "예산 초과(38,500원 > 10,000원), 카카오내비 예측",
-      "name": "택시",
-      "travel_min": 47
      }
     ],
-    "proposal_id": "PRP-EVT-S34-1"
+    "proposal_id": "PRP-EVT-S38-1"
    },
    "model_origin": {
     "provider": 0,
@@ -196,10 +196,10 @@
    "preferences_log": [],
    "proposals": [
     {
-     "proposal_id": "PRP-EVT-S34-1",
-     "alternative_id": "ALT-LIMO",
+     "proposal_id": "PRP-EVT-S38-1",
+     "alternative_id": "ALT-TAXI",
      "status": "pending_approval",
-     "source_event_id": "EVT-S34-1",
+     "source_event_id": "EVT-S38-1",
      "rental_item_ids": [
       "CAR-1"
      ]
@@ -291,7 +291,7 @@
    ],
    "notified": [
     {
-     "event_id": "EVT-S34-1",
+     "event_id": "EVT-S38-1",
      "revision": 2
     }
    ]
@@ -311,14 +311,89 @@
     "tz": "Asia/Seoul",
     "occurred_at": "2027-05-24T14:12:00+09:00",
     "proposal_ref": "first_proposal",
-    "reason": "time_mismatch",
-    "chosen_instead": "ALT-TAXI",
-    "body": "숙소에 너무 늦게 도착해요. 돈이 더 들어도 택시로 갈게요."
+    "reason": "cost_over",
+    "chosen_instead": "ALT-LIMO",
+    "body": "택시는 비용이 부담돼요. 리무진 버스로 갈게요."
    },
    "shown": {
-    "drafts": [],
-    "impact": null,
-    "alternatives": []
+    "drafts": [
+     {
+      "kind": "schedule_diff",
+      "text": "[변경 일정표]\n- 항공 KE1207 도착: 오늘 18:00 → 오늘 20:30 (항공사 안내)\n- 렌터카 제주다움렌터카 픽업: 오늘 19:00 → 내일 09:00 요청 예정 (업체 확인 전)\n- 숙소 이동: 렌터카 → 리무진 버스, 오늘 22:18 도착 예상 (약 4,500원)\n- 친구와 저녁 약속 오늘 20:45: 늦을 가능성 높음",
+      "citations": [
+       {
+        "source_record_id": "msg-s38-ke1207",
+        "quote": "18:00에서 20:30"
+       }
+      ],
+      "needs_vendor_confirmation": false
+     },
+     {
+      "kind": "vendor_request",
+      "text": "[제주다움렌터카 픽업 변경 요청]\n안녕하세요. 예약(번호는 원문에서 확인되지 않음, 보내기 전에 확인 필요) 건으로 연락드립니다.\n항공편 KE1207 도착이 오늘 20:30으로 늦어져 오늘 19:00 픽업이 어렵습니다(영업 마감 19:45).\n픽업을 내일 09:00로 바꿀 수 있는지 확인 부탁드립니다.",
+      "citations": [
+       {
+        "source_record_id": "msg-s38-ke1207",
+        "quote": "18:00에서 20:30"
+       }
+      ],
+      "item_id": "CAR-1",
+      "needs_vendor_confirmation": true
+     },
+     {
+      "kind": "late_notice",
+      "text": "미안해, 비행기 도착이 오늘 20:30으로 늦어져서 오늘 20:45 약속에 늦을 것 같아. 리무진 버스로 가면 숙소에 오늘 22:18쯤 도착해. 약속 시간을 다시 맞출 수 있을까?",
+      "citations": [
+       {
+        "source_record_id": "msg-s38-ke1207",
+        "quote": "18:00에서 20:30"
+       }
+      ],
+      "needs_vendor_confirmation": false
+     }
+    ],
+    "impact": {
+     "at_risk": [
+      "CAR-1",
+      "APT-1"
+     ],
+     "calc_steps": [
+      "20:30 + 수하물 20분 = 20:50 공항 출발",
+      "20:50 + 셔틀 10분 = 21:00 카운터 + 인수 20분 = 21:20 인수 완료 예상 > 19:45 마감 → 당일 픽업 불가, 다음 날 09:00 요청 후보(업체 확인 필요)",
+      "20:50 공항 출발 > 20:45 약속 → 지각 확정",
+      "20:50 + 택시 47분(카카오내비 예측) = 21:37 숙소 도착 ≤ 23:00 체크인 마감"
+     ],
+     "new_times": {
+      "FLT-1": "2027-05-24T20:30:00+09:00",
+      "airport_exit": "2027-05-24T20:50:00+09:00",
+      "rental_counter": "2027-05-24T21:00:00+09:00",
+      "pickup_done": "2027-05-24T21:20:00+09:00",
+      "CAR-1": "2027-05-25T09:00:00+09:00",
+      "taxi_hotel_arrival": "2027-05-24T21:37:00+09:00"
+     }
+    },
+    "alternatives": [
+     {
+      "id": "ALT-TAXI",
+      "cost": 38500,
+      "transfers": 0,
+      "arrive": "2027-05-24T21:37:00+09:00",
+      "pass": true,
+      "reason": "조건 충족 · 38,500원 · 환승 0회 · 21:37 도착, 카카오내비 예측 · 추천(가장 빠른 도착)",
+      "name": "택시",
+      "travel_min": 47
+     },
+     {
+      "id": "ALT-LIMO",
+      "cost": 4500,
+      "transfers": 0,
+      "arrive": "2027-05-24T22:18:00+09:00",
+      "pass": true,
+      "reason": "조건 충족 · 4,500원 · 환승 0회 · 22:18 도착, 601번 21:02 출발 시간표 기준",
+      "name": "리무진 버스",
+      "travel_min": 88
+     }
+    ]
    },
    "model_origin": {
     "provider": 0,
@@ -326,19 +401,19 @@
    },
    "preferences_log": [
     {
-     "proposal_id": "PRP-EVT-S34-1",
-     "reason": "time_mismatch",
-     "chosen": "ALT-TAXI",
+     "proposal_id": "PRP-EVT-S38-1",
+     "reason": "cost_over",
+     "chosen": "ALT-LIMO",
      "count": 1,
      "at": "2027-05-24T05:12:00+00:00"
     }
    ],
    "proposals": [
     {
-     "proposal_id": "PRP-EVT-S34-1",
-     "alternative_id": "ALT-LIMO",
+     "proposal_id": "PRP-EVT-S38-1",
+     "alternative_id": "ALT-TAXI",
      "status": "rejected",
-     "source_event_id": "EVT-S34-1",
+     "source_event_id": "EVT-S38-1",
      "rental_item_ids": [
       "CAR-1"
      ]
@@ -430,7 +505,7 @@
    ],
    "notified": [
     {
-     "event_id": "EVT-S34-1",
+     "event_id": "EVT-S38-1",
      "revision": 2
     },
     {

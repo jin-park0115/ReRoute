@@ -511,10 +511,10 @@
   {
    "id": "S38",
    "scenario_id": "S38",
-   "title": "(핵심 4) 실제 장소 · 리무진 제안 거절 → 택시 선택과 이유 기록",
+   "title": "(핵심 4) 실제 장소 · 예산 5만 원에 택시 추천 → 비용 때문에 거절하고 리무진 선택",
    "budget": null,
    "options": {
-    "max_extra_cost": 10000,
+    "max_extra_cost": 50000,
     "max_transfers": 1,
     "checked_bag": true,
     "heavy_luggage": true,
