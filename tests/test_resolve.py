@@ -108,6 +108,7 @@ def test_api_keeps_options_for_next_message():
     assert "① 픽업 19:40(으)로 문의 (추천)" in first["reply"]
     picked = client.post("/chat", json={"text": "첫 번째 걸로"}).json()
     assert picked["card"]["action"]["type"] == "vendor_request" and "19:40" in picked["card"]["action"]["text"]
+    assert client.get("/trip").json()["chat"][-1]["card"]["buttons"] == ["문의 시연", "취소"]
     done = client.post("/chat/confirm", json={"card_id": picked["card"]["card_id"], "ok": True}).json()
     assert done["trip"]["vendor_requests"][-1]["simulated"] is True
 

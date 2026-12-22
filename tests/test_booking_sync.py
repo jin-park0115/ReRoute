@@ -267,6 +267,7 @@ def test_api_card_then_approval_changes_the_booking(session):
     api._booking_sync(api._S, [mail("time_change", "rental", "바른렌터카 제주공항점", t("20:00"), source="vendor_reply",
                                     item_id="CAR-1")])
     (card,) = _cards(api)
+    assert client.get("/trip").json()["chat"][-1]["card"]["buttons"] == ["앱 일정에 반영", "취소"]
     assert "20:00" in card["text"] and item(api._S["state"], "CAR-1").pickup_at == t("19:00").isoformat()
     r = client.post("/chat/confirm", json={"card_id": card["card_id"], "ok": True})
     assert r.status_code == 200 and item(api._S["state"], "CAR-1").pickup_at == t("20:00").isoformat()
@@ -295,9 +296,11 @@ def test_api_not_the_same_booking_then_asks_to_add(session):
     api._booking_sync(api._S, [mail("booking", "event", "해변 카약 투어", t("16:30"))])
     (card,) = _cards(api)
     assert "같은 예약인가요" in card["text"]
+    assert card["buttons"] == ["같은 예약이에요", "다른 예약이에요"]
     r = client.post("/chat/confirm", json={"card_id": card["card_id"], "ok": False})
     assert r.is_success and "추가할까요" in r.json()["reply"]
     follow = _cards(api)[-1]
+    assert follow["buttons"] == ["앱 일정에 반영", "취소"]
     assert client.post("/chat/confirm", json={"card_id": follow["card_id"], "ok": True}).is_success
     assert [i.name for i in api._S["state"].items if i.id.startswith("MAIL-")] == ["해변 카약 투어"]
 

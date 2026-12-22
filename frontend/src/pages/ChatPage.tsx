@@ -183,7 +183,7 @@ export function ChatPage({ headerSlot, r, go, askBooking, onReselect, onConnect,
     ...(trip.has_place_taxi ? ['저장한 장소 간 택시 견적 보여줘'] : []),
   ] : []
   const waiting = !!last?.card && last.role === 'assistant' // 확인 카드에 답을 기다리는 중
-  const quick = API_URL && trip && !trip.expires_at && !asking && last?.card?.action.type !== 'airport_taxi' && (
+  const quick = API_URL && trip && !trip.expires_at && !asking && last?.card?.action?.type !== 'airport_taxi' && (
     <div className="mb-2 flex w-full min-w-0 gap-2 pr-5 [mask-image:linear-gradient(to_right,black_95%,transparent)] overflow-x-auto overscroll-x-contain whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>button]:inline-flex [&>button]:shrink-0 [&>button]:items-center [&>button]:gap-1.5 [&>button:hover]:bg-chosen-bg [&_svg]:text-primary" aria-label="빠른 질문" role="group">
       {lastChange?.after && !lastChange.undo && !trip.chat.at(-1)?.card && (
         <button disabled={busy} type="button" className="min-h-11 rounded-full border border-[#dce9e7] bg-[#f8fbfa] px-3.5 text-[13px] font-medium"

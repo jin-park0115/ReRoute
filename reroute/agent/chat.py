@@ -756,6 +756,8 @@ def pick_option(text: str, options: list[dict]) -> dict[str, Any] | None:
         out["reply"] = f"{options[n]['label']}: {options[n]['reason']}"
     else:
         out["card"] = dict(options[n]["card"])
+        action = out["card"]["action"]["type"]
+        out["card"]["buttons"] = ["문의 시연" if action == "vendor_request" else "앱 일정에 반영", "취소"]
         out["reply"] = out["card"]["text"]
     return out
 
