@@ -339,6 +339,20 @@ def test_hidden_subagent_cannot_pass_the_model_limit(trip, monkeypatch):
     assert view["selection"] == "rule" and len(list(model.messages)) == len(calls) - 1
 
 
+@pytest.mark.parametrize("reason", ["", "feedback", "interests", "next"])
+def test_agent_is_asked_only_when_there_is_something_to_weigh(trip, monkeypatch, reason):
+    trip["rain"] = lambda hour: 90 if hour < 13 else 10
+    if reason == "interests":
+        api._S["state"].traveler["interests"] = ["미술"]
+    if reason == "next":
+        api._S["state"].items.append(Item(id="NEXT", type="appointment", name="점심", at="2027-05-25T17:00:00+09:00",
+                                          duration_min=60, status="booked"))
+    asked = []
+    monkeypatch.setattr(weather_pick, "_ask", lambda *a, **k: asked.append(1))
+    view = _pick(trip, _model(), feedback=["늦추기 싫어"] if reason == "feedback" else [])
+    assert bool(asked) == bool(reason) and view["kind"] == "time"
+
+
 def test_rule_does_not_search_places_when_time_works(trip):
     trip["rain"] = lambda hour: 90 if hour < 13 else 10
     c = trip["client"]

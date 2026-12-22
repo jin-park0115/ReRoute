@@ -127,7 +127,7 @@ class Finder:
         self.movable = self.editable and not advice.get("restrict_travel")
         self.kinds = [k for k in (False, True) if places and not (k and "카페" in self.no)]  # False=박물관·미술관 등, True=카페
         self.done, self.failed = {}, not places
-        self.looked = False  # 조회가 한 번이라도 제대로 끝났는지
+        self.broken = set()  # 조회가 실패한 장소 종류
         self.locks = {k: Lock() for k in ("time", False, True)}  # 도구를 함께 부르면 여러 스레드에서 온다. 종류가 다르면 동시에 조회한다
 
     def time(self) -> list[dict]:
@@ -137,7 +137,6 @@ class Finder:
                 later = indoor_chat._time_option(self.s, self.item, self.now, indoor_chat._notice(state, self.item))
                 facts, warnings = _time(later, self.item, self.advice, state.tz) if later else ({}, [])
                 self.done["time"] = [{**later, "facts": facts, "warnings": warnings}] if later else []
-                self.looked = True
             return self._open(self.done["time"])
 
     def places(self, cafe: bool) -> list[dict]:
@@ -149,8 +148,7 @@ class Finder:
                 result = indoor_chat._places(self.s, self.item, self.now, **search)
                 if result["failed"]:
                     self.failed = True
-                else:
-                    self.looked = True
+                    self.broken.add(cafe)
                 rows = [p for p in result["options"]
                         if not p.get("over_budget") and not self.no.intersection(p["tags"]) and p["id"] not in self.previous]
                 rows.sort(key=lambda p: not self.yes.intersection(p["tags"]))
@@ -195,6 +193,11 @@ class Finder:
         rest = self.always()
         return options + ([o for o in rest if option_id(o) not in self.previous] if options else rest)
 
+    def simple(self, feedback) -> bool:
+        """따질 것 없이 시간만 옮기면 되는 경우. 거절 이유·취향·뒤 일정이 있으면 에이전트가 저울질한다."""
+        cares = feedback or self.previous or self.after or self.s["state"].traveler.get("interests")
+        return not cares and bool(self.time())
+
     def by_rule(self) -> list[dict]:
         """규칙 순서로 알아본다. 옮길 시간이 있으면 장소는 '다른 걸로'에서 찾고, 카페는 박물관·미술관이 없거나 여행자가 원할 때만 찾는다(지도 호출 절약)."""
         if self.movable and not self.time():
@@ -229,6 +232,7 @@ def _ask(finder: Finder, situation, mode, reserve, model=None):
     def check_time_change() -> dict:
         """같은 활동을 날씨가 괜찮은 다른 시간으로 옮길 수 있는지 예보와 앞뒤 일정으로 확인한다."""
         rows = show(finder.time())
+        read.add("lookup")
         return {"options": rows} if rows else {"options": [], "note": "조건에 맞는 다른 시간이 없다."}
 
     def search_indoor_places(kind: Literal["culture", "cafe"]) -> dict:
@@ -237,6 +241,8 @@ def _ask(finder: Finder, situation, mode, reserve, model=None):
         if cafe not in finder.kinds:
             return {"options": [], "note": "여행자가 원하지 않는 종류다."}
         rows = show(finder.places(cafe))
+        if cafe not in finder.broken:
+            read.add("lookup")
         return {"options": rows} if rows else {"options": [], "note": "조건에 맞는 곳을 찾지 못했거나 조회하지 못했다."}
 
     count = routie._Count()
@@ -254,7 +260,7 @@ def _ask(finder: Finder, situation, mode, reserve, model=None):
     except Exception:  # noqa: BLE001 — 제공자 오류·시간 초과·형식 오류: 유료 재호출 없이 규칙으로
         return None
     answer = result.get("structured_response")
-    if not read or not finder.looked or not _answered_last(result["messages"], functions) or not isinstance(answer, WeatherChoice) or answer.choice > len(seen):
+    if read != {"situation", "lookup"} or not _answered_last(result["messages"], functions) or not isinstance(answer, WeatherChoice) or answer.choice > len(seen):
         return None
     options = finder.found()
     index = next((n for n, o in enumerate(options) if seen.get(option_id(o)) == answer.choice), None)
@@ -272,7 +278,7 @@ def pick(s, item, advice, now, *, previous=(), feedback=(), mode="cached", reser
     finder = Finder(s, item, advice, now, previous=previous, feedback=feedback, places=places)
     name = getattr(item, "name", None) or item.id
     chosen = None
-    if finder.movable and (mode != "cached" or model):
+    if finder.movable and (mode != "cached" or model) and not finder.simple(feedback):
         after = finder.after
         chosen = _ask(finder, {
             "activity": name, "start": _hm(item.at, tz),
