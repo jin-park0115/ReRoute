@@ -93,8 +93,20 @@ export function itemLabel(i: Item): string {
   return i.name ?? i.id
 }
 
+/** 예약한 도착과 새 도착 사이의 일정. 비행기가 아직 안 와서 제시간에 갈 수 없다(픽업은 마감 전이면 늦게 갈 수도 있다).
+ *  changed: 도착이 바뀐 편명 */
+export function missedItems(items: Item[], arrival?: string, changed?: string | null): string[] {
+  const booked = changed && items.find((i) => i.type === 'flight' && i.flight === changed)?.arrive
+  if (!booked || !arrival) return []
+  return items.filter((i) => {
+    const at = itemTime(i)
+    return i.type !== 'flight' && i.status !== 'rescheduled' && !!at
+      && Date.parse(at) >= Date.parse(booked) && Date.parse(at) < Date.parse(arrival)
+  }).map((i) => i.id)
+}
+
 /** now 이후 가장 가까운 일정. 없으면 undefined.
- *  arrival: 항공편의 지금 도착 예정(변경 소식 반영). skip: 아직 조정 중이라 시각이 정해지지 않은 항목 */
+ *  arrival: 항공편의 지금 도착 예정(변경 소식 반영). skip: 아직 조정 중이거나 제시간에 갈 수 없는 항목 */
 export function nextItem(items: Item[], now: string, arrival?: string, skip: string[] = []): { item: Item; at: string } | undefined {
   return items
     .filter((item) => !skip.includes(item.id) || item.status === 'rescheduled')
