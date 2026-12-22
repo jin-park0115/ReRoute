@@ -29,6 +29,7 @@ _REQUEST = re.compile(
 _REVOKES_PRIOR = re.compile(
     r"(?:앞서|기존|이전|먼저|종전|이미|당초).{0,12}확정.{0,18}(?:시간|시각|픽업|인수|마감|연장|변경)\s*(?:으로|로)")
 _NO_MORE_CHANGES = re.compile(r"(?:추가\s*변경|재변경|다시\s*변경)")
+_PENDING = re.compile(r"(?:가능(?:한지|\s*여부)|수\s*있는지|연장|변경|조정).{0,18}(?:확인|검토)\s*(?:중|하고\s*있)")
 _OPTIONAL = re.compile(
     r"(?:연장|변경|조정)\s*[이도]?\s*가능"
     r"|(?:(?:연장|변경|조정)\s*(?:할|(?:해|도와)\s*드릴)|늦춰\s*드릴)\s*(?:수\s*있|까요)")
@@ -179,6 +180,8 @@ def _read(text, base, received, *, hotel):
                     rows.setdefault("advice", [])
                     continue
                 kind = "denied"
+            elif _PENDING.search(suffix):
+                kind = "pending"
             elif _OPTIONAL.search(suffix):
                 kind = "offer"
             elif _REQUEST.search(suffix) or (_UNCERTAIN.search(suffix) and (firm or cutoff or "변경" in suffix)):
@@ -338,8 +341,11 @@ def summary(s, now):
         cutoff = rows.get("cutoff")
         arrival = _arrival(s, cutoff.arrival_day if cutoff and cutoff.arrival_day else day, zone)
         messages = []
+        if (pending := rows.get("pending")) and not any(
+                rows[k].received >= pending.received for k in ("confirmed", "denied", "offer", "cutoff") if k in rows):
+            messages.extend(f"{when:%m/%d %H:%M} 변경 가능 여부 · 업체 확인 중" for when in pending.times if when > now)
         if (offer := rows.get("offer")) and not any(
-                rows[k].received > offer.received for k in ("confirmed", "denied") if k in rows):
+                rows[k].received > offer.received for k in ("confirmed", "denied", "pending") if k in rows):
             label = {"rental": "픽업", "hotel": "입실"}.get(item.type, "예약")
             for when in offer.times:
                 if when <= now:

@@ -809,6 +809,18 @@ describe('개인 Gmail 항공편 상태', () => {
     expect(html).not.toContain('다음 날 픽업 확인')
   })
 
+  it('개인 지각을 먼저 알리면서 항공편 지연도 함께 표시한다', () => {
+    const run = load('S1')
+    const view = deriveView(run, 0, index.trip)
+    view.delayImpact = { at_risk: [view.items.find(i => i.type === 'appointment')!.id], unconfirmed: [] }
+    const notice = { flight: 'KE1207', before: view.flight!.arrive!, after: '2027-05-24T20:40:00+09:00' }
+    const r = { view, run, pos: 0, actions: [], weather: { linked: false },
+      personalTrip: { gmail_monitor: { missing: [], notice } } } as unknown as Replay
+    const html = renderToStaticMarkup(<HomePage r={r} go={() => {}} trip={index.trip} demo />)
+    expect(html.match(/<h1[^>]*>(.*?)<\/h1>/s)?.[1]).toContain('지각 영향')
+    expect(html).toContain('20:40으로 늦어졌어요')
+  })
+
   it('귀국편 정시 복귀 뒤에도 출국편 경고를 유지하고 각 편의 근거를 구분한다', () => {
     const view = deriveView(load('S1'), 0, index.trip)
     const warnings = { [view.items.find(i => i.type === 'rental')!.id]: '픽업 시각 초과' }

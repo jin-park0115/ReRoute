@@ -113,7 +113,7 @@ export function HomePage({ r, trip, go, demo }: PageProps) {
   const weatherOnly = hasWeather && v.stage === 'normal' && !hasRisk && !needsDelayFollowup && !mailChange && !mail?.unclear
   const taxiHelp = v.stage === 'normal' && hasRisk && !mail?.cancelled && Object.keys(r.personalTrip?.taxi_airports ?? {}).length
   const [title, sub] = needsDelayFollowup
-    ? [mailTitle ?? '지각 영향으로\n확인할 일정이 있어요', '루티에서 남은 일정과 다음 조치를 확인해 주세요.']
+    ? ['지각 영향으로\n확인할 일정이 있어요', mailTitle ?? '루티에서 남은 일정과 다음 조치를 확인해 주세요.']
     : noMeetingRoute
       ? ['약속에 맞는 이동편을\n찾지 못했어요', '이동 방법별 도착 시각과 제외 이유를 확인해 주세요.']
     : weatherOnly

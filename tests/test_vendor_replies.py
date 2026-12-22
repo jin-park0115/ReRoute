@@ -420,6 +420,62 @@ def test_hotel_denial_preserves_actual_deadline(session, receive, denial):
     assert "140분" not in text and "업체 확정 필요" not in text and not session["cards"]
 
 
+@pytest.mark.parametrize("wording", ["연장 가능한지 확인 중입니다", "연장 가능 여부를 검토 중입니다", "연장할 수 있는지 확인하고 있습니다"])
+def test_pending_extension_is_not_available(session, receive, wording):
+    subject = "중문 숙소 회신 (JM-2201)"
+    receive(mail(subject, "체크인 마감은 22:00입니다."))
+    receive(mail(subject, "23:00까지 연장 가능합니다.", 2))
+    receive(mail(subject, f"체크인 마감을 23:00까지 {wording}.", 3))
+    text = str(vr.summary(session, NOW))
+    assert "23:00" in text and "업체 확인 중" in text and "입실 가능" not in text
+    assert "80분" in text and "140분" not in text and not session["cards"]
+    receive(mail(subject, "확인 결과 23:00까지 연장 가능합니다.", 4))
+    assert "입실 가능" in str(vr.summary(session, NOW)) and "업체 확인 중" not in str(vr.summary(session, NOW))
+
+
+@pytest.mark.parametrize("refresh", [True, False])
+def test_pending_pickup_checks_latest_arrival_before_apply(session, receive, monkeypatch, refresh):
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(api, "_S", session)
+    monkeypatch.setattr(api, "_trip", lambda s: {"chat": s["chat"]})
+    client = TestClient(api.app)
+    notice = session["state"].notified[-1]["key"]
+    notice["after"] = "2027-01-15T13:10:00+09:00"
+    receive(mail("한라렌터카 회신 (HL-0115)", "픽업을 14:30으로 변경했습니다."))
+    old, = session["booking_suggestions"]
+    notice["after"] = "2027-01-15T20:40:00+09:00"
+    if refresh:
+        receive()
+    session["gmail"] = False  # 요청 시작 시 메일 조회를 생략해 승인 자체의 방어도 검사한다.
+    denied = client.post("/chat/confirm", json={"card_id": old, "ok": True})
+    assert denied.status_code == (404 if refresh else 409)
+    assert "11:40" in session["state"].items[0].pickup_at
+    current, = session["booking_suggestions"]
+    assert current != old
+    card, = [m["card"] for m in session["chat"] if m.get("card")]
+    assert card["card_id"] == current and "20:40" in card["text"] and "14:30" in card["text"]
+    api._booking_sync(session, [])
+    assert list(session["booking_suggestions"]) == [current]
+    assert client.post("/chat/confirm", json={"card_id": current, "ok": True}).status_code == 200
+    assert "14:30" in session["state"].items[0].pickup_at
+
+
+def test_pending_pickup_follows_correction_and_cancellation(session, receive):
+    receive(mail("한라렌터카 회신 (HL-0115)", "픽업을 14:30으로 변경했습니다."))
+    first, = session["booking_suggestions"]
+    assert "20:40" in session["cards"][first]["text"]
+    session["state"].notified[-1]["key"]["after"] = "2027-01-15T10:40:00+09:00"
+    receive()
+    corrected, = session["booking_suggestions"]
+    assert corrected != first and "20:40" not in session["cards"][corrected]["text"]
+    session["cancelled_arrivals"] = {"f"}
+    receive()
+    latest, = session["booking_suggestions"]
+    assert latest != corrected and "결항" in session["cards"][latest]["text"]
+    assert len(session["cards"]) == 1
+
+
 def test_polite_refusal_closes_previous_pickup(session, receive):
     subject = "한라렌터카 회신 (HL-0115)"
     receive(mail(subject, "픽업을 14:30으로 변경했습니다."))

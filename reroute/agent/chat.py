@@ -550,6 +550,9 @@ def status_text(state: TripState, item_id: str | None, news: dict | None = None)
     if flights := news.get("flights"):
         # 다른 편의 정시 복귀로 문의한 일정의 경고를 덮지 않는다.
         targeted = next((n for n in flights if item_id and item_id == n.get("flight_id")), None)
+        # 연결편 자체가 정시여도 앞 비행기가 출발 시각을 넘길 수 있다.
+        if targeted and not targeted.get("cancelled") and not targeted.get("unclear"):
+            targeted = next((n for n in flights if item_id in n.get("warnings", {})), targeted)
         if item_id and not targeted:
             targeted = next((n for n in flights if item_id in n.get("warnings", {}) or item_id in n.get("at_risk", [])), None)
         if item_id and not targeted:
@@ -557,6 +560,8 @@ def status_text(state: TripState, item_id: str | None, news: dict | None = None)
         news = targeted or next((n for n in flights if n.get("cancelled") or n.get("unclear")
                                  or n.get("warnings") or n.get("at_risk")), news)
     item = next((i for i in state.items if i.id == item_id), None) or next((i for i in state.items if i.type == "rental"), None)
+    if item and item.type == "flight" and item.id in news.get("warnings", {}) and item.status != "cancelled":
+        base = f"{item.display_name} 탑승 가능 여부와 변경 방법을 항공사에 확인해 주세요."
     if news.get("cancelled"):
         head = f"{news['flight']}편 결항 소식을 받았어요. 대체 항공편과 이후 일정을 확인해 주세요."
         # 결항된 항공편을 물었으면 예약 상태('예약대로')를 덧붙이지 않는다
