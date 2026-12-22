@@ -21,6 +21,7 @@ interface Props {
   busy: boolean
   onAction: (action: SlackAction, value?: string, lookback?: string, consent?: boolean) => void
   onConfirm: (id: string, ok: boolean) => void
+  onAsked?: () => void  // 루티 채팅에 확인 질문이 새로 올라오면 채팅을 다시 읽는다
 }
 
 const button = 'min-h-11 rounded-xl border border-field px-3 text-sm disabled:opacity-50'
@@ -128,7 +129,7 @@ function TripPlans({ plans }: { plans: SlackPlan[] }) {
         <b>여행 기획 기록</b>
         <span className="ml-auto shrink-0 text-xs text-primary">{plans.length}건</span>
       </div>
-      <p className="sub mt-1">일정을 정하기 전에 나눈 계획이에요. 일정에는 자동으로 추가되지 않아요.</p>
+      <p className="sub mt-1">앱 일정에 없는 계획을 대화에서 나온 대로 모아 둔 거예요. 일정에는 자동으로 추가되지 않아요.</p>
       <ul className="mt-2 space-y-2">
         {plans.slice(-20).map(p => (
           <li key={p.at + p.summary} className="border-t border-field pt-2 first:border-0 first:pt-0">
@@ -145,7 +146,7 @@ function TripPlans({ plans }: { plans: SlackPlan[] }) {
   )
 }
 
-export function SlackPanel({ initial, busy, onAction, onConfirm }: Props) {
+export function SlackPanel({ initial, busy, onAction, onConfirm, onAsked }: Props) {
   const [open, setOpen] = useState<boolean | null>(null)
   const shouldRefresh = !initial || initial.active || !!open
   const [target, setTarget] = useState('')
@@ -158,10 +159,13 @@ export function SlackPanel({ initial, busy, onAction, onConfirm }: Props) {
     if (busy) return
     setStatus(initial)
     setOffline(false)
+    let asked = initial?.asked ?? 0  // 채팅을 읽은 때 이미 올라와 있던 질문 수
     async function refresh() {
       try {
         const fresh = await getSlackWatch()
         if (done) return
+        if ((fresh.asked ?? 0) > asked) onAsked?.()
+        asked = fresh.asked ?? 0
         setStatus(fresh)
         setOffline(false)
         if (fresh.active) timer = setTimeout(refresh, fresh.live ? 15000 : 4000)
@@ -207,11 +211,11 @@ export function SlackPanel({ initial, busy, onAction, onConfirm }: Props) {
                 (n.phase === 'confirmed' ? 'text-primary' : 'text-warn')}>{n.label}</span>
             </div>
             <p className="mt-2 font-medium tabular-nums">{n.summary}</p>
-            {n.phase === 'inferred' && <p className="mt-1">화제가 바뀌었지만 동의는 확인되지 않았어요.</p>}
-            {n.phase === 'conflict' && <p className="mt-1">의견이 엇갈려 앱 일정은 그대로예요. 대화를 확인해 주세요.</p>}
+            {!n.question && n.phase === 'inferred' && <p className="mt-1">화제가 바뀌었지만 동의는 확인되지 않았어요.</p>}
+            {!n.question && n.phase === 'conflict' && <p className="mt-1">의견이 엇갈려 앱 일정은 그대로예요. 대화를 확인해 주세요.</p>}
             <p className="sub mt-2 break-words">{n.evidence}</p>
             {n.question && <div className="mt-3 border-t border-field pt-3">
-              <p className="font-semibold text-primary">루티가 물어봐요</p>
+              <p className="font-semibold text-primary">루티</p>
               <p className="mt-1 break-words leading-relaxed">{n.question}</p>
               {!!n.options?.length && <div className="mt-2 flex flex-wrap gap-2">
                 {n.options.map(o => (

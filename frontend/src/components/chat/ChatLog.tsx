@@ -32,7 +32,10 @@ export function ChatLog({ animateLatest, chat, tz, heldAt, busy, onConfirm, onCh
     if (m.text === externalPlaceholder) return null
     if (m.role === 'user') return <UserBubble key={i} text={m.text} />
     if (!m.card && i !== heldAt && isSlackSetup(m.text)) return null
-    const card = m.card
+    // 이전 서버의 불완전한 카드는 본문만 보여 준다. 택시 선택 전에는 빈 버튼 목록이 정상이다.
+    const card = m.card?.card_id && m.card.action?.type && Array.isArray(m.card.buttons)
+      && m.card.buttons.every(label => typeof label === 'string' && label.trim())
+      && (m.card.buttons.length || m.card.action.type === 'airport_taxi') ? m.card : null
     const open = !!card && i === chat.length - 1
     const rejectId = card?.action.type === 'user_approved' && card.reject_card_id
     const taxi = card?.action.type === 'airport_taxi'
@@ -42,10 +45,13 @@ export function ChatLog({ animateLatest, chat, tz, heldAt, busy, onConfirm, onCh
     return (
       <div key={i} ref={((taxi && open) || (animateLatest && i === chat.length - 1)) ? replyAnchor : undefined} className={(animateLatest && i === chat.length - 1 ? 'fade-in motion-reduce:animate-none! ' : '') + (card ? 'box mr-8 scroll-mt-44 rounded-tl-md' : 'mt-3 scroll-mt-44 min-w-0 [&>details.box]:mt-2 [&>details.box]:bg-transparent [&>details.box]:p-0 [&>details.box>summary]:text-[13px] [&>details.box>summary]:py-2.5 [&>details.box>summary]:text-primary')}>
         {m.historical_card && <Badge tone="neutral">지난 카드 · 다시 실행할 수 없어요</Badge>}
-        {m.card && (
+        {m.card && !card && i === chat.length - 1 && (
+          <p role="status" className="mb-2 text-sm text-warn">확인 버튼을 불러오지 못했어요. 루티에게 다시 요청해 주세요.</p>
+        )}
+        {card && (
           <div className="mb-2 flex flex-wrap gap-1.5">
             <Badge tone={open ? 'warn' : 'neutral'}>{open ? '확인 필요' : chat[i + 1].role === 'assistant' ? '처리한 카드' : '지난 카드'}</Badge>
-            {m.card.action.type === 'vendor_request' && <Badge tone="neutral">시연용 모의 발송</Badge>}
+            {card.action.type === 'vendor_request' && <Badge tone="neutral">시연용 모의 발송</Badge>}
           </div>
         )}
         {i === heldAt && <div className="mb-2"><Badge>바뀌지 않음</Badge></div>}
@@ -66,9 +72,9 @@ export function ChatLog({ animateLatest, chat, tz, heldAt, busy, onConfirm, onCh
             ))}
           </div>
         )}
-        {!!m.card?.travel_options?.length && (
+        {!!card?.travel_options?.length && (
           <ol aria-label="이동 대안" className="mt-3 space-y-2 text-sm">
-            {m.card.travel_options.map((option, index) => (
+            {card.travel_options.map((option, index) => (
               <li key={index} className={`rounded-xl border bg-white p-3 ${option.recommended ? 'border-primary' : 'border-field'}`}>
                 <b>{index + 1}번 {option.name}</b> {option.recommended && <Badge>추천</Badge>}
                 <dl className="my-2 grid grid-cols-[auto_1fr] gap-x-2 gap-y-1 tabular-nums [&_dd]:text-right [&_dd]:font-bold">
@@ -80,9 +86,9 @@ export function ChatLog({ animateLatest, chat, tz, heldAt, busy, onConfirm, onCh
             ))}
           </ol>
         )}
-        {m.card?.travel && <TravelDetails details={m.card.travel} tz={tz} open={open} />}
-        {m.card?.hotel_checkin && (
-          <HotelCheckinDetails key={m.card.card_id} details={m.card.hotel_checkin} tz={tz} open={open} busy={busy} />
+        {card?.travel && <TravelDetails details={card.travel} tz={tz} open={open} />}
+        {card?.hotel_checkin && (
+          <HotelCheckinDetails key={card.card_id} details={card.hotel_checkin} tz={tz} open={open} busy={busy} />
         )}
         {open && (
           <div className={rejectId ? 'mt-3 grid gap-2' : 'mt-3 flex gap-2'}>

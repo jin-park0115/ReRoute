@@ -314,7 +314,7 @@ def test_pretrip_discussion_needs_trip_evidence(create, monkeypatch, text, reply
         {**AGREE, "ts": str(float(first) + 5), "thread_ts": first, "text": reply},
     ])
     assert watch.history_count == 2
-    notice, = slack_cards.panel(session, start)["notices"]
+    notice, = slack_cards.judged(session, start)["notices"]  # 단서도 판정에는 남는다(화면은 침묵)
     assert notice["phase"] == phase
     if phase == "clue":
         assert "card" not in notice and "여행" in notice["summary"]
