@@ -19,6 +19,7 @@ from httplib2 import HttpLib2Error
 from reroute import gmail_api, gmail_push, personal_gmail
 from reroute.agent import gmail_priority
 from reroute.pipeline import gmail
+from reroute.pipeline.notice_chain import linkable
 from reroute.tools.flight_match import matching_flights, resolve_flight
 from reroute.tools.timeutil import parse_aware
 from reroute.types import Event, TripState
@@ -231,7 +232,7 @@ def _classify(data, mails):
             event, _ = gmail.to_event(mail, state)
         except (ValueError, OverflowError):
             continue
-        if not event or event.type not in ("flight_arrival_changed", "flight_cancelled"):
+        if not event or not (event.type in ("flight_arrival_changed", "flight_cancelled") or linkable(event)):
             continue
         if not gmail_api.accept(event, state):
             continue
@@ -247,6 +248,8 @@ def _classify(data, mails):
                 event.before = parse_aware(matches[0].arrive)
         if not resolve_flight(state, event):
             continue
+        # 직전 시각을 모르는 공지도 남긴다. 읽는 쪽이 앞 공지와 이어 판정한다 (#351)
+        event.type = "flight_arrival_changed" if linkable(event) else event.type
         event.body = gmail_priority.evidence(event)
         event.sender = "항공사"
         data["events"].append(event.model_dump(mode="json"))

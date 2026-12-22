@@ -18,6 +18,8 @@ export function HeroFrame({ code, at, tz, className = '', children, footer }: {
   return (
     <div className={`relative h-[200px] overflow-hidden rounded-3xl bg-hero p-[19px] ${night ? 'text-white' : ''} ${className}`}>
       <img src={ART[place][+night]} alt="" className="absolute inset-0 size-full object-cover" />
+      {/* 글자가 놓이는 왼쪽만 받쳐 준다. 오른쪽 그림은 그대로 보인다 */}
+      <div className={`absolute inset-0 bg-linear-to-r to-transparent to-85% ${night ? 'from-black/60' : 'from-white/90'}`} />
       <div className="relative">{children}</div>
       {footer && <div className="absolute inset-x-3 bottom-3">{footer}</div>}
     </div>
