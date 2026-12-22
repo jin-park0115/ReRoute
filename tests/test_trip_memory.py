@@ -2742,6 +2742,43 @@ def test_gmail_return_notice_keeps_outbound_warnings(background_mail, db, monkey
     assert fixed["notice"]["warnings"] == {"USR-2": "입장 시각 초과"}
 
 
+@pytest.mark.parametrize("round_trip", [False, True])
+def test_chat_reports_unchecked_lunch_on_its_own_flight(background_mail, db, monkeypatch, round_trip):
+    from reroute import gmail_watch as watch
+
+    monkeypatch.setenv("REROUTE_GMAIL_LIVE", "0")
+    g = background_mail
+    c = g.client
+    items = db[0][c.headers["X-Trip-Id"]]["itinerary"]["items"]
+    time = "13:10" if round_trip else "12:56"
+    items.append({"id": "lunch", "type": "appointment", "name": "점심", "at": f"2027-01-15T{time}:00+09:00"})
+    if round_trip:
+        items.extend([
+            {"id": "back", "type": "flight", "flight": "RR902", "name": "귀국편",
+             "depart": "2027-01-17T09:30:00+09:00", "arrive": "2027-01-17T10:40:00+09:00"},
+            {"id": "show", "type": "ticket", "name": "공연", "at": "2027-01-17T12:10:00+09:00"},
+        ])
+    else:
+        items.append({"id": "car", "type": "rental", "name": "렌터카", "pickup_at": "2027-01-15T11:40:00+09:00"})
+    trip_memory._active.clear()
+    assert c.post("/gmail/watch", headers=g.headers).is_success
+    for day, flight in ([(15, "RR901"), (17, "RR902")] if round_trip else [(15, "RR901")]):
+        g.add(flight, f"2027년 1월 {day}일 {flight}편 도착 시각 10:40에서 12:40으로 변경")
+        assert g.signal().status_code == 204
+        watch.drain()
+        trip(c)
+    session = next(iter(trip_memory._active.values()))
+    news = api._chat_news(session)
+    answer = chat.status_text(session["state"], "lunch", news)
+    assert "RR901" in answer and "RR902" not in answer
+    assert "아직 확인하지 못했어요" in answer and "점심: 예약대로" not in answer
+    if round_trip:
+        show = chat.status_text(session["state"], "show", news)
+        assert "RR902" in show and "입장 시각 초과" in show and "제시간에 도착할 수 있을지" not in show
+    else:
+        assert "픽업 시각 초과" in answer
+
+
 def test_gmail_push_delay_crosses_midnight(background_mail, db, monkeypatch):
     from reroute import gmail_watch as watch
 
@@ -3130,6 +3167,21 @@ def test_gmail_priority_midnight_and_ticket():
     advice = api.gmail_priority.advice(context, None)
     assert "05/25 00:10 약속" in advice and "23:50 입장권" in advice
     assert "17:10" not in str(context["schedule"])
+
+
+def test_short_unknown_transfer_and_pickup():
+    state, event = _round_trip_delay()
+    flight = api.resolve_flight(state, event)
+    car = next(i for i in state.items if i.id == "CAR-1")
+    car.pickup_at = "2027-05-24T23:35:00+09:00"
+    other = state.items[-1]
+    other.depart = "2027-05-24T23:40:00+09:00"
+    other.arrive = "2027-05-25T00:45:00+09:00"
+    state.legs.append({"from": flight.id, "to": other.id})
+    news = {"after": event.after.isoformat(), "unknown": True, "at_risk": []}
+    warnings = api.gmail_priority.warnings(state, flight, news)
+    assert warnings[car.id] == "픽업까지 5분 · 이동 확인"
+    assert warnings[other.id] == "연결편 출발까지 10분 · 이동 확인"
 
 
 def test_gmail_priority_same_day_stops_at_next_flight():

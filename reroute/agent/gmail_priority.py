@@ -104,6 +104,16 @@ def _stops(state, flight, arrival, after):
                 yield item, stamp, at
 
 
+def related(state, news, item_id):
+    """경고가 없는 일정도 같은 도착편의 검토 범위에 속하는지 확인한다."""
+    flight = next((i for i in state.items if i.type == "flight" and i.id == news.get("flight_id")), None)
+    if not flight or not getattr(flight, "arrive", None):
+        return False
+    arrival = parse_aware(flight.arrive).astimezone(ZoneInfo(state.tz))
+    after = parse_aware(news["after"]) if news.get("after") else None
+    return any(item.id == item_id for item, _, _ in _stops(state, flight, arrival, after))
+
+
 def warnings(state, flight, news):
     """도착만으로 알 수 있는 영향과 이동 시간이 필요한 판단을 구분한다."""
     arrival = parse_aware(flight.arrive).astimezone(ZoneInfo(state.tz))
@@ -131,7 +141,8 @@ def warnings(state, flight, news):
                 result[item.id] = "도착과 동시 · 이동 확인"
             elif news.get("unknown"):
                 gap = as_utc(at) - as_utc(after)
-                label = {"hotel": "마감", "appointment": "약속", "ticket": "입장"}.get(item.type)
+                label = {"hotel": "마감", "appointment": "약속", "ticket": "입장",
+                         "rental": "픽업", "flight": "연결편 출발"}.get(item.type)
                 if label and (item.type == "hotel" or gap <= _SHORT_GAP):
                     result[item.id] = f"{label}까지 {int(gap.total_seconds() // 60)}분 · 이동 확인"
     return result
