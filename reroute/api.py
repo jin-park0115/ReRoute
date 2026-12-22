@@ -559,13 +559,22 @@ def _booking_flight_note(s, suggestion):
     state, chains = s["state"], s.get("gmail_chains")
     zone = ZoneInfo(state.tz)
     when = parse_aware(suggestion.value).astimezone(zone)
+    # 승인 전에는 원본을 건드리지 않고, 제안한 날짜·시각으로 연결되는 항공편을 찾는다.
+    item = next((i for i in state.items if i.id == suggestion.item_id), None)
+    if not item or item.type == "flight":
+        return ""
+    changes = {booking_sync.field_of(item): suggestion.value}
+    if suggestion.action == "restore":
+        changes["status"] = "booked"
+    proposed = item.model_copy(update=changes)
+    preview = state.model_copy(update={"items": [proposed if i is item else i for i in state.items]})
     for flight in state.items:
         if flight.type != "flight" or not getattr(flight, "arrive", None) or not getattr(flight, "flight", None):
             continue
         adopted = chains and chains.adopted.get(flight.id)
         after = adopted.after if adopted else parse_aware(schedule._latest_after(state, flight))
         news = {"flight_id": flight.id, "after": after.isoformat()}
-        if not gmail_priority.related(state, news, suggestion.item_id):
+        if not gmail_priority.related(preview, news, suggestion.item_id):
             continue
         if flight.id in s.get("cancelled_arrivals", ()) or flight.status == "cancelled":
             return f"\n{flight.flight} 결항으로 변경한 일정에 갈 수 있는지 다시 확인해 주세요."

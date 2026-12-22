@@ -420,7 +420,12 @@ def test_hotel_denial_preserves_actual_deadline(session, receive, denial):
     assert "140분" not in text and "업체 확정 필요" not in text and not session["cards"]
 
 
-@pytest.mark.parametrize("wording", ["연장 가능한지 확인 중입니다", "연장 가능 여부를 검토 중입니다", "연장할 수 있는지 확인하고 있습니다"])
+@pytest.mark.parametrize("wording", [
+    "연장 가능한지 확인 중입니다", "연장 가능 여부를 검토 중입니다", "연장할 수 있는지 확인하고 있습니다",
+    "연장 가능한지 확인 후 연락드리겠습니다", "연장 가능 여부를 확인해 보겠습니다",
+    "연장이 가능한지 알아보고 있습니다", "연장할 수 있는지 문의 중입니다", "연장 여부는 확인 중입니다",
+    "연장 가능 시간을 검토 중입니다",
+])
 def test_pending_extension_is_not_available(session, receive, wording):
     subject = "중문 숙소 회신 (JM-2201)"
     receive(mail(subject, "체크인 마감은 22:00입니다."))
@@ -431,6 +436,68 @@ def test_pending_extension_is_not_available(session, receive, wording):
     assert "80분" in text and "140분" not in text and not session["cards"]
     receive(mail(subject, "확인 결과 23:00까지 연장 가능합니다.", 4))
     assert "입실 가능" in str(vr.summary(session, NOW)) and "업체 확인 중" not in str(vr.summary(session, NOW))
+
+
+@pytest.mark.parametrize("subject,body,key,clock", [
+    ("한라렌터카 회신 (HL-0115)", "픽업을 14:30으로 변경했으며 결제는 확인 중입니다.", "r", "14:30"),
+    ("중문 숙소 회신 (JM-2201)", "체크인 마감은 23:00까지 연장 완료되었고 조식 변경은 확인 중입니다.", "h", "23:00"),
+])
+def test_confirmed_time_before_unrelated_pending_clause(session, receive, subject, body, key, clock):
+    receive(mail(subject, body))
+    assert "업체 확인 중" not in str(vr.summary(session, NOW))
+    suggestion, = session["booking_suggestions"].values()
+    assert suggestion.item_id == key and clock in suggestion.value
+    assert "11:40" in session["state"].items[0].pickup_at
+    assert "22:00" in session["state"].items[2].checkin_until
+
+
+@pytest.mark.parametrize("linked", [True, False])
+@pytest.mark.parametrize("wording", ["변경할 수 있는지 문의 중입니다", "변경 여부를 확인 중입니다"])
+def test_pickup_inquiry_never_becomes_update(session, receive, linked, wording):
+    subject = "한라렌터카 회신" + (" (HL-0115)" if linked else "")
+    receive(mail(subject, f"픽업을 14:30으로 {wording}."))
+    assert not session["cards"]
+    if linked:
+        assert "업체 확인 중" in str(vr.summary(session, NOW))
+
+
+@pytest.mark.parametrize("before,day,after,affected", [
+    ("16T09:00", 15, "14:30", True),
+    ("15T14:30", 16, "09:00", False),
+])
+def test_pickup_date_change_checks_proposed_day(session, receive, monkeypatch, before, day, after, affected):
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(api, "_S", session)
+    monkeypatch.setattr(api, "_trip", lambda s: {"chat": s["chat"]})
+    state = session["state"]
+    state.legs = []
+    state.items[0].pickup_at = original = f"2027-01-{before}:00+09:00"
+    receive(mail("한라렌터카 변경 안내", f"픽업을 1월 {day}일 {after}으로 변경했습니다."))
+    old, = session["booking_suggestions"]
+    assert state.items[0].pickup_at == original
+    assert ("20:40" in session["cards"][old]["text"]) == affected
+    state.notified[-1]["key"]["after"] = "2027-01-15T22:30:00+09:00"
+    session["gmail"] = False
+    client = TestClient(api.app)
+    if affected:
+        assert client.post("/chat/confirm", json={"card_id": old, "ok": True}).status_code == 409
+        assert session["state"].items[0].pickup_at == original
+    current, = session["booking_suggestions"]
+    assert ("22:30" in session["cards"][current]["text"]) == affected
+    assert client.post("/chat/confirm", json={"card_id": current, "ok": True}).status_code == 200
+    assert f"01-{day}T{after}" in session["state"].items[0].pickup_at
+
+
+def test_restore_uses_new_time_without_reactivating_cancelled_item(session):
+    from reroute.pipeline.booking_sync import Suggestion
+
+    rental = session["state"].items[0]
+    rental.status = "cancelled"
+    rental.pickup_at = "2027-01-16T09:00:00+09:00"
+    restore = Suggestion("restore", "대체 예약", rental.id, value="2027-01-15T14:30:00+09:00")
+    assert "20:40" in api._booking_flight_note(session, restore)
+    assert rental.status == "cancelled" and "01-16T09:00" in rental.pickup_at
 
 
 @pytest.mark.parametrize("refresh", [True, False])

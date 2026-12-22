@@ -29,7 +29,10 @@ _REQUEST = re.compile(
 _REVOKES_PRIOR = re.compile(
     r"(?:앞서|기존|이전|먼저|종전|이미|당초).{0,12}확정.{0,18}(?:시간|시각|픽업|인수|마감|연장|변경)\s*(?:으로|로)")
 _NO_MORE_CHANGES = re.compile(r"(?:추가\s*변경|재변경|다시\s*변경)")
-_PENDING = re.compile(r"(?:가능(?:한지|\s*여부)|수\s*있는지|연장|변경|조정).{0,18}(?:확인|검토)\s*(?:중|하고\s*있)")
+_PENDING = re.compile(
+    r"가능(?:한\s*지|\s*여부)|수\s*있는\s*지"
+    r"|(?:연장|변경|조정).{0,18}(?:확인|검토|문의)\s*(?:중|하고\s*있)")
+_NEXT_CLAUSE = re.compile(r"(?:했|됐|하였|되었)?(?:으며|고)\s*,?\s+")
 _OPTIONAL = re.compile(
     r"(?:연장|변경|조정)\s*[이도]?\s*가능"
     r"|(?:(?:연장|변경|조정)\s*(?:할|(?:해|도와)\s*드릴)|늦춰\s*드릴)\s*(?:수\s*있|까요)")
@@ -72,6 +75,14 @@ def body_text(mail):
     return gmail._24h(text).strip()
 
 
+def _time_clause(text):
+    """‘변경했으며 결제는 확인 중’처럼 완료 뒤에 붙은 별도 문의는 시각 판정에서 뺀다."""
+    done = _DONE.search(text)
+    if done and _NEXT_CLAUSE.match(text, done.end()):
+        return text[:done.end()]
+    return text
+
+
 def change_request(text):
     """기존 예약 파서가 고른 변경 문장만 검사한다. 뒤에 붙은 문의 안내는 무시한다."""
     for line in re.split(r"[.!?。]\s+|[;\n]", text):
@@ -82,7 +93,8 @@ def change_request(text):
             if not verbs:
                 return False
             start = done.start() + verbs[-1].start()
-            return bool(_REQUEST.match(line, start) or _OPTIONAL.match(line, start))
+            clause = _time_clause(line[start:])
+            return bool(_REQUEST.match(clause) or _OPTIONAL.match(clause) or _PENDING.search(clause))
     return False
 
 
@@ -173,18 +185,19 @@ def _read(text, base, received, *, hotel):
             prior_cutoff = at if cutoff and re.match(r"\s*에서", suffix) else None
             if re.match(r"\s*(?:도착|출발|에서|부터|기준)", suffix) or re.search(r"(?:공항|항공편)\s*(?:도착)?\s*$", prefix):
                 continue
-            firm = _DONE.search(suffix) and not re.search(r"문의|가능", suffix)
+            clause = _time_clause(suffix)
+            firm = _DONE.search(clause) and not re.search(r"문의|가능", clause)
             if _NO.search(suffix):
                 # '23:00 이후 입실 불가'는 허용 범위의 경계다. '23:00까지 연장 불가'는 해당 시각의 거절이다.
                 if _BOUNDARY.match(suffix):
                     rows.setdefault("advice", [])
                     continue
                 kind = "denied"
-            elif _PENDING.search(suffix):
+            elif _PENDING.search(clause):
                 kind = "pending"
-            elif _OPTIONAL.search(suffix):
+            elif _OPTIONAL.search(clause):
                 kind = "offer"
-            elif _REQUEST.search(suffix) or (_UNCERTAIN.search(suffix) and (firm or cutoff or "변경" in suffix)):
+            elif _REQUEST.search(clause) or (_UNCERTAIN.search(clause) and (firm or cutoff or "변경" in clause)):
                 kind = "advice"
             elif cutoff or re.match(r"\s*(?:에\s*)?(?:마감|영업 종료|마지막 주문)", suffix):
                 kind = "cutoff_change" if firm else "cutoff"
