@@ -18,11 +18,11 @@ services:
       # 아래는 값을 저장소에 두지 않는다(sync: false). Render 화면에서 직접 넣고, 비워 두면 녹화 재생만 된다
       - key: OPENAI_API_KEY
         sync: false
-      - key: ANTHROPIC_API_KEY  # Claude 모델(claude-…)을 쓸 때만
+      - key: ANTHROPIC_API_KEY  # 팀 구성은 OpenAI만이라 비워 둔다. Claude 모델(claude-…)로 바꿀 때만
         sync: false
       - key: LLM_MODEL          # 예전 이름 OPENAI_MODEL도 동작
         sync: false
-      - key: LLM_MODEL_LARGE    # 애매한 판단 모델(팀 구성: claude-sonnet-5-5). 재생하려면 녹화 때와 같아야 함
+      - key: LLM_MODEL_LARGE    # 애매한 판단 모델(팀 구성 12/21: gpt-6.1-terra, LLM_MODEL은 gpt-6-luna). 재생하려면 녹화 때와 같아야 함
         sync: false
       - key: REROUTE_DEMO_KEY
         sync: false
@@ -37,7 +37,7 @@ services:
         value: "5000"
       # 시연 Gmail로 여행 만들기(#133·#185, README 'Gmail로 여행 만들기'). 모두 Render 화면에서 직접 넣는다.
       # 순서: Secret Files에 token.json·senders.json을 올린 뒤 아래 네 값을 넣는다.
-      # 경로를 파일보다 먼저 넣으면 예제 예약 메일(/bookings)도 발신자 파일을 못 찾아 깨진다
+      # 예약 가져오기(/bookings·/trip)는 Gmail로만 돈다. 이 값들이 없으면 503(예제 메일로 대신하지 않는다)
       - key: GMAIL_TOKEN_FILE     # /etc/secrets/token.json (python -m reroute.pipeline.gmail --gmail로 만든 읽기 전용 토큰)
         sync: false
       - key: GMAIL_SENDERS_FILE   # /etc/secrets/senders.json (믿을 발신자 목록. 없으면 모든 메일이 '확인 안 됨'으로 버려진다)

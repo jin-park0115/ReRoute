@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const apiUrl = 'https://server.example'
 const authUrl = 'https://project.supabase.co'
 const identity = (id: string, expiry = 4102444800) => ({
-  access_token: 'test-' + id, refresh_token: 'renew-' + id, user: { id }, expires_at: expiry,
+  access_token: 'test-' + id, refresh_token: 'renew-' + id, user: { id, email: id + '@example.test', is_anonymous: false, app_metadata: { provider: 'google' } }, expires_at: expiry,
 })
 const result = (body: object, status = 200) => new Response(JSON.stringify(body), { status })
 const memory = new Map<string, string>()
@@ -11,6 +11,7 @@ const memory = new Map<string, string>()
 beforeEach(() => {
   vi.resetModules()
   memory.clear()
+  memory.set('reroute.google.' + authUrl, JSON.stringify(identity('A', 1)))
   vi.stubGlobal('localStorage', {
     getItem: (k: string) => memory.get(k) ?? null,
     setItem: (k: string, v: string) => memory.set(k, v),
@@ -27,6 +28,21 @@ afterEach(() => {
 })
 
 describe('개인 여행 세션', () => {
+  it('Slack 조회는 일정 승인 버전을 확인하거나 덮어쓰지 않는다', async () => {
+    const trip = { instance_id: 'mine', scenario_id: 'S1' }
+    const network = vi.fn().mockResolvedValueOnce(result(identity('A')))
+      .mockResolvedValueOnce(new Response(JSON.stringify(trip), { headers: { 'X-Trip-Revision': '2' } }))
+      .mockResolvedValueOnce(new Response('{"plans":[]}', { headers: { 'X-Trip-Revision': '3' } }))
+      .mockResolvedValueOnce(result(trip))
+    vi.stubGlobal('fetch', network)
+    const api = await import('./api')
+    await api.getTrip()
+    await api.getSlackWatch()
+    await api.saveOptions({ buffer_min: 15 })
+    expect(network.mock.calls[2][1].headers['X-Trip-Revision']).toBeUndefined()
+    expect(network.mock.calls[3][1].headers['X-Trip-Revision']).toBe('2')
+  })
+
   it('온보딩에서 직접 고른 두 화면의 값을 한 요청으로 보내고 여행 변경은 분리한다', async () => {
     const trip = { instance_id: 'mine', scenario_id: 'S1', shared_revision: 3 }
     const network = vi.fn().mockResolvedValueOnce(result(identity('A')))
@@ -76,11 +92,11 @@ describe('개인 여행 세션', () => {
       .mockResolvedValueOnce(result(bookings))
       .mockResolvedValueOnce(result({ detail: '저장소 오류' }, 503))
     vi.stubGlobal('fetch', network)
-    const { loadBookings } = await import('./records')
-    expect(await loadBookings()).toEqual(bookings)
+    const { getBookings } = await import('./api')
+    expect(await getBookings()).toEqual(bookings)
     expect(network.mock.calls[2][0]).toBe(apiUrl + '/bookings')
     expect(network.mock.calls[2][1].headers).toMatchObject({ Authorization: 'Bearer test-A', 'X-Trip-Id': 'mine' })
-    await expect(loadBookings()).rejects.toMatchObject({ status: 503 })
+    await expect(getBookings()).rejects.toMatchObject({ status: 503 })
     expect(network).toHaveBeenCalledTimes(4)
   })
 
@@ -109,7 +125,7 @@ describe('개인 여행 세션', () => {
 
   it('첫 요청을 합치고 브라우저를 다시 열면 같은 여행에서 시작한다', async () => {
     const network = vi.fn(async (url: string, init: RequestInit) => {
-      if (url === authUrl + '/auth/v1/signup') return result(identity('A'))
+      if (url === authUrl + '/auth/v1/token?grant_type=refresh_token') return result(identity('A'))
       const headers = new Headers(init.headers)
       expect(headers.get('Authorization')).toBe('Bearer test-A')
       expect(headers.get('X-Trip-Id')).toBe(url.endsWith('/reset') ? null : 'trip-A')
@@ -122,7 +138,7 @@ describe('개인 여행 세션', () => {
     vi.resetModules()
     await (await import('./api')).getTrip('S5')
     expect(network.mock.calls.map(([url]) => url)).toEqual([
-      authUrl + '/auth/v1/signup', apiUrl + '/reset', apiUrl + '/trip',
+      authUrl + '/auth/v1/token?grant_type=refresh_token', apiUrl + '/reset', apiUrl + '/trip',
     ])
   })
 
@@ -140,7 +156,7 @@ describe('개인 여행 세션', () => {
     const second = await import('./api')
     let created = 0
     const network = vi.fn(async (url: string, init: RequestInit) => {
-      if (url.endsWith('/signup')) return result(identity('A'))
+      if (url.endsWith('/token?grant_type=refresh_token')) return result(identity('A'))
       const id = new Headers(init.headers).get('X-Trip-Id')
       if (url.endsWith('/reset')) {
         const instance_id = 'trip-' + ++created
@@ -157,7 +173,7 @@ describe('개인 여행 세션', () => {
     vi.resetModules()
     expect((await (await import('./api')).getTrip('S5')).instance_id).toBe('trip-1')
     expect(network.mock.calls.map(([url]) => url)).toEqual([
-      authUrl + '/auth/v1/signup', apiUrl + '/reset', apiUrl + '/trip', apiUrl + '/trip',
+      authUrl + '/auth/v1/token?grant_type=refresh_token', apiUrl + '/reset', apiUrl + '/trip', apiUrl + '/trip',
     ])
   })
 
@@ -228,7 +244,7 @@ describe('개인 여행 세션', () => {
     const { withTripScope, remember, authHeaders } = await import('./session')
     const a = await withTripScope('S5', async (scope) => scope)
     remember(a, 'trip-A')
-    memory.delete('reroute.session.' + authUrl)
+    memory.set('reroute.google.' + authUrl, JSON.stringify(identity('B', 1)))
     const b = await withTripScope('S5', async (scope) => scope)
     expect(b.id).toBeUndefined()
     await expect(authHeaders(a)).rejects.toThrow()
@@ -243,5 +259,53 @@ describe('개인 여행 세션', () => {
     await getTrip('S5')
     await expect(clearMemory()).rejects.toMatchObject({ status: 503 })
     expect(network.mock.calls[2][1].method).toBe('DELETE')
+  })
+})
+
+
+describe('개인 여행 위치 검색', () => {
+  beforeEach(() => {
+    memory.set('reroute.google.' + authUrl, JSON.stringify(identity('A')))
+    memory.set('reroute.active.custom.' + apiUrl, JSON.stringify({ owner: 'A', scenario: 'custom', id: 'jeju' }))
+    vi.stubGlobal('sessionStorage', {
+      getItem: (k: string) => memory.get(k) ?? null,
+      setItem: (k: string, value: string) => memory.set(k, value),
+    })
+  })
+
+  it('검색에는 여행과 일정 ID만 보내고 조회로 여행 버전을 변경하지 않는다', async () => {
+    const network = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ locations: {} }),
+      { headers: { 'X-Trip-Revision': '2' } })).mockResolvedValueOnce(result({ locations: {} }))
+    vi.stubGlobal('fetch', network)
+    const api = await import('./api')
+    await expect(api.locateItems('other', ['A'])).rejects.toMatchObject({ status: 412 })
+    await api.locateItems('jeju', ['A'])
+    await api.locateItems('jeju', ['B'])
+    expect(network.mock.calls.map(([url]) => url)).toEqual([apiUrl + '/trip/locations', apiUrl + '/trip/locations'])
+    expect(JSON.parse(network.mock.calls[0][1].body)).toEqual({ item_ids: ['A'] })
+    expect(network.mock.calls[1][1].headers['X-Trip-Id']).toBe('jeju')
+    expect(network.mock.calls[1][1].headers['X-Trip-Revision']).toBeUndefined()
+  })
+
+  it('해외 검색어의 특수문자를 Google 지도 링크의 검색어 한 개에만 넣는다', async () => {
+    const { googleMapsUrl } = await import('../components/itinerary/MapLocations')
+    const q = '도쿄 A&B #2'
+    const url = new URL(googleMapsUrl(q))
+    expect(url.origin + url.pathname).toBe('https://www.google.com/maps/search/')
+    expect(url.searchParams.get('query')).toBe(q)
+    expect(url.searchParams.get('api')).toBe('1')
+  })
+
+  it('여행을 바꾸기 전 요청한 지도 결과는 나중에 와도 화면에 반영하지 않는다', async () => {
+    let finish!: (r: Response) => void
+    const pending = new Promise<Response>(resolve => { finish = resolve })
+    const network = vi.fn().mockReturnValueOnce(pending)
+      .mockResolvedValueOnce(result({ instance_id: 'tokyo', scenario_id: 'custom' }))
+    vi.stubGlobal('fetch', network)
+    const api = await import('./api')
+    const first = api.locateItems('jeju', ['A'])
+    await api.chooseTrip({ id: 'tokyo', scenario_id: 'custom', label: '도쿄', finished_at: null })
+    finish(result({ trip: { instance_id: 'jeju' } }))
+    await expect(first).rejects.toMatchObject({ status: 412 })
   })
 })

@@ -13,6 +13,19 @@ const render = (initial: SlackStatus) =>
 
 afterEach(() => vi.unstubAllGlobals())
 
+it('감지 중에는 연결 상태와 조작 버튼을 남기고 조회 정보는 숨긴다', () => {
+  const running: SlackStatus = { ...pending, live: true, connected: true, active: true, ticket: null,
+    phase: 'running', events_enabled: true, range_label: '최근 7일', received: 4, history_count: 3 }
+  for (const last_push of [null, '2027-05-24T14:00:02+09:00']) {
+    const html = render({ ...running, last_push })
+    expect(html).toContain('감지 중')
+    expect(html).toContain('중지 및 해제')
+    expect(html).toContain('내 Slack 계정 연결됨')
+    expect(html).not.toMatch(/마지막 확인|Slack 이벤트|누락 확인|시작 범위|이전 대화|새 메시지|조회 제한|절전/)
+  }
+  expect(render({ ...pending, live: true, events_enabled: true })).not.toContain('5분 간격')
+})
+
 it('시작 전에 채널과 읽기 범위를 보여 주고 확인값을 노출하지 않는다', () => {
   const preview = render(pending)
   expect(preview).toContain('감지 시작')
@@ -26,11 +39,12 @@ it('시작 전에 채널과 읽기 범위를 보여 주고 확인값을 노출�
   expect(preview).not.toContain('동의를 받았어요')
 })
 
-it('실행 중에는 확인 시각과 중지 버튼이 보이고 다시 시작할 수 없다', () => {
+it('실행 중에는 중지 버튼이 보이고 다시 시작할 수 없다', () => {
   const running = render({ ...pending, phase: 'running', active: true, ticket: null,
     received: 2, last_ok: '2027-05-24T14:00:02+09:00' })
+  expect(running).toContain('aria-expanded="true"')
   expect(running).toContain('중지')
-  expect(running).toContain('새 메시지 2건')
+  expect(running).not.toContain('새 메시지')
   expect(running).not.toContain('기록 없음')
   expect(running).not.toContain('감지 시작')
 })
@@ -56,6 +70,11 @@ it('제안은 승인 버튼 없이 표시하고 합의가 들어오면 앱 시�
   const proposal = render({ ...trip, notices: [{ ...notice, phase: 'proposed' }] })
   expect(proposal).toContain('제안')
   expect(proposal).not.toMatch(/바꾸기|승인/)
+  const conflict = render({ ...trip, live: true, notices: [{ ...notice, phase: 'conflict' }] })
+  expect(conflict).toContain('앱 일정 · 친구와 저녁 약속')
+  expect(conflict).toContain('의견이 엇갈려 앱 일정은 그대로예요')
+  expect(render({ ...trip, live: true, notices: [{ ...notice, change: 'new', phase: 'proposed' }] }))
+    .not.toContain('앱 일정 · ')
   const confirmed = render({ ...trip, notices: [{ ...notice, label: '명시적 합의', phase: 'confirmed' }] })
   expect(confirmed).toContain('aria-live="polite"')
   expect(confirmed).toContain('명시적 합의')
@@ -75,7 +94,7 @@ it('결정이 필요하면 루티가 묻고 고르기 버튼은 서버 번호만
     question: '카약 투어 시각이 05/25 08:00 · 05/25 20:00 중 언제인가요?',
     options: [{ choice_id: 'SLQ-a', label: '05/25 08:00' }, { choice_id: 'SLQ-b', label: '05/25 20:00' }],
   }] })
-  expect(asked).toContain('루티가 물어봐요')
+  expect(asked).toContain('>루티<')
   expect(asked).toContain('중 언제인가요?')
   expect(asked).toContain('05/25 20:00')
   expect(asked).not.toMatch(/승인|앱 일정 변경/)  // 고르기만, 반영은 확인 카드에서
@@ -127,17 +146,12 @@ it('일정 변경 명령을 보내지 않고 카드 ID와 사용자 선택만 �
   }
 })
 
-it('새 확인 화면은 지금부터가 기본이고 선택한 과거 대화 수는 따로 표시한다', () => {
+it('감지 시작 전에는 기간을 선택할 수 있고 지금부터가 기본이다', () => {
   const preview = render(pending)
   for (const option of ['지금부터', '최근 24시간', '최근 3일', '최근 7일', '날짜 직접 지정']) {
     expect(preview).toContain(option)
   }
   expect(preview).toMatch(/<input[^>]*checked=""[^>]*value="now"/)
-  const active = render({ ...pending, active: true, phase: 'running', ticket: null, received: 4,
-    history_count: 3, range_label: '최근 7일' })
-  expect(active).toContain('시작 범위 최근 7일')
-  expect(active).toContain('이전 대화 3건')
-  expect(active).toContain('새 메시지 1건')
 })
 
 it('기간과 직접 지정한 시작일은 감지 시작 요청에만 포함한다', async () => {
@@ -157,6 +171,7 @@ it('연결 전에는 개인 계정 동의, 연결 후에는 기존 그룹 DM 선
   const view = (connected: boolean, selecting: boolean) =>
     renderToStaticMarkup(<SlackAccount connected={connected} selecting={selecting} busy={false} onAction={() => {}} />)
   expect(view(false, true)).toContain('내 Slack 계정 연결')
+  expect(view(false, true)).toContain('워크스페이스와 계정')
   expect(view(false, true)).not.toContain('<select')
   expect(view(true, true)).toContain('기존 그룹 DM 선택')
   expect(view(true, true)).not.toMatch(/<input|토큰|감지 시작/)
@@ -181,4 +196,19 @@ it('OAuth 코드는 POST 본문으로 전달하고 그룹 DM 조회와 감지 �
   expect(bodies[1]).toEqual({ state: 'state-value', code: 'one-time-code' })
   expect(bodies[3]).toEqual({ action: 'select', value: 'G123' })
   expect(bodies[4].action).toEqual('disconnect')
+})
+
+it('여행 기간이 없을 때 모은 기획 기록을 원문 없이 보여 준다', () => {
+  const running: SlackStatus = { ...pending, live: true, connected: true, active: true, ticket: null, phase: 'running',
+    received: 3, history_count: 3, tally: { skipped: 0, ignored: 1, found: 0, planned: 2, other: 0 },
+    plans: [{ summary: '1일차 19:00 · 저녁 · 흑돼지', who: '동행자A', at: '2026-12-21T14:00:00+09:00', agreed: ['동행자B'], objected: [] },
+            { summary: '날짜 미정 · 신라호텔 · 숙소', who: '동행자B', at: '2026-12-21T14:01:00+09:00', agreed: [], objected: ['동행자C'] }] }
+  const html = render(running)
+  expect(html).toContain('여행 기획 기록')
+  expect(html).toContain('1일차 19:00 · 저녁 · 흑돼지')
+  expect(html).toContain('동행자A 제안 · 동행자B 동의')
+  expect(html).toContain('동행자B 제안 · 동행자C 반대')
+  expect(html).toContain('여행 기획 기록 2건')
+  expect(html).not.toContain('여행 기간 밖이라 건너뜀')  // 0건이면 보이지 않는다
+  expect(render({ ...running, plans: [] })).not.toContain('여행 기간이 아직 없어')
 })

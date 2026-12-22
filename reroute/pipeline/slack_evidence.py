@@ -5,6 +5,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from reroute.gates import local_slack
+from reroute.pipeline import slack_guide
 
 LABELS = {
     "confirmed": "명시적 합의", "proposed": "제안", "clue": "확인 전 단서",
@@ -12,6 +13,7 @@ LABELS = {
 }
 # 동행자의 이름이나 사적인 설명을 포함할 수 있는 인용은 일정에 관한 부분만 잘라 쓴다.
 _FRAGMENT = re.compile(
+    r"싫어|싫은데|싫음|안\s*돼|ㄴㄴ|"
     r"(?<![\d-])(?:(?:오전|오후|저녁|밤)\s*)?(?:[01]?\d|2[0-3])(?:시(?:\s*[0-5]?\d분| 반)?|:[0-5]\d)"
     r"(?![\d-])(?:로\s*(?:미루자|하자|정하자))?|취소하지\s*말자|취소하자|그냥\s*가자|원래대로|반대|좋아|좋다|ㅇㅋ|늦게\s*보자|미뤄|오케이|찬성"
 )
@@ -59,7 +61,7 @@ def evidence(event, decision, rows=()):
     unrelated = bool(short and text.strip(" !.~ㅋㅎ👍") != quote and
                      not re.search(r"\d+\s*시|\d+:\d+|약속|일정|시간|나도|나는|난\s|그렇게|그때", text))
     return {"alias": alias, "quote": hit[0] if hit and not unrelated else "", "at": event.occurred_at,
-            "source": event.source_record_id, "uncertain": unrelated}
+            "source": event.source_record_id, "thread": getattr(event, "thread", None), "uncertain": unrelated}
 
 
 def _time(value, zone):
@@ -90,6 +92,8 @@ def _email(session, item, after):
 
 
 def _phase(row, previous, proof):
+    if row.get("user_pick"):
+        return "confirmed"  # 루티 안내에서 사용자가 직접 고른 변경: 확인 카드를 띄운다(승인해야 반영)
     why = row.get("why") or ""
     if "거둠" in why or "단념" in why:
         return "withdrawn"
@@ -156,6 +160,8 @@ def notices(session, rows, proofs, channel, targets=None):
         summary = f"Slack {value} / 앱 {app_text}"
         if different and app:
             summary += f" · 앱 기준일 {app:%Y-%m-%d}"
+        if row.get("trip_check"):
+            summary += f" · {row['trip_check']}"
         citation = f"#{channel} · {proof['alias']} · {at:%Y-%m-%d %H:%M} ({state.tz})"
         if proof["quote"]:
             citation += f" · “{proof['quote']}”"
@@ -169,17 +175,50 @@ def notices(session, rows, proofs, channel, targets=None):
         latest.pop(key, None)
         notice = {"title": title, "phase": phase, "change": row["change"], "label": label,
                   "summary": summary, "evidence": citation, "place": place}
+        if row.get("kept"):
+            notice["label"] += " · 그대로 두기로 함"
+        elif row.get("user_pick"):
+            notice["label"] += " · 사용자가 고름"
         if row.get("answered"):
             notice["label"] += " · 사용자가 시각을 고름"
         elif row.get("question") and phase in ("clue", "proposed", "inferred"):
             # 결정이 필요한 것은 루티가 사용자에게 묻는다(시각 후보가 있으면 고르기). 고른 값도 확인 카드를 거친다
             notice["question"] = row["question"]
             notice["options"] = [{"value": v, "label": _time(v, zone).strftime("%m/%d %H:%M")} for v in row.get("options", ())]
+        # 합의되지 않은 제안(대답 없음·반대·단서·철회)은 화면에서 침묵한다. 채팅으로 물으면 답할 수 있게 기록은 둔다.
+        # 합의했는데 시각만 고르는 질문(confirm)과 항공편 소식 질문(제안이 아님)은 보인다
+        notice["quiet"] = phase != "confirmed" and not (row.get("question") and (row.get("confirm") or not row.get("options")))
+        if not row.get("kept") and not row.get("answered") and "question" not in notice:
+            _guide(notice, row, proofs, origin, proof, app_text, after, item, prev)
         latest[key] = (notice, row, proofs.get(row.get("settled_by", row["event_id"])))
     if targets is not None:
         # 원문 ID는 서버에서만 사용한다. 표시할 최신 알림과 같은 순서로 검증 대상을 넘긴다.
         targets.extend((row, proof, anchors[key]) for key, (_, row, proof) in reversed(latest.items()))
     return [notice for notice, _, _ in reversed(latest.values())]
+
+
+def _guide(notice, row, proofs, origin, proof, app_text, after, item, prev=None):
+    """루티가 이 알림을 자연스러운 말로 알리고(Gemma, 없으면 틀 문장) 아직 결정되지 않았으면 고를 거리를 붙인다.
+    반대·의견 충돌 줄은 반대한 사람의 줄이라 제안한 사람은 같은 일정의 앞 줄(prev)에서 찾는다."""
+    proposer = row.get("proposal_event_id") or (prev["event_id"] if prev and notice["phase"] == "conflict" else None)
+    first = proofs.get(proposer) or origin
+    later = proof if proof is not first else (origin if origin is not first else None)
+    who, responder = first["alias"], (later or {}).get("alias")
+    if item is not None and item.type in ("rental", "flight", "hotel"):
+        notice["card_kind"] = "vendor"
+    picks = slack_guide.options(row, item, after) if notice["phase"] in slack_guide.OPEN else []
+    # 고를 것이 있을 때만 묻는다: 확정 카드(승인·거절)나 "바꾸기·취소하기" 버튼. "확인했어요"만 있으면 묻지 않는다
+    asks = notice["phase"] == "confirmed" or any(p["value"] != slack_guide.KEEP for p in picks)
+    told = slack_guide.facts(notice, row, who, responder, app_text, after)
+    fallback = slack_guide.template(notice, row, who, responder, after, asks)
+    key = (row["event_id"], row.get("settled_by"), notice["phase"], row.get("after"), row.get("user_pick"))
+    notice["question"] = slack_guide.text(key, told, fallback, row.get("settled_by") or row["event_id"], asks)
+    if notice["phase"] == "confirmed":  # 루티 채팅에서 GPT가 물을 때 쓸 판정 값(원문 없음)
+        notice["_ask"] = (slack_guide.ask_facts(notice, row, app_text, after), slack_guide.ask_template(notice, row, after))
+    notice["guided"] = True
+    notice.pop("card_kind", None)
+    if picks:
+        notice["options"] = picks
 
 
 def answer(text, entries):
@@ -195,14 +234,14 @@ def answer(text, entries):
     n = entries[0]
     lines = [f"{n['title']} · {n['label']}", n["summary"]]
     if n["phase"] == "conflict":
-        lines.append("의견이 엇갈려요. 마지막으로 합의한 내용을 확인해 주실래요?")
+        lines.append("의견이 엇갈려 앱 일정은 그대로예요. 대화를 확인해 주세요.")
     elif n["phase"] == "inferred":
         lines.append("반대 없이 화제가 바뀌었지만 명시적인 동의는 없어요. 합의한 내용이 맞나요?")
     elif n["phase"] == "withdrawn":
         lines.append("앞선 제안은 더 이상 유효하지 않아요.")
     elif n["phase"] != "confirmed":
         lines.append("아직 합의가 확인되지 않았어요.")
-    if n.get("question"):
+    if n.get("question") and not n.get("guided"):  # 루티 안내 문장은 화면 알림에만(채팅 답은 근거 한 사람만 인용)
         lines.append(n["question"])
     if "취소" in text and n["phase"] not in ("conflict", "withdrawn"):
         if n["change"] != "cancelled":
@@ -219,14 +258,23 @@ def answer(text, entries):
 
 def invalidate_edit(rows, proofs, event):
     """같은 원문이 수정되면 그 글과 해당 제안에 이어진 동의는 다시 판단한다."""
-    old = {key for key, proof in proofs.items() if proof["source"] == event.source_record_id}
+    invalidate_source(rows, proofs, event.source_record_id)
+
+
+def invalidate_source(rows, proofs, source_id):
+    old = {key for key, proof in proofs.items() if proof["source"] == source_id}
+    invalidate_events(rows, old)
+
+
+def invalidate_events(rows, old):
+    """사라지거나 바뀐 근거에 기대는 합의도 함께 거둔다."""
     if not old:
         return
     keep = []
     invalid = set()
     for row in rows:
         key = (row["item_id"], row["after"], row["change"])
-        if row["event_id"] in old or row.get("settled_by") in old:
+        if row["event_id"] in old or row.get("settled_by") in old or row.get("proposal_event_id") in old:
             invalid.add(key)
         elif key not in invalid:
             keep.append(row)

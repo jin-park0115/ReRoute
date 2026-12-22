@@ -34,7 +34,7 @@ def daily_limit() -> int:
 def _today() -> int:
     today = datetime.now(UTC).date()
     if _USED["day"] != today:
-        _USED.update(day=today, calls=0)
+        _USED.update(day=today, calls=0, automatic=0)
     return _USED["calls"]
 
 
@@ -52,11 +52,17 @@ def usage() -> dict:
                 "kakao_key": bool(os.getenv("REROUTE_KAKAO_REST_KEY"))}  # 키 값은 내보내지 않는다
 
 
-def spend() -> bool:
+def spend(*, automatic=False) -> bool:
     """지도 API 호출 1회를 쓴다. 오늘 상한이면 False: 호출하지 말 것."""
     with _LOCK:
-        if _today() >= daily_limit():
+        used, limit = _today(), daily_limit()
+        if used >= limit:
             return False
+        if automatic:
+            # 장소 자동 검색은 총량의 1/4까지만, 마지막 10%(최소 1회)는 이동 조회용으로 남긴다.
+            if used >= limit - max(1, (limit + 9) // 10) or _USED.get("automatic", 0) >= limit // 4:
+                return False
+            _USED["automatic"] = _USED.get("automatic", 0) + 1
         _USED["calls"] += 1
         return True
 

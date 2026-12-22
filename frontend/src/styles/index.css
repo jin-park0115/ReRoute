@@ -68,6 +68,56 @@
 
 @keyframes fade-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 
+@media (prefers-reduced-motion: no-preference) {
+  .connection-sheet[open] { animation: sheet-rise 220ms ease-out; }
+  @keyframes sheet-rise { from { transform: translateY(100%); } }
+  .trip-menu[open] { animation: trip-slide 260ms cubic-bezier(.22, 1, .36, 1); }
+  .trip-menu[open]::backdrop { animation: trip-dim 200ms ease-out; }
+}
+
+/* 기본 선택 동작과 키보드 탐색을 유지하고 지원 브라우저에서만 메뉴를 꾸민다. */
+@supports (appearance: base-select) {
+  .preference-select, .preference-select::picker(select) { appearance: base-select; }
+  .preference-select { justify-content: flex-end; align-items: center; }
+  .preference-select::picker-icon { display: none; }
+  .preference-select::picker(select) {
+    position-area: bottom span-left;
+    position-try-fallbacks: flip-block;
+    justify-self: end;
+    width: 168px;
+    max-height: min(50dvh, 260px);
+    overflow-y: auto;
+    margin-block: 5px;
+    padding: 5px;
+    border: 1px solid var(--color-line);
+    border-radius: 18px;
+    background: white;
+    box-shadow: 0 6px 24px #15343c20, 0 2px 6px #15343c0d;
+    animation: preference-open 140ms ease-out;
+  }
+  .preference-select option {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 44px;
+    padding: 0 12px;
+    border-radius: 12px;
+    color: var(--color-ink);
+    font-weight: 500;
+  }
+  .preference-select option:hover, .preference-select option:focus-visible { background: var(--color-surface); }
+  .preference-select option:checked { background: var(--color-chosen-bg); color: var(--color-primary); font-weight: 700; }
+  .preference-select option::checkmark { order: 1; }
+}
+@keyframes preference-open { from { opacity: 0; transform: scale(.97); } }
+
+/* 이동한 만큼 잘라 앱 왼쪽 바깥으로 메뉴가 보이지 않게 한다. */
+@keyframes trip-slide {
+  from { transform: translateX(-100%); clip-path: inset(0 0 0 100%); }
+  to { transform: translateX(0); clip-path: inset(0); }
+}
+@keyframes trip-dim { from { opacity: 0; } to { opacity: 1; } }
+
 /* 루티 캐릭터: 시트의 칸 넘기기와 따로, 몸 전체가 천천히 둥실거린다 */
 .routie-float { animation: routie-float 3.2s ease-in-out infinite; cursor: pointer; }
 @keyframes routie-float { 50% { transform: translateY(-4px); } }

@@ -386,6 +386,15 @@ def test_quotes_are_verbatim_and_listed(s1):
     assert mail["quote"] == "KE1207편 제주 도착 예정 시각이 18:00에서 20:30으로 변경되었습니다." and mail["quote"] in out["reply"]
 
 
+def test_booking_answer_leads_with_schedule_and_keeps_other_topics_in_sources(s1):
+    out = chat.respond(Intent(kind="ask", query="호텔 체크인 마감"), s1["state"], bookings=s1["bookings"])
+    first = out["citations"][0]
+    assert out["reply"].startswith(first["quote"])
+    assert "## 예시 기준" in out["reply"] and "국내선" not in out["reply"]
+    assert "checkin_until" not in str(out["citations"])
+    assert first["label"] not in out["reply"]
+
+
 def test_no_source_no_answer(s1, monkeypatch):
     monkeypatch.setattr(chat.agent, "make_model", lambda mode="replay", ambiguous=False, **_: _Fake(Intent(kind="ask", query="스노클링 장비")))
     out = chat.reply("스노클링 장비 빌릴 수 있어?", s1["state"], mode="replay")
@@ -545,16 +554,17 @@ def test_mask_keeps_schedule_words():
         "고객님의 렌터카 예약이 확정되었습니다.\n체크인: 5월 24일 15:00~23:00"
 
 
-def _mail(rid, verified=True):
+def _mail(rid, signed=True):
     from reroute.pipeline.gmail import Mail
-    return Mail(record_id=rid, sender="업체", verified=verified, subject="예약", text="영업시간: 08:00~20:00",
+    # 실제 항공사·숙소는 등록 발신자가 아니다(verified=False): 서명(DKIM·DMARC)만 본다
+    return Mail(record_id=rid, sender="업체", verified=False, signed=signed, subject="예약", text="영업시간: 08:00~20:00",
                 received_at=datetime.fromisoformat("2027-05-01T10:00:00+09:00"))
 
 
-def test_only_sure_verified_mails_of_this_trip():
+def test_only_sure_signed_mails_of_this_trip():
     cards = [{"id": "m1", "status": "sure", "title": "A"}, {"id": "m2", "status": "check", "title": "B"},
              {"id": "m3", "status": "sure", "title": "C"}]
-    mails = [_mail("m1"), _mail("m2"), _mail("m3", verified=False)]
+    mails = [_mail("m1"), _mail("m2"), _mail("m3", signed=False)]
     assert list(chat.booking_sources(cards, mails, "TRIP-1", "TRIP-1")) == ["m1"]
     assert chat.booking_sources(cards, mails, "TRIP-2", "TRIP-1") == {}
 

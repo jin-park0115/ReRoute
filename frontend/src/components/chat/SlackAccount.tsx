@@ -86,7 +86,9 @@ export function SlackAccount({ connected, selecting, busy, onAction }: Props) {
   return (
     <div className="mt-3 space-y-2 text-sm">
       {!connected ? <>
-        <p>내가 참여 중인 그룹 DM을 불러와요. 방을 고르고 감지를 시작해야 대화를 읽어요.</p>
+        <p>Slack 창에서 사용할 워크스페이스와 계정을 선택해 주세요. 관리자 승인이 필요할 수 있어요.</p>
+        <p>Slack에 연결하면 내가 참여한 그룹 DM 목록을 불러와요. 감지를 시작한 방의 대화만 일정 판단에 사용해요.</p>
+        <p className="sub">Slack 권한은 참여 중인 모든 그룹 DM에 적용돼요. 서버는 감지 대상이 아닌 방의 메시지를 저장하거나 분석하지 않아요.</p>
         <p className="sub">공개 채널과 일대일 DM은 제외해요. Slack에 글을 보내지 않아요.</p>
         {waiting
           ? <button type="button" className={button} onClick={() => { cancel.current(); setWaiting(false) }}>연결 취소</button>
@@ -110,6 +112,7 @@ export function SlackAccount({ connected, selecting, busy, onAction }: Props) {
           {groups?.length === 0 && <p>이 워크스페이스에 참여 중인 그룹 DM이 없어요.</p>}
           <button type="button" className={button} disabled={busy || (!groups && !error)}
             onClick={() => setReload(n => n + 1)}>목록 새로고침</button>
+          <p className="sub">다른 워크스페이스를 쓰려면 연결을 해제한 뒤 다시 연결해 주세요.</p>
         </>}
       </>}
       {error && <p role="alert" className="text-red-700">{error}</p>}

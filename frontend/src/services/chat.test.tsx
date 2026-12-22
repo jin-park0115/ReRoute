@@ -120,10 +120,10 @@ it('날씨 장소 교체 시 이전 여행을 비우고 새 지점만 지도에 
   expect(html).toContain('장소 변경')
   expect(html).toContain('10:30')
   expect(html).not.toContain('택시')
-  expect(html).not.toContain('<iframe')
+  expect(html).not.toContain('data-view=')
   const located = { ...travel.items[0], place_coords: { latitude: 33.42, longitude: 126.39 } }
   expect(renderSchedule({ ...travel, items: [located] })).toContain('1번 승인한 전시관 일정 보기')
-  expect(renderSchedule({ ...travel, items: [{ ...located, status: 'cancelled' }] })).not.toContain('<iframe')
+  expect(renderSchedule({ ...travel, items: [{ ...located, status: 'cancelled' }] })).not.toContain('data-view=')
 })
 
 it('실시간 예보는 조회 출처와 대안을 보이고 오류가 나면 과거 대안은 숨긴다', () => {
@@ -246,10 +246,12 @@ describe('mergeTrip: 챗봇이 바꾼 것을 다른 화면에', () => {
     const gmailHeld = server({ ...base, proposals: [], steps: [held], taxi_airports: { 'FLT-1': 'CJU' } })
     expect(home(gmailHeld)).toContain('확인이 필요한')
     expect(home(gmailHeld)).toContain('공항 택시 견적')
+    expect(home(gmailHeld)).toContain('루티에서 확인하기')
+    expect(home(gmailHeld)).not.toContain('내 일정에서 공항 택시')
     expect(home({ ...gmailHeld, taxi_airports: {} })).not.toContain('공항 택시 견적')
-    // 목적지(숙소·약속)가 없으면 견적보다 필요한 정보부터 안내한다
+    // 항공편에 연결할 목적지가 없어도 직접 입력하는 방법을 안내한다
     const noTarget = { ...gmailHeld, items: gmailHeld.items.filter((i) => !['hotel', 'appointment'].includes(i.type)) }
-    expect(home(noTarget)).toContain('먼저 숙소나 약속 장소와 위탁 수하물 여부')
+    expect(home(noTarget)).toContain('출발지와 목적지')
   })
 
   it('녹화 파일 없는 Slack 여행의 내 일정에는 서버가 승인한 시각만 보인다', () => {
@@ -393,6 +395,47 @@ describe('ChatLog', () => {
     role: 'assistant', text: '문자를 보낼게요', at: AT,
     card: { card_id: 'CARD-1', text: '문자를 보낼게요', buttons: ['바꾸기', '취소'], action: { type: 'vendor_request' } },
   }
+  it('새로고침 때 마지막 카드의 버튼이 누락돼도 대화는 유지하고 임의로 승인하지 않는다', () => {
+    for (const buttons of [undefined, null, '승인', [null], [' '], []]) {
+      const broken = { ...card, card: { ...card.card, action: { type: 'booking_sync' }, buttons } } as unknown as ChatMessage
+      const html = draw([user, broken])
+      expect(html).toContain(user.text)
+      expect(html).toContain(card.text)
+      expect(html).toContain('확인 버튼을 불러오지 못했어요')
+      expect(html).not.toContain('<button')
+      expect(html).not.toContain('확인 필요')
+      expect(draw([broken, user])).not.toContain('확인 버튼을 불러오지 못했어요')
+    }
+  })
+  it('같은 예약인지 묻는 카드에만 구분 버튼이 보이고 다음 카드에서는 별도로 반영을 묻는다', () => {
+    const ask = { ...card, text: '같은 예약인가요?', card: {
+      ...card.card!, action: { type: 'booking_sync' }, buttons: ['같은 예약이에요', '다른 예약이에요'],
+    } }
+    const add = { ...ask, text: '새 예약을 추가할까요?', card: { ...ask.card, buttons: ['앱 일정에 반영', '취소'] } }
+    const first = draw([user, ask])
+    expect(first).toContain('같은 예약이에요')
+    expect(first).toContain('다른 예약이에요')
+    const next = draw([user, ask, add])
+    expect(next).not.toContain('다른 예약이에요')
+    expect(next).toContain('앱 일정에 반영')
+    expect(next).toContain('취소')
+  })
+  it('Slack 감지 설정 안내만 숨기고 사용자 발화와 카드는 유지한다', () => {
+    const setup = [
+      'Slack 계정이 연결됐어요. 그룹 DM을 선택하고 감지 시작을 눌러 주세요.',
+      '그룹 DM (C123)에서 읽을 범위를 선택하고 감지 시작을 눌러 주세요. 기본값은 지금부터예요.',
+      '그룹 DM (C123) 감지를 시작했어요. 조회 범위는 ‘지금부터’예요.',
+    ].map(text => ({ ...card, card: undefined, text }))
+    expect(draw([user, ...setup])).toBe(draw([user]))
+    expect(draw([{ ...user, text: setup[0].text }])).toContain(setup[0].text)
+    expect(draw([{ ...card, text: setup[0].text }])).toContain('바꾸기')
+  })
+  it('외부 자료 대체 문구는 양쪽 말풍선과 지난 카드 표시까지 숨긴다', () => {
+    const text = '외부 자료를 확인했어요. 자세한 내용은 원본에서 다시 확인해 주세요.'
+    const hidden = { ...card, card: undefined, historical_card: true, text }
+    expect(draw([user, { ...user, text }, hidden, hidden])).toBe(draw([user]))
+    expect(draw([card, hidden])).not.toContain('확인 필요')
+  })
   it('이동 제안의 현지 시각, 비용, 일정과 현재 카드의 지도만 표시한다', () => {
     const travel = { arrive: '2027-05-24T15:15:00Z', cost: 12000, kept: ['저녁 약속'], deadline: null, destination: 'A & B' }
     const proposal = { ...card, card: { ...card.card!, action: { type: 'user_approved' }, travel } }
@@ -427,6 +470,30 @@ describe('ChatLog', () => {
     expect(swap).not.toContain('앱 일정에 반영')
   })
 
+  it('택시 후보는 루티의 마지막 카드에서만 선택하고 좌표 입력창은 표시하지 않는다', () => {
+    const choices = ['해솔 스테이 · 제주시', '해솔 스테이 · 서귀포시']
+    const taxi = { ...card, text: '주소를 골라 주세요.', card: {
+      ...card.card!, action: { type: 'airport_taxi' }, buttons: [], choices,
+    } }
+    const html = renderToStaticMarkup(<ChatLog chat={[taxi]} tz="Asia/Seoul" heldAt={null} busy={false}
+      onConfirm={() => undefined} onChoose={() => undefined} />)
+    for (const label of [...choices, '공항 택시 견적 선택', '취소']) expect(html).toContain(label)
+    for (const label of ['위도', '경도', '저장', '날씨 대안 선택']) expect(html).not.toContain(label)
+    expect(draw([taxi, user])).not.toContain('<button')
+  })
+
+  it('택시 조회와 승인 버튼을 구별하고 요금이 바뀐 경우 새 카드만 누를 수 있다', () => {
+    const taxi = (label: string) => ({ ...card, text: '해솔 스테이', card: {
+      ...card.card!, action: { type: 'airport_taxi' }, buttons: [label, '취소'],
+    } })
+    const query = taxi('예상 요금 조회')
+    const save = taxi('다시 확인하고 저장')
+    expect(draw([query])).toContain('예상 요금 조회')
+    expect(draw([query])).not.toContain('다시 확인하고 저장')
+    expect(draw([query, save, save], 2).match(/다시 확인하고 저장/g)).toHaveLength(1)
+    expect(draw([query, save])).not.toContain('앱 일정에 반영')
+  })
+
   const done: ChatMessage = { role: 'assistant', text: '그새 바뀌어서 바꾸지 않았어요', at: AT }
 
   it('확인 카드는 마지막 말일 때만 누를 수 있고, 업체 요청은 모의 발송이라고 쓴다', () => {
@@ -455,6 +522,8 @@ describe('ChatLog', () => {
     for (const s of ['체크인 마감', '5월 24일 23:00', '숙소 도착 예상', '5월 25일 00:15', '체크인 문의 문구 복사']) {
       expect(open).toContain(s)
     }
+    expect(open).toContain('숙소에 미리 문의해 주세요')
+    expect(draw([user, hotel, done])).not.toContain('숙소에 미리 문의해 주세요')
     expect(draw([user, hotel, done])).not.toContain('체크인 문의 문구 복사')
     expect(draw([user, card])).not.toContain('체크인 문의 문구 복사')
     hotel.card!.hotel_checkin!.deadline = null
@@ -594,10 +663,81 @@ describe('루티 답변 가독성(1단계)', () => {
     expect(hrefs('https://www.google.com/mapsXYZ https://maps.google.com.evil.test/ https://maps.google.comx/')).toEqual([])
   })
 
-  it('카드 없는 짧은 답과 내 말은 전처럼 그대로 보인다', () => {
+  it('소제목, 목록, 강조만 해석하고 임의 HTML과 링크는 활성화하지 않는다', () => {
+    const html = draw([say('## 참고 사항\n- **체크인** 15:00~23:00\n- <img src=x> [보기](javascript:test)')])
+    for (const part of ['<h3', '<ul', '<li>', '<strong>체크인</strong>', '<strong>15:00~23:00</strong>', '&lt;img']) expect(html).toContain(part)
+    expect(html).not.toMatch(/<img|<a /)
+  })
+
+  it('예전 근거 답변은 원문과 일치할 때만 정리하고 출처는 접어 둔다', () => {
+    const label = 'ReRoute 예제 데이터 가정(HTL-1 checkin_until 23:00)'
+    const quote = '미연락 시 위약금이 생길 수 있어요.'
+    const text = '여행 자료에서 찾은 근거예요. 이 일정에 맞는 판단은 화면의 계산 결과를 따라 주세요.\n• "' + quote + '" (' + label + ')'
+    const citations = [{ source_record_id: 'fk', label, quote }]
+    const html = draw([{ ...say(text), citations }])
+    expect(html).not.toContain('checkin_until')
+    expect(html).toContain('예시 기준')
+    expect(html).toContain('<li>' + quote + '</li>')
+    expect(html).toContain('출처 1개')
+    expect(html).not.toContain('<details open')
+    expect(draw([{ ...say(text.replace(quote, '다른 내용')), citations }])).toContain('다른 내용')
+  })
+
+  it('예약 원문과 일치하는 마감만 요약하고 최신 일정 안내는 출처 안에 둔다', () => {
+    const quote = '체크인: 5월 24일 15:00~23:00 (23:00 이후 체크인 불가)'
+    const text = quote + '\n\n예약 메일은 예약할 때 기준이에요. 최신 일정은 내 일정에서 확인해 주세요.'
+    const citations = [{ source_record_id: 'mail', label: '해솔 스테이 예약 메일, 예약 당시 기준', quote }]
+    const html = draw([{ ...say(text), citations }])
+    const [body, sources] = html.split('<details')
+    expect(body).toContain('예약 당시 기준')
+    expect(body).toContain('해솔 스테이 체크인은 <strong>밤 11시까지</strong>')
+    expect(body).not.toContain('최신 일정')
+    expect(sources).toContain('최신 일정')
+    expect(sources).toContain(quote)
+    expect(draw([{ ...say(text.replace('15:00', '16:00')), citations }])).not.toContain('밤 11시까지')
+  })
+
+  it('짧은 답은 시간만 강조하고 내 말의 줄바꿈은 유지한다', () => {
     const html = draw([{ role: 'user', text: '안녕\n둘째 줄' } as ChatMessage, say('바른렌터카: 예약대로, 19:00 픽업이에요.')])
-    expect(html).toContain('<p>바른렌터카: 예약대로, 19:00 픽업이에요.</p>')
+    expect(html).toContain('<p>바른렌터카: 예약대로, <strong>19:00</strong> 픽업이에요.</p>')
     expect(html).not.toContain('font-semibold')
     expect(html).toContain('안녕\n둘째 줄')
   })
+})
+
+it('개인 Gmail 지연 메일은 영향 계산을 보류해도 홈에서 예정대로라고 하지 않는다', () => {
+  const run = load('S1')
+  const view = deriveView(run, 0, index.trip)
+  function render(notice?: NonNullable<NonNullable<Replay['personalTrip']>['gmail_monitor']>['notice']) {
+    const personalTrip = { gmail_monitor: { missing: [], notice } } as unknown as Replay['personalTrip']
+    const r = { view, run, pos: 0, actions: [] as Replay['actions'], weather: { linked: false }, personalTrip } as unknown as Replay
+    return renderToStaticMarkup(<HomePage r={r} go={() => {}} trip={index.trip} demo={false} />)
+  }
+  const late = render({ flight: 'RR901', before: '2027-01-15T10:40:00+09:00', after: '2027-01-15T20:40:00+09:00',
+    priority: '새 도착 시각 전에 이미 시작되거나 마감되는 일정: 19:00 약속(동행자에게 약속 시간 조정을 먼저 요청하세요.)' })
+  expect(late).toContain('RR901 도착이')
+  expect(late).toContain('20:40으로 늦어졌어요')
+  expect(late).toContain('19:00 약속')
+  expect(late).toContain('루티에서 확인하기')
+  expect(late).not.toContain('예정대로예요')
+  expect(render({ flight: 'RR901', cancelled: true })).toContain('결항')
+  expect(render()).toContain('예정대로예요')
+})
+
+it('영향 계산이 보류된 지연 메일은 도착 전 일정을 목록에 표시하고, 계산했으면 그 결과를 따른다', () => {
+  const home = (run: Run, pos: number, notice?: object) => {
+    const r = { view: deriveView(run, pos, index.trip), run, pos, actions: [], weather: { linked: false },
+      personalTrip: { gmail_monitor: { missing: [], notice } } } as unknown as Replay
+    return renderToStaticMarkup(<HomePage r={r} go={() => {}} trip={index.trip} demo />)
+  }
+  const s1 = load('S1')
+  const [step] = s1.record.steps
+  const held: Run = { ...s1, record: { ...s1.record, steps: [{ ...step, ...s1.record.initial, shown: { ...step.shown, impact: null, alternatives: [], drafts: [] } }] },
+    log: s1.log.map((l) => l.event_id === step.after_event ? { ...l, decision: 'hold', reason: '공항 수하물 소요 시간 확인 필요' } : l) } as Run
+  const notice = (after: string) => ({ flight: 'KE1207', before: '2027-05-24T18:00:00+09:00', after })
+  const late = home(held, 1, notice('2027-05-24T20:30:00+09:00'))
+  expect(late).toContain('변경 필요') // 19:00 픽업
+  expect(late).not.toContain('지각 예상') // 20:45 약속은 새 도착 뒤
+  // S3: 19:10 도착, 19:00 픽업이지만 20:00 마감 전이라 위험 없음으로 계산했다
+  expect(home(load('S3'), 2, notice('2027-05-24T19:10:00+09:00'))).not.toContain('변경 필요')
 })

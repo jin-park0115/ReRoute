@@ -18,12 +18,13 @@
 import json
 import math
 import re
+import threading
 import weakref
 from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from reroute.gates import local_slack, schedule_change, utterance
+from reroute.gates import local_slack, schedule_change, trip_plan, utterance
 from reroute.tools import calc
 from reroute.tools.loader import DATA
 from reroute.tools.timeutil import parse_aware
@@ -100,10 +101,126 @@ MEAL_CUT_MIN = 10  # 여유가 부족할 때 제안하는 식사 단축 시간
 
 
 def handle(event: Event, state: TripState) -> Decision:
+    if planned := _planning(event, state):
+        _keep(event, state)
+        _remember_context(event, state, planned)
+        return planned
     pending = [c for c in changes(state) if c.get("open")]  # 대답을 기다리는 "…하자" 제안
+    before = len(changes(state))
     decision = _handle(event, state)
     _settle(event, state, decision, pending)
+    if len(changes(state)) == before and decision.decision.startswith("ignore"):
+        _new_plan(event, state)  # 앱 일정과 이어지지 않는 새 계획("7시에 조식", "협재 해변 가서 하자")은 기획 기록에만 남긴다. 판정은 그대로
+    _keep(event, state)
+    _remember_context(event, state, decision)
     return decision
+
+
+def _planning(event: Event, state: TripState) -> Decision | None:
+    """여행 기간(날짜 있는 일정)이 아직 없으면 Slack 기획 대화를 일정 변경 대신 기획 기록으로 남긴다(trip_plan).
+    민감한 말·사정·감정·지시는 기획 기록에 넣지 않고 기존 판정(무시·지시 거절)으로 보낸다."""
+    text = getattr(event, "text", None) or ""
+    if (event.source != "slack" or trip_span(state) is not None or _sensitive(text) or COMMAND.search(text)
+            or any(w in text for w in (*REASON_WORDS, *EMOTION_WORDS))):
+        return None
+    decision = trip_plan.note(event, state, _recent_rows(event, state))
+    return _raw_dropped(decision) if decision else None  # 기록에는 뽑은 값만, 원문은 남기지 않는다
+
+
+def _new_plan(event: Event, state: TripState) -> None:
+    """여행 기간이 있는 여행에서 기존 일정 변경이 아닌 새 계획. 일정·카드는 만들지 않고 기획 기록에만 남긴다.
+    이 메시지의 판정(무시)은 바꾸지 않는다: 일정 판정 표와 지시 거절은 지금과 같다."""
+    text = getattr(event, "text", None) or ""
+    if (event.source != "slack" or _sensitive(text) or COMMAND.search(text)
+            or any(w in text for w in (*REASON_WORDS, *EMOTION_WORDS))):
+        return
+    trip_plan.note(event, state, _recent_rows(event, state), dated=True)
+
+
+# 판정 당시의 앞 대화(번호 붙은 몇 줄). 루티 안내 문장을 Gemma가 쓸 때만 읽는다(slack_guide). 이 프로세스 메모리에만,
+# 일정 변경·기획 기록이 생긴 메시지만 남긴다. 저장(여행 기록·Supabase·감지 기록)에는 넣지 않는다
+CONTEXT_KEEP = 300
+_context: dict[str, list[str]] = {}
+
+
+def _remember_context(event: Event, state: TripState, decision: Decision) -> None:
+    if event.source != "slack" or not (decision.schedule_change or trip_plan.has(state, event.event_id)):
+        return
+    lines = [line for line, _ in _recent_rows(event, state)]
+    with _recent_lock:
+        _context[event.event_id] = lines
+        while len(_context) > CONTEXT_KEEP:
+            _context.pop(next(iter(_context)))
+
+
+def forget_context() -> None:
+    with _recent_lock:
+        _context.clear()
+
+
+def context(event_id: str | None) -> list[str]:
+    with _recent_lock:
+        return list(_context.get(event_id or "", ()))
+
+
+# 앞 대화 원문: Gemma가 "누가 무엇에 답했는지"를 읽도록 같은 대화의 최근 메시지를 이 프로세스 메모리에만 둔다.
+# 저장(여행 기록·Supabase·감지 기록)에는 넣지 않는다(#119). 민감한 말·사정·감정은 넣지 않는다. 서버를 다시 켜면 사라진다
+RECENT_LINES = 10
+RECENT_CHARS = 200
+_recent: dict[tuple, list[tuple[str | None, str, datetime, str, str | None]]] = {}
+_recent_lock = threading.Lock()
+
+
+def _talk_key(event: Event, state: TripState) -> tuple:
+    # 같은 시연 여행·대화방도 사용자마다 감지 시작점이 다르다.
+    scope = getattr(state, "_slack_scope", state.trip_id)
+    return (scope, getattr(event, "channel", None), getattr(event, "thread", None))
+
+
+def _root(event: Event, state: TripState) -> list[tuple]:
+    """스레드 답글이면 대화방에 남아 있는 그 스레드의 원글 한 줄. 답글("좋아")의 제안은 대개 원글이다."""
+    thread = getattr(event, "thread", None)
+    if not thread:
+        return []
+    room = _recent.get((*_talk_key(event, state)[:2], None), [])
+    return [r for r in room if r[4] == thread][-1:]
+
+
+def _keep(event: Event, state: TripState) -> None:
+    text = (getattr(event, "text", None) or "").strip()
+    if event.source != "slack" or not text or _sensitive(text) or any(w in text for w in (*REASON_WORDS, *EMOTION_WORDS)):
+        return  # 민감한 말·사정("병원 가야 해서")·감정은 지금처럼 Gemma에 보내지 않는다
+    try:
+        at = parse_aware(event.occurred_at)
+    except (TypeError, ValueError):
+        return
+    with _recent_lock:
+        key = _talk_key(event, state)
+        if key not in _recent:
+            _recent[key] = _root(event, state)  # 첫 답글 때 원글을 스레드 맨 앞에 둔다(대화방에서 밀려나도 남게)
+        rows = _recent[key]
+        rows.append((getattr(event, "author", None), text[:RECENT_CHARS], at, event.event_id,
+                     getattr(event, "source_record_id", None)))
+        del rows[:-RECENT_LINES]
+        while len(_recent) > 256:
+            _recent.pop(next(iter(_recent)))
+
+
+def recent(event: Event, state: TripState) -> list[str]:
+    """같은 대화에서 이 메시지 앞 REPLY_WINDOW 안의 원문 몇 줄(오래된 것부터). Gemma에게만 넘긴다."""
+    return [line for line, _ in _recent_rows(event, state)]
+
+
+def _recent_rows(event: Event, state: TripState) -> list[tuple[str, str]]:
+    """(번호 붙은 한 줄, 그 메시지의 event_id). 번호는 Gemma가 "몇 번 줄에 답했는지" 말할 때 쓴다."""
+    try:
+        now = parse_aware(event.occurred_at)
+    except (TypeError, ValueError):
+        return []
+    with _recent_lock:
+        rows = list(_recent.get(_talk_key(event, state)) or _root(event, state))
+    kept = [r for r in rows if timedelta(0) <= now - r[2] <= REPLY_WINDOW]
+    return [(f"[{n}] {who or '누군가'} ({at:%H:%M}): {text}", eid) for n, (who, text, at, eid, _) in enumerate(kept, 1)]
 
 
 # 반대 없이 넘어간 제안은 확정하지 않는다. 제안으로 두고 챗봇이 사용자에게 확인을 묻는다(ask)
@@ -155,7 +272,7 @@ def _settle(event: Event, state: TripState, decision: Decision, pending: list[di
     who = getattr(event, "author", None)
     sc = decision.schedule_change
     for rec in pending:
-        if rec["status"] != "proposed":
+        if rec["status"] != "proposed" or (decision.reason == _OUTSIDE_PLAN and _same_talk(event, rec)):
             rec.pop("open", None)
             continue
         if not _same_talk(event, rec):
@@ -176,10 +293,18 @@ def _settle(event: Event, state: TripState, decision: Decision, pending: list[di
         rec.pop("open", None)
 
 
+_FULL_DATE = re.compile(r"(?<!\d)(\d{4})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})(?!\d)")
+_CANCEL_QUESTION = re.compile(
+    r"(?:취소|캔슬)\s*(?:(?:된|한)\s*(?:거|것)\s*(?:야|지|예요|에요|니|맞아)?|(?:됐|했)(?:어|나요|어요|나|니)?)\s*[?？]"
+)
+
+
 def _handle(event: Event, state: TripState) -> Decision:
     text = getattr(event, "text", None) or ""
     if _sensitive(text):
         return _sensitive_change(event, state, text) or _ignore(event, state, "ignore_sensitive", "sensitive")
+    if event.source == "slack" and _CANCEL_QUESTION.search(text) and not COMMAND.search(text):
+        return _ignore(event, state, "ignore_private", "private")  # 취소 여부를 묻는 말은 취소 제안이 아니다
     if not schedule_change.has_schedule_words(text) and (back := _recovered(event, state)):
         return back  # "다 나았어": 아파서 바뀐 일정이 되돌아갈 수 있다는 단서(알림만)
     if answer := _reply(event, state):
@@ -211,7 +336,7 @@ def _handle(event: Event, state: TripState) -> Decision:
         # 지난 일·남의 일·후기·다른 교통수단 잡담: 일정 낱말이 있어도 우리 일정의 변화가 아니다(원문 없이 버림)
         return _second_look(event, state) or _ignore(event, state, "ignore_private", "private")
     rule = _detect(event, state)
-    if change := local_slack.review(event, state, rule):
+    if change := local_slack.review(event, state, rule, recent(event, state)):
         if _outside_trip(change, state):
             return _ignore(event, state, "ignore_private", "private")  # 여행 기간 밖의 새 약속은 여행 일정이 아니다
         # 인용은 원문 전체가 아니라 감지에 쓴 짧은 발췌만(원문에 섞인 다른 이야기를 남기지 않게)
@@ -358,14 +483,77 @@ def trip_span(state: TripState) -> tuple[datetime, datetime] | None:
     return (min(times), max(times)) if times else None
 
 
-def _outside_trip(change: ScheduleChange, state: TripState) -> bool:
-    """여행 기간 밖의 새 일정("다음 주 수요일 7시에 보자")인지. 기존 항목을 옮기는 말은 기간 밖이어도 그대로 감지한다."""
+def _trip_dates(state: TripState):
     span = trip_span(state)
-    if change.change != "new" or change.after is None or span is None:
+    if span:
+        zone = ZoneInfo(state.tz)
+        return tuple(t.astimezone(zone).date() for t in span)
+
+
+def _outside_trip(change: ScheduleChange, state: TripState) -> bool:
+    """새 약속은 기간 밖이면 제외하고 기존 항목 변경은 _schedule에서 단서로 남긴다."""
+    if change.change != "new" or not change.after or not (dates := _trip_dates(state)):
         return False
-    zone = change.after.tzinfo
-    first, last = (t.astimezone(zone).date() for t in span)
-    return not first - TRIP_MARGIN <= change.after.date() <= last + TRIP_MARGIN
+    first, last = dates
+    return not first - TRIP_MARGIN <= change.after.astimezone(ZoneInfo(state.tz)).date() <= last + TRIP_MARGIN
+
+
+def _mentions_flight(text: str, state: TripState) -> bool:
+    for item in state.items:
+        code = getattr(item, "flight", None)
+        if item.type == "flight" and isinstance(code, str) and code.strip() and re.search(
+                rf"(?<![A-Z0-9]){re.escape(code.strip())}(?![A-Z0-9])", text, re.IGNORECASE):
+            return True
+    return False
+
+
+_OUTSIDE_PLAN = "여행 기간 밖의 별도 계획"
+_PAST_DATE = "이미 지난 날짜만 언급해 일정에서 제외"
+OUT_OF_TRIP = (_OUTSIDE_PLAN, _PAST_DATE)  # 감지 화면이 "여행 기간 밖이라 건너뜀"으로 세는 결정 이유
+
+
+def _separate_plan(text: str, sent: datetime, dates: tuple, change: ScheduleChange, state: TripState) -> bool:
+    """보낸 날 기준으로 날짜가 분명한 별도 계획만 제외한다. 모델이 추정한 변경 시각만으로 버리지 않는다."""
+    if change.change != "changed" or not (schedule_change._STANDALONE_DAY.search(text)
+                                          or schedule_change.MONTH_DAY.search(text) or _FULL_DATE.search(text)):
+        return False
+    if (schedule_change.MOVE.search(text) or schedule_change.CANCEL.search(text) or schedule_change.STAY.search(text)
+            or schedule_change.DAY_TO.search(text) or schedule_change.relative_shift(text) is not None
+            or re.search(r"기존|원래|예약한|잡아\s*둔|연장|변동", text)
+            or change.item in text or _mentions_flight(text, state)):
+        return False
+    day = schedule_change._day(text, sent, single=True)
+    first, last = dates
+    return day is not None and not first - TRIP_MARGIN <= day <= last + TRIP_MARGIN
+
+
+def _trip_check(event: Event, state: TripState, change: ScheduleChange, tier: dict | None) -> str | None:
+    """조회 시작일과 별개로, 이 여행에 연결할 근거가 부족한 변경은 단서로만 표시한다."""
+    if event.source != "slack" or not (dates := _trip_dates(state)):
+        return None
+    first, last = dates
+    zone = ZoneInfo(state.tz)
+    sent = parse_aware(event.occurred_at).astimezone(zone)
+    text = event.text or ""
+    reply = tier and tier.get("proposal_event_id")
+    if not reply and _separate_plan(text, sent, dates, change, state):
+        return _OUTSIDE_PLAN
+    if change.after and not first - TRIP_MARGIN <= change.after.astimezone(zone).date() <= last + TRIP_MARGIN:
+        return "변경 시각이 여행 기간을 벗어나요"
+    if sent.date() >= first or reply:
+        return None  # 짧은 동의는 이미 확인한 제안에만 연결한다.
+    if match := _FULL_DATE.search(text):
+        try:
+            day = datetime(*map(int, match.groups())).date()
+        except ValueError:
+            return "여행 날짜를 확인해 주세요"
+    else:
+        day = schedule_change._day_rules(text, sent)
+    if day is not None:
+        return None if first <= day <= last else "대화에서 말한 날짜가 여행 기간과 달라요"
+    if _mentions_flight(text, state):
+        return None
+    return "이 여행에 관한 대화인지 확인해 주세요"
 
 
 REPLY_WINDOW = timedelta(minutes=30)  # 제안·확정 뒤 이 시간 안의 짧은 대답만 그 제안에 대한 말로 본다
@@ -374,6 +562,13 @@ _AGREE = re.compile(r"ㅇㅋ|ㅇㅇ|오키|오케이|(?<![A-Za-z])ok(?![A-Za-z])
                     r"좋아|좋다|좋지|좋음|좋네|굿|그래|그러자|그렇게\s*(?:하자|해|ㄱ)|괜찮아|괜찮음|괜찮지|괜춘|상관\s*없|👍", re.IGNORECASE)
 _DISAGREE = re.compile(r"싫어|싫은데|싫음|반대|별로|ㄴㄴ|노노|안\s*돼|안\s*되|안\s*될|힘들|어려울|어렵|그건\s*좀|잠깐|"
                        r"못\s*(?:가|해|맞|하)|다시\s*(?:생각|얘기)")
+
+
+_SHORT_OBJECTION = re.compile(
+    r"(?:아|아니|잠깐|난|저는|나는|전|나|저|그건|그거|그때|그날|그시간은?|진짜|너무|좀|절대)*"
+    r"(?:싫어|싫은데|싫음|반대|별로|ㄴㄴ|노노|안돼|안되|안될|힘들|어려울|어렵|그건좀|잠깐|못가|못해|못하|다시생각|다시얘기|안좋아)"
+    r"(?:해|야|요|이야|예요|인데|는데|어|듯|것같아|거같아|겠어|자|하자|돼|다|네|지|라고|서|지마){0,3}"
+)
 
 
 def _open_talk(event: Event, state: TripState) -> dict | None:
@@ -387,6 +582,11 @@ def _open_talk(event: Event, state: TripState) -> dict | None:
             continue
         if not timedelta(0) <= now - parse_aware(rec["at"]) <= REPLY_WINDOW:
             return None
+        if getattr(event, "thread", None) in rec.get("closed_replies", ()) and _same_talk(event, rec):
+            return None
+        if rec.get("trip_check") and _same_talk(event, rec):
+            # 불명확한 대화 뒤의 맞장구가 그보다 앞선 별도 제안에 붙지 않게 한다.
+            return rec if rec["item_id"] and _DISAGREE.search(event.text or "") else None
         if rec["status"] in ("proposed", "confirmed") and rec["item_id"] and _same_talk(event, rec):
             return rec  # 단서(반대 의견·빠짐·못 읽은 말)는 건너뛰고 그 앞의 제안·확정을 본다
     return None
@@ -529,8 +729,44 @@ def _reply(event: Event, state: TripState) -> Decision | None:
                             reason=f"{rec['item']} · {label} · 일정 그대로, 사람이 확인")
         agreed = ScheduleChange(**base, status="confirmed", who=who, why=rec.get("why"), quote=agreement_quote)
         # 로컬 모델이 읽은 제안에 대한 동의: 확정은 사람이 했지만 항목·시각은 로컬 모델이 읽은 값이다
-        tier = {"tier": "local", "rule_status": "confirmed"} if rec.get("tier") == "local" else None
+        tier = {"tier": "local", "rule_status": "confirmed"} if rec.get("tier") == "local" else {"tier": "rule"}
+        # 짧은 동의는 제안과 별도 행이다. 승인할 때 그 제안 원문도 함께 확인한다.
+        tier["proposal_event_id"] = rec["event_id"]
         return _schedule(event, state, agreed, _cite(event, agreed.quote), tier)
+
+    asked: list[str | None] = []
+    pointed: list[bool] = []  # Gemma가 짚은 대답 줄이 이 제안(또는 그에 대한 동의)인가
+
+    def gemma() -> str | None:
+        """이 말이 열린 제안에 동의·반대·상관없음인지 Gemma가 앞 대화 원문과 함께 읽는다(한 메시지에 한 번).
+        꺼져 있으면 "off"(규칙만), 답을 못 받으면 None."""
+        if not asked:
+            if not (event.source == "slack" and local_slack.enabled()):
+                asked.append("off")
+            else:
+                rows = _recent_rows(event, state)
+                got = local_slack.stance(text, who, _proposal(rec), [line for line, _ in rows], parse_aware(event.occurred_at))
+                to = rows[got[1] - 1][1] if got and got[1] and 0 < got[1] <= len(rows) else None
+                ours = {rec["event_id"]} | {c.get("event_id") for c in changes(state)
+                                            if (c.get("item_id"), c.get("after")) == (rec["item_id"], rec.get("after"))}
+                pointed.append(to is not None and to in ours)
+                if got is None:
+                    asked.append(None)
+                elif to is not None and to not in ours:
+                    # 다른 줄에 단 대답: "협재 해변?" 뒤의 "좋아", "아르떼뮤지엄 가자" 뒤의 "최악이다"는 숙소 이야기가 아니다
+                    asked.append("unrelated")
+                elif got[0] == "agree" and to is None:
+                    asked.append(None)  # 동의인데 무엇에 대한 대답인지 못 짚으면 확정하지 않는다(규칙 결과를 단서로)
+                else:
+                    asked.append(got[0])
+        return asked[0]
+
+    def clue(label: str, quote: str) -> Decision:
+        changes(state).append({"event_id": event.event_id, **base | {"before": rec.get("before"), "after": rec.get("after")},
+                               "status": "clue", "who": who, "why": label, "at": str(event.occurred_at), **_talk(event)})
+        shown = ScheduleChange(**base, status="clue", who=who, why=label, quote=quote)
+        return Decision(decision="clue_only_unverified", citations=_cite(event, quote), schedule_change=shown,
+                        reason=f"{rec['item']} · {label} · 일정 그대로, 사람이 확인")
 
     own = _detect_quiet(event, state)
     if own is not None and own.status != "clue":
@@ -568,13 +804,46 @@ def _reply(event: Event, state: TripState) -> Decision | None:
     stay = schedule_change.STAY.search(text) if rec["status"] == "proposed" else None  # 제안 뒤 "원래대로 하자"
     if no := (_DISAGREE.search(text) or stay
               or next((m for m in yes_words if utterance.negated(text, m.start(), m.end())), None)):
+        # 다른 화제의 부정 표현만으로 앞 제안에 반대했다고 판단하지 않는다. 켜져 있으면 Gemma가 앞 대화를 보고 가린다
+        g = gemma() if not stay else "off"
+        if g == "unrelated":
+            return None
+        if g == "agree":
+            return clue(local_slack.DIFFERENT, no.group(0))
+        if g in ("off", None) and event.source == "slack" and not stay and not _SHORT_OBJECTION.fullmatch(
+            re.sub(r"[\s.!?~ㅋㅎㅠㅜ,]", "", text)
+        ):
+            item = next((i for i in state.items if i.id == rec["item_id"]), None)
+            topic = schedule_change.REFERS.get(item.type) if item else None
+            if not (_CLOCK.search(text) or (topic and topic.search(text))):
+                return None
         quote = text[max(0, no.start() - 2):no.end()].strip() if no in yes_words else no.group(0)  # "난 반대", "안 좋아"
     else:
         yes = yes_words[0] if yes_words else None
+        mine = who is not None and who == rec.get("who")
         if yes is None:
+            # 동의·반대 낱말이 없는 짧은 말("너가 돈 다 낼거야?", "그럼 그걸로"): Gemma가 읽은 입장은 단서까지만 남긴다
+            g = gemma() if not mine else "off"
+            if not (pointed and pointed[0]):
+                return None  # 낱말 단서가 없으면 Gemma가 그 제안에 단 대답이라고 짚었을 때만 단서로 남긴다("최악이다", "대답")
+            if g == "agree" and rec["status"] == "proposed":
+                return clue(GEMMA_AGREED, text.strip()[:REPLY_MAX_LEN])
+            if g == "disagree":
+                return clue("확정 뒤 반대 의견" if rec["status"] == "confirmed" else _OBJECTION, text.strip()[:REPLY_MAX_LEN])
             return None
-        if rec["status"] == "confirmed" or (who is not None and who == rec.get("who")):
+        if rec["status"] == "confirmed" or mine:
             return None  # 이미 확정된 것에 대한 맞장구, 제안한 사람 자신의 "ㅇㅋ"는 새 결정이 아니다
+        g = gemma()
+        if g == "off" and event.source == "slack" and not _addressed(text, yes, rec, state):
+            return None  # "오늘 날씨 좋다"의 "좋다"는 날씨 이야기다: 제안에 대한 동의로 읽지 않는다
+        if g == "unrelated":
+            return None  # 켜져 있으면 무엇에 대한 동의인지 Gemma가 앞 대화를 보고 가린다("그래 바다앞 가게 찾아보자")
+        if g == "disagree":
+            return clue(local_slack.DIFFERENT, yes.group(0))
+        if g is None:
+            if not _addressed(text, yes, rec, state):
+                return None
+            return clue(GEMMA_MISSING, yes.group(0))  # Gemma가 켜져 있는데 답이 없으면 규칙만으로 확정하지 않는다
         if _rival(event, state, rec) and not (_CLOCK.search(schedule_change._digits(text))):
             # 같은 대화에 같은 항목의 다른 제안이 함께 열려 있고 "ㅇㅋ"만 왔다 → 어느 쪽 동의인지 몰라 확정하지 않는다
             label = "어느 제안에 동의했는지 모름"
@@ -592,6 +861,34 @@ def _reply(event: Event, state: TripState) -> Decision | None:
     return Decision(decision="clue_only_unverified", citations=_cite(event, quote), schedule_change=shown,
                     reason=f"{rec['item']} · {label} · 일정 그대로, 사람이 확인")
 
+
+
+_SHORT_AGREE = re.compile(
+    r"(?:응|어|오|아|웅|엉|네|넹|예|음|그럼|난|나|나도|나는|저도|저는|전|우리|다들|완전|진짜|너무|넘|엄청|다|"
+    r"그거|그게|그것도|그렇게|ㅇㅇ|ㅇㅋ|ok|콜)*"
+    r"(?:ㅇㅋ|ㅇㅇ|오키|오케이|ok|콜|ㄱㄱ|고고|찬성|좋아|좋다|좋지|좋음|좋네|굿|그래|그러자|그렇게하자|그렇게해|그렇게ㄱ|"
+    r"괜찮아|괜찮음|괜찮지|괜춘|상관없|👍)"
+    r"(?:요|용|염|어|음|지|네|다|함|해|하자|ㅇ|ㅇㅇ|ㅇㅋ|좋아|그래|굿|콜|ㄱㄱ|👍){0,3}",
+    re.IGNORECASE)
+_AGREE_LEAD = re.compile(r"(?:응|어|오|아|웅|엉|네|넹|예|음|그럼|난|나도|저도)?$")
+
+
+def _addressed(text: str, yes: re.Match, rec: dict, state: TripState) -> bool:
+    """동의 낱말이 방금 제안을 향한 말인가. 짧은 동의만 있는 말("ㅇㅋ", "나도 좋아"), 동의 낱말로 시작하는 말
+    ("ㅇㅇ 근데 피곤해"), 제안의 시각이나 그 일정을 가리키는 말이 함께 있는 말("8시 괜찮아", "약속 좋다")만 동의로 본다.
+    "오늘 날씨 좋다"처럼 다른 대상을 두고 한 "좋다"는 동의가 아니다(반대 쪽 _SHORT_OBJECTION과 같은 기준)."""
+    if _SHORT_AGREE.fullmatch(re.sub(r"[\s.!?~ㅋㅎㅠㅜ,^]", "", text)):
+        return True
+    item = next((i for i in state.items if i.id == rec["item_id"]), None)
+    topic = schedule_change.REFERS.get(item.type) if item else None
+    if _AGREE_LEAD.match(re.sub(r"[\s.!?~ㅋㅎㅠㅜ,^]", "", text[:yes.start()])):
+        # "그래 바다앞 가게 찾아보자": 동의 낱말 뒤에 다른 것을 하자는 새 제안이 이어지면 앞 제안에 대한 동의가 아니다
+        # (12/21 테스트방: 숙소 제안을 "싫어"한 사람의 이 말을 숙소 확정으로 읽음). 제안 일정·시각을 함께 말하면 동의다
+        rest = text[yes.end():]
+        if not (CHANGE_TALK.search(rest) and not _CLOCK.search(schedule_change._digits(rest))
+                and not (topic and topic.search(rest))):
+            return True
+    return bool(_CLOCK.search(schedule_change._digits(text)) or (topic and topic.search(text)))  # "오늘"만으로는 제안을 가리키지 않는다
 
 def _detect(event: Event, state: TripState) -> ScheduleChange | None:
     seen = changes(state)
@@ -636,6 +933,19 @@ UNKNOWN_AUTHOR = "동행자"  # 슬랙 어댑터가 사용자를 모를 때 쓰�
 
 
 SCHEDULE_DUPLICATE = "이미 감지한 일정 변화"
+GEMMA_AGREED = "로컬 모델이 동의로 읽음 · 사람이 확인"
+GEMMA_MISSING = "로컬 모델이 동의를 확인하지 못함 · 사람이 확인"
+
+
+def _proposal(rec: dict) -> str:
+    """Gemma에게 보여 줄 열린 제안 한 줄: "동행자A가 제안: 친구와 저녁 약속 19:00 → 21:00"."""
+    def clock(v):
+        return parse_aware(v).strftime("%m-%d %H:%M") if v else "?"
+    what = "취소" if rec.get("change") == "cancelled" else f"{clock(rec.get('before'))} → {clock(rec.get('after'))}"
+    kind = "제안" if rec["status"] == "proposed" else "확정"
+    return f"{rec.get('who') or '누군가'}가 {kind}: {rec.get('item') or '일정'} {what}"
+
+
 UNTIMED_AGREEMENT = "시각 없는 제안에 동의 · 언제로 바꾸는지 확인 필요"
 _DROPPED: dict[int, weakref.ref] = {}  # 원문을 지울 결정(인용 문구로 표시하지 않고 결정 객체 자체로 기억)
 
@@ -645,7 +955,7 @@ def _second_look(event: Event, state: TripState) -> Decision | None:
     우리 일정을 가리키는 말·시각이 없는 잡담은 보내지 않는다(12/20 시험지 100문장: 이 경로 호출 29 → 18, 놓친 판정 0)."""
     if not local_slack.mentions_item(event.text or "", state):
         return None
-    change = local_slack.review(event, state, None)
+    change = local_slack.review(event, state, None, recent(event, state))
     if change is None and (quote := local_slack.flagged(event)):
         return _raw_dropped(Decision(decision="clue_only_unverified", reason="확인되지 않은 일정 단서 · 로컬 모델이 읽음 · 알림·변경 없음",
                                      citations=_cite(event, quote)), event.source == "slack")
@@ -762,6 +1072,23 @@ def _schedule(event: Event, state: TripState, change: ScheduleChange, cite: list
               tier: dict | None = None) -> Decision:
     """감지만 기록한다. 일정 반영은 #33 확인 카드(edit_item·add_item)가 changes(state)를 읽어 처리한다.
     tier: 어느 단계가 판단했는지(local_slack.tier). 없으면 규칙."""
+    # 판정 후에도 시각을 못 정한 단서가 명시적으로 지난 날짜만 가리키면 다음 해의 예약에 붙이지 않는다.
+    if event.source == "slack" and change.status == "clue" and change.after is None:
+        dates = _FULL_DATE.findall(event.text or "")
+        if dates:
+            sent = parse_aware(event.occurred_at).astimezone(ZoneInfo(state.tz)).date()
+            if all(tuple(map(int, parts)) < (sent.year, sent.month, sent.day) for parts in dates):
+                state.ignored_log.append({"event_id": event.event_id, "reason": "past_date"})
+                return _raw_dropped(Decision(decision="silent_no_impact", reason=_PAST_DATE))
+    check = _trip_check(event, state, change, tier)
+    if check == _OUTSIDE_PLAN:
+        state.ignored_log.append({"event_id": event.event_id, "reason": "outside_trip"})
+        # 별도 계획 뒤의 짧은 동의를 이전 제안에 붙이지 않는다. 원글의 개별 스레드는 독립적이다.
+        if prev := _open_talk(event, state):
+            prev.setdefault("closed_replies", []).append(getattr(event, "thread", None))
+        return _raw_dropped(Decision(decision="silent_no_impact", reason=check))
+    if check:
+        change = change.model_copy(update={"status": "clue"})
     seen = changes(state)
     after = change.after.isoformat() if change.after else None
     rank = STATUS_RANK[change.status]
@@ -775,7 +1102,8 @@ def _schedule(event: Event, state: TripState, change: ScheduleChange, cite: list
         return duplicate(prev)  # 같은 메시지를 다시 읽음(커서 저장 전에 멈춘 뒤 다시 실행 등)
     if rel is not None and change.item_id:  # "30분 더 늦게" 맞장구: 바로 앞 감지가 같은 이동이면 반복
         last = next((c for c in reversed(seen) if c["item_id"] == change.item_id), None)
-        if last is not None and last.get("rel") == rel and STATUS_RANK[last["status"]] >= rank:
+        if (last is not None and last.get("trip_check") == check and last.get("rel") == rel
+                and STATUS_RANK[last["status"]] >= rank):
             return duplicate(last)
     # 같은 변화 반복만 1건으로: 시각을 못 읽은 단서·대상을 모르는 단서는 서로 같은지 알 수 없어 합치지 않는다
     if (after is not None or change.change == "cancelled") and (change.item_id or change.change == "new"):
@@ -790,14 +1118,22 @@ def _schedule(event: Event, state: TripState, change: ScheduleChange, cite: list
                          and STATUS_RANK[c["status"]] >= rank), None)
             if prev is not None and (prev["change"], prev["after"]) != (change.change, after):
                 prev = None
-        if prev is not None:
+        if prev is not None and prev.get("trip_check") == check:
             return duplicate(prev)
     waits = change.status == "proposed" and schedule_change.suggestion(event.text or "")
     record = {"event_id": event.event_id, "at": str(event.occurred_at), **_talk(event), **change.model_dump(mode="json", exclude={"quote"}),
               **({"rel": rel} if rel is not None else {}), **({"place": place} if place else {}),
               **({"open": True} if waits else {}), **(tier or {"tier": "rule"}),
-              **(local_slack.asking(event) if tier and tier.get("tier") == "local" else {})}  # 시각 후보: 루티가 사용자에게 묻는다
+              # 감지 때의 앱 일정 버전: 합의 뒤 앱에서 따로 바꿨는지 Conflict Resolver(#209)가 본다
+              **({"revision": found.revision} if (found := next((i for i in state.items if i.id == change.item_id), None))
+                 else {}),
+              **({"trip_check": check} if check else {})}
+    if not check and tier and tier.get("tier") == "local":
+        record.update(local_slack.asking(event))  # 여행이 불명확하면 시각 선택만으로 확정할 수 없다.
     seen.append(record)
+    if check:
+        return Decision(decision="clue_only_unverified", citations=cite, schedule_change=change,
+                        reason=f"{change.item} · {check} · 단서만 표시, 일정 그대로")
 
     when = " → ".join(_hm_day(t) for t in (change.before, change.after) if t) or "시각 미상"
     if change.why == schedule_change.SIT_OUT:

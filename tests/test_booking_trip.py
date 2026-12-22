@@ -47,7 +47,16 @@ def test_time_read_with_date_still_builds():
     assert trip.items[0].checkin_until == "2027-05-24T22:00:00+09:00"
 
 
-def test_create_trip_api_validates_selection():
+def test_bookings_need_gmail(monkeypatch):
+    # 예제 메일로 대신하지 않는다: Gmail이 연결되지 않은 서버는 예약 목록도 여행 만들기도 503
+    from reroute import gmail_api
+    monkeypatch.setattr(gmail_api, "trip_enabled", lambda: False)
+    client = TestClient(app)
+    assert client.get("/bookings").status_code == 503
+    assert client.post("/trip", json={"selected": {"x": {}}}).status_code == 503
+
+
+def test_create_trip_api_validates_selection(gmail_inbox):
     client = TestClient(app)
     assert client.get("/bookings").status_code == 200
     assert client.post("/trip", json={"selected": {"unknown": {}}}).status_code == 422
@@ -55,3 +64,16 @@ def test_create_trip_api_validates_selection():
     response = client.post("/trip", json={"selected": {hotel.id: {}}})
     assert response.status_code == 200
     assert [i["id"] for i in response.json()["items"]] == ["HTL-1"]
+
+
+def test_created_trip_places_booked_addresses_on_the_map(gmail_inbox, monkeypatch):
+    # 메일 주소로 찾은 좌표만 지도에 쓴다. 못 찾은 곳(None)은 비워 두고 이름으로 짐작하지 않는다
+    from reroute.pipeline import routes
+    asked = []
+    monkeypatch.setattr(routes, "geocode", lambda text: asked.append(text) or ({"latitude": 33.25, "longitude": 126.56} if text else None))
+    picked = {c.id: {} for c in cards() if c.status == "sure"}
+    items = TestClient(app).post("/trip", json={"selected": picked}).json()["items"]
+    hotel = next(i for i in items if i["type"] == "hotel")
+    assert hotel["location"] in asked and hotel["place_coords"] == {"latitude": 33.25, "longitude": 126.56}
+    assert all(not i.get("place_coords") for i in items if i["type"] == "flight")
+    assert all(not i.get("place_coords") for i in items if not i.get("location"))

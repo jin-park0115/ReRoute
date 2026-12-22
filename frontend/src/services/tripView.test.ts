@@ -51,20 +51,19 @@ describe('내 일정의 공항 이동 경로 비교', () => {
     state.items.find(i => i.type === 'hotel')!.place_coords = { latitude: 33.4822, longitude: 126.467 }
     return state
   }
-  const line = (html: string, stroke: string) =>
-    html.match(new RegExp(`<polyline points="([^"]+)" stroke="${stroke}"`))?.[1].split(' ')
+  // 지도가 이어 그리는 핀 순서(기존 경유 original, 추천 suggested)
+  const line = (html: string, kind: 'original' | 'suggested') => html.match(new RegExp(`data-${kind}="([^"]+)"`))?.[1].split(' ')
 
   it('기존 경유와 추천 이동을 함께 그리며, 도착 지연으로 픽업 행이 앞서도 공항부터 출발한다', () => {
     const state = located()
     const before = structuredClone(state)
     const html = draw(state)
-    const via = line(html, '#475569')!
+    const via = line(html, 'original')!
     expect(via).toHaveLength(3)
-    expect(html).toContain('<iframe')
+    expect(html).toContain('data-view=')
     expect(html).toContain('목록 올리기')
     expect(html).not.toContain('위치 미확인')
-    expect(line(html, '#1765d9')).toEqual([via[0], via[2]])
-    expect(html).toContain('stroke-dasharray="6 6"')
+    expect(line(html, 'suggested')).toEqual([via[0], via[2]])
     expect(html).toContain('1번 바른렌터카 제주공항점 일정 보기')
     expect(html).toContain('21:40 도착 예상 · 42,000원')
     expect(html).not.toContain('id="row-move"')
@@ -75,28 +74,55 @@ describe('내 일정의 공항 이동 경로 비교', () => {
     const raw = draw(view('S1', 1))
     expect(raw).toContain('위치 미확인')
     expect(raw).toContain('id="row-CAR-1-old"')
-    expect(raw).not.toContain('<iframe')
-    expect(raw).not.toContain('목록 올리기')
+    expect(raw).toContain('data-view="33.510400,126.491400')
+    expect(raw).toContain('목록 올리기')
+    expect(raw).not.toContain('장소 순서만')
+    expect(raw).not.toContain('data-original')
+    expect(raw).toContain('이동 방법 선택')
     expect(raw).not.toContain('좌표를 입력')
-    expect(raw).not.toContain('<polyline')
+    expect(raw).not.toContain('data-suggested')
     const state = located()
     const hotel = state.items.find(i => i.type === 'hotel')!
     hotel.place_coords = state.items.find(i => i.type === 'rental')!.place_coords
     expect(draw(state)).toContain('같은 위치')
-    expect(draw(state)).not.toContain('<iframe')
-    expect(draw(state)).not.toContain('<polyline')
+    expect(draw(state)).toContain('data-view=')
+    expect(draw(state)).not.toContain('data-original')
+    expect(draw(state)).not.toContain('data-suggested')
     hotel.place_coords = { latitude: 89, longitude: 0 }
     expect(draw(state)).toContain('위치 미확인')
-    expect(draw(state)).not.toContain('<iframe')
-    expect(draw(state)).not.toContain('<polyline')
+    expect(draw(state)).toContain('data-view=')
+    expect(draw(state)).not.toContain('data-suggested')
+    expect(draw(state)).not.toContain('번 해솔 스테이 일정 보기')
+  })
+
+  it('리무진 추천에서 숙소·픽업지 좌표가 없어도 확인된 제주공항을 지도에 표시한다', () => {
+    const html = draw(view('S11', 1))
+    expect(html).toContain('리무진 버스')
+    expect(html).toContain('22:10 도착 예상 · 5,500원')
+    expect(html).toContain('바른렌터카 제주공항점, 해솔 스테이')
+    expect(html).toContain('data-view="33.510400,126.491400')
+    expect(html).not.toContain('장소 순서만')
+    expect(html).not.toContain('data-original')
+    expect(html).not.toContain('data-suggested')
+  })
+
+  it('좌표가 하나도 없으면 지도나 그림 없이 이동 정보와 일정 목록만 보여 준다', () => {
+    const state = structuredClone(view('S1', 1))
+    state.items.find(i => i.type === 'flight')!.location = 'XXX'
+    const html = draw(state)
+    expect(html).toContain('위치가 확인된 장소가 없어 목록만 표시해요.')
+    expect(html).not.toContain('장소 순서만')
+    expect(html).not.toContain('data-view=')
+    expect(html).not.toContain('목록 올리기')
+    expect(html).toContain('이동 방법 선택')
   })
 
   it('승인 후에는 숙소까지 반영된 경로만 그린다', () => {
     for (const pos of [2, 3]) {
       const html = draw(located(pos))
       expect(html).toContain('승인한 경로')
-      expect(line(html, '#1765d9')).toHaveLength(2)
-      expect(line(html, '#475569')).toBeUndefined()
+      expect(line(html, 'suggested')).toHaveLength(2)
+      expect(line(html, 'original')).toBeUndefined()
       expect(html).toContain('id="row-move"')
     }
   })
@@ -107,7 +133,7 @@ describe('내 일정의 공항 이동 경로 비교', () => {
     for (const state of [view('S1', 0), view('S5', 2), view('S4', 2), expired, view('S8', 1)]) {
       const html = draw(state)
       expect(html).not.toContain('공항에서 숙소까지 이동 경로')
-      expect(line(html, '#1765d9')).toBeUndefined()
+      expect(line(html, 'suggested')).toBeUndefined()
     }
   })
 
@@ -152,6 +178,18 @@ it('승인된 KE9002의 두 공항을 모두 포함하고 미등록 출발 공�
   expect(unknown).toContain('33.510400,126.491400')
 })
 
+it('시간표 번호를 누르면 그 핀을 가운데에 가까이 보이고 전체 보기로 돌아간다', () => {
+  const pins = [
+    { n: 1, key: 'FLT-1', label: '공항', lat: 33.5104, lng: 126.4914 },
+    { n: 3, key: 'HTL-1', label: '숙소', lat: 33.25, lng: 126.56 },
+  ]
+  const all = renderToStaticMarkup(createElement(DayMap, { pins, title: '지도' }))
+  const near = renderToStaticMarkup(createElement(DayMap, { pins, title: '지도', focus: 'HTL-1', onClearFocus: () => {} }))
+  expect(all).not.toContain('전체 보기')
+  expect(near).toContain('data-view="33.250000,126.560000,15"')
+  expect(near).toContain('전체 보기')
+})
+
 it('핀 없는 지도는 여행지 중심을 쓰고 좌표도 없으면 지도 없이 안내한다', () => {
   const props = { pins: [], title: '인천 일정 지도' }
   for (const height of [200, 260, 640]) {
@@ -161,7 +199,7 @@ it('핀 없는 지도는 여행지 중심을 쓰고 좌표도 없으면 지도 �
   }
   const empty = renderToStaticMarkup(createElement(DayMap, props))
   expect(empty).toContain('이 일정은 지도에 위치를 표시할 수 없어요')
-  expect(empty).not.toContain('<iframe')
+  expect(empty).not.toContain('data-view=')
 })
 
 it('선택일 앞에 날짜가 추가돼도 선택을 유지하고 마지막 날이 사라지면 남은 날짜를 고른다', () => {

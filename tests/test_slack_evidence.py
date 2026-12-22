@@ -267,7 +267,7 @@ def test_141_reply_reaches_only_its_own_schedule_card(session, monkeypatch, targ
     monkeypatch.setattr(signal, "wait", lambda _: signal.set())
     worker._run(signal, worker.channel, state.model_copy(deep=True), AT)
     assert worker.error is None and worker.count == 3
-    notice, = slack_cards.panel(session, AT)["notices"]
+    notice, = slack_cards.judged(session, AT)["notices"]  # 단서도 판정에는 남는다(화면은 침묵)
     if expected:
         assert notice["phase"] == "confirmed" and "card" in notice
         assert notice["summary"] == f"Slack {expected} / 앱 19:00"

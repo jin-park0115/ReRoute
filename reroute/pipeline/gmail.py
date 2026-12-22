@@ -36,7 +36,7 @@ _TIME = r"(\d{1,2}:\d{2})"
 # 편명: 항공사 코드 두 글자(영문 하나 이상) + 숫자 3~4자리. 숫자만 있는 예약번호는 아니다
 _FLIGHT_NO = r"(?<![A-Z0-9])((?:[A-Z]{2}|[A-Z]\d|\d[A-Z])\d{3,4})(?!\d)"
 _FLIGHT_CHANGE = [  # 편명, 변경 전, 변경 후
-    re.compile(rf"{_FLIGHT_NO}편.*?{_TIME}\s*에서\s*{_TIME}\s*(?:으로|로)\s*변경"),
+    re.compile(rf"{_FLIGHT_NO}편.*?{_TIME}\s*에서\s*{_TIME}\s*(?:으로|로)\s*(?:변경|정정)"),
     re.compile(rf"[Ff]light\s+{_FLIGHT_NO}.*?from\s+{_TIME}\s+to\s+{_TIME}"),
 ]
 _FLIGHT_NAMED = re.compile(rf"{_FLIGHT_NO}\s*편|[Ff]light\s+{_FLIGHT_NO}")
@@ -47,7 +47,9 @@ _CANCEL = [  # 편명. 이미 일어난 결항만("결항 시"·"결항 없이"�
     re.compile(rf"{_FLIGHT_NO}\s*편.*?(?:결항\s*(?:되었|됐|되어|이\s*확정|확정|처리)|운항\s*(?:이\s*)?취소\s*(?:되었|됐|되어))"),
     re.compile(rf"[Ff]light\s+{_FLIGHT_NO}.*?\b(?:has\s+been|was|is)\s+cancell?ed\b", re.IGNORECASE),
 ]
-_BOOKING = re.compile(r"예약\s*(?:이\s*)?(?:확정|완료)|예매\s*(?:가\s*)?완료|e-?티켓|booking\s+confirm", re.IGNORECASE)
+# 예약 확정 메일. 시연 수신함(to_event)과 로그인 사용자 메일함(personal_gmail)이 같이 쓴다
+_BOOKING = re.compile(r"예약\s*(?:이\s*)?(?:확정|완료)|예매\s*(?:가\s*)?완료|e-?(?:티켓|ticket)|이티켓|(?:reservation|booking)\s+confirm",
+                      re.IGNORECASE)
 _MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun",
                                        "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
 
@@ -57,6 +59,7 @@ class Mail(BaseModel):
     record_id: str
     sender: str  # 확인된 발신자의 등록 이름, 아니면 "미확인 발신자"
     verified: bool
+    signed: bool = False  # 수신 서버가 DKIM·DMARC 통과를 남김(등록 발신자가 아니어도). 항공사·숙소 실제 예약 메일 판별용
     item: str | None = None  # 등록 업체면 담당 예약 항목
     subject: str
     text: str
@@ -86,6 +89,7 @@ def parse_mail(raw: bytes, senders: dict[str, dict]) -> Mail:
         record_id="mail-" + hashlib.sha256(str(msg["Message-ID"] or raw[:500]).encode()).hexdigest()[:12],
         sender=info["label"] if info and signed else "미확인 발신자",  # 사칭 메일에 업체 이름을 붙이지 않는다
         verified=bool(info) and signed,
+        signed=signed,
         item=item,
         subject=subject,
         text=_text(msg),
@@ -128,8 +132,11 @@ def to_event(mail: Mail, state: TripState, *, read=None) -> tuple[Event | None, 
             end = local_time(day + timedelta(days=1), after.zfill(5), state.tz)
         known = _arrivals(state, flight, day)
         if known and start not in known:  # 같은 날 같은 편인데 원래 시각이 도착 시각이 아님: 출발 변경일 수 있다
+            # 도착 공지면 앞 공지가 아직 안 온 것일 수 있다: 시각을 남겨 뒤에 이어 본다 (#351)
+            times = ({"before": start.isoformat(), "after": end.isoformat()}
+                     if re.search(r"도착|arriv", body, re.IGNORECASE) else {})
             return Event.model_validate({**base, "type": "flight_change_unclear", "flight": flight,
-                                         "body": body[:BODY_MAX]}), "출발 변경일 수 있음(보류)"
+                                         "body": body[:BODY_MAX], **times}), "출발 변경일 수 있음(보류)"
         return Event.model_validate({**base, "type": "flight_arrival_changed", "flight": flight,
                                      "before": start.isoformat(), "after": end.isoformat(),
                                      "body": body[:BODY_MAX]}), "항공편 시각 변경"

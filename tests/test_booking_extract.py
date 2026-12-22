@@ -43,13 +43,13 @@ def cards(readings=READINGS):
 
 def test_reference_screen_cards():
     got = {c.title: c for c in cards()}
-    assert [c.title for c in got.values() if c.status == "sure"] == ["KE1207", "바른렌터카 제주공항점", "해솔 스테이", "제주 박물관"]
+    assert [c.title for c in got.values() if c.status == "sure"] == ["KE1207", "바른렌터카 제주공항점", "해솔 스테이", "전시", "제주 박물관"]
     assert got["KE1207"].at == "2027-05-24T18:00:00+09:00" and got["KE1207"].summary == "5/24 18:00 · 제주(CJU) 도착"
     car = got["바른렌터카 제주공항점"]
     assert (car.at, car.deadline) == ("2027-05-24T19:00:00+09:00", "2027-05-24T20:00:00+09:00")
     assert got["해솔 스테이"].deadline == "2027-05-24T23:00:00+09:00"
     assert got["제주 박물관"].at == "2027-05-25T14:00:00+09:00"
-    assert (got["전시"].status, got["전시"].reason) == ("check", "날짜만 겹쳐요 · 지역 정보 없음")
+    assert got["전시"].status == "sure"  # 지역 이름표로 거르지 않는다: 기간 안이고 시각이 있으면 확실
 
 
 def test_made_up_or_changed_values_are_blanked():

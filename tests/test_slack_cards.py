@@ -1,14 +1,18 @@
 """Slack 제안은 앱에 직접 반영하지 않는다. 승인할 때 근거와 일정이 모두 같아야 한다."""
 
+import io
+import json
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 from threading import Event
+from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
 
 from reroute import api
-from reroute.pipeline import slack, slack_source, slack_watch
+from reroute.pipeline import slack, slack_cards, slack_source, slack_watch
 
 AT = "2027-05-24T20:00:00+09:00"
 LATER = "2027-05-24T21:00:00+09:00"
@@ -39,14 +43,137 @@ def room(monkeypatch):
 
 
 def notice(client):
+    """판정한 알림 하나. 화면(GET)에서는 합의되지 않은 제안이 침묵하므로 판정 전체에서 읽는다."""
     r = client.get("/slack/watch")
     assert r.is_success
-    (current,) = r.json()["notices"]
+    (current,) = slack_cards.judged(api._S, api._now(api._S))["notices"]
     return current
+
+
+def test_unconfirmed_proposals_are_silent_on_screen(room):
+    """합의되지 않은 제안은 화면에 띄우지 않는다(판정 기록에는 남아 나중의 동의로 이어진다)."""
+    client, watch = room
+    change(watch, status="proposed")
+    assert client.get("/slack/watch").json()["notices"] == []
+    assert slack_cards.judged(api._S, api._now(api._S))["notices"][0]["phase"] == "proposed"
+    watch.changes[-1]["status"] = "confirmed"  # 뒤에 동의가 나오면 그때 보인다
+    assert [n["phase"] for n in client.get("/slack/watch").json()["notices"]] == ["confirmed"]
 
 
 def confirm(client, card, ok=True):
     return client.post("/chat/confirm", json={"card_id": card, "ok": ok})
+
+
+@pytest.mark.parametrize("more_pages", [False, True])
+def test_long_range_approval_rechecks_from_thread_root_or_holds(room, monkeypatch, more_pages):
+    client, watch = room
+    state = api._S["state"]
+    watch.started_at = datetime.fromisoformat("2027-05-24T15:00:00+09:00")
+    watch.since = watch.started_at - timedelta(days=14)
+    account = SimpleNamespace(team="T-EXTERNAL", token_for=lambda cid: "fixture")
+    watch.channel = slack_source.Channel("C123", "그룹 DM", True, account)
+    monkeypatch.setattr(slack_source, "deployed", lambda: True)
+    monkeypatch.setattr(slack_source, "_slots", {})
+    monkeypatch.delenv("REROUTE_SLACK_HOME_TEAM_ID", raising=False)
+    root = "1811134700.000001"
+    first, second = "1811134800.000001", "1811134860.000002"
+    thread = {"ts": root, "user": "U0", "text": "얘들아", "reply_count": 2}
+    proposal = {"ts": first, "thread_ts": root, "user": "UA", "text": "저녁 9시로 미루자"}
+    agreement = {"ts": second, "thread_ts": root, "user": "UB", "text": "좋아"}
+    watch._apply(state, slack.to_events([thread, proposal, agreement], "C123", state), watch.started_at)
+    watch.cursor = {"ts": str(watch.started_at.timestamp()), "threads": {root: second, "1811034000": "1811034005"}}
+    calls = []
+
+    def page(request, **kwargs):
+        url = urlsplit(request.full_url)
+        params = parse_qs(url.query)
+        calls.append((url.path, params["oldest"][0]))
+        assert params["limit"] == ["15"]
+        if url.path.endswith(".history"):
+            messages = [thread]
+        else:
+            assert params["ts"] == [root]
+            messages = [thread, proposal, agreement]
+        data = {"ok": True, "messages": messages}
+        if more_pages:
+            data["response_metadata"] = {"next_cursor": "more"}
+        return io.BytesIO(json.dumps(data).encode())
+
+    monkeypatch.setattr(slack_source.urllib.request, "urlopen", page)
+    before = state.model_dump()
+    response = confirm(client, notice(client)["card"]["card_id"])
+    assert calls[0] == ("/api/conversations.history", "1811134700.000000")
+    assert watch.cursor["threads"]["1811034000"] == "1811034005"
+    assert watch.since == watch.started_at - timedelta(days=14)
+    if more_pages:
+        assert response.status_code == 409 and "한도" in watch.error
+        assert api._S["state"].model_dump() == before
+    else:
+        assert response.status_code == 200
+        assert calls[1:] == [("/api/conversations.replies", root)]
+
+
+@pytest.mark.parametrize("thread", [False, True])
+@pytest.mark.parametrize("missing", ["proposal", "agreement", "placeholder", "edited", None])
+def test_approval_checks_messages_before_cursor_even_without_delete_event(room, monkeypatch, thread, missing):
+    """삭제 이벤트 없이 원글 또는 합의만 사라졌다. 커서는 이미 두 글을 지났다."""
+    client, watch = room
+    state = api._S["state"]
+    watch.started_at = datetime.fromisoformat("2027-05-24T13:59:00+09:00")
+    watch.channel = slack_source.Channel("C123", "그룹 DM", True, SimpleNamespace(token_for=lambda cid: "fixture"))
+    monkeypatch.setattr(slack_source, "deployed", lambda: False)
+    first, second = "1811134800.000001", "1811134860.000002"
+    proposal = {"ts": first, "user": "UA", "text": "저녁 9시로 미루자"}
+    agreement = {"ts": second, "user": "UB", "text": "좋아"}
+    if thread:
+        proposal["reply_count"] = 1
+        agreement["thread_ts"] = first
+    calls = []
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return datetime.fromtimestamp(1811134900, tz)
+
+    def page(request, **kwargs):
+        url = urlsplit(request.full_url)
+        params = parse_qs(url.query)
+        assert params["channel"] == ["C123"]
+        calls.append(url.path)
+        if url.path.endswith(".history"):
+            rows = [proposal] if thread else [proposal, agreement]
+        else:
+            assert thread and url.path.endswith(".replies") and params["ts"] == [first]
+            rows = [proposal, agreement]
+        return io.BytesIO(json.dumps({"ok": True, "messages": [r for r in rows if r]}).encode())
+
+    monkeypatch.setattr(slack, "datetime", Clock)
+    monkeypatch.setattr(slack_source.urllib.request, "urlopen", page)
+    assert watch.refresh_before_approval(state)
+    cid = notice(client)["card"]["card_id"]
+    assert watch.count == 2
+    calls.clear()
+    if missing == "proposal":
+        proposal = None
+    elif missing == "agreement":
+        agreement = None
+    elif missing == "placeholder":
+        agreement = {**agreement, "subtype": "tombstone", "text": "deleted"}
+    elif missing == "edited":
+        # 제안의 수정 시각도 기존 커서보다 앞선다. 원문 ID만 같다고 승인하면 안 된다.
+        watch.cursor["ts"] = "1811134890.000003"
+        proposal = {**proposal, "edited": {"ts": "1811134830.000003"}, "text": "저녁 10시로 미루자"}
+    before = state.model_dump()
+    response = confirm(client, cid)
+    assert response.status_code == (409 if missing else 200)
+    assert len(calls) == (2 if thread and proposal else 1)
+    assert watch.count == 2
+    if missing:
+        assert api._S["state"].model_dump() == before
+        assert "보류" in response.json()["reply"]
+        assert all("card" not in n for n in client.get("/slack/watch").json()["notices"])
+    else:
+        assert next(i.at for i in api._S["state"].items if i.id == "APT-1") == LATER
 
 
 @pytest.mark.parametrize("reply", ["원래대로 하자", "조회 실패", "응답 지연", "동일"])
@@ -64,8 +191,10 @@ def test_live_approval_rereads_selected_room_before_poll_interval(room, monkeypa
     clock = [0]
     monkeypatch.setattr(slack_watch, "monotonic", lambda: clock[0])
 
-    def read(channel, trip, cursor, start, signal, since):
+    def read(channel, trip, cursor, start, signal, since, *, verified=None):
         calls.append((channel.id, cursor))
+        if verified is not None:
+            verified.update(e.event_id for e in events[:2])
         if not cursor:
             return events[:2], 1
         if reply == "조회 실패":
@@ -376,7 +505,13 @@ def test_chosen_time_card_is_refused_after_a_retraction(room, monkeypatch, reply
     if reply:
         messages.append({"ts": "1811134860.000002", "user": reply[0], "text": reply[1]})
     events = slack.to_events(messages, "C123", state)
-    monkeypatch.setattr(slack_source, "read", lambda channel, trip, cursor, *a: (events[:1], 1) if not cursor else (events[1:], 2))
+
+    def read(channel, trip, cursor, *a, verified=None):
+        if verified is not None:
+            verified.update(e.event_id for e in events)
+        return (events[:1], 1) if not cursor else (events[1:], 2)
+
+    monkeypatch.setattr(slack_source, "read", read)
     assert watch.refresh_before_approval(state)
     asked = notice(client)
     assert "card" not in asked and len(asked["options"]) == 2
@@ -389,3 +524,35 @@ def test_chosen_time_card_is_refused_after_a_retraction(room, monkeypatch, reply
         assert r.status_code == 200 and walk.at.startswith("2027-05-25T20:00")
     else:
         assert r.status_code == 409 and walk.at == "2027-05-25T14:00:00+09:00"
+
+
+# #209 3단계: Slack 합의와 앱 값 중 무엇을 채택할지는 Conflict Resolver가 정한다
+@pytest.mark.parametrize("edited", [False, True])
+def test_app_edit_after_the_agreement_asks_which_one_is_right(room, edited):
+    client, watch = room
+    state = api._S["state"]
+    apt = next(i for i in state.items if i.id == "APT-1")
+    change(watch, at="2027-05-24T14:02:00+09:00", revision=apt.revision)
+    if edited:  # 합의를 감지한 뒤 사용자가 앱에서 약속을 따로 21시 30분으로 옮겼다
+        apt.at, apt.revision = "2027-05-24T21:30:00+09:00", apt.revision + 1
+    card = notice(client)["card"]
+    asked = "앱에서 따로 바꾼 시각" in card["impact"]
+    assert asked is edited
+    (line,) = [r for r in api._S["conflict_log"] if r["subject"] == ["appointment", "APT-1", "at"]]
+    assert (line["outcome"], line["rule"]) == (("ask_user", "authority_stale") if edited else ("adopt", "authority"))
+    assert line["rules_version"] == "cr-2" and len(line["claims"]) == 2
+    notice(client)  # 다시 그려도 같은 판정은 한 번만 남는다
+    assert len([r for r in api._S["conflict_log"] if r["subject"][1] == "APT-1"]) == 1
+    r = confirm(client, card["card_id"])  # 승인은 사용자의 선택: Slack 합의 시각으로 바꾼다
+    assert r.status_code == 200 and next(i for i in api._S["state"].items if i.id == "APT-1").at == AT
+
+
+def test_slack_talk_never_sets_a_booking_value(room):
+    client, watch = room
+    change(watch, item_id="CAR-1", item="렌터카", at="2027-05-24T14:02:00+09:00")
+    card = notice(client)["card"]
+    assert card["type"] == "vendor_request"  # 업체 예약은 문의만
+    (line,) = [r for r in api._S["conflict_log"] if r["subject"][1] == "CAR-1"]
+    assert (line["outcome"], line["rule"], line["claims"][-1]["source"] if line["claims"][-1]["event_id"] == "a"
+            else line["claims"][0]["source"]) == ("adopt", "authority", "slack_confirmed")
+    assert "Slack 확정 합의" in line["reason"] and line["chosen"] != AT

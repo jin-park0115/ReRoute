@@ -1,6 +1,7 @@
 """LLM 응답 기록·재생 (#11).
 
-replay/live: 실제 모델을 부르고 응답을 runs/cache/에 기록한다(입력 해시 → 응답).
+replay/live: 실제 모델을 부르고 응답을 runs/cache/에 기록만 한다(입력 해시 → 응답). 기록을 읽지 않으므로
+    llm_calls·평가 호출 수는 실제 요청 수다(#267: 예전엔 캐시 적중이 조용히 응답돼 실측에 섞였다).
 cached: 기록된 응답만 재생한다. 기록이 없으면 유료 호출로 넘어가지 않고 에러를 낸다.
 입력 해시에는 프롬프트 전체와 모델·파라미터(llm_string)가 들어가므로,
 입력·상태·모델·프롬프트 중 하나라도 바뀌면 기록이 없는 것으로 나온다.
@@ -70,14 +71,14 @@ class FileLLMCache(BaseCache):
         return self.dir / f"{key}.json"
 
     def lookup(self, prompt: str, llm_string: str):
+        if not self.read_only:  # 녹화(replay/live)는 쓰기 전용: 같은 입력이 있어도 실제 모델을 부른다
+            return None
         path = self._path(prompt, llm_string)
-        if not path.exists() and self.read_only:
-            # 재생은 로컬 녹화 → 저장소 예제 순서. 녹화(replay)는 예제를 섞지 않는다
+        if not path.exists():
+            # 재생은 로컬 녹화 → 저장소 예제 순서
             path = self.shipped_dir / path.name
             if not path.exists():
                 raise CacheMiss(f"기록된 응답 없음: {path.name} (입력·모델·프롬프트가 기록 때와 다름)")
-        if not path.exists():
-            return None
         ORIGIN["cache"] += 1
         return [load(g, allowed_objects=_ALLOWED) for g in json.loads(path.read_text(encoding="utf-8"))]
 
@@ -143,7 +144,7 @@ def export_cache(src: Path = CACHE_DIR, dest: Path = SHIPPED_DIR, events_path: P
     for f in files:
         text = f.read_text(encoding="utf-8")
         decoded = json.dumps(json.loads(text), ensure_ascii=False)  # \uXXXX로 저장된 한글도 비교되게
-        if _KEY_PATTERNS.search(decoded):
+        if _KEY_PATTERNS.search(re.sub(r'"encrypted_content": "[^"]*"', "", decoded)):  # 암호화된 추론 덩어리는 우연히 sk-가 섞인다
             problems.append(f"{f.name}: API 키 모양")
         if any(s in decoded for s in secrets):
             problems.append(f"{f.name}: .env·환경변수 값")

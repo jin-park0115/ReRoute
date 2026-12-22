@@ -1,8 +1,10 @@
 // 서버(#110, Render #125) 연결. 주소는 빌드 환경변수 VITE_API_URL로 받는다. 없거나 꺼져 있으면 화면은 기록 재생만 한다.
 // 시연 암호(X-Demo-Key)는 화면 코드에 넣지 않는다: 화면에서 부르는 서버는 항상 녹화 재생(cached)이다.
-import { authHeaders, forget, personal, remember, withTripScope, type Scope } from './session'
+import { authHeaders, forget, personal, readSession, remember, withTripScope, type Scope } from './session'
+import { forgetGmail } from './googleAuth'
 import type { OptionName, Traveler } from './onboarding'
-import type { BookingRecord, PlaceCategory, PlaceRecommendations, Proposal, Run, RunLogLine, ServerStep, ServerTrip, Step, TaxiEstimate, TripEvent, WeatherPanelStatus } from '../types/records'
+import { loadPeriod, periodQuery } from './tripPeriod'
+import type { BookingRecord, GmailWatch, PlaceCategory, PlaceRecommendations, Proposal, Run, RunLogLine, ServerStep, ServerTrip, Step, TripEvent, WeatherPanelStatus } from '../types/records'
 
 export const API_URL = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '')
 
@@ -31,14 +33,23 @@ async function send<T>(path: string, init?: RequestInit, ms = 15000, scope = act
   if (personal && !API_URL) throw new ApiError(503, 'API 주소를 확인해 주세요.')
   const secure = personal && path !== '/openapi.json'
   if (secure && !scope) throw new ApiError(412, '먼저 여행을 열어 주세요.')
+  if (secure) {
+    const target = new URL(API_URL, globalThis.location?.origin)
+    if (target.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(target.hostname))
+      throw new ApiError(503, '개인 여행은 보안 연결이 필요해요.')
+  }
   const version = scope?.id ? revisions.get(scope.id) : undefined
   const headers = secure ? await authHeaders(scope!) : {}
   const check: Record<string, string> = secure && init?.method && version !== undefined
     ? { 'X-Trip-Revision': String(version) } : {}
   const res = await fetch(API_URL + path, {
     cache: 'no-store', redirect: 'error',
-    ...init, headers: { ...localTab(), ...headers, ...check, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(ms),
+    ...init, headers: { ...(path === '/gmail/watch' ? init?.headers : {}), ...localTab(), ...headers, ...check,
+      'Content-Type': 'application/json' }, signal: AbortSignal.timeout(ms),
   })
+  // Gmail 세션은 HttpOnly 쿠키로 같은 출처(/api) 요청에 실린다. 예약·여행 조회가 권한 거부면 연결 표시를 끈다
+  const mail = secure && /^\/(bookings|trip)(\?|$)/.test(path)
+  if (res.status === 403 && mail && scope?.owner === readSession()?.user.id) forgetGmail()
   if (!res.ok && res.status !== 409) {
     if (secure && scope?.id && path === '/trip' && !init && [404, 410].includes(res.status)) {
       forget(scope)
@@ -51,35 +62,34 @@ async function send<T>(path: string, init?: RequestInit, ms = 15000, scope = act
     throw new ApiError(res.status, typeof detail === 'string' ? detail : `${path}: ${res.status}`)
   }
   const body = await res.json()
+  if (secure && readSession()?.user.id !== scope?.owner) throw new ApiError(412, '계정이 변경됐어요.')
+  if (path === '/trip' && mail && body.gmail_monitor?.error === 'reconnect') forgetGmail()
   const revision = res.headers?.get?.('X-Trip-Revision')
   const id = body.instance_id ?? body.trip?.instance_id ?? scope?.id
-  if (secure && id && revision != null && (init?.method || path === '/trip')) {
+  if (secure && id && path !== '/trip/locations' && revision != null && (init?.method || path === '/trip')) {
     revisions.set(id, Number(revision))
   }
   return { held: res.status === 409, body: body as T }
 }
 const call = async <T,>(path: string, init?: RequestInit, ms?: number) => (await send<T>(path, init, ms)).body
+export async function enableGmailWatch(owner: string, trip: string, refresh: string) {
+  if (!personal || active?.owner !== owner || active.id !== trip || active.scenario !== 'custom')
+    throw new Error('여행이 바뀌어 자동 감지를 시작하지 않았어요.')
+  const status = await call<GmailWatch>('/gmail/watch', { method: 'POST', headers: {
+    'X-Gmail-Refresh': refresh, 'X-Gmail-Consent': 'flight-watch-v1',
+  } }, 30000)
+  if (status.status !== 'active') throw new Error('자동 감지를 시작하지 못했어요.')
+}
+
+export async function gmailWatch(id: string, stop = false) {
+  const current = active
+  if (!personal || !current || current.id !== id) throw new Error('여행이 바뀌었어요.')
+  const status = await call<GmailWatch>('/gmail/watch', stop ? { method: 'DELETE' } : undefined)
+  if (current.id !== active?.id || current.owner !== active.owner) throw new Error('여행이 바뀌었어요.')
+  return status
+}
+
 const postBody = (body: object): RequestInit => ({ method: 'POST', body: JSON.stringify(body) })
-
-export interface TaxiResult {
-  trip: ServerTrip
-  status: 'pending' | 'approved' | 'excluded' | 'hold'
-  estimate?: TaxiEstimate
-  quote_id?: string
-  reason?: string
-  note?: string
-  message?: string
-}
-
-export async function checkTaxi(input: { quote_id: string } | {
-  trip_id: string; flight_id: string; destination_id: string; airport: string
-  destination: { latitude: number; longitude: number }; confirmed: true
-}) {
-  const scope = active
-  const { body } = await send<TaxiResult>('/airport-taxi', postBody(input))
-  if (scope !== active || !body.trip) throw new ApiError(409, '여행을 다시 확인해 주세요.')
-  return body
-}
 
 // 단일 여행 모드에서 연결한 탭만 살아 있음을 알린다. Slack 메시지는 읽지 않는다.
 export function keepSlackTab() {
@@ -101,11 +111,13 @@ function bookingScope(legacyId?: string) {
   return { owner: active.owner, scenario: 'custom', id: legacyId }
 }
 
-// Gmail 모드: 서버가 새로 켜진 뒤 첫 조회는 예약 메일을 모델로 읽어 15초를 넘는다(메일당 한 번). 그래서 60초
+// Gmail에서 후보 메일을 한 통씩 확인하므로 조회와 생성 모두 최대 60초를 기다린다.
 export async function getBookings(legacyId?: string) {
   if (personal && !active) await getTrip()
   const scope = active
-  const { body: data } = await send<BookingRecord & { picked?: string[] }>('/bookings', undefined, 60000, bookingScope(legacyId))
+  // 고른 여행 기간의 예약만 '확실'로. 예전 여행을 다시 고를 때는 그 여행의 기간을 모르니 보내지 않는다
+  const path = `/bookings${legacyId ? '' : periodQuery()}`
+  const { body: data } = await send<BookingRecord & { picked?: string[] }>(path, undefined, 60000, bookingScope(legacyId))
   if (personal && (active?.owner !== scope?.owner || active?.id !== scope?.id)) {
     throw new ApiError(412, '여행이 바뀌었어요. 예약 목록을 다시 열어 주세요.')
   }
@@ -116,7 +128,8 @@ export async function getBookings(legacyId?: string) {
 export async function createTrip(selected: Record<string, Record<string, string>>, legacyId?: string): Promise<OnboardingTrip> {
   if (!API_URL) throw new Error('여행 생성 서버가 연결되지 않았어요.')
   const scope = active
-  const { body: trip } = await send<OnboardingTrip>('/trip', postBody({ selected }), 60000, bookingScope(legacyId))
+  const period = legacyId ? null : loadPeriod() // 예약 목록을 읽을 때와 같은 기간이어야 같은 카드가 나온다
+  const { body: trip } = await send<OnboardingTrip>('/trip', postBody({ selected, ...period }), 60000, bookingScope(legacyId))
   if (personal) {
     if (!scope || scope !== active || !trip.instance_id || trip.scenario_id !== 'custom') {
       throw new ApiError(412, '새 여행 정보를 다시 확인해 주세요.')
@@ -300,7 +313,10 @@ export interface SlackNotice {
 }
 
 export interface SlackStatus {
+  asked?: number  // 루티 채팅에 올린 확인 질문 수
   connected?: boolean
+  events_enabled?: boolean
+  last_push?: string | null
   notices?: SlackNotice[]
   phase: 'stopped' | 'ready' | 'running' | 'error' | 'replay'
   channel: string | null
@@ -313,9 +329,13 @@ export interface SlackStatus {
   received: number
   history_count?: number
   range_label?: string | null
+  tally?: { skipped: number; ignored: number; found: number; planned?: number; other: number }
+  /** 여행 기간이 없는 여행에서 Slack 대화로 모은 기획 기록(원문 없음) */
+  plans?: SlackPlan[]
   today?: string
   timezone?: string
 }
+export type SlackPlan = { summary: string; who: string | null; at: string; agreed: string[]; objected: string[]; guide?: string }
 export type SlackAction = 'select' | 'start' | 'stop' | 'status' | 'disconnect' | 'answer'
 export type SlackGroup = { id: string; name: string }
 export const beginSlack = () => call<{ url: string }>('/slack/oauth/start', postBody({}))
@@ -334,6 +354,29 @@ export interface OnboardingTrip extends ServerTrip {
   shared?: Traveler; shared_revision?: number; overrides?: string[]
 }
 export interface TripSummary { needs_reselection?: boolean; id: string; label: string | null; scenario_id: string; finished_at: string | null }
+
+/** 계정이 바뀐 탭은 이전 여행과 승인 요청을 재사용하지 않는다. */
+export function clearAccountTab() {
+  active = undefined
+  lastOpen++
+  opening.clear()
+  revisions.clear()
+  for (const name of [customKey, 'reroute.slack.tab', 'reroute.slack.connected']) sessionStorage.removeItem(name)
+}
+
+/** 새 기기에서는 /reset으로 빈 여행을 만들기 전에 본인의 최신 진행 중 여행을 찾는다. */
+export async function resumeAccount() {
+  const user = readSession()?.user
+  if (active && active.owner !== user?.id) clearAccountTab()
+  if (!user || active?.id) return
+  const { body } = await send<TripSummary[]>('/trips', undefined, 30000, { owner: user.id, scenario: 'S1' })
+  const current = body.find(t => !t.finished_at && !t.needs_reselection)
+  if (!current) return
+  active = { owner: user.id, id: current.id, scenario: current.scenario_id }
+  sessionStorage.setItem(customKey, JSON.stringify(active))
+  if (current.scenario_id !== 'custom') remember(active, current.id)
+}
+
 export const listTrips = () => call<TripSummary[]>('/trips')
 export const clearChat = () => call<OnboardingTrip>('/chat', { method: 'DELETE' })
 export const finishTrip = () => call('/trip/finish', postBody({})).then(() => getTrip())
@@ -422,6 +465,23 @@ export const addItem = (name: string, at: string, place_id?: string) =>
 /** 장소 추천(#297). at은 YYYY-MM-DDTHH:MM, 종류를 안 고르면 category 없이 */
 export const getPlaceRecommendations = (at: string, category?: PlaceCategory) =>
   call<PlaceRecommendations>('/places/recommendations?' + new URLSearchParams(category ? { at, category } : { at }))
+
+export type MapChoice = { label: string; point: { latitude: number; longitude: number } }
+export type MapLocationsResult = Record<string, { choices?: MapChoice[]; automatic?: boolean; maps_query?: string }>
+
+export async function locateItems(tripId: string, ids: string[]) {
+  const scope = active
+  if (!personal || scope?.scenario !== 'custom' || scope.id !== tripId)
+    throw new ApiError(412, '지도에 표시할 여행을 다시 확인해 주세요.')
+  const { body } = await send<{ locations: MapLocationsResult }>('/trip/locations', postBody({ item_ids: ids }), 60000, scope)
+  if (active?.id !== tripId) throw new ApiError(412, '여행이 바뀌었어요.')
+  return body.locations
+}
+
+/** 내 일정 지도: 이어진 장소 사이 도로 경로. 길을 못 찾은 구간은 null */
+export interface RoadLeg { minutes: number; meters?: number }
+export const roadPaths = (points: [number, number][]) =>
+  call<{ paths: ([number, number][] | null)[]; legs?: (RoadLeg | null)[] }>('/trip/paths', postBody({ points }))
 
 export const deleteItem = (id: string) => call<{ message: string; trip: OnboardingTrip }>(`/items/${encodeURIComponent(id)}`, { method: 'DELETE' })
 

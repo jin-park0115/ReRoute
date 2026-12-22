@@ -9,13 +9,24 @@ from urllib.parse import urlencode
 import httpx
 from cryptography.fernet import Fernet
 
-from reroute.pipeline.slack_source import ReadError, _failure, _rate_limit, live_enabled
+from reroute.pipeline.slack_source import (
+    PRODUCTION,
+    ReadError,
+    _failure,
+    _rate_limit,
+    deployed,
+    live_enabled,
+)
 
 ORIGINS = ("https://localhost:5173", "https://127.0.0.1:5173")
 SCOPES = ("mpim:read", "mpim:history")
 BASE = "https://slack.com/api/"
 # 프로세스 수명 동안만 보관한다. 디스크·DB에는 키와 암호문 모두 저장하지 않는다.
 _CIPHER = Fernet(Fernet.generate_key())
+
+
+def allowed_origin(origin):
+    return origin == PRODUCTION if deployed() else origin in ORIGINS
 
 
 def valid_scopes(scopes):
@@ -30,7 +41,7 @@ def _credentials():
     client = os.getenv("SLACK_CLIENT_ID", "").strip()
     secret = os.getenv("SLACK_CLIENT_SECRET", "").strip()
     if not live_enabled() or not client or not secret:
-        raise ReadError("로컬 서버의 Slack 앱 Client ID와 Client Secret을 확인해 주세요.")
+        raise ReadError("서버의 Slack 앱 Client ID와 Client Secret을 확인해 주세요.")
     return client, secret
 
 
@@ -55,6 +66,7 @@ class Account:
     """한 여행에서 발급한 일회용 state와 한 명의 사용자 토큰만 허용한다."""
 
     def __init__(self):
+        self.team = None
         self._pending = None
         self._token = None
         self._allowed = set()
@@ -69,8 +81,8 @@ class Account:
         return self._pending is not None and monotonic() < self._pending[1]
 
     def begin(self, origin):
-        if origin not in ORIGINS or self.connected:
-            raise ReadError("로컬 HTTPS 화면에서 기존 연결을 해제한 뒤 다시 시도해 주세요.")
+        if not allowed_origin(origin) or self.connected:
+            raise ReadError("ReRoute에서 기존 연결을 해제한 뒤 다시 시도해 주세요.")
         client, _ = _credentials()
         redirect = origin + "/slack-callback.html"
         state = secrets.token_urlsafe(32)
@@ -82,7 +94,7 @@ class Account:
     def finish(self, origin, state, code):
         pending = self._pending
         if (not pending or not state.isascii() or not secrets.compare_digest(pending[0], state)
-                or origin not in ORIGINS or pending[2] != origin + "/slack-callback.html"):
+                or not allowed_origin(origin) or pending[2] != origin + "/slack-callback.html"):
             raise ReadError("이 여행에서 시작한 Slack 연결인지 확인해 주세요.")
         self._pending = None
         if monotonic() >= pending[1] or not code:
@@ -97,6 +109,12 @@ class Account:
                 or not valid_scopes(scopes)
                 or result.get("access_token") or result.get("bot_user_id")):
             raise ReadError("Slack 앱의 사용자 권한을 mpim:read와 mpim:history 두 개로 설정해 주세요.")
+        team = result.get("team")
+        if deployed():
+            team_id = team.get("id") if isinstance(team, dict) else None
+            if not isinstance(team_id, str) or not re.fullmatch(r"T[A-Z0-9]+", team_id):
+                raise ReadError("Slack 워크스페이스를 확인할 수 없어요.")
+            self.team = team_id
         self._token = _CIPHER.encrypt(token.encode("ascii"))
 
     def _access_token(self):
@@ -149,7 +167,7 @@ class Account:
         return self._access_token()
 
     def clear(self):
-        self._token = self._pending = None
+        self._token = self._pending = self.team = None
         self._allowed.clear()
         self._retry_at = 0.0
 

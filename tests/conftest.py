@@ -72,9 +72,48 @@ def fresh_external():
 
     external._CACHE.clear()
     external._USED.update(day=None, calls=0)
+    # 서버의 하루 모델 호출 한도도 테스트마다 비운다(루티 에이전트는 턴당 2~4회를 쓴다)
+    from reroute import api
+
+    api._USED.update(day=None, calls=0)
+
+
+@pytest.fixture(autouse=True)
+def fresh_slack_talk(monkeypatch):
+    from reroute.gates import channel_filter, local_slack
+
+    channel_filter._recent.clear()
+    channel_filter._context.clear()  # 앞 대화 원문(메모리)이 다른 테스트로 새지 않게: 메시지 번호·시각이 테스트마다 같다
+    from reroute.pipeline import slack_guide
+
+    slack_guide.forget()  # 루티 문장 캐시(카드 번호가 테스트마다 같다)
+    # Gemma 입장 판정은 테스트에서 실제 Ollama를 부르지 않는다. 켜는 테스트가 바꿔 끼운다(None = 답 없음)
+    monkeypatch.setattr(local_slack, "stance", lambda *a, **k: None)
+    monkeypatch.setattr(local_slack, "guide", lambda *a, **k: None)
+    yield
+    for pool in (slack_guide._pool, slack_guide._ask_pool):
+        pool.submit(lambda: None).result()  # 뒤에서 쓰던 문장이 다음 테스트의 가짜 Gemma를 부르지 않게
 
 
 @pytest.fixture(autouse=True)
 def fake_model(monkeypatch):
     monkeypatch.setattr(agent, "make_model", lambda mode="replay", ambiguous=False, **_: ScriptedModel(messages=iter(list(S1_SCRIPT))))
     monkeypatch.setattr(agent, "local_model", lambda: None)  # .env에 LOCAL_MODEL이 있어도 로컬 모델(Ollama)을 부르지 않는다
+
+
+@pytest.fixture
+def gmail_inbox(monkeypatch):
+    """Gmail 대신: 저장소의 예약 메일(sample-data)과 그 녹화 카드. 받은편지함 소식은 비워 둔다(네트워크·모델 없음).
+    예약 가져오기는 Gmail로만 돈다(예제 모드 없음): 저장소·예약 선택 테스트가 이 받은편지함을 쓴다."""
+    import json
+
+    from reroute import gmail_api
+    from reroute.pipeline.gmail import read_folder
+    from reroute.tools.loader import ROOT
+
+    cards = json.loads((ROOT / "frontend/public/records/bookings.json").read_text(encoding="utf-8"))["cards"]
+    mails = read_folder()
+    monkeypatch.setattr(gmail_api, "trip_enabled", lambda: True)
+    monkeypatch.setattr(gmail_api, "received", list)
+    monkeypatch.setattr(gmail_api, "booking_cards", lambda mode, period=None: (cards, mails))
+    return cards, mails

@@ -210,6 +210,12 @@ def impact_for_flight(state: TripState, flight: Item, after: str | datetime) -> 
             if missed:
                 result.at_risk.append(onward.id)
         return result
+    # 개인 예약에는 공항에서 짐을 찾거나 나오는 시간이 없을 수 있다.
+    checked = state.traveler.get("checked_bag")
+    if ((checked is not False and getattr(flight, "baggage_min_checked", None) is None)
+            or (checked is not True and getattr(flight, "baggage_min_none", None) is None)):
+        return Impact(at_risk=[], unconfirmed=[flight.id], new_times={flight.id: arrival},
+                      calc_steps=["공항 수하물 소요 시간 확인 필요"])
     if len(flights) > 1 and flight.id not in state.plan and not any(
         leg["from"] == flight.id for leg in state.legs
     ):

@@ -5,12 +5,15 @@ import re
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Lock
+from time import monotonic
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
+from reroute import external
 from reroute.types import Event
 
 if TYPE_CHECKING:
@@ -40,9 +43,23 @@ def _failure(code):
     return ReadError("Slack 연결에 실패했어요. 다시 확인할게요.", 30)
 
 
+PRODUCTION = "https://reroute-demo.vercel.app"
+
+
+def deployed():
+    return external.public() or os.getenv("RENDER") == "true"
+
+
 def live_enabled():
-    return (os.getenv("REROUTE_SLACK_LIVE") == "1" and os.getenv("REROUTE_PUBLIC") != "1"
-            and not os.getenv("RENDER_EXTERNAL_URL"))
+    """공개 시연 기본값은 예제다. 운영은 인증된 개인 여행과 고정 콜백을 모두 요구한다."""
+    if os.getenv("REROUTE_SLACK_LIVE") != "1":
+        return False
+    return not deployed() or (
+        os.getenv("REROUTE_SLACK_ORIGIN") == PRODUCTION
+        and os.getenv("SUPABASE_URL", "").startswith("https://")
+        and os.getenv("SUPABASE_PUBLISHABLE_KEY", "").startswith("sb_publishable_")
+        and all(os.getenv(key, "").strip() for key in ("SLACK_CLIENT_ID", "SLACK_CLIENT_SECRET"))
+    )
 
 
 def _adapter():
@@ -65,6 +82,11 @@ class Channel:
     def label(self):
         return f"그룹 DM ({self.id})" if self.live else f"#{self.name}"
 
+    @property
+    def limited(self):
+        return bool(deployed() and self.account and self.account.team
+                    and self.account.team != os.getenv("REROUTE_SLACK_HOME_TEAM_ID"))
+
 
 def select(target: str, account: "Account | None" = None) -> Channel:
     target = target.strip().removeprefix("#")
@@ -76,6 +98,9 @@ def select(target: str, account: "Account | None" = None) -> Channel:
         match = re.fullmatch(r"/(?:archives|client/[A-Z0-9]+)/([A-Z0-9-]+)/?", link.path)
         if link.scheme != "https" or not re.fullmatch(r"[\w-]+\.slack\.com", link.netloc) or not match:
             raise ReadError("Slack 채널 링크를 확인해 주세요.")
+        if (deployed() and account and account.team and link.path.startswith("/client/")
+                and link.path.split("/")[2] != account.team):
+            raise ReadError("연결한 워크스페이스의 그룹 DM을 골라 주세요.")
         target = match[1]
     if not target or re.search(r"[\s,#]", target):
         raise ReadError("채널 이름이나 링크, ID 한 개를 알려 주세요.")
@@ -88,6 +113,8 @@ def select(target: str, account: "Account | None" = None) -> Channel:
     choices = [Channel(cid, name) for cid, name in EXAMPLES.items()]
     matches = [c for c in choices if target.casefold() in (c.name.casefold(), c.id.casefold())]
     if len(matches) != 1:
+        if "://" in target or re.fullmatch(r"[CG][A-Z0-9]+", target):
+            raise ReadError("예제 모드에서는 실제 방을 열 수 없어요. 연결이 설정된 화면에서 내 Slack 계정을 연결해 주세요.")
         raise ReadError("사용자가 선택한 그룹 DM 한 곳을 지정해 주세요.")
     return matches[0]
 
@@ -104,7 +131,30 @@ def _example(channel, state, position, start):
                   occurred_at=start + timedelta(seconds=position + 1), tz=state.tz, text=texts[position])], position + 1
 
 
-def read(channel: Channel, state, cursor, start: datetime, stopped, since: datetime | None = None):
+_slots = {}
+_lock = Lock()
+
+
+def _pace(team, method, stopped, approval):
+    """외부 설치의 history·replies는 워크스페이스와 메서드별로 1분에 한 번이다."""
+    while not stopped.is_set():
+        with _lock:
+            now = monotonic()
+            remaining = _slots.get((team, method), 0) - now
+            if remaining <= 0:
+                for key in [k for k, until in _slots.items() if until <= now]:
+                    del _slots[key]
+                _slots[team, method] = now + 61
+                return
+        if approval:  # 승인 요청이 서버 잠금을 잡은 채 대기하지 않는다.
+            raise _rate_limit(str(int(remaining) + 1))
+        if stopped.wait(remaining):
+            break
+    raise ReadError("감지를 중지했어요.")
+
+
+def read(channel: Channel, state, cursor, start: datetime, stopped, since: datetime | None = None, *,
+         approval=False, verified: set[str] | None = None):
     """첫 성공 전까지 같은 시작점을 사용한다. 이후에는 처리한 위치부터 이어 읽는다."""
     if not channel.live:
         # 이전 대화를 선택하면 시작 5분 전 제안과 2분 전 합의를 한 번에 보여 준다.
@@ -121,8 +171,12 @@ def read(channel: Channel, state, cursor, start: datetime, stopped, since: datet
     if not channel.account:
         raise _failure("no_permission")
     slack = _adapter()
+    team = channel.account.team if deployed() else None
+    limited = channel.limited
 
     def open_page(req, **kwargs):
+        if limited:
+            _pace(team, urlsplit(req.full_url).path, stopped, approval)
         if stopped.is_set():
             raise ReadError("감지를 중지했어요.")
         try:
@@ -136,10 +190,12 @@ def read(channel: Channel, state, cursor, start: datetime, stopped, since: datet
     floor = start if since is None else since - timedelta(microseconds=1)
     initial = {"ts": f"{floor.timestamp():.6f}", "threads": {}}
     options = {}
-    if cursor is None and since is not None:
-        # #141은 now - FIRST_LOOKBACK으로 스레드 원글의 하한만 정한다.
-        # 첫 조회에서만 그 하한을 넓히고 이후에는 기본 24시간을 사용한다.
-        options["now"] = min(datetime.now(UTC), floor + slack.FIRST_LOOKBACK)
+    if verified is not None:
+        options["verified"] = verified
+    if limited:
+        options["limit"] = 15
+    if since is not None:
+        options["history_floor"] = floor
     with TemporaryDirectory() as folder:
         path = Path(folder) / "cursor.json"
         slack.commit_cursor(channel.id, cursor or initial, path)

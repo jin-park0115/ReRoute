@@ -123,7 +123,7 @@ Python 버전과 `Asia/Seoul`이 출력되면 환경 확인이 끝납니다. 여
 
 ### 시연 화면 (#32)
 
-`frontend/`는 루티(여행 비서)와 오늘·내 일정 화면을 보여 주는 모바일 웹입니다(React, TypeScript, Vite, Tailwind). `VITE_API_URL`에 API 서버 주소를 설정하면 예약 확인 화면이 서버의 `GET /bookings`를 읽습니다. 서버에 시연 Gmail이 켜져 있으면(아래 'Gmail로 여행 만들기') 실제 메일함의 예약이 나옵니다. Node.js 22 이상이 필요합니다.
+`frontend/`는 루티(여행 비서)와 오늘·내 일정 화면을 보여 주는 모바일 웹입니다(React, TypeScript, Vite, Tailwind). `VITE_API_URL`에 API 서버 주소를 설정하면 예약 확인 화면이 서버의 `GET /bookings`를 읽습니다. 운영 앱에서는 Gmail 읽기에 동의한 로그인 계정의 예약만 나옵니다. Node.js 22 이상이 필요합니다.
 
 ```sh
 cd frontend
@@ -154,7 +154,7 @@ python scripts/export_demo.py
 
 **반영 범위.** 승인하면 앱 일정에만 반영됩니다. 렌터카 예약 변경과 메시지 발송은 하지 않고, 초안을 복사해 직접 보내도록 안내합니다.
 
-**배포(#39).** Vercel 프로젝트 `reroute-demo`가 이 저장소에 연결돼 있습니다(Root Directory `frontend`). main에 병합하면 https://reroute-demo.vercel.app 에 자동 배포되고, PR마다 미리보기 주소가 생깁니다. 프런트 배포 설정에는 API 주소만 넣습니다. 제출 커밋을 고정한 뒤에는 `vercel git disconnect`로 자동 배포를 끕니다.
+**배포(#39).** Vercel 프로젝트 `reroute-demo`가 이 저장소에 연결돼 있습니다(Root Directory `frontend`). main에 병합하면 https://reroute-demo.vercel.app 에 자동 배포되고, PR마다 미리보기 주소가 생깁니다. 운영 앱은 [Google 로그인](docs/manual/google-login.md) 후 이용하며 다른 기기에서도 여행과 취향을 이어 볼 수 있습니다. 프런트에는 API 주소와 [개인별 여행 저장](docs/manual/trip-memory.md)에 필요한 Supabase 주소·공개 키를 설정합니다. 제출 커밋을 고정한 뒤에는 `vercel git disconnect`로 자동 배포를 끕니다.
 
 ## 검증 계획
 
@@ -188,6 +188,8 @@ python scripts/export_demo.py
 - [2026 LangChain Personal Agent Hackathon](https://aifactory.space/ko/competitions/9326) 참가 프로젝트입니다.
 
 ### Gmail로 여행 만들기 (#133·#185)
+
+운영 앱은 [Google로 로그인](docs/manual/google-login.md)한다. 일정은 직접 추가할 수 있다. Gmail에서 예약을 가져오려면 로그인한 뒤 별도로 읽기 권한을 허용하고 저장할 예약을 고른다. 아래 절차는 Supabase가 없는 로컬 시연용이다.
 
 시연 전용 Gmail 계정 하나를 읽어 루티 여행을 만들고, 이후 소식을 같은 여행의 관문 → 에이전트 → 승인 흐름으로 처리한다. 읽기 전용이며 메일을 보내거나 지우지 않는다.
 

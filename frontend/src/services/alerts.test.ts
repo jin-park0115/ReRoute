@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, it } from 'vitest'
 import type { Item, RecordIndex, Run, StateRecord } from '../types/records'
-import { deriveAlerts, itemLabel, nextItem, openAlerts } from './alerts'
+import { deriveAlerts, itemLabel, missedItems, nextItem, openAlerts } from './alerts'
 import { parseLog } from './records'
 
 const DIR = fileURLToPath(new URL('../../public/records', import.meta.url))
@@ -41,4 +41,27 @@ it('알림이 없으면 지금 이후 가장 가까운 일정을 고른다', () 
   const later = nextItem(items, now, '2027-05-24T20:30:00+09:00', ['CAR-1'])!
   expect([later.item.type, later.at]).toEqual(['flight', '2027-05-24T20:30:00+09:00'])
   expect(nextItem(items, '2030-01-01T00:00:00+09:00')).toBeUndefined()
+})
+
+it('위험 계산이 보류돼도 새 도착 전에 지나는 일정은 다음 일정으로 고르지 않는다', () => {
+  const day = (d: number, t: string) => `2027-01-${d}T${t}:00+09:00`
+  const items = [
+    { id: 'OUT', type: 'flight', status: 'booked', flight: 'RR901', arrive: day(15, '10:40') },
+    { id: 'CAR-1', type: 'rental', status: 'booked', pickup_at: day(15, '11:40') },
+    { id: 'HTL-1', type: 'hotel', status: 'booked', checkin_until: day(15, '22:00') },
+    { id: 'USR-1', type: 'appointment', status: 'booked', at: day(16, '12:00') },
+    { id: 'BACK', type: 'flight', status: 'booked', flight: 'RR902', arrive: day(17, '18:00') },
+  ] as Item[]
+  const next = (now: string, arrival: string, changed: string, list = items) => nextItem(list, now, arrival, missedItems(list, arrival, changed))
+  const before = '2026-12-22T10:00:00+09:00'
+  expect(next(before, day(15, '20:40'), 'RR901')).toMatchObject({ item: { type: 'flight' }, at: day(15, '20:40') })
+  expect(missedItems(items, day(15, '20:40'), 'RR901')).toEqual(['CAR-1'])
+  // 새 도착 뒤에도 지나간 픽업으로 되돌아가지 않는다
+  expect(next(day(15, '20:50'), day(15, '20:40'), 'RR901')?.item.id).toBe('HTL-1')
+  // 새 시각으로 조정한 일정, 앞당겨진 도착은 그대로 둔다
+  const moved = items.map((i) => i.id === 'CAR-1' ? { ...i, status: 'rescheduled' as const } : i)
+  expect(next(before, day(15, '20:40'), 'RR901', moved)?.item.id).toBe('CAR-1')
+  expect(next(day(15, '11:00'), day(15, '10:20'), 'RR901')?.item.id).toBe('CAR-1')
+  // 오는 편 지연은 여행 중 일정을 빼지 않는다
+  expect(next(day(16, '09:00'), day(17, '20:00'), 'RR902')?.item.id).toBe('USR-1')
 })

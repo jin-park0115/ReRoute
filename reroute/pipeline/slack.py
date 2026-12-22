@@ -3,7 +3,7 @@
 python -m reroute.pipeline.slack            # sample-data/chats/slack/ 예제 대화
 python -m reroute.pipeline.slack --slack    # 시연 전용 워크스페이스 (SLACK_BOT_TOKEN, SLACK_CHANNEL 필요)
 
-- 워크스페이스 내부용(custom) 앱의 봇 토큰만 쓴다. 권한은 읽기(channels:history, groups:history)뿐이고,
+- 별도 CLI는 워크스페이스 내부용 앱의 봇 토큰만 쓴다. 권한은 읽기(channels:history, groups:history)뿐이고,
   봇을 초대한 채널만 읽힌다. 마켓플레이스 밖 배포 앱은 2025-05-29부터 대화 읽기 횟수가 제한된다(내부용 앱 제외).
 - 마지막으로 읽은 메시지 시각을 runs/slack/cursor.json에 두고 그 뒤 메시지만 가져온다(서버 없이 주기적 읽기).
   처음 읽을 때는 최근 24시간만 본다. 커서는 메시지를 다 처리한 뒤에 옮긴다(도중에 실패하면 다음에 다시 읽음).
@@ -55,21 +55,22 @@ def load_examples(folder: Path = CHATS) -> list[dict]:
     return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(folder.glob("*.json"))]
 
 
-def fetch(channel: str, token: str, oldest: str | None = None, opener=urllib.request.urlopen) -> list[dict]:
+def fetch(channel: str, token: str, oldest: str | None = None, opener=urllib.request.urlopen, *, limit=200) -> list[dict]:
     """슬랙 공식 API로 oldest 이후 메시지(오래된 순). 실패하면 사유와 함께 에러."""
-    return _pages(API, {"channel": channel, **({"oldest": oldest} if oldest else {})}, token, opener)
+    return _pages(API, {"channel": channel, **({"oldest": oldest} if oldest else {})}, token, opener, limit)
 
 
-def fetch_replies(channel: str, token: str, thread_ts: str, oldest: str, opener=urllib.request.urlopen) -> list[dict]:
+def fetch_replies(channel: str, token: str, thread_ts: str, oldest: str, opener=urllib.request.urlopen, *,
+                  limit=200) -> list[dict]:
     """스레드 답글 중 oldest 이후 것(첫 글 제외, 오래된 순)."""
-    replies = _pages(REPLIES_API, {"channel": channel, "ts": thread_ts, "oldest": oldest}, token, opener)
+    replies = _pages(REPLIES_API, {"channel": channel, "ts": thread_ts, "oldest": oldest}, token, opener, limit)
     return [m for m in replies if m["ts"] != thread_ts and float(m["ts"]) > float(oldest)]
 
 
-def _pages(url: str, base: dict, token: str, opener) -> list[dict]:
+def _pages(url: str, base: dict, token: str, opener, limit=200) -> list[dict]:
     messages, page = [], None
     for _ in range(MAX_PAGES):  # 새 메시지가 한 번에 200개를 넘어도 건너뛰지 않게 끝까지 넘긴다
-        params = {**base, "limit": "200", **({"cursor": page} if page else {})}
+        params = {**base, "limit": str(limit), **({"cursor": page} if page else {})}
         request = urllib.request.Request(f"{url}?{urllib.parse.urlencode(params)}",
                                          headers={"Authorization": f"Bearer {token}"})
         try:
@@ -97,23 +98,30 @@ def _pages(url: str, base: dict, token: str, opener) -> list[dict]:
     return sorted(messages, key=lambda m: float(m["ts"]))
 
 
+def _message_id(m: dict) -> str | None:
+    """삭제 표시·시스템 글은 근거가 아니다. 같은 글도 수정 버전이 다르면 다른 근거다."""
+    if m.get("subtype") not in CHAT_SUBTYPES or m.get("bot_id") or not (m.get("text") or "").strip():
+        return None
+    edited = (m.get("edited") or {}).get("ts")
+    return f"SLK-{m['ts']}" + (f"-e{edited}" if edited else "")
+
+
 def to_events(messages: list[dict], channel: str, state: TripState, users: dict[str, str] | None = None,
               after: str | None = None) -> list[Event]:
     """슬랙 메시지 → Event. 시스템 메시지·봇·빈 글과 after(ts) 이전 메시지는 뺀다."""
     users = users or {}
     events = []
     for m in messages:
-        if m.get("subtype") not in CHAT_SUBTYPES or m.get("bot_id") or not (m.get("text") or "").strip():
+        event_id = _message_id(m)
+        if not event_id:
             continue
         if after is not None and float(m["ts"]) <= float(after):
             continue
-        edited = (m.get("edited") or {}).get("ts")
         uid = m.get("user")
         alias = users.get(uid) or (f"동행자-{hashlib.sha256(f'{state.trip_id}/{uid}'.encode()).hexdigest()[:4]}"
                                    if uid else channel_filter.UNKNOWN_AUTHOR)
         events.append(Event(
-            # 고친 메시지는 새 이벤트
-            event_id=f"SLK-{m['ts']}" + (f"-e{edited}" if edited else ""),
+            event_id=event_id,
             source="slack", source_record_id=f"{channel}/{m['ts']}",
             trip_id=state.trip_id, type="channel_message", tz=state.tz,
             occurred_at=datetime.fromtimestamp(_stamp(m), UTC).astimezone(ZoneInfo(state.tz)),
@@ -157,24 +165,39 @@ def save_cursor(cursor: dict, path: Path | None = None) -> None:
 
 
 def read_new(channel: str, token: str, state: TripState, cursor_path: Path | None = None, opener=urllib.request.urlopen,
-             users: dict[str, str] | None = None, now: datetime | None = None) -> tuple[list[Event], dict]:
+             users: dict[str, str] | None = None, now: datetime | None = None, *, limit=200,
+             verified: set[str] | None = None, history_floor: datetime | None = None) -> tuple[list[Event], dict]:
     """(마지막으로 읽은 뒤의 새 메시지·스레드 답글 Event, 다 처리하면 저장할 다음 커서). 커서는 여기서 옮기지 않는다."""
     saved = read_cursor(cursor_path)
-    since = ((now or datetime.now(UTC)) - FIRST_LOOKBACK).timestamp()
-    oldest = saved.get(channel) or f"{since:.6f}"
-    # 새 글만이 아니라 최근 24시간 글을 다시 받는다: 예전에 읽은 첫 글에 새 답글이 달렸는지 알려면 필요
-    window = oldest if float(oldest) < since else f"{since:.6f}"
-    messages = fetch(channel, token, window, opener=opener)
-    # 스레드: {첫 글 ts: 마지막으로 읽은 답글 ts}. 최근 24시간 안의 것만 기억한다
-    known = {t: seen for t, seen in saved.get(f"{channel}#threads", {}).items() if float(t) >= since}
+    recent = ((now or datetime.now(UTC)) - FIRST_LOOKBACK).timestamp()
+    oldest = saved.get(channel) or f"{recent:.6f}"
+    # 기본 조회는 최근 24시간과 아직 읽지 않은 글을 포함한다.
+    window = min(float(oldest), recent)
+    since = keep_since = recent
+    if history_floor is not None:
+        # 첫 조회의 커서는 선택한 시작일이다. 승인 때는 근거 원글부터 답글과 이후 대화를 확인한다.
+        keep_since = history_floor.timestamp()
+        window = keep_since if verified is not None else max(keep_since, window)
+        since = window
+    messages = fetch(channel, token, f"{window:.6f}", opener=opener, limit=limit)
+    # 승인 요청 한 건에서만 사용한다. 커서보다 오래된 원문도 이번 응답에 있어야 한다.
+    if verified is not None:
+        verified.update(key for m in messages if m.get("user") and (key := _message_id(m)))
+    # 정기 조회에서 빠진 이전 스레드도 승인 시 같은 답글을 새 글로 세지 않게 커서를 둔다.
+    # 특정 카드의 재확인 범위가 짧아져도 다른 카드의 답글 커서는 유지한다.
+    known = {t: seen for t, seen in saved.get(f"{channel}#threads", {}).items()
+             if verified is not None or float(t) >= keep_since}
     threads, replies = dict(known), []
     for m in messages:
         if not (m.get("reply_count") or m.get("thread_ts") == m["ts"]) or float(m["ts"]) < since:
-            continue  # 답글 없는 글, 24시간보다 오래된 스레드
+            continue  # 답글 없는 글, 이번 조회 범위보다 오래된 스레드
         seen = known.get(m["ts"], m["ts"])
         threads[m["ts"]] = seen
         # 고친 답글은 latest_reply가 그대로라, 최근 스레드는 답글을 매번 다시 받아 쓴·고친 시각으로 거른다
-        got = [r for r in fetch_replies(channel, token, m["ts"], m["ts"], opener=opener) if _stamp(r) > float(seen)]
+        replies_page = fetch_replies(channel, token, m["ts"], m["ts"], opener=opener, limit=limit)
+        if verified is not None:
+            verified.update(key for r in replies_page if r.get("user") and (key := _message_id(r)))
+        got = [r for r in replies_page if _stamp(r) > float(seen)]
         replies += got
         if got:
             threads[m["ts"]] = f"{max(_stamp(r) for r in got):.6f}"

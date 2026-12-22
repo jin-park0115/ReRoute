@@ -271,6 +271,14 @@ def add_item(state: TripState, fields: dict[str, Any], now: datetime) -> Result:
     """fields: name, at(ISO), duration_min(기본 60), opens·closes(선택). 새 id는 USR-n."""
     if not fields.get("name") or not fields.get("at"):
         return Result(False, "추가할 일정의 이름과 시각을 알려 주세요. 예: '내일 10시 카페 추가해줘'")
+    # 같은 건 맞추기 규칙(docs/schedule-sources-scenarios.md G)
+    from reroute.pipeline import booking_sync
+
+    at = _local(fields["at"], state)
+    found_dup = booking_sync.duplicate(fields["name"], at, state)
+    if found_dup and found_dup[0] == "same":
+        old = found_dup[1]
+        return Result(False, f"이미 있는 일정이에요: {old.display_name} {at:%m/%d %H:%M}. 새로 추가하지 않았어요.")
     n = 1 + sum(1 for i in state.items if i.id.startswith("USR-"))
     item = Item(id=f"USR-{n}", type="appointment", name=fields["name"], at=_local(fields["at"], state).isoformat(),
                 duration_min=fields.get("duration_min") or DEFAULT_MIN, location=fields.get("location"),
@@ -282,5 +290,7 @@ def add_item(state: TripState, fields: dict[str, Any], now: datetime) -> Result:
         return Result(False, error)
     copy.schedule_log = [*getattr(copy, "schedule_log", []), {"item_id": item.id, "before": None, "after": item.at}]
     note, risks = _risk_note(state, copy, item.id)
+    if found_dup:
+        note += booking_sync.duplicate_note(found_dup[1], state.tz)
     return Result(True, f"{item.name}: {_local(item.at, state):%m/%d %H:%M} 추가.{note}{warning_text(found)}", copy,
                   at_risk=risks, conflicts=found, risk_note=note)

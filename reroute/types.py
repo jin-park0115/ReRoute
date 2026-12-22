@@ -62,7 +62,8 @@ class Citation(BaseModel):
     quote: str  # 원문 그대로의 짧은 문구
 
 
-DraftKind = Literal["schedule_diff", "vendor_request", "late_notice", "hotel_notice", "flight_change_request"]
+DraftKind = Literal["schedule_diff", "vendor_request", "late_notice", "hotel_notice", "flight_change_request",
+                    "appointment_change"]
 
 
 class Draft(BaseModel):

@@ -35,23 +35,25 @@ def test_real_cached_model_stops_on_miss_without_network(monkeypatch, tmp_path):
 
 
 def test_claude_cached_model_stops_on_miss_without_network(monkeypatch, tmp_path):
-    """Claude 모델 이름이어도 cached는 녹화가 없으면 요청 전에 멈춘다."""
-    from langchain_anthropic import ChatAnthropic
+    """.env가 Claude여도 cached는 녹화 모델(루나) 이름으로 재생하고, 녹화가 없으면 요청 전에 멈춘다(12/20 루나 통일)."""
+    from langchain_openai import ChatOpenAI
 
     from reroute.agent import config
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.setattr(config, "MODEL_SMALL", "claude-sonnet-5-5")
 
     def no_network(*args, **kwargs):
         raise AssertionError("cached 모드에서 실제 모델 호출 시도")
 
-    monkeypatch.setattr(ChatAnthropic, "_generate", no_network)
+    monkeypatch.setattr(ChatOpenAI, "_generate", no_network)
     model = make_model("cached")
-    assert isinstance(model, ChatAnthropic) and model.model == "claude-sonnet-5-5"
+    assert isinstance(model, ChatOpenAI) and model.model_name == config.RECORDED_MODEL
     with pytest.raises(CacheMiss):
         model.invoke("녹화된 적 없는 질문 #40")
+
+
 
 def test_input_token_limit_ends_in_hold():
     # 첫 응답이 입력 토큰 상한을 넘겼다고 보고하면, 모델이 더 부르려 해도 두 번째 호출 전에 끝난다
