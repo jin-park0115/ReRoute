@@ -1776,7 +1776,9 @@ class SlackIn(BaseModel, extra="forbid"):
 def _check_slack_access(request: Request) -> None:
     if slack_source.live_enabled() and slack_source.deployed():
         # 실제 소유권은 _session → journey에서 Supabase 사용자와 여행을 모두 대조한다.
-        if not slack_oauth.allowed_origin(request.headers.get("origin")):
+        # 브라우저는 같은 사이트의 GET에 Origin을 붙이지 않는다. 다른 사이트의 요청에는 붙으므로 없는 GET만 받는다.
+        origin = request.headers.get("origin")
+        if not (origin is None and request.method == "GET") and not slack_oauth.allowed_origin(origin):
             raise HTTPException(403, "운영 ReRoute 화면에서 Slack을 연결해 주세요.")
         if not request.headers.get("X-Trip-Id") or not request.headers.get("Authorization"):
             raise HTTPException(401, "개인 여행을 열고 Slack을 연결해 주세요.")

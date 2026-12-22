@@ -229,6 +229,15 @@ def test_slack_public_oauth_per_user_trip_and_workspace(db, monkeypatch):
     assert ticket and a.post(watch, json={"action": "start", "value": ticket}).status_code == 412
     assert calls == ["oauth.v2.access", "users.conversations"] * 2
     assert "fixture-" not in str(db[0]) and "fixture-" not in str(trip(a))
+    # 브라우저는 같은 사이트의 GET에 Origin을 붙이지 않는다. 조회만 열고 나머지 확인은 그대로 둔다
+    del a.headers["Origin"]
+    assert a.get(watch).status_code == 200
+    assert a.get(watch, headers={"Origin": "https://evil.example"}).status_code == 403
+    assert a.get(watch, headers={"Authorization": ""}).status_code == 401
+    assert b.get(watch, headers={"X-Trip-Id": a.headers["X-Trip-Id"]}).status_code >= 400
+    assert a.post(watch, json={"action": "start", "value": ticket, "consent": True}).status_code == 403
+    assert a.post("/slack/groups").status_code == 403
+    a.headers["Origin"] = origin
     monkeypatch.delenv("REROUTE_SLACK_ORIGIN")
     assert a.post(path).status_code == 403
 
