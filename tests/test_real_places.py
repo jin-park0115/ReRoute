@@ -85,6 +85,53 @@ def test_ride_then_example_channel_then_meeting(monkeypatch, lookback, counts):
     assert [p.alternative_id for p in session["state"].proposals] == ["ALT-LIMO"]
 
 
+@pytest.mark.parametrize(("outcome", "slack_first", "pickup", "said"), [
+    ("confirmed", False, "2027-05-25T09:00:00+09:00", "09:00"),
+    ("confirmed", True, "2027-05-25T09:00:00+09:00", "09:00"),
+    ("declined", False, "2027-05-24T19:00:00+09:00", "다른 이동편이 없어요"),
+    ("declined", True, "2027-05-24T19:00:00+09:00", "다른 이동편이 없어요"),
+    ("timeout", True, "2027-05-24T19:00:00+09:00", "다른 이동편이 없어요"),  # 먼저 재생하면 22:00이 되어 20:45 약속은 못 바꾼다
+])
+def test_vendor_reply_with_example_channel(monkeypatch, outcome, slack_first, pickup, said):
+    """업체 회신과 Slack 합의가 둘 다 반영된다. 택시는 예산을 넘어 차선책으로 나오지 않는다."""
+    monkeypatch.setenv("REROUTE_SLACK_LIVE", "0")
+    monkeypatch.setenv("REROUTE_MODE", "cached")
+    monkeypatch.setattr(agent, "make_model", model)
+    monkeypatch.setattr(api.tools_read, "_RECORDS", {})
+    monkeypatch.setattr(slack_watch, "Thread", lambda **kw: SimpleNamespace(start=lambda: None))
+    with TestClient(api.app) as client:
+        assert client.post("/reset", json={"scenario_id": "S34"}).is_success
+        session = api._S
+
+        def item(key):
+            return next(i for i in client.get("/trip").json()["items"] if i["id"] == key)
+
+        def vendor():
+            body = {"request_id": item("CAR-1")["demo_request_id"], "outcome": outcome}
+            reply = client.post("/chat/demo-reply", json=body)
+            assert reply.is_success and said in reply.json()["reply"], reply.text
+            assert client.post("/chat/demo-reply", json=body).status_code == 404  # 같은 요청은 한 번만 재생한다
+
+        def channel():
+            client.post("/slack/watch", json={"action": "select", "value": "제주여행"})
+            ticket = client.get("/slack/watch").json()["ticket"]
+            assert client.post("/slack/watch", json={"action": "start", "value": ticket}).is_success
+            watch = session["slack_watch"]
+            for _ in range(4):
+                watch._read(watch.signal, watch.channel, session["state"], watch.started_at, watch.since)
+            notice, = client.get("/slack/watch").json()["notices"]
+            reply = client.post("/chat/confirm", json={"card_id": notice["card"]["card_id"], "ok": True})
+            assert reply.is_success and "22분 여유" in reply.json()["reply"], reply.text
+
+        assert "demo_request_id" not in item("CAR-1")
+        assert client.post("/approve", json={"proposal_id": session["state"].proposals[0].proposal_id}).is_success
+        assert item("CAR-1")["vendor_status"] == "waiting"
+        for step in (channel, vendor) if slack_first else (vendor, channel):
+            step()
+        assert (item("CAR-1")["vendor_status"], item("CAR-1")["pickup_at"]) == (outcome, pickup)
+        assert item("APT-1")["at"] == "2027-05-24T22:40:00+09:00"
+
+
 @pytest.mark.parametrize("changes", [
     {"alternatives": {}},
     {"alternatives": [{"id": "ALT-TAXI", "name": "택시", "cost": 38500, "transfers": 0}]},

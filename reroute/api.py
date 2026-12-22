@@ -150,6 +150,7 @@ async def trip_revision(request: Request, call_next):
 _ORIGINS = ("http://localhost:5173", "http://127.0.0.1:5173", "https://reroute-demo.vercel.app")
 app.add_middleware(CORSMiddleware, allow_origins=list(_ORIGINS),
                    allow_methods=["*"], allow_headers=["*"], expose_headers=["X-Trip-Revision"])
+DEMO_REPLY_SCENARIOS = ("S1", "S5", "S34")  # 렌터카 회신을 시연 기록으로 재생하는 예제
 _S: dict[str, Any] = {}  # scenario_id, mode, state, steps, seq, scenario_time, started
 _weather: weather_monitor.Monitor | None = None
 
@@ -849,7 +850,7 @@ def _user_event(s: dict, type_: str, **fields) -> Decision:
     if (type_ == "user_answer" and fields.get("field") == "traveler.checked_bag" and "instance_id" in s
             and previous_bag is None and s["state"].traveler.get("checked_bag") is not None):
         s["overrides"].add("checked_bag")
-    if decision.decision == "apply_approved" and s["scenario_id"] in ("S1", "S5"):
+    if decision.decision == "apply_approved" and s["scenario_id"] in DEMO_REPLY_SCENARIOS:
         for item in s["state"].items:
             if (item.id == "CAR-1" and getattr(item, "vendor_status", None) == "waiting"
                     and item.vendor_proposal_id == fields.get("proposal_ref") and not getattr(item, "vendor_history", None)):
@@ -1140,7 +1141,7 @@ def get_trip(request: Request, demo_key: str | None = DemoKey) -> dict:
 def _fallback_transport(s: dict, proposal, at: datetime) -> str:
     state = s["state"]
     notice = s["events"].get(proposal.source_event_id)
-    if not notice and s["scenario_id"] in ("S1", "S5"):
+    if not notice and s["scenario_id"] in DEMO_REPLY_SCENARIOS:
         _, events = load_scenario_inputs(s["scenario_id"])
         notice = next((e for e in events if e.event_id == proposal.source_event_id), None)
     if notice:
@@ -1163,7 +1164,7 @@ def demo_reply(request: Request, body: DemoReplyIn) -> JSONResponse:
         state = s["state"]
         car = next((i for i in state.items if i.id == "CAR-1" and i.type == "rental"
                     and getattr(i, "demo_request_id", None) == body.request_id), None)
-        if (s["scenario_id"] not in ("S1", "S5") or not car or getattr(car, "vendor_status", None) != "waiting"
+        if (s["scenario_id"] not in DEMO_REPLY_SCENARIOS or not car or getattr(car, "vendor_status", None) != "waiting"
                 or getattr(car, "vendor_history", None) or car.status == "cancelled"):
             raise HTTPException(404, "현재 대기 중인 시연 요청이 없어요.")
         proposal = next((p for p in state.proposals if p.proposal_id == car.vendor_proposal_id
