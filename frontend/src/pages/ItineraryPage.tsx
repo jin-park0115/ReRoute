@@ -1,6 +1,7 @@
 import { MapPin, Plus, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { FlightBooking } from '../components/flight/FlightBooking'
+import { flightNotices, flightStatus } from '../components/bookings/GmailNotice'
 import { airport, itemKind, VENDOR, rejectionSummary } from '../components/common/labels'
 import { BottomBar, type LineProps, type PageProps } from '../components/common/ui'
 import { ChevronDown } from 'lucide-react'
@@ -145,9 +146,12 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
   const applied = status === 'approved' ? c : null
   const meetings = v.items.filter(i => i.type === 'appointment' && i.status !== 'cancelled' && i.at && ride?.meeting_ids.includes(i.id))
   const rows: Row[] = []
+  const monitor = r.personalTrip?.gmail_monitor
+  const notice = monitor?.notice
+  const notices = flightNotices(monitor)
   // 새 도착보다 먼저 잡혀 있던 일정. 새 시각은 업체·상대와 정해야 하니 원래 시각에 취소선만 긋는다
   const missed = missedItems(v.items, v.arrivals)
-  const unchecked = needsNewTime(v.items, missed, !!v.impact, r.personalTrip?.gmail_monitor?.notice?.after)
+  const unchecked = needsNewTime(v.items, missed, !!v.impact, notice?.after)
 
   for (const i of v.items) {
     if (i.status === 'cancelled') continue
@@ -155,16 +159,17 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
     const late = unchecked.includes(i.id)
     const icon = itemKind(i.type, i.name).icon
     const warning = delayWarning(v, i)
+    const mailWarning = notice?.warnings?.[i.id]
     const at = i.at ?? i.pickup_at ?? i.checkin_until
     const deleteAction = canDelete && i.type === 'appointment' && (
       <button type="button" aria-label={i.name + ' 지우기'} onClick={() => setAsking(i.id)}
         className="-mr-2.5 grid size-11 flex-none place-items-center rounded-full text-mute"><Trash2 size={18} aria-hidden /></button>
     )
-    if (warning && at) {
+    if ((warning || mailWarning) && at) {
       rows.push({
-        key: i.id, at, icon, time: hhmm(at, tz), title: i.type === 'hotel' ? i.name + ' 체크인 마감' : i.name,
-        detail: warning === '이동 시간 확인 필요' ? i.location : '루티에서 다음 조치를 확인해 주세요.',
-        badge: { text: warning, tone: 'warn' },
+        key: i.id, at, icon, time: late ? old(at) : hhmm(at, tz), title: i.type === 'hotel' ? i.name + ' 체크인 마감' : i.name,
+        detail: mailWarning ?? (warning === '이동 시간 확인 필요' ? i.location : '루티에서 다음 조치를 확인해 주세요.'),
+        badge: { text: warning ?? '확인 필요', tone: 'warn' },
         action: deleteAction,
       })
     } else if (i.type === 'flight' && i.arrive) {
@@ -176,12 +181,15 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
           detail: t.airport_exit && `수하물 찾고 ${hhmm(t.airport_exit, tz)} 공항 출발` })
         continue
       }
-      const now = v.arrivals[i.id] ?? i.arrive
+      const matching = notices.find(n => n.flight_id ? n.flight_id === i.id : n.flight === i.flight)
+      const flightInfo = (!notice || matching) && flightStatus(monitor, matching)
+      const now = flightInfo ? i.arrive : matching?.after || v.arrivals[i.id] || i.arrive
       const exit = (i.id in t || (ride && i.id === v.flight?.id)) && t.airport_exit // 이동 계산은 늦어진 편 것이다
       rows.push({
         key: i.id, at: now, delayed: now !== i.arrive, icon, title: `${airport(i.location)}공항 도착`,
+        badge: flightInfo ? { text: '확인 필요', tone: 'warn' } : undefined,
         time: now !== i.arrive ? <>{old(i.arrive)} {hhmm(now, tz)}</> : hhmm(now, tz),
-        detail: exit ? `수하물 찾고 ${hhmm(exit, tz)} 공항 출발` : `${i.flight}`,
+        detail: flightInfo ? `${flightInfo} · 예약 기준 시각` : exit ? `수하물 찾고 ${hhmm(exit, tz)} 공항 출발` : `${i.flight}`,
       })
     } else if (i.type === 'rental' && i.pickup_at) {
       const moved = t[i.id] && (risk || i.vendor_status) && i.status !== 'rescheduled'

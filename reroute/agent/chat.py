@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, create_model
 
-from reroute.agent import agent, tools_read
+from reroute.agent import agent, gmail_priority, tools_read
 from reroute.agent.cache import CacheMiss
 from reroute.agent.chat_extract_fix import checked_bag, delay_minutes
 from reroute.agent.chat_impact import baggage_pickup, hotel_slack, rental_status
@@ -547,6 +547,15 @@ def status_text(state: TripState, item_id: str | None, news: dict | None = None)
     base = _item_status(state, item_id)
     if not news:
         return base
+    if flights := news.get("flights"):
+        # 다른 편의 정시 복귀로 문의한 일정의 경고를 덮지 않는다.
+        targeted = next((n for n in flights if item_id and item_id == n.get("flight_id")), None)
+        if item_id and not targeted:
+            targeted = next((n for n in flights if item_id in n.get("warnings", {}) or item_id in n.get("at_risk", [])), None)
+        if item_id and not targeted:
+            targeted = next((n for n in flights if gmail_priority.related(state, n, item_id)), None)
+        news = targeted or next((n for n in flights if n.get("cancelled") or n.get("unclear")
+                                 or n.get("warnings") or n.get("at_risk")), news)
     item = next((i for i in state.items if i.id == item_id), None) or next((i for i in state.items if i.type == "rental"), None)
     if news.get("cancelled"):
         head = f"{news['flight']}편 결항 소식을 받았어요. 대체 항공편과 이후 일정을 확인해 주세요."
@@ -560,6 +569,19 @@ def status_text(state: TripState, item_id: str | None, news: dict | None = None)
     if item is not None and (item.id == news["flight_id"] if news.get("flight_id")
                              else getattr(item, "flight", None) == news["flight"]):
         base = f"{news['flight']} 예약은 취소되지 않았어요."  # '바뀌었어요' 뒤에 '예약대로'가 붙으면 서로 어긋나 보인다
+    if news["before"] == news["after"]:
+        head = f"{news['flight']} 도착이 예약 시각 {after}(으)로 돌아왔어요."
+    if news.get("unknown") and item and item.status == "booked" and item.type in ("appointment", "ticket", "hotel"):
+        if item.id in news.get("warnings", {}):
+            base = f"{item.display_name} 예약은 그대로예요. 변경이 필요하면 업체에 확인해 주세요."
+        elif gmail_priority.related(state, news, item.id):
+            base = f"{item.display_name} 예약은 그대로예요. 제시간에 도착할 수 있을지는 확인이 필요해요."
+    if warnings := news.get("warnings"):
+        affected = [f"{i.display_name}({warnings[i.id]})" for i in state.items if i.id in warnings]
+        if item and item.type == "rental" and (detail := rental_status(state, item, news)):
+            base = detail.text
+        missing = " 나머지 일정은 영향을 아직 확인하지 못했어요." if news.get("unknown") else ""
+        return f"{head} 확인할 일정은 {', '.join(affected)}이에요.{missing}\n{base}"
     live = {i.id: i for i in state.items if i.status in ("booked", "at_risk") and not getattr(i, "chat_edited", False)}
     risk = [live[i] for i in news["at_risk"] if i in live]
     pickup = rental_status(state, item, news) if item and item.type == "rental" and item.id in live else None

@@ -243,8 +243,10 @@ export interface WeatherPanelStatus {
     next_check: string | null
     peak_pct: number | null
     advice: WeatherAdvice | null
+    unclear?: boolean // 야외인지 몰라 루티가 물을 일정
     recommend?: WeatherRecommend // 구버전 서버에는 없다
   }[]
+  asks?: string[] // 야외인데 지역을 몰라 루티가 물을 일정. 구버전 서버에는 없다
   history: { event_id: string; at: string; reason: string; body: string }[]
 }
 export interface TaxiEstimate {
@@ -267,8 +269,17 @@ export interface TaxiEstimate {
 
 export interface GmailWatch { status: 'off' | 'active' | 'retry' | 'reconnect' | 'unavailable'; version?: string; until?: number }
 
+interface GmailFlightNotice {
+  flight: string; flight_id?: string; priority?: string; cancelled?: boolean; unclear?: boolean
+  before?: string; after?: string; warnings?: Record<string, string>
+}
+
 export interface ServerTrip extends Snapshot {
-  gmail_monitor?: { missing: string[]; watch?: GmailWatch; notice?: { flight: string; priority?: string; cancelled?: boolean; unclear?: boolean; before?: string; after?: string }; error?: 'reconnect' | 'unavailable' }
+  gmail_monitor?: {
+    missing: string[]; watch?: GmailWatch; checking?: boolean; error?: 'reconnect' | 'unavailable'
+    notice?: GmailFlightNotice
+    notices?: GmailFlightNotice[]
+  }
   taxi_airports?: Record<string, string>
   has_place_taxi?: boolean
   airport_taxi?: TaxiEstimate

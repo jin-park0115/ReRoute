@@ -409,7 +409,8 @@ export async function chooseTrip(target: TripSummary | string) {
 }
 
 export const readWeather = () => call<WeatherPanelStatus>('/weather/watch')
-export const watchWeather = (action: 'start' | 'stop', item_id: string, area: string, trip_key: string) =>
+export type WeatherAnswer = 'start' | 'outdoor' | 'indoor'
+export const watchWeather = (action: WeatherAnswer, item_id: string, area: string, trip_key: string) =>
   call<WeatherPanelStatus>('/weather/watch', postBody({ action, item_id, area, trip_key }))
 export type WeatherAsk = 'initial' | 'retry' | 'dismiss'
 /** 추천 계산은 20~40초 걸릴 수 있어 60초를 기다린다. 409 본문에는 상태가 없어 오류로 알린다 */

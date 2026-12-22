@@ -150,6 +150,7 @@ async def trip_revision(request: Request, call_next):
 _ORIGINS = ("http://localhost:5173", "http://127.0.0.1:5173", "https://reroute-demo.vercel.app")
 app.add_middleware(CORSMiddleware, allow_origins=list(_ORIGINS),
                    allow_methods=["*"], allow_headers=["*"], expose_headers=["X-Trip-Revision"])
+DEMO_REPLY_SCENARIOS = ("S1", "S5", "S34")  # 렌터카 회신을 시연 기록으로 재생하는 예제
 _S: dict[str, Any] = {}  # scenario_id, mode, state, steps, seq, scenario_time, started
 _weather: weather_monitor.Monitor | None = None
 
@@ -373,7 +374,8 @@ def _process(s: dict, event: Event, *, personal=False, saved_plan=None) -> Decis
                             "decision": d.decision, "reason": d.reason, "tool_calls": d.tool_calls,
                             "llm_calls": d.llm_calls, "body": event.body, "shown": shown(state, event, d)})
             del history[:-24]
-        if (d.decision == "intervene" and d.weather and "chat" in s and not s.get("restoring")
+        # 실시간 예보는 추천 카드가 대신한다. 같은 내용을 대화 글로 또 남기지 않는다
+        if (d.decision == "intervene" and d.weather and "chat" in s and not s.get("restoring") and not getattr(event, "weather_item", None)
                 and not (s["chat"] and s["chat"][-1].get("card"))):
             items = {i.id: i for i in state.items}
             open_names = [a.name for a in d.weather if a.item_id in items
@@ -633,6 +635,9 @@ def _initialize(s: dict, scenario_id: str, demo_key: str | None, memory: trip_me
         state.traveler.pop("food_taste", None)
     else:
         state, events = load_scenario_inputs(scenario_id)
+        # 승인 뒤의 Slack 대화는 여기서 처리하지 않고, 화면에서 예제 채널 감지를 시작하면 차례로 들려준다(S34)
+        answered = next((i for i, e in enumerate(events) if e.source == "user"), len(events))
+        s["slack_talk"] = tuple(e for e in events[answered:] if e.source == "slack")
     if archive:
         try:
             archive.restore(state)
@@ -809,6 +814,8 @@ def _session_body(request: Request, demo_key: str | None, reset_id: str | None =
             if s.pop("refresh_preferences", False):
                 _refresh_preferences(s)
             if s.get("gmail") and not s.get("finished_at"):
+                if poll:
+                    s["gmail_checked"] = not getattr(request.state, "gmail_error", None)
                 if watch:
                     s["gmail_watch"] = watch
                 else:
@@ -846,24 +853,25 @@ def _user_event(s: dict, type_: str, **fields) -> Decision:
     if (type_ == "user_answer" and fields.get("field") == "traveler.checked_bag" and "instance_id" in s
             and previous_bag is None and s["state"].traveler.get("checked_bag") is not None):
         s["overrides"].add("checked_bag")
-    if decision.decision == "apply_approved" and s["scenario_id"] in ("S1", "S5"):
+    if decision.decision == "apply_approved" and s["scenario_id"] in DEMO_REPLY_SCENARIOS:
+        proposal = find_proposal(s["state"], event.proposal_ref)  # 화면은 "first_proposal"을 보낸다
         for item in s["state"].items:
             if (item.id == "CAR-1" and getattr(item, "vendor_status", None) == "waiting"
-                    and item.vendor_proposal_id == fields.get("proposal_ref") and not getattr(item, "vendor_history", None)):
+                    and item.vendor_proposal_id == proposal.proposal_id and not getattr(item, "vendor_history", None)):
                 # 로컬 시연은 초기화 뒤 제안 ID가 같을 수 있어 요청마다 별도 ID를 쓴다.
                 item.demo_request_id = uuid.uuid4().hex
     return decision
 
 
 def _weather_panel(s: dict) -> dict:
-    """감시 상태에 일정별 추천을 붙인다. 분명한 야외 일정은 여기서 자동으로 감시에 넣는다."""
+    """감시 상태에 일정별 추천을 붙인다. 감시할 일정은 여기서 자동으로 넣는다."""
     if weather_monitor.auto(s) and _weather is not None:
         _weather.wake.set()
     data, picks = weather_monitor.panel(s), s.setdefault("weather_picks", {})
     items = {i.id: i for i in s["state"].items}
     for row in data["watches"]:
         item, advice = items[row["item_id"]], row["advice"]
-        if row["status"] != "ok" or not advice:
+        if row["status"] != "ok" or not advice or row["unclear"]:  # 야외인지 답하기 전에는 추천하지 않는다
             row["recommend"] = {"key": "", "status": "none", "card": None}
             continue
         # 예보 숫자만 조금 바뀌면 닫은 추천을 다시 띄우지 않는다. 위험 종류·이동 보류·대안 시각이 달라지면 새 추천이다
@@ -901,6 +909,65 @@ def _unclear_flight(s: dict, event: Event) -> bool:
     return bool(flight and "gmail_chains" in s and flight.id in s["gmail_chains"].unclear)
 
 
+def _flight_updates(s):
+    """같은 예약의 최신 유효 소식만 남긴다. 공항 공지도 해당 편의 메일만 대체한다."""
+    seen = set()
+    for step in reversed(s["steps"]):
+        if not step.get("news") or step["decision"] == "silent_duplicate":
+            continue
+        e = step.get("event", {})
+        if e.get("source") not in ("email", "kac"):
+            continue
+        event = Event.model_validate(e)
+        if event.event_id.endswith(_CHECK) and not _unclear_flight(s, event):
+            continue
+        flight = resolve_flight(s["state"], event)
+        if not flight or flight.id in seen:
+            continue
+        seen.add(flight.id)
+        news = dict(step["news"])
+        if event.source == "email" and not news.get("unclear"):
+            news["flight_id"] = flight.id
+            if news.get("before"):
+                news["before"] = parse_aware(flight.arrive).isoformat()
+            news["warnings"] = gmail_priority.warnings(s["state"], flight, news)
+        elif sum(getattr(i, "flight", None) == event.flight for i in s["state"].items) > 1:
+            news["flight_id"] = flight.id
+        elif news.get("unclear"):
+            # 복원한 내부 기록에 ID가 있어도 단일 편명의 확인 필요 응답 형식은 유지한다.
+            news.pop("flight_id", None)
+        yield event, news
+
+
+def _gmail_notices(s, monitor):
+    notices = []
+    for event, notice in _flight_updates(s):
+        if event.source != "email":
+            continue
+        if saved := s.get("gmail_priorities", {}).get(event.source_record_id):
+            summary, plan = saved
+            if context := gmail_priority.inputs(summary, s["state"], {"pass": True}):
+                notice["priority"] = gmail_priority.advice(context, plan)
+        notices.append(notice)
+    if notices:
+        monitor["notice"] = notices[0]
+    if len(notices) > 1:
+        # 기존 화면에는 모든 일정 경고를, 편별 안내에는 그 편의 근거만 준다.
+        warnings = {k: v for n in reversed(notices) for k, v in n.get("warnings", {}).items()}
+        monitor.update(notices=notices, notice={**notices[0], "warnings": warnings})
+
+
+def _chat_news(s):
+    if s.get("gmail") and "instance_id" in s:
+        updates = [news for _, news in _flight_updates(s)]
+        if len(updates) > 1:
+            return {**updates[0], "flights": updates}
+        return updates[0] if updates else None
+    return next((step["news"] for step in reversed(s["steps"]) if "news" in step
+                 and (not step.get("event", {}).get("event_id", "").endswith(_CHECK)
+                      or _unclear_flight(s, Event.model_validate(step["event"])))), None)
+
+
 def _trip(s: dict) -> dict:
     state = s["state"]
     extra = {}
@@ -912,25 +979,13 @@ def _trip(s: dict) -> dict:
         end = s.get("finished_at")
         if s.get("gmail") and not end:
             extra["gmail_monitor"] = {"missing": personal_gmail.missing_info(state)}
-            if gmail_watch.enabled() and any(i.type == "flight" and i.status != "cancelled" for i in state.items):
+            watch = s.get("gmail_watch", {})
+            has_flight = any(i.type == "flight" and i.status != "cancelled" for i in state.items)
+            if has_flight and not s.get("gmail_checked") and not watch.get("checked"):
+                extra["gmail_monitor"]["checking"] = True
+            if has_flight and gmail_watch.enabled():
                 extra["gmail_monitor"]["watch"] = s.get("gmail_watch", {"status": "off"})
-            for step in reversed(s["steps"]):
-                e = step.get("event", {})
-                if e.get("event_id", "").endswith(_CHECK) and not _unclear_flight(s, Event.model_validate(e)):
-                    continue
-                if e.get("source") in ("email", "kac") and step.get("news"):
-                    if e["source"] == "email" and step["decision"] != "silent_duplicate":
-                        notice = dict(step["news"])
-                        # 연속 공지의 before는 직전 공지 시각이다. 화면은 예약한 도착 시각과 비교한다
-                        if notice.get("before") and (flight := resolve_flight(state, Event.model_validate(e))):
-                            notice["before"] = parse_aware(flight.arrive).isoformat()
-                        if saved := s.get("gmail_priorities", {}).get(e["source_record_id"]):
-                            event, plan = saved
-                            # 모델을 부르지 않았거나(시연·한도) 실패해도 이미 지나는 일정은 알린다
-                            if context := gmail_priority.inputs(event, state, {"pass": True}):
-                                notice["priority"] = gmail_priority.advice(context, plan)
-                        extra["gmail_monitor"]["notice"] = notice
-                    break
+            _gmail_notices(s, extra["gmail_monitor"])
         extra.update(instance_id=s["instance_id"], options=trip_memory.Memory.capture(state).options,
                      label=trip_history.Itinerary.capture(s).label,
                      expires_at=(end + trip_history.RETENTION).isoformat() if end else None,
@@ -1137,7 +1192,7 @@ def get_trip(request: Request, demo_key: str | None = DemoKey) -> dict:
 def _fallback_transport(s: dict, proposal, at: datetime) -> str:
     state = s["state"]
     notice = s["events"].get(proposal.source_event_id)
-    if not notice and s["scenario_id"] in ("S1", "S5"):
+    if not notice and s["scenario_id"] in DEMO_REPLY_SCENARIOS:
         _, events = load_scenario_inputs(s["scenario_id"])
         notice = next((e for e in events if e.event_id == proposal.source_event_id), None)
     if notice:
@@ -1160,7 +1215,7 @@ def demo_reply(request: Request, body: DemoReplyIn) -> JSONResponse:
         state = s["state"]
         car = next((i for i in state.items if i.id == "CAR-1" and i.type == "rental"
                     and getattr(i, "demo_request_id", None) == body.request_id), None)
-        if (s["scenario_id"] not in ("S1", "S5") or not car or getattr(car, "vendor_status", None) != "waiting"
+        if (s["scenario_id"] not in DEMO_REPLY_SCENARIOS or not car or getattr(car, "vendor_status", None) != "waiting"
                 or getattr(car, "vendor_history", None) or car.status == "cancelled"):
             raise HTTPException(404, "현재 대기 중인 시연 요청이 없어요.")
         proposal = next((p for p in state.proposals if p.proposal_id == car.vendor_proposal_id
@@ -1191,7 +1246,7 @@ def demo_reply(request: Request, body: DemoReplyIn) -> JSONResponse:
 
 
 class WeatherIn(BaseModel, extra="forbid"):
-    action: Literal["start", "stop"]
+    action: Literal["start", "outdoor", "indoor"]  # 루티의 질문에 대한 답: 지역(start), 야외인지 실내인지. 끄기는 없다
     item_id: str
     area: str = ""
     trip_key: str | None = None
@@ -1213,24 +1268,16 @@ def post_weather_watch(request: Request, body: WeatherIn):
     with _session(request, None, require_open=True) as s:
         if body.trip_key and body.trip_key != (s.get("instance_id") or s["state"].trip_id):
             raise HTTPException(412, "여행이 바뀌었어요. 현재 여행의 일정을 다시 확인해 주세요.")
-        if body.action == "stop":
-            weather_monitor.stop(s, body.item_id)
-            _weather_off(s, body.item_id, True)
-        else:
-            try:
+        try:
+            if body.action == "start":
                 weather_monitor.start(s, body.item_id, body.area, weather_monitor.clock())
-            except ValueError as exc:
-                raise HTTPException(422, str(exc)) from None
-            _weather_off(s, body.item_id, False)
+            else:
+                weather_monitor.answer(s, body.item_id, body.action == "outdoor")
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
         result = _weather_panel(s)
     monitor.wake.set()
     return result
-
-
-def _weather_off(s: dict, item_id: str, off: bool) -> None:
-    for item in s["state"].items:
-        if item.id == item_id and (off or hasattr(item, "weather_off")):
-            item.weather_off = off
 
 
 class RecommendIn(BaseModel, extra="forbid"):
@@ -1848,7 +1895,7 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
             last_id = s["chat"][-1]["id"] if s["chat"] else None
             context = previous[1] if previous and previous[0] == last_id else None
             query = chat.preview_followup(body.text, context, s["state"])
-            news = next((step["news"] for step in reversed(s["steps"]) if "news" in step), None)
+            news = _chat_news(s)
             cards = active_booking_cards(s["state"], s["steps"])
             tried = (routie.turn(s, query, _now(s), mode, reserve, news, cards, held=held)
                      if use_agent else None)
@@ -2155,12 +2202,7 @@ def _shown(s: dict, state: TripState, event: Event, d: Decision) -> dict:
     explicit = ({*s["shared"], *s["overrides"]} if "shared" in s  # 불러오는 중에는 instance_id가 아직 없다
                 else {row["name"] for row in getattr(state, "options_log", [])})
     why = first_pick.explain(state, d, explicit)
-    data = shown(state, event, d)
-    rides = {a["id"]: a for a in state.alternatives if a.get("route")}
-    for row in data["alternatives"]:
-        if ride := rides.get(row["id"]):  # 화면이 예제 이름과 소요 시간으로 채우지 않게
-            row.update(name=ride["name"], travel_min=ride["travel_min"])
-    return {**data, **({"why": why} if why else {})}
+    return {**shown(state, event, d), **({"why": why} if why else {})}
 
 
 def _taste(state) -> dict:
@@ -2394,11 +2436,11 @@ class GmailIn(BaseModel):
     token: GmailToken
 
 
-def _gmail_owner(request: Request) -> uuid.UUID:
+def _gmail_store(request: Request) -> trip_memory.Store:
     store = trip_memory.connect(request)
     if not store:
         raise HTTPException(404, "개인 여행에서만 Gmail을 연결해요.")
-    return store.owner
+    return store
 
 
 @app.post("/gmail/session")
@@ -2406,7 +2448,10 @@ def open_gmail(request: Request, body: GmailIn, response: Response) -> dict:
     """Google 동의 직후 화면이 한 번 넘긴 토큰을 서버에 두고, 브라우저에는 세션 쿠키만 준다.
     메일함 주인 확인은 Gmail을 읽을 때마다 한다(personal_gmail.inbox)."""
     gmail_session.close(request.cookies.get(gmail_session.COOKIE))
-    sid, until = gmail_session.open_session(_gmail_owner(request), body.token)
+    store = _gmail_store(request)
+    sid, until = gmail_session.open_session(store.owner, body.token)
+    with _LOCK:
+        trip_memory.reset_gmail_poll(store)
     response.set_cookie(gmail_session.COOKIE, sid, max_age=gmail_session.TTL, httponly=True, secure=True,
                         samesite="strict", path="/")
     return {"expires_at": int(until * 1000)}
@@ -2415,7 +2460,7 @@ def open_gmail(request: Request, body: GmailIn, response: Response) -> dict:
 @app.get("/gmail/session")
 def gmail_status(request: Request) -> dict:
     """연결돼 있으면 끝나는 시각(ms). 새로고침해도 늘리지 않는다"""
-    found = gmail_session.lookup(request.cookies.get(gmail_session.COOKIE), _gmail_owner(request))
+    found = gmail_session.lookup(request.cookies.get(gmail_session.COOKIE), _gmail_store(request).owner)
     return {"expires_at": int(found[1] * 1000) if found else 0}
 
 
