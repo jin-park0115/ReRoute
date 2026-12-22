@@ -128,8 +128,10 @@ export function TravelMemory({ trip, go, onSaved }: {
             {field('checked_bag', '위탁 수하물', common ? [[true, '있음'], [false, '없음']] : [[true, '있음'], [false, '없음'], [null, '모름']])}
             {field('heavy_luggage', '무거운 짐', [[true, '있음'], [false, '없음']])}
           </details>
-          {common && <div className={group}>
+          {!common && <div className={group}>
             <a className={row + ' text-link'} href="?view=onboarding">여행 취향 다시 고르기<ChevronRight size={18} aria-hidden /></a>
+          </div>}
+          {common && <div className={group}>
             <button className={row + ' w-full text-warn disabled:opacity-40'} disabled={dirty || !Object.keys(base).length}
               onClick={() => run(() => saveCommon({}, trip.shared_revision ?? -1),
                 '기본 여행 취향을 초기화할까요? 여행마다 따로 정한 값과 대화는 남아요.')}>기본 취향 초기화</button>

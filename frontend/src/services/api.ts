@@ -4,7 +4,7 @@ import { authHeaders, forget, personal, readSession, remember, withTripScope, ty
 import { forgetGmail } from './googleAuth'
 import type { OptionName, Traveler } from './onboarding'
 import { loadPeriod, periodQuery } from './tripPeriod'
-import type { BookingRecord, GmailWatch, Proposal, Run, RunLogLine, ServerStep, ServerTrip, Step, TripEvent, WeatherPanelStatus } from '../types/records'
+import type { BookingRecord, GmailWatch, PlaceCategory, PlaceRecommendations, Proposal, Run, RunLogLine, ServerStep, ServerTrip, Step, TripEvent, WeatherPanelStatus } from '../types/records'
 
 export const API_URL = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '')
 
@@ -471,11 +471,15 @@ export async function actOnServer(event: TripEvent): Promise<ServerTrip> {
 
 export const setOption = async (name: OptionName, value: unknown) =>
   (await call<{ traveler: Traveler }>('/options', postBody({ name, value }))).traveler
-export const finishOnboarding = (options?: Traveler, shared_revision?: number) =>
-  call<OnboardingTrip>('/onboarding/done', postBody(options ? { options, shared_revision } : {}))
+export const finishOnboarding = (options?: Traveler) =>
+  call<OnboardingTrip>('/onboarding/done', postBody(options ? { options } : {}))
 export const followCommon = (name: string) => call<OnboardingTrip>('/options/' + name, { method: 'DELETE' })
 /** 직접 추가(#167). at은 여행지 시각(2027-05-25T10:00) */
-export const addItem = (name: string, at: string) => call<{ message: string; trip: OnboardingTrip }>('/items', postBody({ name, at }))
+export const addItem = (name: string, at: string, place_id?: string, near?: string) =>
+  call<{ message: string; trip: OnboardingTrip }>('/items', postBody(place_id ? { name, at, place_id, ...(near && { near }) } : { name, at }))
+/** 장소 추천(#297). at은 YYYY-MM-DDTHH:MM, 종류를 안 고르면 category 없이. near는 직접 쓴 지역 */
+export const getPlaceRecommendations = (at: string, category?: PlaceCategory, near?: string) =>
+  call<PlaceRecommendations>('/places/recommendations?' + new URLSearchParams({ at, ...(category && { category }), ...(near && { near }) }))
 
 export type MapChoice = { label: string; point: { latitude: number; longitude: number } }
 export type MapLocationsResult = Record<string, { choices?: MapChoice[]; automatic?: boolean; maps_query?: string }>

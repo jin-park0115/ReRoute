@@ -57,7 +57,7 @@ def test_other_preview_does_not_add_hotel_estimate(ask):
 
 
 @pytest.mark.parametrize("minutes,expected", [
-    (3, "지각 위험이 있어요"),
+    (3, "20:48에는 갈 수 없어요"),
     (5, "약속까지 0분"),
     (40, "약속까지 35분"),
 ])
