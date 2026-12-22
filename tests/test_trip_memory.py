@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 from collections import OrderedDict
+from copy import deepcopy
 from datetime import datetime, timedelta
 from email.message import EmailMessage
 from urllib.parse import parse_qs, urlsplit
@@ -137,7 +138,12 @@ def db(monkeypatch, gmail_inbox):
                 raise httpx.ConnectError("private failure")
             if flags["conflict"] or params["revision"] != f"eq.{row['revision']}":
                 return httpx.Response(200, json=[])
-            if set(json) != {"slack_plan_writer"}:
+            if set(json) == {"itinerary"}:  # 버전을 올리지 않는 저장은 알린 메일 기록만 바꾼다
+                old, new = (deepcopy(i) for i in (row["itinerary"], json["itinerary"]))
+                for i in (old, new):
+                    (i.get("bookings") or {}).pop("told", None)
+                assert {**old, "bookings": old.get("bookings") or {"sources": {}, "declined": []}} == new
+            elif set(json) != {"slack_plan_writer"}:
                 assert json["revision"] == row["revision"] + 1
             row.update(json)
         return httpx.Response(200, json=[row])
@@ -858,7 +864,7 @@ def personal_inbox(monkeypatch, db):
             msg.replace_header("Subject", "렌터카 예약 확정")
             msg.set_content("지점: 새렌터카\n인수: 2027년 1월 15일 11:40\n" + db[1]["rental"])
         return httpx.Response(200, json={"raw": base64.urlsafe_b64encode(msg.as_bytes()).decode(),
-                                         "internalDate": "1797811200000"})
+                                         "internalDate": db[1].get("received", "1797811200000")})
 
     monkeypatch.setattr(httpx, "Client", lambda **kw: client(transport=httpx.MockTransport(respond), **kw))
     monkeypatch.setattr(api.personal_gmail.gmail, "load_senders", lambda: {"air@example.test": {"label": "항공사"}})
@@ -1060,6 +1066,49 @@ def test_booking_record_is_saved_with_the_trip_and_survives_restart(db, personal
     b = start("B")
     trip(b)
     assert all("bookings" not in (row["itinerary"] or {}) for key, row in rows.items() if key != uid)
+
+
+@pytest.mark.parametrize("failure", [None, "fail", "conflict"])
+def test_unread_mail_notice_from_get_is_not_repeated_after_restart(db, personal_inbox, failure):
+    """조회만 하고 서버가 다시 켜져도 같은 안내를 되풀이하지 않는다. 여행 버전은 그대로라 떠 있던 카드 승인을 막지 않는다."""
+    rows, flags = db
+    c = start()
+    gmail(c, "fake-A")
+    dates = {"start": "2027-01-15", "end": "2027-01-16"}
+    selected = {card["id"]: {} for card in c.get("/bookings", params=dates).json()["cards"]}
+    uid = c.headers["X-Trip-Id"] = c.post("/trip", json={"selected": selected, **dates}).json()["instance_id"]
+    flags.update(delay="RR901편 일정이 바뀌었습니다. 첨부 파일을 확인하세요.",
+                 received=str(int((datetime.now().timestamp() + 60) * 1000)))
+    before = deepcopy(rows[uid])
+
+    def told(view):
+        return [m["text"] for m in view["chat"] if "자동으로 읽지 못했어요" in m["text"]]
+
+    def poll():
+        for s in trip_memory._active.values():
+            s["gmail_next_poll"] = 0
+        return c.get("/trip")
+
+    if failure:  # 기록을 못 남겨도 조회는 되고, 다음 조회 때 다시 남긴다
+        flags[failure] = True
+        response = poll()
+        assert response.status_code == 200 and len(told(response.json())) == 1
+        assert "bookings" not in rows[uid]["itinerary"]
+        flags[failure] = False
+    response = poll()
+    assert len(told(response.json())) == 1
+    assert rows[uid]["revision"] == before["revision"] == int(response.headers["X-Trip-Revision"])
+    saved = rows[uid]["itinerary"]
+    assert len(saved["bookings"]["told"]) == 1 and "첨부 파일" not in str(rows)
+    assert {k: v for k, v in saved.items() if k != "bookings"} == before["itinerary"]
+    assert rows[uid]["memory"] == before["memory"]
+
+    trip_memory._active.clear()  # 조회 직후 재시작
+    trip(c)
+    assert not told(poll().json()) and not told(poll().json())
+    # 조회 전에 화면이 받은 버전으로도 쓰기가 된다
+    c.headers["X-Trip-Revision"] = str(before["revision"])
+    assert c.post("/chat", json={"text": "안녕"}).status_code == 200
 
 
 def test_gmail_session_survives_server_restart(db, personal_inbox, monkeypatch):

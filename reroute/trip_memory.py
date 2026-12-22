@@ -223,6 +223,17 @@ class Store:
     def save(self, row: TripRow, changes) -> TripRow:
         return self._row("PATCH", row.id, row.revision, json={"revision": row.revision + 1, **changes})
 
+    def save_told(self, row: TripRow, session) -> TripRow:
+        """조회에서 띄운 '메일을 못 읽었어요' 안내의 기록만 저장된 일정에 더한다(재시작 뒤 같은 안내를 되풀이하지 않게).
+        버전은 조건으로만 쓰고 올리지 않아, 화면에 떠 있던 카드의 승인을 막지 않는다. 조회의 다른 변화는 저장하지 않는다."""
+        itinerary = history.with_told(row.itinerary, session)
+        if itinerary is None:
+            return row
+        try:
+            return self._row("PATCH", row.id, row.revision, json={"itinerary": itinerary.model_dump(mode="json")})
+        except HTTPException:
+            return row  # 기록을 못 남겨도 조회는 막지 않는다. 다음 조회 때 다시 저장한다
+
     def open_plans(self, row: TripRow):
         """소유자 인증으로 감지 한 건의 쓰기 권한만 발급한다. JWT와 Store를 작업에 넘기지 않는다."""
         secret = secrets.token_hex(32)
@@ -471,6 +482,8 @@ def journey(store: Store, request: Request, reset_id: str | None = None, initial
             if changes := session.pop("onboarding_changes", None):
                 row = store.save_onboarding(row, after["memory"], changes)
             else:
+                if request.method == "GET" and not row.finished_at and row.itinerary:
+                    row = store.save_told(row, session)
                 if writing and after != before:
                     if row.finished_at:
                         row = store.save(row, {"chat_log": []})

@@ -48,7 +48,7 @@
     "item_type": "rental",    // flight | rental | hotel | ticket | event
     "title": "바른렌터카 제주공항점",
     "at": "2027-05-24T18:00:00+09:00",            // 소식이 말한 대표 시각 (없을 수 있다)
-    "observed_at": "2027-05-24T11:00:00+09:00",   // 출처가 말한 시각(메일 발송 시각). 받은 순서가 아니다
+    "observed_at": "2027-05-24T11:00:00+09:00",   // 출처가 말한 시각(메일 발송 시각, 개인 Gmail은 메일함 수신 시각 internalDate). 처리한 순서가 아니다
     "event_id": "EVT-M2",
     "source": "email",        // email | vendor_reply
     "reservation_id": null, "flight": null, "new_flight": null, "location": null,
@@ -453,7 +453,7 @@ C4의 앞말(먼저 맞는 것):
 | `old`가 `cancel`이고, `new`가 update·same_item·restore이며 그 소식이 booking이고 두 예약번호가 다름 | `old`를 닫고, `new.extra.old_ref` = old의 예약번호, `new` 문구 끝에 9.REF2를 붙인다 (H2) |
 | 그 밖 | `old`를 닫는다(`close_cards`). 예전 카드를 승인해 옛 값이 들어가지 않게 (H1) |
 
-**서버를 다시 켜도 남는 것** (`trip_history.BookingMemory`). 개인 여행은 `provenance`, `declined_keys`(최근 100개), R6으로 알린 메일(최근 100개)을 `trip_memory.itinerary.bookings`에 함께 저장한다. 메일 제목·본문은 저장하지 않고, 예약번호와 열쇠는 해시로만 남긴다. `pending_cards`와 `seen_event_ids`는 저장하지 않는다. 다시 열면 최근 메일을 처음부터 다시 읽으므로 답하지 않은 카드는 다시 뜨고, 이미 답한 내용은 저장한 기록이 막는다. 메일만 받고 아무것도 바꾸지 않은 요청은 저장하지 않으므로, 카드 없이 합친 기록(merge)은 다음에 사용자가 무언가를 바꿀 때 함께 저장된다.
+**서버를 다시 켜도 남는 것** (`trip_history.BookingMemory`). 개인 여행은 `provenance`, `declined_keys`(최근 100개), R6으로 알린 메일(최근 100개)을 `trip_memory.itinerary.bookings`에 함께 저장한다. 메일 제목·본문은 저장하지 않고, 예약번호와 열쇠는 해시로만 남긴다. `pending_cards`와 `seen_event_ids`는 저장하지 않는다. 다시 열면 최근 메일을 처음부터 다시 읽으므로 답하지 않은 카드는 다시 뜨고, 이미 답한 내용은 저장한 기록이 막는다. R6으로 알린 메일은 조회(GET) 때도 바로 저장한다(`Store.save_told`). 이때 여행 버전은 올리지 않아 떠 있던 카드의 승인을 막지 않는다. 그 밖에 메일만 받고 아무것도 바꾸지 않은 조회는 저장하지 않으므로, 카드 없이 합친 기록(merge)은 다음에 사용자가 무언가를 바꿀 때 함께 저장된다.
 
 ## 7. 판정에 쓰는 상수 한눈에
 
