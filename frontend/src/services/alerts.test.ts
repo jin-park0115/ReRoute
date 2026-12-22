@@ -38,7 +38,7 @@ it('알림이 없으면 지금 이후 가장 가까운 일정을 고른다', () 
   const first = nextItem(items, now)!
   expect([first.item.type, itemLabel(first.item)]).toEqual(['flight', 'KE1207 도착'])
   // 지연된 도착 시각을 쓰고, 조정 중인 렌터카는 건너뛴다
-  const later = nextItem(items, now, '2027-05-24T20:30:00+09:00', ['CAR-1'])!
+  const later = nextItem(items, now, { 'FLT-1': '2027-05-24T20:30:00+09:00' }, ['CAR-1'])!
   expect([later.item.type, later.at]).toEqual(['flight', '2027-05-24T20:30:00+09:00'])
   expect(nextItem(items, '2030-01-01T00:00:00+09:00')).toBeUndefined()
 })
@@ -52,16 +52,20 @@ it('위험 계산이 보류돼도 새 도착 전에 지나는 일정은 다음 �
     { id: 'USR-1', type: 'appointment', status: 'booked', at: day(16, '12:00') },
     { id: 'BACK', type: 'flight', status: 'booked', flight: 'RR902', arrive: day(17, '18:00') },
   ] as Item[]
-  const next = (now: string, arrival: string, changed: string, list = items) => nextItem(list, now, arrival, missedItems(list, arrival, changed))
+  const next = (now: string, arrivals: Record<string, string>, list = items) => nextItem(list, now, arrivals, Object.keys(missedItems(list, arrivals)))
   const before = '2026-12-22T10:00:00+09:00'
-  expect(next(before, day(15, '20:40'), 'RR901')).toMatchObject({ item: { type: 'flight' }, at: day(15, '20:40') })
-  expect(missedItems(items, day(15, '20:40'), 'RR901')).toEqual(['CAR-1'])
+  expect(next(before, { OUT: day(15, '20:40') })).toMatchObject({ item: { id: 'OUT' }, at: day(15, '20:40') })
+  expect(missedItems(items, { OUT: day(15, '20:40') })).toEqual({ 'CAR-1': day(15, '20:40') })
   // 새 도착 뒤에도 지나간 픽업으로 되돌아가지 않는다
-  expect(next(day(15, '20:50'), day(15, '20:40'), 'RR901')?.item.id).toBe('HTL-1')
-  // 새 시각으로 조정한 일정, 앞당겨진 도착은 그대로 둔다
-  const moved = items.map((i) => i.id === 'CAR-1' ? { ...i, status: 'rescheduled' as const } : i)
-  expect(next(before, day(15, '20:40'), 'RR901', moved)?.item.id).toBe('CAR-1')
-  expect(next(day(15, '11:00'), day(15, '10:20'), 'RR901')?.item.id).toBe('CAR-1')
-  // 오는 편 지연은 여행 중 일정을 빼지 않는다
-  expect(next(day(16, '09:00'), day(17, '20:00'), 'RR902')?.item.id).toBe('USR-1')
+  expect(next(day(15, '20:50'), { OUT: day(15, '20:40') })?.item.id).toBe('HTL-1')
+  // 업체가 확정한 시각이라도 도착 전이면 건너뛰고, 도착 뒤로 정한 픽업은 고른다
+  const moved = (at: string) => items.map((i) => i.id === 'CAR-1' ? { ...i, status: 'rescheduled' as const, pickup_at: at } : i)
+  expect(next(before, { OUT: day(15, '20:40') }, moved(day(15, '14:30')))?.item.id).toBe('OUT')
+  expect(next(day(15, '20:45'), { OUT: day(15, '20:40') }, moved(day(15, '21:30')))?.item.id).toBe('CAR-1')
+  // 앞당겨진 도착은 그대로 둔다
+  expect(next(day(15, '11:00'), { OUT: day(15, '10:20') })?.item.id).toBe('CAR-1')
+  // 오는 편 지연은 여행 중 일정을 빼지 않고, 오는 편만 새 시각이다
+  expect(next(day(16, '09:00'), { BACK: day(17, '20:00') })?.item.id).toBe('USR-1')
+  expect(next(before, { BACK: day(17, '20:00') })).toMatchObject({ item: { id: 'OUT' }, at: day(15, '10:40') })
+  expect(next(day(17, '09:00'), { OUT: day(15, '20:40'), BACK: day(17, '20:00') })).toMatchObject({ item: { id: 'BACK' }, at: day(17, '20:00') })
 })

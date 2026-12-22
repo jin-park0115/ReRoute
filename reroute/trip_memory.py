@@ -368,17 +368,17 @@ def start_custom(store: Store, session: dict, previous: str | None, reviews: lis
     _remember(store, row, session)
 
 
-def reserve_gmail_poll(store: Store, request: Request, now: float, *, interval=60) -> bool:
-    """잠금 안에서 조회 차례만 정한다. 메일은 잠금을 풀고 읽는다."""
+def reserve_gmail_poll(store: Store, request: Request, now: float, *, interval=60) -> personal_gmail.NewsPoll | None:
+    """잠금 안에서 여행별 조회 차례와 처리한 ID를 복사한다. 메일은 잠금을 풀고 읽는다."""
     if request.method != "GET" or request.url.path != "/trip" or not personal_gmail.token(request, store):
-        return False
+        return None
     current = _active.get((store.url, store.owner, requested_trip(request)))
     if not current or not current.get("gmail") or current.get("finished_at"):
-        return False
+        return None
     if now < current.get("gmail_next_poll", 0):
-        return False
+        return None
     current["gmail_next_poll"] = now + interval
-    return True
+    return personal_gmail.NewsPoll(frozenset(current.get("gmail_seen", ())))
 
 
 def requested_trip(request: Request) -> UUID:

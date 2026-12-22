@@ -32,7 +32,7 @@ def out(tmp_path, monkeypatch):
 
 
 def fake_replay(missing=(), broken=()):
-    def replay(sid, budget, runs_dir):
+    def replay(sid, budget, runs_dir, answers=None):
         if sid in missing:
             raise CacheMiss(sid)
         runs_dir.mkdir(exist_ok=True)

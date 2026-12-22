@@ -54,7 +54,7 @@ describe('내 일정의 공항 이동 경로 비교', () => {
   // 지도가 이어 그리는 핀 순서(기존 경유 original, 추천 suggested)
   const line = (html: string, kind: 'original' | 'suggested') => html.match(new RegExp(`data-${kind}="([^"]+)"`))?.[1].split(' ')
 
-  it('기존 경유와 추천 이동을 함께 그리며, 도착 지연으로 픽업 행이 앞서도 공항부터 출발한다', () => {
+  it('기존 경유와 추천 이동을 함께 그리며, 도착이 늦어져도 공항이 1번이고 공항부터 출발한다', () => {
     const state = located()
     const before = structuredClone(state)
     const html = draw(state)
@@ -64,7 +64,7 @@ describe('내 일정의 공항 이동 경로 비교', () => {
     expect(html).toContain('목록 올리기')
     expect(html).not.toContain('위치 미확인')
     expect(line(html, 'suggested')).toEqual([via[0], via[2]])
-    expect(html).toContain('1번 바른렌터카 제주공항점 일정 보기')
+    expect(html).toContain('2번 바른렌터카 제주공항점 일정 보기')
     expect(html).toContain('21:40 도착 예상 · 42,000원')
     expect(html).not.toContain('id="row-move"')
     expect(state).toEqual(before)
@@ -150,16 +150,16 @@ describe('내 일정의 공항 이동 경로 비교', () => {
   })
 })
 
-it('23:30 도착이 다음 날 00:30으로 밀리면 00:15 약속 뒤에 놓인다', () => {
+it('23:30 도착이 다음 날 00:30으로 밀리면 그날로 옮기고, 도착 전인 00:15 약속은 그 뒤에 놓인다', () => {
   const state = view('S1', 0)
   const flight = { ...state.flight!, arrive: '2027-05-24T23:30:00+09:00' }
   state.items = [flight, { ...flight, type: 'appointment', id: 'early', at: '2027-05-25T00:15:00+09:00' }]
-  state.arrival = '2027-05-25T00:30:00+09:00'
+  state.arrivals = { [flight.id]: '2027-05-25T00:30:00+09:00' }
   const html = itinerary(state, '2027-05-24T16:00:00Z')
   expect(html).not.toContain('value="2027-05-24"')
   expect(html).toContain('5.25/화 · 오늘')
   expect(html).toContain(`id="row-${flight.id}"`)
-  expect(html.indexOf('id="row-early"')).toBeLessThan(html.indexOf(`id="row-${flight.id}"`))
+  expect(html.indexOf('id="row-early"')).toBeGreaterThan(html.indexOf(`id="row-${flight.id}"`))
   expect(html).toContain('23:30</s> 00:30')
   expect(itinerary(state, '2027-05-24T14:59:00Z')).toContain('5.25/화 · 내일')
   expect(itinerary(state, '2027-05-01T00:00:00Z')).not.toMatch(/ · (오늘|내일)/)
