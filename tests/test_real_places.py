@@ -1,5 +1,6 @@
 """#233 S34: 실제 장소 수치로 지연 → 리무진 승인 → Slack 합의 → 약속 승인까지 이어지는지 확인한다."""
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -31,6 +32,8 @@ def test_replay_matches_answers(monkeypatch, tmp_path):
     assert result["correct"] and result["at_risk_match"], result
     assert not result["missing_required_citations"] and not result["unsupported_claims"]
     assert out["final_state"].proposals[0].alternative_id == "ALT-LIMO"
+    rides = json.loads(out["path"].with_suffix(".state.json").read_text(encoding="utf-8"))["steps"][0]["shown"]["alternatives"]
+    assert {a["name"]: a["travel_min"] for a in rides} == {"리무진 버스": 88, "택시": 47}  # 화면이 기본 예제의 80분·50분을 쓰지 않게
     assert sum(line["llm_calls"] for line in out["log"][1:]) == 0  # Slack 대화는 모델을 부르지 않는다
 
 

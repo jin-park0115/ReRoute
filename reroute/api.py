@@ -2158,12 +2158,7 @@ def _shown(s: dict, state: TripState, event: Event, d: Decision) -> dict:
     explicit = ({*s["shared"], *s["overrides"]} if "shared" in s  # 불러오는 중에는 instance_id가 아직 없다
                 else {row["name"] for row in getattr(state, "options_log", [])})
     why = first_pick.explain(state, d, explicit)
-    data = shown(state, event, d)
-    rides = {a["id"]: a for a in state.alternatives if a.get("route")}
-    for row in data["alternatives"]:
-        if ride := rides.get(row["id"]):  # 화면이 예제 이름과 소요 시간으로 채우지 않게
-            row.update(name=ride["name"], travel_min=ride["travel_min"])
-    return {**data, **({"why": why} if why else {})}
+    return {**shown(state, event, d), **({"why": why} if why else {})}
 
 
 def _taste(state) -> dict:
