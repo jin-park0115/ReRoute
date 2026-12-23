@@ -994,7 +994,7 @@ Gemma가 꺼져 있으면 SG0에서 결과가 없고 SL3도 거짓이라 늘 T_S
 
 ```mermaid
 flowchart TD
-    SG0{"SG0 [규칙]<br/>Gemma 켜짐?<br/>REROUTE_LOCAL_SLACK=1 · CI·공개 서버·Render 아님<br/>주소가 https 또는 이 컴퓨터·사설망·Tailscale"}
+    SG0{"SG0 [규칙]<br/>Gemma 켜짐?<br/>REROUTE_LOCAL_SLACK=1 · CI 아님<br/>공개 서버·Render는 PUBLIC=1·https·암호까지<br/>주소가 https 또는 이 컴퓨터·사설망·Tailscale"}
     SG0 -- "아니오 · X17" --> SGR["결과 = 규칙 그대로"]
     SG0 -- 예 --> SG1["SG1 [Gemma]<br/>읽기 · 8초 · gemma_calls +1<br/>판정할 메시지 + 앞 대화(sg.context)<br/>일정 · 끝난 일·제안·단서·무관 · 근거 구절"]
     SG1 --> SG1X{"SG1X outcomes.gemma"}
@@ -1090,7 +1090,7 @@ flowchart TD
 - **원문은 서버 프로세스 메모리에만 둔다**(`channel_filter._recent`). 감지 기록·여행 기록·Supabase에는 넣지 않고, 서버를 다시 켜면 사라진다. 민감한 말·사정("병원 가야 해서")·감정이 담긴 말은 넣지 않는다(`test_raw_lines_stay_in_memory_only`).
 - SG1(메시지 읽기)은 이 줄들을 참고만 하고 판정할 메시지 하나만 판정한다. 근거 구절·시각 구절·끝난 일 구절은 여전히 판정할 메시지 원문에 있어야 하고, 새 시각은 코드가 그 원문에서 계산한다.
 - 차트 SR의 짧은 대답은 Gemma가 따로 읽는다(`local_slack.stance`): 열린 제안에 대해 agree·disagree·unrelated와 **대답하는 줄 번호**. 코드는 그 줄이 그 제안(또는 그 제안에 대한 동의)인지 확인한다. 다른 줄에 단 대답이면 무관, 줄을 못 짚은 동의는 확정하지 않는다(`test_gemma_reads_what_a_reply_answers`).
-- Gemma가 꺼져 있으면(CI·공개 서버·Render) 지금처럼 규칙이 읽는다.
+- Gemma가 꺼져 있으면(CI, 따로 켜지 않은 공개 서버·Render) 지금처럼 규칙이 읽는다.
 
 ### 7.5 차트 SD: 감지 기록과 결과 종류
 

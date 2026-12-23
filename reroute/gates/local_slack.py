@@ -1,10 +1,12 @@
 """단톡방 메시지의 종류를 로컬 Gemma로 한 번 더 본다(선택, 기본 꺼짐). 시각은 규칙이 읽은 값을 먼저 쓴다.
 
-켜기: Ollama에 gemma4:e4b-it-qat를 받아 두고 REROUTE_LOCAL_SLACK=1. 공개 서버·Render·CI에서는 늘 꺼진다.
+켜기: Ollama에 gemma4:e4b-it-qat를 받아 두고 REROUTE_LOCAL_SLACK=1. CI에서는 늘 꺼진다.
+공개 서버·Render에서는 REROUTE_LOCAL_SLACK_PUBLIC=1, https 주소, 암호(REROUTE_LOCAL_SLACK_KEY)가 모두 있어야 켜진다.
 - REROUTE_LOCAL_SLACK_MODEL: 모델 이름(비우면 gemma4:e4b-it-qat).
 - REROUTE_LOCAL_SLACK_URL: Ollama 주소(비우면 이 컴퓨터 http://127.0.0.1:11434). 우리가 운영하는 모델 서버를 가리킬 수 있다.
   대화 원문이 평문으로 인터넷을 지나지 않게 http는 이 컴퓨터·사설망·Tailscale(100.64.0.0/10) IP만 받고, 그 밖은 https만 받는다.
   맞지 않는 주소면 꺼진다(규칙만). 챗봇용 LOCAL_MODEL·LOCAL_MODEL_URL과는 따로다(그쪽은 OpenAI 호환 주소).
+- REROUTE_LOCAL_SLACK_KEY: 모델 서버에 보내는 암호(32자 이상). 받는 쪽은 reroute/local_gateway.py가 확인한다(Ollama에는 인증이 없다).
 
 규칙과 Gemma를 합치는 방식(새 80문장 실측, 이 경로 그대로: 정답 36 → 37, 잘못된 확정 2 → 0, 놓친 변화 9 → 6):
 - 규칙이 확정·제안을 읽었고 Gemma도 같으면 그대로, 규칙 확정 + Gemma 제안이면 제안, 그 밖에 엇갈리면 사람이 확인(clue).
@@ -25,6 +27,7 @@ import logging
 import os
 import re
 import threading
+import time
 from datetime import datetime, timedelta
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from typing import Literal
@@ -43,6 +46,7 @@ DEFAULT_URL = "http://127.0.0.1:11434"
 TAILSCALE = ipaddress.ip_network("100.64.0.0/10")  # 공유 주소 공간: ipaddress가 사설로 치지 않아 따로 둔다
 TIMEOUT = 8  # 초. E4B는 메시지당 약 1초. 잡담은 mentions_item이 거르므로 조금 기다려도 슬랙 처리가 크게 밀리지 않는다
 WARM_TIMEOUT = 180  # 초. 모델을 디스크에서 GPU로 올리는 데 걸리는 시간
+REST = 60  # 초. 원격 모델 서버(내 노트북 등)가 꺼져 있으면 메시지마다 기다리지 않고 이만큼 쉰 뒤 다시 부른다
 READ_BY_LOCAL = "로컬 모델이 읽음"
 LOCAL = f"{READ_BY_LOCAL} · 사람 확인"
 DIFFERENT = "규칙과 로컬 모델 판단 다름"
@@ -98,8 +102,18 @@ done: confirmed일 때만, 이미 정해졌거나 끝났다는 걸 보여 주는
 
 
 def enabled() -> bool:
-    return (os.getenv("REROUTE_LOCAL_SLACK") == "1" and os.getenv("CI") is None and os.getenv("REROUTE_PUBLIC") != "1"
-            and not os.getenv("RENDER_EXTERNAL_URL") and os.getenv("RENDER") != "true" and server() is not None)
+    if os.getenv("REROUTE_LOCAL_SLACK") != "1" or os.getenv("CI") is not None or (where := server()) is None:
+        return False
+    if os.getenv("REROUTE_PUBLIC") != "1" and not os.getenv("RENDER_EXTERNAL_URL") and os.getenv("RENDER") != "true":
+        return True
+    # 공개 서버: 여러 사용자의 대화 원문이 나가므로 따로 켜고, https와 암호가 있을 때만
+    return os.getenv("REROUTE_LOCAL_SLACK_PUBLIC") == "1" and where[0] and key() is not None
+
+
+def key() -> str | None:
+    """모델 서버 암호. 짧거나 헤더에 넣을 수 없는 글자가 있으면 없는 것으로 본다."""
+    value = os.getenv("REROUTE_LOCAL_SLACK_KEY", "").strip()
+    return value if re.fullmatch(r"[A-Za-z0-9_-]{32,}", value) else None
 
 
 def model() -> str:
@@ -146,6 +160,39 @@ def _connect(timeout: float) -> tuple[HTTPConnection, str] | None:
         return None
     secure, host, port, base = where
     return (HTTPSConnection if secure else HTTPConnection)(host, port, timeout=timeout), base
+
+
+def _headers() -> dict[str, str]:
+    return {"Content-Type": "application/json"} | ({"Authorization": f"Bearer {value}"} if (value := key()) else {})
+
+
+_rest_until = 0.0
+
+
+def _chat(payload: str) -> str | None:
+    """Gemma의 답 글. 서버가 꺼졌거나 늦거나 형식이 다르면 None(규칙 결과를 그대로 쓴다)."""
+    global _rest_until
+    if time.monotonic() < _rest_until or (opened := _connect(TIMEOUT)) is None:
+        return None
+    connection, base = opened
+    remote = bool((where := server()) and where[0])  # https = 다른 컴퓨터. 이 컴퓨터의 Ollama는 바로 실패하므로 쉬지 않는다
+    try:
+        connection.request("POST", f"{base}/api/chat", payload, _headers())
+        response = connection.getresponse()
+        if response.status == 200:
+            return json.loads(response.read(65536))["message"]["content"]
+        logger.warning("모델 서버가 %s로 답해 규칙 결과를 씀", response.status)
+    except TimeoutError:
+        warm()  # 모델이 아직 안 올라왔을 수 있다: 뒤에서 올려 두고 이번 메시지는 규칙 결과로
+    except (OSError, HTTPException):
+        pass
+    except (ValueError, KeyError, TypeError):
+        return None
+    finally:
+        connection.close()
+    if remote:
+        _rest_until = time.monotonic() + REST
+    return None
 
 
 # 단톡방에서는 일정 이름 대신 줄임말·오타로 부른다("밥약", "렌카"). 항목 종류별로 흔한 말을 알려 준다
@@ -211,22 +258,12 @@ def ask(text: str, state: TripState, now: datetime, context: list[str] | None = 
     payload = json.dumps({"model": model(), "stream": False, "think": False, "format": schema, "keep_alive": -1,
                           "options": {"temperature": 0, "seed": 1, "num_predict": 200},
                           "messages": [{"role": "system", "content": system(state, now)}, {"role": "user", "content": message(text, context)}]})
-    if (opened := _connect(TIMEOUT)) is None:
+    if (content := _chat(payload)) is None:
         return None
-    connection, base = opened
     try:
-        connection.request("POST", f"{base}/api/chat", payload, {"Content-Type": "application/json"})
-        response = connection.getresponse()
-        if response.status != 200:
-            return None
-        label = Label.model_validate_json(json.loads(response.read(65536))["message"]["content"])
-    except TimeoutError:
-        warm()  # 모델이 아직 안 올라왔을 수 있다: 뒤에서 올려 두고 이번 메시지는 규칙 결과로
+        label = Label.model_validate_json(content)
+    except ValueError:
         return None
-    except (OSError, HTTPException, ValueError, KeyError, TypeError):
-        return None
-    finally:
-        connection.close()
     if not label.quote.strip() or label.quote not in text or (label.item and label.item not in ids):
         return None
     blank = {"", "null", "none", "None"}  # 모델이 null 대신 문자열 "null"을 적기도 한다
@@ -261,22 +298,12 @@ def stance(text: str, who: str | None, proposal: str, context: list[str], now: d
     payload = json.dumps({"model": model(), "stream": False, "think": False, "format": schema, "keep_alive": -1,
                           "options": {"temperature": 0, "seed": 1, "num_predict": 60},
                           "messages": [{"role": "system", "content": STANCE_RULES}, {"role": "user", "content": user}]})
-    if (opened := _connect(TIMEOUT)) is None:
+    if (content := _chat(payload)) is None:
         return None
-    connection, base = opened
     try:
-        connection.request("POST", f"{base}/api/chat", payload, {"Content-Type": "application/json"})
-        response = connection.getresponse()
-        if response.status != 200:
-            return None
-        answer = Stance.model_validate_json(json.loads(response.read(65536))["message"]["content"])
-    except TimeoutError:
-        warm()
+        answer = Stance.model_validate_json(content)
+    except ValueError:
         return None
-    except (OSError, HTTPException, ValueError, KeyError, TypeError):
-        return None
-    finally:
-        connection.close()
     logger.info("local_slack stance=%s answers=%s", answer.stance, answer.answers)
     return answer.stance, answer.answers
 
@@ -301,29 +328,19 @@ class Guide(BaseModel):
 
 def guide(facts: str, context: list[str]) -> str | None:
     """코드가 끝낸 판정(facts)과 그때의 앞 대화를 보고 루티가 할 말 한두 문장. 못 쓰면 None(틀 문장을 쓴다).
-    원문은 이 컴퓨터의 Gemma에만 간다. 확인은 slack_guide.checked가 한다(없는 시각·사람, 반영했다는 말)."""
+    원문은 우리가 정한 모델 서버(비우면 이 컴퓨터)의 Gemma에만 간다. 확인은 slack_guide.checked가 한다(없는 시각·사람, 반영했다는 말)."""
     schema = Guide.model_json_schema()
     schema["required"] = list(schema["properties"])
     user = "앞 대화(오래된 것부터):\n" + ("\n".join(context) or "(없음)") + f"\n\n판정:\n{facts}"
     payload = json.dumps({"model": model(), "stream": False, "think": False, "format": schema, "keep_alive": -1,
                           "options": {"temperature": 0, "seed": 1, "num_predict": 120},
                           "messages": [{"role": "system", "content": GUIDE_RULES}, {"role": "user", "content": user}]})
-    if (opened := _connect(TIMEOUT)) is None:
+    if (content := _chat(payload)) is None:
         return None
-    connection, base = opened
     try:
-        connection.request("POST", f"{base}/api/chat", payload, {"Content-Type": "application/json"})
-        response = connection.getresponse()
-        if response.status != 200:
-            return None
-        return Guide.model_validate_json(json.loads(response.read(65536))["message"]["content"]).text.strip()
-    except TimeoutError:
-        warm()
+        return Guide.model_validate_json(content).text.strip()
+    except ValueError:
         return None
-    except (OSError, HTTPException, ValueError, KeyError, TypeError):
-        return None
-    finally:
-        connection.close()
 
 
 _warming = threading.Lock()
@@ -341,8 +358,7 @@ def warm() -> None:
             if (opened := _connect(WARM_TIMEOUT)) is None:
                 return
             connection, base = opened
-            connection.request("POST", f"{base}/api/generate", json.dumps({"model": model(), "keep_alive": -1}),
-                               {"Content-Type": "application/json"})
+            connection.request("POST", f"{base}/api/generate", json.dumps({"model": model(), "keep_alive": -1}), _headers())
             connection.getresponse().read()
         except (OSError, HTTPException):
             pass

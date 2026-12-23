@@ -75,7 +75,7 @@ judge.invoke([
 ## 지켜야 할 것
 
 - **선택 사항으로 만든다.** Ollama가 없으면 규칙만으로 같은 형식의 결과를 낸다. pytest·CI는 Ollama 없이 통과해야 한다.
-- **배포 서버(Render)에는 GPU가 없다.** 로컬 모델은 시연 노트북에서 직접 돌리거나 기록 재생(`cached`)으로 보여 준다.
+- **배포 서버(Render)에는 GPU가 없다.** 로컬 모델은 시연 노트북에서 직접 돌리거나 기록 재생(`cached`)으로 보여 준다. Slack 판정만은 노트북의 Gemma를 배포 서버에 연결할 수 있다(아래 '실제 서버에서 쓰기').
 - 실행 기록에는 어느 단계가 왜 판단했는지 남긴다. 예: `tier: rule|local|small|large`, `why: disagree`.
 
 ## 실측 (슬랙 예문 60개, 규칙을 보지 않고 쓴 문장)
@@ -91,13 +91,15 @@ judge.invoke([
 ## 단톡방 2차 판정 켜기 (12/18)
 
 `.env`에 `REROUTE_LOCAL_SLACK=1`을 넣으면 단톡방 메시지를 규칙으로 본 뒤 Gemma가 종류(확정·제안·단서·무관)를 한 번 더 본다(`reroute/gates/local_slack.py`).
-CI·공개 서버·Render에서는 값과 상관없이 꺼진다. Ollama가 꺼져 있으면 규칙 결과를 그대로 쓴다.
+CI에서는 값과 상관없이 꺼진다. 공개 서버·Render는 따로 켜야 한다(아래 '실제 서버에서 쓰기'). Ollama가 꺼져 있으면 규칙 결과를 그대로 쓴다.
 
 | 변수 | 비우면 | 뜻 |
 |---|---|---|
 | `REROUTE_LOCAL_SLACK` | 꺼짐 | `1`이면 켠다 |
 | `REROUTE_LOCAL_SLACK_MODEL` | `gemma4:e4b-it-qat` | Ollama 모델 이름 |
 | `REROUTE_LOCAL_SLACK_URL` | `http://127.0.0.1:11434` | Ollama 주소. 앞 경로도 된다(`https://…/ollama`) |
+| `REROUTE_LOCAL_SLACK_KEY` | 없음 | 모델 서버에 보내는 암호. 영문·숫자·`-`·`_` 32자 이상 |
+| `REROUTE_LOCAL_SLACK_PUBLIC` | 꺼짐 | 공개 서버에서만 본다. `1`이고 https 주소와 암호가 있어야 켜진다 |
 
 챗봇용 `LOCAL_MODEL`·`LOCAL_MODEL_URL`(OpenAI 호환 `/v1` 주소)과는 따로다. 슬랙 판정은 Ollama 고유 주소(`/api/chat`)로 JSON 스키마를 강제하고 생각 모드를 끈다.
 
@@ -105,6 +107,40 @@ CI·공개 서버·Render에서는 값과 상관없이 꺼진다. Ollama가 꺼�
 Ollama에는 인증이 없으므로 인터넷에 그대로 열지 말고 사설망(같은 내부망·Tailscale)이나 https 인증 프록시 뒤에 둔다.
 원문이 평문으로 인터넷을 지나지 않게, 코드는 http 주소를 이 컴퓨터·사설망·Tailscale(100.64.0.0/10) **IP**만 받고 그 밖은 https만 받는다.
 주소에 계정·쿼리를 넣거나 받을 수 없는 주소면 2차 판정을 끄고(규칙만) 서버 로그에 이유를 한 번 남긴다.
+
+### 실제 서버에서 쓰기 (내 컴퓨터를 Gemma 서버로)
+
+```
+Render → https 터널 주소 → 문지기(127.0.0.1:8790, 암호 확인) → Ollama(127.0.0.1:11434)
+```
+
+**켜기 전에**: 다른 사용자의 Slack 대화 원문이 이 컴퓨터까지 온다. 팀 동의를 받고 개인정보 안내(`frontend/public/privacy.html`)에 적은 뒤 켠다.
+민감 정보나 개인 사유가 든 말을 보내지 않는 규칙은 그대로다.
+
+1. 암호를 만들어 이 컴퓨터의 `.env`에 `REROUTE_LOCAL_SLACK_KEY=…`로 넣는다. 단톡방·이슈에는 올리지 않는다.
+   ```powershell
+   python -c "import secrets; print(secrets.token_urlsafe(32))"
+   ```
+2. Ollama를 켜고 문지기를 실행한다. "Gemma 준비 완료"가 나오면 창을 그대로 둔다.
+   ```powershell
+   python -m reroute.local_gateway
+   ```
+3. 다른 창에서 터널을 연다. 출력에 나온 `https://….trycloudflare.com`이 주소다. **다시 켤 때마다 주소가 바뀐다.**
+   ```powershell
+   cloudflared tunnel --url http://127.0.0.1:8790
+   ```
+   주소를 고정하려면 Tailscale Funnel이나 내 도메인을 붙인 Cloudflare Tunnel을 쓴다.
+   **11434(Ollama)를 바로 열지 않는다.** 암호 확인 없이 누구나 쓸 수 있게 된다.
+4. 밖에서 보이는 주소로 Gemma까지 닿는지 본다.
+   ```powershell
+   python -m reroute.local_gateway --check https://….trycloudflare.com
+   ```
+5. Render 화면의 Environment에 네 값을 넣는다: `REROUTE_LOCAL_SLACK=1`, `REROUTE_LOCAL_SLACK_PUBLIC=1`, `REROUTE_LOCAL_SLACK_URL=<3의 주소>`, `REROUTE_LOCAL_SLACK_KEY=<1의 암호>`.
+
+- 컴퓨터가 꺼지거나 잠들거나 인터넷이 끊기면 규칙 결과를 쓴다. 한 번 실패하면 1분 동안 다시 부르지 않아 메시지마다 기다리지 않는다.
+- 끄기: Render의 `REROUTE_LOCAL_SLACK_PUBLIC`을 비우거나, 문지기 창에서 Ctrl+C.
+- 문지기는 정해 둔 모델의 답하기·올리기만 넘기고, 대화 원문과 암호를 기록하지 않는다.
+- 챗봇의 `LOCAL_MODEL`은 이 길을 쓰지 않는다. Slack 판정만 해당한다.
 
 역할 나눔(12/21): **Gemma는 읽고, 코드는 확인·계산하고, 규칙은 거름과 예비만 맡는다.** 말투(어미·줄임말·오타)를 규칙으로 다 잡지 않으려는 것이다.
 
