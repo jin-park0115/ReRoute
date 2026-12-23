@@ -131,7 +131,8 @@ def db(monkeypatch, gmail_inbox):
         if method == "GET" and "select" in params:
             assert params["user_id"] == f"eq.{owner}" and params["scenario_id"] == "neq.kac-monitor-v1"
             return httpx.Response(200, json=[{"id": r["id"], "scenario_id": r["scenario_id"],
-                                                  "finished_at": r.get("finished_at"), "label": (r.get("itinerary") or {}).get("label")}
+                                                  "finished_at": r.get("finished_at"), "label": (r.get("itinerary") or {}).get("label"),
+                                                  "hidden": (r.get("itinerary") or {}).get("hidden")}
                                              for r in rows.values() if r["user_id"] == owner])
         row = rows.get(params["id"].removeprefix("eq."))
         assert params["user_id"] == f"eq.{owner}"
@@ -1957,6 +1958,25 @@ def test_finished_trip_is_read_only_and_keeps_common(db):
     assert a.delete("/items/APT-1").status_code == 412
     assert a.delete("/chat").is_success and not trip(a)["chat"]
     assert trip(start())["shared"] == {"buffer_min": 15}
+
+
+def test_deleted_trip_disappears_at_once_but_row_stays(db):
+    rows, _ = db
+    a, other, b = start(), start(), start("B")
+    gone, kept = a.headers["X-Trip-Id"], other.headers["X-Trip-Id"]
+    b.headers["X-Trip-Id"] = gone
+    assert b.delete("/trip").status_code == 404 and not rows[gone].get("finished_at")  # 남의 여행
+    assert a.delete("/trip", headers={"X-Trip-Revision": "99"}).status_code == 412  # 다른 화면에서 바뀜
+    assert a.delete("/trip").json() == {"deleted": True}
+    assert rows[gone]["finished_at"] and rows[gone]["itinerary"]["items"]  # 행과 일정은 남는다
+    listed = other.get("/trips").json()
+    assert [r["id"] for r in listed] == [kept] and "hidden" not in listed[0]
+    assert a.get("/trip").status_code == a.delete("/trip").status_code == a.delete("/chat").status_code == 404
+    trip_memory._active.clear()  # 서버를 다시 켜도 되살아나지 않는다
+    assert a.get("/trip").status_code == 404
+    assert other.delete("/trip").is_success and rows[kept]["itinerary"]["items"]  # 열지 않은 여행도 목록에서 바로 삭제
+    done = start()
+    assert done.post("/trip/finish").is_success and done.delete("/trip").status_code == 412  # 종료한 여행은 읽기 전용
 
 
 def test_legacy_trip_freezes_latest_shared_taste_on_finish(db, monkeypatch):

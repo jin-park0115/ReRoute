@@ -15,7 +15,7 @@ import { ItineraryPage } from './pages/ItineraryPage'
 import { MessagesPage } from './pages/MessagesPage'
 import { OnboardingPage } from './pages/OnboardingPage'
 import { SettingsPage } from './pages/SettingsPage'
-import { API_URL, chooseTrip, getTrip, keepSlackTab, type OnboardingTrip, type SlackStatus, type TripSummary } from './services/api'
+import { API_URL, chooseTrip, deleteTrip, getTrip, keepSlackTab, type OnboardingTrip, type SlackStatus, type TripSummary } from './services/api'
 import { ConnectHint, useConnectHint } from './components/chat/ConnectHint'
 import { RoutieCall, useFlash, useOutsideCall } from './components/chat/RoutieCall'
 import { demoNews } from './services/news'
@@ -178,6 +178,17 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
     }
   }
 
+  /** 보고 있던 여행을 지웠으면 이어서 연 여행으로 옮기고 true */
+  const removeTrip = async (t: TripSummary) => {
+    const next = await deleteTrip(t)
+    if (!next) return false
+    r.sync(next)
+    navigate('home')
+    askTaste(next)
+    toast('여행을 삭제했어요.')
+    return true
+  }
+
   // Slack을 쓸 수 있는지는 루티 화면이 감지 상태를 읽어야 안다. 읽은 뒤에는 다른 화면에서도 기억한다
   const [slack, setSlack] = useState<{ id?: string; status?: SlackStatus }>({})
   const mine = r.personalTrip as OnboardingTrip | null
@@ -243,7 +254,7 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
       {r.connectionError && <p role="alert" className="mb-3 rounded-2xl bg-warn-bg px-4 py-3 text-sm text-warn">{r.connectionError}</p>}
       {body}
       {bare && <BottomBar page={page} go={go} />}
-      {menu && <TripMenu current={r.personalTrip?.instance_id} trips={personal && !!API_URL} onClose={() => setMenu(false)} onPick={pickTrip}
+      {menu && <TripMenu current={r.personalTrip?.instance_id} trips={personal && !!API_URL} onClose={() => setMenu(false)} onPick={pickTrip} onDelete={removeTrip}
         links={[
           { icon: Ticket, label: '예약 불러오기', onClick: () => go('bookings') },
           ...(API_URL && trip && v && !demo ? [{ icon: Plus, label: '일정 직접 추가', onClick: () => { if (!canLeave()) return; navigate('chat'); setFilling('add'); setAddFrom(page === 'chat' ? 'chat' : 'itinerary') } }] : []),

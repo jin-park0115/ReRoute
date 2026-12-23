@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, ChevronRight, Plus, UserRound, X, type LucideIcon } from 'lucide-react'
+import { Check, ChevronRight, Plus, Trash2, UserRound, X, type LucideIcon } from 'lucide-react'
 import { accountEmail } from '../../services/googleAuth'
 import { listTrips, type TripSummary } from '../../services/api'
 
 export interface MenuLink { icon: LucideIcon; label: string; onClick: () => void }
 
 /** 머리말 메뉴: 여행 바꾸기·새 여행, 예약·연결·설정으로 가는 길, 계정을 한곳에 모은다 */
-export function TripMenu({ current, trips: hasTrips, links, onPick, onClose }: {
+export function TripMenu({ current, trips: hasTrips, links, onPick, onDelete, onClose }: {
   current?: string; trips: boolean; links: MenuLink[]
-  onPick: (t: TripSummary | string) => void; onClose: () => void
+  onPick: (t: TripSummary | string) => void; onDelete: (t: TripSummary) => Promise<boolean>; onClose: () => void
 }) {
   const [naming, setNaming] = useState(false)
   const [title, setTitle] = useState('')
@@ -33,12 +33,33 @@ export function TripMenu({ current, trips: hasTrips, links, onPick, onClose }: {
     setTrips(null)
     listTrips().then(setTrips, () => setTrips('error'))
   }
+  const [deleting, setDeleting] = useState(false)
+  const [error, setError] = useState('')
+  const confirming = useRef<HTMLDialogElement>(null)
+  const [target, setTarget] = useState<TripSummary | null>(null)
+  const ask = (t: TripSummary) => {
+    setTarget(t)
+    setError('')
+    confirming.current?.showModal()
+  }
+  async function remove() {
+    if (!target || deleting) return
+    setDeleting(true)
+    setError('')
+    try {
+      if (await onDelete(target)) return dialog.current?.close()
+      setTrips((now) => Array.isArray(now) ? now.filter((x) => x.id !== target.id) : now)
+      confirming.current?.close()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '여행을 삭제하지 못했어요.')
+    } finally { setDeleting(false) }
+  }
   useEffect(() => {
     dialog.current?.showModal()
     if (hasTrips) load()
   }, [])
 
-  return (
+  return (<>
     <dialog ref={dialog} onClose={onClose} aria-label="메뉴"
       onClick={(e) => {
         const panel = e.currentTarget
@@ -70,16 +91,23 @@ export function TripMenu({ current, trips: hasTrips, links, onPick, onClose }: {
             const here = t.id === current
             const [name, date] = (t.label || '이름 없는 여행').split(/ · (?=\d{4}\.\d{2}\.\d{2})/u, 2)
             return (
-              <button key={t.id} type="button" disabled={here} aria-current={here || undefined}
-                className={`-mx-2.5 flex min-h-14 w-[calc(100%+20px)] items-center gap-2 rounded-xl px-2.5 py-2 text-left ${here ? 'bg-chosen-bg text-primary' : ''}`}
-                onClick={() => leave(() => onPick(t))}>
-                <span className="min-w-0 flex-1">
-                  <b className="block truncate">{t.needs_reselection ? '예전에 만든 여행' : name}</b>
-                  <span className="block text-[13px] font-normal text-sub tabular-nums">
-                    {t.needs_reselection ? '예약을 다시 골라 새로 만들기' : [date, t.finished_at && '종료'].filter(Boolean).join(' · ')}</span>
-                </span>
-                {here && <><Check size={18} aria-hidden /><span className="sr-only">지금 보는 여행</span></>}
-              </button>
+              <div key={t.id} className={`-mx-2.5 flex items-center rounded-xl ${here ? 'bg-chosen-bg text-primary' : ''}`}>
+                <button type="button" disabled={here || deleting} aria-current={here || undefined}
+                  className="flex min-h-14 min-w-0 flex-1 items-center gap-2 px-2.5 py-2 text-left"
+                  onClick={() => leave(() => onPick(t))}>
+                  <span className="min-w-0 flex-1">
+                    <b className="block truncate">{t.needs_reselection ? '예전에 만든 여행' : name}</b>
+                    <span className="block text-[13px] font-normal text-sub tabular-nums">
+                      {t.needs_reselection ? '예약을 다시 골라 새로 만들기' : [date, t.finished_at && '종료'].filter(Boolean).join(' · ')}</span>
+                  </span>
+                  {here && <><Check size={18} aria-hidden /><span className="sr-only">지금 보는 여행</span></>}
+                </button>
+                {/* 종료한 여행과 일정 기록이 없는 예전 여행은 숨김 표시를 저장할 수 없다 */}
+                {t.label && !t.finished_at && <button type="button" aria-label={`${t.label} 삭제`} disabled={deleting} onClick={() => ask(t)}
+                  className="grid size-11 shrink-0 place-items-center rounded-full text-icon disabled:opacity-40">
+                  <Trash2 size={18} aria-hidden />
+                </button>}
+              </div>
             )
           })}
           {naming ? (
@@ -114,5 +142,16 @@ export function TripMenu({ current, trips: hasTrips, links, onPick, onClose }: {
         </div>}
       </div>
     </dialog>
-  )
+    <dialog ref={confirming} aria-labelledby="delete-title" onCancel={(e) => { if (deleting) e.preventDefault() }}
+      className="fixed inset-0 m-auto w-[min(92vw,360px)] rounded-3xl bg-white p-5 text-ink shadow-xl backdrop:bg-black/40">
+      <h2 id="delete-title" className="m-0">이 여행을 삭제할까요?</h2>
+      <p className="mt-3 rounded-xl bg-surface px-3.5 py-3 text-sm font-semibold break-words">{target?.label}</p>
+      <p className="sub mt-3 text-sm">목록에서 바로 사라지고 다시 열 수 없어요. 실제 예약은 취소되지 않아요.</p>
+      {error && <p role="alert" className="mt-3 text-sm text-warn">{error}</p>}
+      <div className="mt-5 flex gap-2">
+        <button type="button" autoFocus className="btn flex-1" disabled={deleting} onClick={() => confirming.current?.close()}>취소</button>
+        <button type="button" className="btn-main flex-1 bg-warn" disabled={deleting} onClick={() => void remove()}>{deleting ? '삭제하고 있어요' : '삭제'}</button>
+      </div>
+    </dialog>
+  </>)
 }
