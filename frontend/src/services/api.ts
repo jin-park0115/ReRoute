@@ -346,6 +346,8 @@ export interface SlackStatus {
   received: number
   history_count?: number
   range_label?: string | null
+  /** 처음 켜고 지난 대화를 읽는 동안만. total이 0이면 아직 몇 개인지 모른다 */
+  reading?: { done: number; total: number } | null
   tally?: { skipped: number; ignored: number; found: number; planned?: number; other: number }
   /** 여행 기간이 없는 여행에서 Slack 대화로 모은 기획 기록(원문 없음) */
   plans?: SlackPlan[]

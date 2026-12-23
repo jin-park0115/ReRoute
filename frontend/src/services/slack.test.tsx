@@ -26,6 +26,17 @@ it('감지 중에는 연결 상태와 조작 버튼을 남기고 조회 정보�
   expect(render({ ...pending, live: true, events_enabled: true })).not.toContain('5분 간격')
 })
 
+it('지난 대화를 읽는 동안에는 기다려 달라고 알리고 결과가 없다고 하지 않는다', () => {
+  const reading: SlackStatus = { ...pending, live: true, connected: true, active: true, ticket: null, phase: 'running',
+    received: 0, tally: { skipped: 0, ignored: 0, found: 0, other: 0 }, reading: { done: 12, total: 40 } }
+  const html = render(reading)
+  expect(html).toContain('지난 대화를 확인하고 있어요')
+  expect(html).toContain('조금만 기다려 주세요 · 40개 중 12개')
+  expect(html).not.toContain('아직 정해진 변경은 없어요')
+  expect(render({ ...reading, reading: { done: 0, total: 0 } })).not.toContain('0개')
+  expect(render({ ...reading, reading: null })).not.toContain('기다려 주세요')
+})
+
 it('시작 전에 채널과 읽기 범위를 보여 주고 확인값을 노출하지 않는다', () => {
   const preview = render(pending)
   expect(preview).toContain('확인 시작')
