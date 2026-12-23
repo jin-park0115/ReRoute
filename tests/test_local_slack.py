@@ -13,6 +13,7 @@ from reroute.tools.timeutil import parse_aware
 
 NOW = datetime.fromisoformat("2027-05-24T14:00:00+09:00")
 WARM = local_slack.warm  # _ollama가 바꿔 끼우기 전의 진짜 warm
+STANCE = local_slack.stance  # conftest가 바꿔 끼우기 전의 진짜 stance
 
 
 @pytest.fixture
@@ -705,6 +706,17 @@ def test_ask_waits_briefly_and_keeps_the_model_loaded(monkeypatch):
     assert seen["timeout"] == local_slack.TIMEOUT <= 10  # 메시지마다 기다려도 슬랙 처리가 크게 밀리지 않게
     assert seen["payload"]["model"] == local_slack.DEFAULT_MODEL
     assert seen["payload"]["keep_alive"] == -1 and seen["payload"]["think"] is False
+
+
+@pytest.mark.parametrize("lines", [0, 1, 3])
+def test_stance_can_only_point_at_lines_that_exist(monkeypatch, lines):
+    """제안이 앞 대화의 유일한 줄이면 Gemma가 "[1] … (12:44)"를 1244로 답해 동의를 놓쳤다. 있는 번호만 고르게 한다."""
+    seen = _ollama(monkeypatch, json.dumps({"answers": None, "stance": "agree"}))
+    context = [f"[{n}] 동행자A (12:44): 저녁 7시로 미루자" for n in range(1, lines + 1)]
+    assert STANCE("좋아", "동행자B", "제안", context, NOW) == ("agree", None)
+    schema = seen["payload"]["format"]
+    assert schema["properties"]["answers"] == {"enum": [*range(1, lines + 1), None]}
+    assert schema["required"] == ["answers", "stance"]
 
 
 @pytest.mark.parametrize(("url", "where"), [
