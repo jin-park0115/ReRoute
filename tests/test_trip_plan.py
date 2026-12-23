@@ -48,6 +48,16 @@ def test_planning_talk_is_recorded_without_changing_the_trip(gemma_off, text, su
     assert state.items == [] and channel_filter.changes(state) == []  # 일정·변경 카드는 그대로
 
 
+@pytest.mark.parametrize(("text", "summary"), [
+    ("9시에 조식 먹자", "09:00 · 조식"), ("조식 8시 반에 먹자", "08:30 · 조식"), ("7:30에 조식 먹자", "07:30 · 조식"),
+    ("조식 먹고 3시에 바다 가자", "15:00"), ("조식 말고 저녁 7시에 먹자", "19:00")])
+def test_breakfast_is_in_the_morning(gemma_off, text, summary):
+    state = _trip()
+    _say(state, text)
+    plan, = trip_plan.plans(state)
+    assert summary in trip_plan.summary(plan)
+
+
 def test_short_answers_attach_to_the_latest_plan_by_someone_else(gemma_off):
     state = _trip()
     _say(state, "1월 15일에 제주 가자", 0, "동행자A")

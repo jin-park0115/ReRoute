@@ -711,6 +711,8 @@ def _pick_clock(text: str, whole: str):
     part = next((c.group(1) for c in reversed(clocks) if c.group(1)), None)
     if part is None:
         part = next((w for w in (*PM, "오전", "아침", "새벽") if w in whole), None)  # "내일 아침 … 7시10분" → 07:10
+        if part is None and "조식" in whole and 5 <= int(last.group(2) or last.group(5) or 0) <= 11:
+            part = "아침"  # "9시에 조식" → 09:00. "조식 먹고 3시에 보자"는 조식 시각이 아니다
     gap = text[clocks[0].end():last.start()]
     unsure = bool(RANGE.search(text) or (len(clocks) > 1 and (ALTERNATIVE.search(gap) or CHOICE.search(
         text, clocks[0].end()))))

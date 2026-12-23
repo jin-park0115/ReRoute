@@ -405,7 +405,7 @@ export function ChatPage({ story, heard, onHeard, jump, onJumped, headerSlot, r,
           </ConnectionSheet>, headerSlot)}
         </div>}
         {trip?.expires_at && <p className="sub mt-3 text-center">종료된 여행이에요. {new Date(trip.expires_at).toLocaleDateString('ko-KR')}에 삭제돼요.</p>}
-        {mailStatus && <p role="status" className="sub mt-3 text-center">{mailStatus}</p>}
+        {mailStatus && <p role="status" className={'sub text-center ' + (welcome ? 'mt-7' : 'mt-3')}>{mailStatus}</p>}
 
         {!API_URL && <div className="box"><b>지금은 루티와 대화할 수 없어요</b><p className="sub">다른 화면은 그대로 볼 수 있어요.</p></div>}
         {trip && !linked && <p className="box text-sm">여기서 바꾼 내용은 다른 화면에 보이지 않을 수 있어요.</p>}
