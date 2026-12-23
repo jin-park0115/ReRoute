@@ -82,7 +82,7 @@
 - 브라우저가 발급받은 접근 토큰을 `Authorization: Bearer …`로 보낸다. FastAPI는 매 요청마다 Supabase Auth의 사용자 조회로 소유자를 확인하고 같은 토큰으로 DB를 호출한다. 사용자 ID를 본문에서 받지 않는다.
 - `POST /reset`에 `scenario_id`를 보내면 새 여행을 생성한다. 이후에는 응답의 `instance_id`를 `X-Trip-Id`로 보낸다. 예제의 `trip_id`와 `S5`는 공유될 수 있다. 브라우저는 시나리오당 마지막 한 여행을 연다.
 - `GET /trips`는 소유자의 여행 목록만, `GET /trip`은 선택한 여행을 돌려준다. `POST /trips`는 이름을 지정해 새 여행을 만든다. `POST /preferences`는 계정 공통값을 별도 버전으로 저장한다. `DELETE /options/{name}`으로 해당 여행의 지정만 해제한다.
-- `X-Trip-Revision`으로 오래된 화면에서의 수정을 차단한다. `POST /chat`에서 동일한 메시지 요청 ID를 재사용하면 이미 저장한 답을 돌려준다. `DELETE /chat`은 현재 여행의 대화만 삭제하고 `POST /trip/finish`는 종료를 기록한다.
+- `X-Trip-Revision`으로 오래된 화면에서의 수정을 차단한다. `POST /chat`에서 동일한 메시지 요청 ID를 재사용하면 이미 저장한 답을 돌려준다. `DELETE /chat`은 현재 여행의 대화만 삭제하고 `POST /trip/finish`는 종료를 기록한다. `DELETE /trip`은 종료와 함께 `itinerary.hidden`을 남겨 목록과 조회에서 바로 뺀다. 행은 종료한 여행과 같이 30일 뒤에 지워진다.
 - `POST /options`는 예산·환승 등 설정을 한 번에 검사한다. `POST /reject`와 `POST /approve`는 현재 제안의 실제 `proposal_id`를 사용한다. `DELETE /memory`는 선호만 지운다. 수정은 직전 버전과 일치할 때만 저장하며, 충돌은 412, 저장소 오류는 503으로 알린다.
 - `POST /onboarding/done`은 두 화면에서 고른 값을 받아 서버에서 저장 범위를 나눈다. 선택한 값이 있으면 `save_travel_onboarding`이 여행과 공통 취향의 버전을 검사하고 첫 완료 시각까지 함께 저장한다. 실패하면 모두 취소한다. 모두 건너뛰면 첫 완료 여부만 기록한다. `POST /options`와 루티의 설정 변경은 해당 여행에만 적용하며, `DELETE /options/{name}`으로 개별 지정을 해제한다. 운전 가능 여부는 기존 여행에서만 복원한다.
 - 예약 확인의 `POST /trip`은 기존 여행과 생성한 여행에 확인 결과를 기록하고, 생성한 여행에 이름·시각 등 최종 일정을 함께 저장한다. `GET /bookings`는 해당 여행에서 제외한 후보를 숨긴다. 이전 버전에서 일정이 저장되지 않은 예약 여행은 목록에서 **예약을 다시 선택해 새 여행 만들기**를 누른다. 남아 있는 예약 중 이전에 고른 항목을 표시하고 새 여행을 만든다. 이전 여행과 현재 여행은 바뀌지 않는다.

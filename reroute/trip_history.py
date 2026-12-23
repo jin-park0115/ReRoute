@@ -330,6 +330,7 @@ class Itinerary(BaseModel, extra="forbid"):
     scenario_time: AwareDatetime
     label: str
     named: bool = Field(default=False, exclude_if=lambda v: not v)  # 사용자가 직접 붙인 이름
+    hidden: bool = Field(default=False, exclude_if=lambda v: not v)  # 사용자가 삭제함: 행은 남기고 목록과 조회에서만 뺀다
     approved: bool = False  # 초기 버전은 승인 여부만 저장했다.
     ride: ApprovedRide | None = Field(default=None, exclude_if=lambda v: v is None)
     schedule_log: list[Change] = []
@@ -421,6 +422,7 @@ class Itinerary(BaseModel, extra="forbid"):
             # 사용자가 붙인 이름만 그대로 둔다. 자동 이름은 저장할 때마다 새 규칙으로 다시 만든다
             label=session["label"] if session.get("named") and session.get("label") else f"{name} · {start:%Y.%m.%d}",
             named=bool(session.get("named")),
+            hidden=bool(session.get("hidden")),
             approved=session.get("approved", False)
             or any(p.status == "approved" for p in state.proposals),
         )

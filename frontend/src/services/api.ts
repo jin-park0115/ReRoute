@@ -397,6 +397,23 @@ export async function resumeAccount() {
 export const listTrips = () => call<TripSummary[]>('/trips')
 export const clearChat = () => call<OnboardingTrip>('/chat', { method: 'DELETE' })
 export const finishTrip = () => call('/trip/finish', postBody({})).then(() => getTrip())
+/** 여행을 목록에서 바로 뺀다. 보고 있던 여행이면 남은 진행 중 여행(없으면 예제)을 열어 돌려준다 */
+export async function deleteTrip(target: TripSummary): Promise<OnboardingTrip | null> {
+  if (!personal || !active) throw new ApiError(412, '먼저 계정을 연결해 주세요.')
+  const gone = { owner: active.owner, scenario: target.scenario_id, id: target.id }
+  revisions.delete(gone.id) // 다른 화면에서 내용이 바뀌었어도 지우겠다는 뜻은 같다
+  await send('/trip', { method: 'DELETE' }, 30000, gone)
+  forget(gone)
+  if (active?.id !== gone.id) return null
+  active = undefined
+  sessionStorage.removeItem(customKey)
+  try {
+    await resumeAccount()
+    return await getTrip()
+  } catch {
+    throw new Error('여행은 삭제했어요. 화면을 새로고침해 주세요.')
+  }
+}
 export const saveCommon = (options: Traveler, revision: number) =>
   call('/preferences', postBody({ options, revision })).then(() => getTrip())
 

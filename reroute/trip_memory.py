@@ -194,12 +194,16 @@ class Store:
         return row
 
     def load(self, trip_id: UUID) -> TripRow:
-        return self._row("GET", trip_id)
+        row = self._row("GET", trip_id)
+        if row.itinerary and row.itinerary.hidden:
+            raise HTTPException(404, "삭제한 여행이에요.")
+        return row
 
     def trips(self):
         params = {"user_id": f"eq.{self.owner}", "scenario_id": "neq.kac-monitor-v1",
-                  "select": "id,scenario_id,finished_at,label:itinerary->>label", "order": "updated_at.desc,id"}
-        rows = self._request("GET", "/rest/v1/trip_memory", params=params)
+                  "select": "id,scenario_id,finished_at,label:itinerary->>label,hidden:itinerary->hidden",
+                  "order": "updated_at.desc,id"}
+        rows = [r for r in self._request("GET", "/rest/v1/trip_memory", params=params) if not r.pop("hidden", None)]
         for row in rows:
             if row["scenario_id"] == "custom" and row.get("label") is None:
                 row["needs_reselection"] = True
