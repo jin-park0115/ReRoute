@@ -31,11 +31,16 @@ class Target:
     text: str
     region: str
     from_title: bool
+    booked: bool = False  # 예약 메일에서 읽은 업체 이름
 
 
 def _district(text):
     match = re.search(r"서귀포|제주시(?=$|\s)", text)
     return match[0] if match else ""
+
+
+def _booked(item):
+    return item.id.startswith(("BOOK-", "MAIL-")) or getattr(item, "added_by", None) == "booking_mail"
 
 
 def target(session, item):
@@ -63,7 +68,8 @@ def target(session, item):
                   if i.type == "flight" and i.status != "cancelled"}
         if len(cities) == 1:
             region = cities.pop() or ""
-    return Target(item.id, item.revision, text, region, not location or location == getattr(item, "name", None))
+    return Target(item.id, item.revision, text, region, not location or location == getattr(item, "name", None),
+                  _booked(item))
 
 
 class PlaceName(BaseModel):
@@ -117,7 +123,8 @@ def lookup(t: Target) -> dict:
     if not region or (not abroad and not routes.allowed()):
         return {}
     extracted = False
-    if t.from_title:
+    # 예약 메일의 업체 이름은 통째로 찾는다. 마지막 낱말("함덕점")만으로는 다른 가게가 나온다.
+    if t.from_title and not t.booked:
         # 제목의 인명·행사 등 앞 문맥을 통째로 넘기지 않는다. 지역은 따로 조합한다.
         fragment = name.split("에서", 1)[0].strip()
         words = fragment.split()
@@ -150,6 +157,8 @@ def lookup(t: Target) -> dict:
                          "김포": r"^(?:경기(?:도)?\s+)?김포시"}.get(region, "^" + region), address):
             continue
         match = _compact(name) in (_compact(title), _compact(address))
+        if t.booked and explicit:  # "제주산방식당"과 "산방식당"처럼 앞의 지역 이름만 다르면 같은 곳
+            match = match or _compact(name).removeprefix(explicit) == _compact(title).removeprefix(explicit)
         choices.append({"label": label, "point": point})
     if not choices:
         return {}

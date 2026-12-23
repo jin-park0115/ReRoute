@@ -155,3 +155,28 @@ def test_automatic_lookup_charges_each_request_and_reserves_transit(monkeypatch)
     assert len(calls) == 2 and external.usage()["remaining"] == 1
     assert places.routes.transit(POINT, POINT, datetime.now(UTC))
     assert calls[-1] == places.routes.KAKAO_TRANSIT and external.usage()["remaining"] == 0
+
+
+@pytest.mark.parametrize("name,query,title,automatic", [
+    ("제주산방식당 함덕점", "제주산방식당 함덕점", "산방식당 함덕점", True),
+    ("교래옹달샘", "제주 교래옹달샘", "교래옹달샘", True),
+    ("한라렌터카 픽업", "제주 한라렌터카", "제주한라렌트카", False),  # 이름이 다르면 사용자가 고른다
+])
+def test_booking_mail_name_is_searched_whole(name, query, title, automatic, queries, monkeypatch):
+    monkeypatch.setattr(places.agent, "local_model", lambda: pytest.fail("예약 업체 이름에는 모델이 필요 없다"))
+    monkeypatch.setattr(places.routes, "taxi_places",
+                        lambda q, **kw: queries.append(q) or [(title + " · 제주특별자치도 제주시 조천읍", POINT)])
+    for item in (Item(id="BOOK-1", type="appointment", name=name),
+                 Item(id="USR-1", type="appointment", name=name, added_by="booking_mail")):
+        found = places.lookup(places.target({"label": "제주 여행"}, item))
+        assert found["choices"] and found["automatic"] is automatic
+    assert queries == [query] * 2
+
+
+def test_booking_mail_name_does_not_fall_back_or_send_people(queries):
+    def look(name):
+        t = places.target({"label": "제주 여행"}, Item(id="MAIL-1", type="hotel", name=name))
+        return places.lookup(t) if t else {}
+    assert look("골든튤립 제주 성산호텔") == {}  # "성산호텔"로 다시 찾아 다른 호텔을 보여 주지 않는다
+    assert look("예약자 홍길동") == {}
+    assert queries == ["골든튤립 제주 성산호텔"]
