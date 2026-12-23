@@ -85,6 +85,36 @@ describe('개인 여행 세션', () => {
     expect(JSON.parse(network.mock.calls[3][1].body)).toEqual({ text: '일본 일정', request_id: 'new' })
   })
 
+  it('여행을 삭제하면 남은 진행 중 여행을 열고 삭제한 여행은 다시 찾지 않는다', async () => {
+    const store = {
+      getItem: (k: string) => memory.get(k) ?? null,
+      setItem: (k: string, v: string) => memory.set(k, v),
+      removeItem: (k: string) => memory.delete(k),
+    }
+    vi.stubGlobal('sessionStorage', store)
+    vi.stubGlobal('localStorage', store)
+    const network = vi.fn().mockResolvedValueOnce(result(identity('A')))
+      .mockResolvedValueOnce(result({ instance_id: 'jeju', scenario_id: 'S1' }))
+      .mockResolvedValueOnce(result({ deleted: true }))
+      .mockResolvedValueOnce(result([{ id: 'japan', scenario_id: 'custom', finished_at: null }]))
+      .mockResolvedValueOnce(result({ instance_id: 'japan', scenario_id: 'custom' }))
+    vi.stubGlobal('fetch', network)
+    const api = await import('./api')
+    await api.getTrip()
+    const row = (id: string, scenario_id: string) => ({ id, scenario_id, label: id, finished_at: null })
+    expect((await api.deleteTrip(row('jeju', 'S1')))?.instance_id).toBe('japan')
+    expect(network.mock.calls[2][0]).toBe(apiUrl + '/trip')
+    expect(network.mock.calls[2][1]).toMatchObject({ method: 'DELETE', headers: { 'X-Trip-Id': 'jeju' } })
+    expect(network.mock.calls[4][1].headers['X-Trip-Id']).toBe('japan')
+    expect([...memory.values()]).not.toContain('jeju')
+    // 보고 있지 않은 여행을 지우면 지금 여행은 그대로 둔다
+    network.mockResolvedValueOnce(result({ deleted: true }))
+    expect(await api.deleteTrip(row('busan', 'custom'))).toBeNull()
+    expect(network.mock.calls[5][1].headers['X-Trip-Id']).toBe('busan')
+    expect(network).toHaveBeenCalledTimes(6)
+    expect(api.isOpenTrip({ instance_id: 'japan' })).toBe(true)
+  })
+
   it('예약 확인은 여행별 선택을 읽고 서버 장애 시 예제 목록을 노출하지 않는다', async () => {
     const bookings = { cards: [{ id: 'example', status: 'check' }], picked: ['example'] }
     const network = vi.fn().mockResolvedValueOnce(result(identity('A')))

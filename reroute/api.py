@@ -1884,17 +1884,31 @@ def clear_chat(request: Request):
 
 @app.post("/trip/finish")
 def finish_trip(request: Request):
-    with _session(request, None) as s:
+    _end_trip(request)
+    return {"finished": True}
+
+
+@app.delete("/trip")
+def delete_trip(request: Request):
+    """종료와 같이 닫고 목록에서도 바로 뺀다. DB 행은 종료한 여행과 똑같이 30일 뒤에 지워진다."""
+    _end_trip(request, hidden=True)
+    return {"deleted": True}
+
+
+def _end_trip(request: Request, *, hidden=False):
+    # 삭제는 목록에서 바로 하므로 이 서버가 아직 열지 않은 여행도 읽어 들인다. 종료한 여행은 DB가 고치지 못하게 막는다.
+    with _session(request, None, allow_finished=hidden) as s:
         if "instance_id" not in s:
             raise HTTPException(401, "개인 여행 계정이 필요해요.")
-        s["finish"] = True
+        if s.get("finished_at"):
+            raise HTTPException(412, "종료된 여행은 30일 뒤 자동으로 지워져요.")
+        s.update(finish=True, hidden=hidden)
     if hasattr(request.state, "watch_key"):
         try:
             gmail_watch.remove(request.state.watch_key, request.state.watch_owner)
         except gmail_watch.StoreError:
             # 종료가 저장된 여행은 DB가 감지 대상에서 빼고 정리한다.
             logging.getLogger(__name__).warning("종료된 여행의 Gmail 감지 정리를 DB에서 재시도합니다")
-    return {"finished": True}
 
 
 class ChatIn(BaseModel):
