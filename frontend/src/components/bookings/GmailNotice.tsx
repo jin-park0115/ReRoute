@@ -6,6 +6,10 @@ import type { ServerTrip } from '../../types/records'
 
 type Monitor = NonNullable<ServerTrip['gmail_monitor']>
 
+/** 화면을 연 채로 새 소식을 확인하는 간격(ms). 서버 감지 중이면 판정 버전만 자주 보고, 아니면 여행을 다시 열어 메일을 읽게 한다.
+ * 서버는 여행별로 60초에 한 번만 메일을 읽는다. 0이면 확인하지 않는다 */
+export const refreshEvery = (watched: boolean, connected: boolean) => watched ? 15000 : connected ? 61000 : 0
+
 /** 서버 Gmail 세션(처음 연결부터 55분)이다. 여행 데이터를 다시 요청하지 않아도 만료를 알린다.
  * 앱을 닫아도 감지(켜기·끄기)는 루티 화면의 Gmail 토글(chat/Connections)에서 한다. 여기서는 결과만 확인한다. */
 export function GmailNotice({ monitor, compact = false, inSheet = false, quiet = false, onAttention, tripId, onUpdate }: {
@@ -43,31 +47,33 @@ export function GmailNotice({ monitor, compact = false, inSheet = false, quiet =
   const update = useEffectEvent((next: OnboardingTrip) => {
     if (next.instance_id === tripId) onUpdate?.(next)
   })
-  // 화면은 서버 판정 버전만 확인한다. 이 요청에 Gmail 토큰을 붙이지 않는다.
+  const watched = watching || unavailable
+  const every = refreshEvery(watched, until > now && monitor.error !== 'reconnect')
+  // 서버 감지 중에는 판정 버전만 확인한다. 이 요청에 Gmail 토큰을 붙이지 않는다.
   useEffect(() => {
-    if ((!watching && !unavailable) || !tripId || !enabled || busy) return
+    if (!every || !tripId || !enabled || busy) return
     let live = true
     let running = false
     async function check() {
       if (!live || running || document.hidden) return
       running = true
       try {
-        const status = await gmailWatch(tripId!)
-        if (live && (status.version !== watch?.version || status.status !== watch?.status)) {
+        const status = watched ? await gmailWatch(tripId!) : null
+        if (live && (!status || status.version !== watch?.version || status.status !== watch?.status)) {
           const next = await getTrip()
           if (live) update(next)
         }
       } catch { /* 다음 확인에서 다시 본다 */ }
       finally { running = false }
     }
-    const timer = window.setInterval(check, 15000)
+    const timer = window.setInterval(check, every)
     document.addEventListener('visibilitychange', check)
     return () => {
       live = false
       clearInterval(timer)
       document.removeEventListener('visibilitychange', check)
     }
-  }, [watching, unavailable, tripId, enabled, busy, watch?.status, watch?.version])
+  }, [every, watched, tripId, enabled, busy, watch?.status, watch?.version])
 
   // 홈·일정은 제목과 시간표가 같은 소식을 이미 보여 준다(quiet)
   const panel = !inSheet && !quiet && <FlightNotice monitor={monitor} brief />
@@ -121,6 +127,9 @@ export function Priority({ text }: { text: string }) {
   </ul>
 }
 
+/** 이 소식을 믿는 근거. 서버는 등록된 발신자의 인증된 메일과 사용자가 확인한 메일만 notice로 보낸다 */
+export const basis = (n: NonNullable<Monitor['notice']>) => n.user_confirmed ? '직접 확인한 정보' : '등록된 항공사 메일로 확인됨'
+
 /** 항공사 메일 한 통의 결론 한 줄 */
 export function flightHeadline(n: NonNullable<Monitor['notice']>) {
   if (n.cancelled) return `${n.flight} 결항 안내를 받았어요`
@@ -153,6 +162,7 @@ export function FlightNotice({ monitor, skip, items = [], untitled = false, brie
       {!(untitled && notices.length === 1) && <b className="mb-2 block text-base">{flightHeadline(notice)}</b>}
       {notice.priority && <Priority text={notice.priority} />}
       {warnings.map(w => <p key={w} className="mt-1 text-warn">{w}</p>)}
+      <p className="mt-2 text-[13px] text-sub">{basis(notice)}</p>
     </section>})}
   </>
 }

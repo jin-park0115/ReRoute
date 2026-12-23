@@ -8,6 +8,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import uuid
 from contextlib import ExitStack, contextmanager
 from copy import deepcopy
@@ -24,11 +25,13 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from langsmith import tracing_context
 from pydantic import BaseModel, Field, StringConstraints
 
 from reroute import (
     alerts,
     external,
+    flight_check,
     flight_monitor,
     gmail_api,
     gmail_push,
@@ -43,12 +46,14 @@ from reroute import travel_preferences as prefs
 from reroute.agent import (
     agent,
     booking_extract,
+    booking_news,
     change_response,
     chat,
     chat_sequence,
     chat_undo,
     gmail_priority,
     indoor_chat,
+    mail_read,
     nearby_chat,
     routie,
     taxi_chat,
@@ -65,6 +70,7 @@ from reroute.gates.recheck import pending_for_flight, recheck, superseded_questi
 from reroute.pipeline import (
     airport_taxi,
     booking_sync,
+    gmail,
     ground_rides,
     map_places,
     notice_chain,
@@ -222,6 +228,113 @@ def _gmail_priority(context):
         with _budget_lock:
             if plan and day == _USED["day"]:
                 _USED["calls"] -= limit - plan["calls"]
+
+
+_NOTICES: dict[str, Any] = {}  # ponytail: 프로세스 메모리(사용자 해시가 든 메일 ID별). 재시작하면 다시 읽음
+_NOTICE_FAILS: dict[str, int] = {}
+_AIRLINE = re.compile(r"항공|탑승|결항|flight|airline", re.IGNORECASE)
+NOTICE_READS = 3  # 여행 조회 한 번에 모델로 읽는 메일 수. 나머지는 다음 조회에서 읽는다
+
+
+class _ReadLater(Exception):
+    """이번에는 못 읽었다: 메일을 넘기지 않아 다음 조회에서 다시 온다."""
+
+
+def _my_flight(got, flights, received, tz):
+    """편명 없는 항공사 메일을 내 항공편과 잇는다. 바뀌기 전 도착 시각(결항은 날짜)이 맞는 편이 하나일 때만."""
+    notice, v = got
+    if notice.flight or notice.kind not in ("time_change", "cancelled"):
+        return None
+    try:
+        day = gmail._date(v["date"].value, received.astimezone(ZoneInfo(tz))) if "date" in v else None
+    except ValueError:
+        return None
+    before = gmail._clock(v.get("before"))
+    if not (before if notice.kind == "time_change" else day) or notice.date and not day:
+        return None
+
+    def fits(i):
+        times = [parse_aware(t).astimezone(ZoneInfo(tz)) for t in (i.arrive, getattr(i, "depart", None)) if t]
+        return (not day or day in {t.date() for t in times}) and (
+            notice.kind == "cancelled" or f"{times[0]:%H:%M}" == before)
+
+    found = [i for i in flights if fits(i)]
+    if len(found) != 1:
+        return None
+    return notice, {**v, "flight": mail_read.Value(value=found[0].flight, quote=next(iter(v.values())).quote)}
+
+
+def _read_notices(mails, trip):
+    """규칙이 못 읽은 개인 메일을 모델로 읽어 mail.notice(항공편)·mail.booking(예약 변경·회신)에 단다. 여행 잠금 밖에서 부른다.
+
+    읽은 값은 묻거나 확인 카드로만 쓴다. 등록 안 된 발신자의 항공편 소식은 묻기만 한다(flight_check).
+    아직 못 읽은 메일(모델 오류·이번 차례 넘침)은 빼고 돌려준다. 처리 기록이 남지 않아 다음 조회에서 다시 온다."""
+    if not trip or (mode := _gmail_mode(None)) == "cached":
+        return mails
+    state, since = trip["state"], trip.get("since")
+    flights = [i for i in state.items if i.type == "flight" and i.flight and i.status != "cancelled"]
+    mine = re.compile("|".join(rf"(?<![A-Z0-9]){re.escape(i.flight[:2])}[\s-]?{re.escape(i.flight[2:])}(?!\d)" for i in flights) or r"(?!)")
+    template, model, reads, ready = load_trip_state(), None, 0, []
+
+    def ai(key, limit, read):
+        nonlocal model, reads
+        if key not in _NOTICES:
+            if reads >= NOTICE_READS:
+                raise _ReadLater
+            with _budget_lock:
+                if _used_today() >= limit:
+                    return None  # 상한을 넘으면 규칙으로만 읽는다
+                _USED["calls"] += 1
+            reads += 1
+            try:
+                with tracing_context(enabled=False):  # 개인 메일은 실행 추적·모델 응답 캐시에 남기지 않는다
+                    model = model or agent.make_model(mode, cache=False, timeout=8, max_retries=0)
+                    _NOTICES[key] = read(model)
+            except agent.provider_errors():
+                _NOTICE_FAILS[key] = _NOTICE_FAILS.get(key, 0) + 1
+                if _NOTICE_FAILS[key] < 3:
+                    raise _ReadLater from None
+                _NOTICES[key] = None
+        return _NOTICES[key]
+
+    def attach(mail):
+        body = gmail.new_text(mail.text)
+        text = f"{mail.subject}\n{body}"
+        named, fresh = mine.search(text), not since or mail.received_at > since
+        if mail.item or booking_news.SECRET.search(text) or not (named or fresh):
+            return
+        try:
+            event, why = gmail.to_event(mail, template)
+        except (ValueError, OverflowError):
+            event, why = None, ""
+        if event or why.startswith("예약 메일"):
+            return
+        plain = mail.model_copy(update={"text": body})
+        if not mail.reply_only and (named or flights and _AIRLINE.search(text) and mail_read._SIGNAL.search(mail_read.shown(plain))):
+            got = ai(mail.record_id, DAILY_LLM_CALLS if named else DAILY_LLM_CALLS // 2,
+                     lambda model: mail_read.Reader(model)(plain))
+            if got and not named:
+                got = _my_flight(got, flights, mail.received_at, state.tz)
+            mail.notice = got
+            if got and got[0].kind not in ("unrelated", "booking_cancelled"):
+                return
+        if not fresh or not booking_news.items(state):
+            return
+        # 규칙이 읽는 회신·변경 메일은 모델을 부르지 않는다
+        if (vendor_replies.consume(deepcopy(trip), mail)
+                or booking_sync.update_notice(text, state, trip.get("provenance", {}), mail.received_at, "")):
+            return
+        # ponytail: 하루 상한의 절반까지만. 모든 사용자가 상한을 나눠 써서, 메일이 많은 계정이 루티 대화까지 막지 않게
+        mail.booking = ai(f"{state.trip_id}:{mail.record_id}", DAILY_LLM_CALLS // 2,
+                          lambda model: booking_news.read(model, mail, state))
+
+    for mail in mails:
+        try:
+            attach(mail)
+        except _ReadLater:
+            continue
+        ready.append(mail)
+    return ready
 
 
 def _background_gmail(row, data, known):
@@ -486,7 +599,8 @@ def _process(s: dict, event: Event, *, personal=False, saved_plan=None) -> Decis
                                **({"error": plan["error"]} if "error" in plan else {}),
                                "origin": "watch" if saved_plan else "tab"}} if plan else {}),
         # 챗봇 상태 답용 도착 변경 요약: 지연이 와도 예약 상태는 그대로라 이것으로 알린다
-        **({"news": news} if (news := _news(state, event, d)) else {}),
+        **({"news": {**news, **({"user_confirmed": True} if getattr(event, "user_confirmed", False) else {})}}
+           if (news := _news(state, event, d)) else {}),
         # Gmail로 만든 여행은 녹화 기록이 없어, 화면이 이 소식을 그릴 수 있게 이벤트 요약을 함께 둔다(원문 제외)
         **({"event": event.model_dump(mode="json", include={"event_id", "source", "source_record_id", "trip_id", "type",
                                                              "flight", "before", "after", "tz", "occurred_at", "item"})}
@@ -543,6 +657,14 @@ def _gmail_news(s: dict, demo_key: str | None, mails=None, *, detected=(), plans
         if event.source_record_id in seen or event.event_id in closed and not notice_chain.linkable(event):
             seen.add(event.source_record_id)
             continue
+        if mails is not None and event.source == "email" and not event.sender_verified:
+            # 서버 감지가 넘긴 등록 안 된 발신자의 소식: 관문에 보내지 않고 묻는다
+            seen.add(event.source_record_id)
+            flight = resolve_flight(s["state"], event)
+            if not flight or not (event := flight_check.ask_event(s, flight, event)):
+                continue
+        if mails is not None and event.source == "email" and (flight := resolve_flight(s["state"], event)):
+            flight_check.official(s, flight.id, event)
         if (mails is not None and event.type in ("flight_arrival_changed", "flight_cancelled") and event.before
                 and (flight := resolve_flight(s["state"], event))
                 and flight.id in s.get("cancelled_arrivals", set())):
@@ -698,6 +820,12 @@ def _booking_sync(s: dict, notices: list) -> None:
         suggestion = booking_sync.plan(notice, state, provenance, _now(s))
         if vendor_replies.invalidated(s, suggestion):
             continue
+        if not notice.verified:
+            # 등록 안 된 발신자: 출처로 남기거나 등록 업체의 카드를 밀어내지 않고, 카드로 묻기만 한다
+            if not suggestion.needs_card or any(old.item_id == suggestion.item_id and old.notice and old.notice.verified
+                                                or old.action == "bulk" for old in pending.values()):
+                continue
+            suggestion.text += " 등록되지 않은 발신자의 메일이에요. 업체에 확인한 뒤 승인해 주세요."
         if suggestion.action == "merge":
             booking_sync.settle(provenance, suggestion)
             continue
@@ -919,7 +1047,7 @@ def _session_body(request: Request, demo_key: str | None, reset_id: str | None =
             poll = trip_memory.reserve_gmail_poll(store, request, monotonic(), interval=interval)
         if poll:
             try:
-                updates = personal_gmail.inbox(request, store, news=poll)
+                updates = _read_notices(personal_gmail.inbox(request, store, news=poll), poll.trip)
             except HTTPException as exc:
                 poll = None
                 # 메일 권한은 탭마다 다르다. 해당 응답에만 표시하고 일정은 계속 연다.
@@ -1073,14 +1201,20 @@ def _flight_updates(s):
 
 def _gmail_notices(s, monitor):
     notices = []
+    unverified = s.get("unverified_flights", {})
     for event, notice in _flight_updates(s):
         if event.source != "email":
             continue
+        flight = resolve_flight(s["state"], event)
+        if flight and flight.id in unverified and unverified[flight.id].occurred_at <= event.occurred_at:
+            del unverified[flight.id]  # 뒤에 온 등록 항공사 메일이 답이 됐다
         if saved := s.get("gmail_priorities", {}).get(event.source_record_id):
             summary, plan = saved
             if context := gmail_priority.inputs(summary, s["state"], {"pass": True}):
                 notice["priority"] = gmail_priority.advice(context, plan)
         notices.append(notice)
+    if asking := flight_check.rows(s):
+        monitor["unverified"] = asking
     if notices:
         monitor["notice"] = notices[0]
     if len(notices) > 1:
@@ -1515,6 +1649,56 @@ def _airport_check(s: dict) -> None:
     if booking and news and flight_monitor.active and \
             datetime.fromisoformat(booking["depart"]).date() == flight_monitor.clock().date():
         flight_monitor.approval_check(booking, max(news, key=lambda e: e.occurred_at).after.isoformat())
+
+
+class FlightCheckIn(BaseModel, extra="forbid"):
+    id: str = Field(max_length=64)
+    answer: Literal["yes", "no"]
+    after: datetime | None = None  # 항공사 앱에서 본 도착 시각(여행지 시각)
+
+
+def _flight_answer(s: dict, rid: str, yes: bool, after: datetime | None = None) -> str:
+    """등록 안 된 발신자의 변경 메일에 대한 사용자의 답. 맞다고 하면 항공사 소식처럼 계산하되 일정은 승인할 때만 바뀐다."""
+    if rid not in (asked := flight_check.pending(s)):
+        raise HTTPException(409, "이미 답했거나 새 소식으로 바뀐 안내예요.")
+    name = asked[rid][1].flight
+    if not yes:
+        flight_check.settle(s, rid, None)
+        return f"알겠어요. {name} 변경 메일은 반영하지 않았어요."
+    zone = ZoneInfo(s["state"].tz)
+    try:
+        event = flight_check.confirm(s, rid, after and (after.astimezone(zone) if after.tzinfo else after.replace(tzinfo=zone)), _now(s))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    _gmail_news(s, None, [], detected=[event])
+    if event.source_record_id not in s.get("gmail_seen", ()):
+        raise HTTPException(503, "지금은 계산하지 못했어요. 잠시 뒤 다시 눌러 주세요.")
+    flight_check.settle(s, rid, event)
+    if event.type == "flight_cancelled":
+        return f"{name} 결항으로 알고 있을게요. 이어지는 일정을 확인하고, 대체편은 항공사에 문의해 주세요."
+    notice = next((n for e, n in _flight_updates(s) if e.source_record_id == event.source_record_id), {})
+    names = {i.id: i.display_name for i in s["state"].items}
+    late = ", ".join(names[i] for i in notice.get("warnings", {}) if i in names)
+    text = f"직접 확인한 시각으로 계산했어요. {name} 도착은 {event.after.astimezone(zone):%H:%M}이에요."
+    if late:
+        text += f" 확인이 필요한 일정: {late}."
+    elif notice.get("unknown", True):  # 계산이 보류됐으면 괜찮다고 하지 않는다
+        text += " 공항에서 나오는 데 걸리는 시간을 몰라, 다음 일정에 늦는지는 아직 알 수 없어요."
+    else:
+        text += " 지금 늦는 일정은 없어요."
+    if any(p.status == "pending_approval" for p in s["state"].proposals):
+        text += " 이동 방법을 비교해 보세요."
+    return text
+
+
+@app.post("/gmail/flight-check")
+def post_flight_check(request: Request, body: FlightCheckIn) -> dict:
+    with _session(request, None, require_open=True) as s:
+        if "instance_id" not in s:
+            raise HTTPException(401, "개인 여행 계정이 필요해요.")
+        reply = _flight_answer(s, body.id, body.answer == "yes", body.after)
+        _say(s, "assistant", reply)
+        return {"reply": reply, "trip": _trip(s)}
 
 
 @app.post("/reject")
@@ -2038,6 +2222,14 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
         watch = s.get("slack_watch")
         if (watch.signal if watch else "slack_replay" in s) and slack_evidence.question(body.text, implicit=True):
             return _slack(request, s, "ask", body.text, request_id=request_id)
+        if body.choice is None and (answered := flight_check.said(s, body.text)):
+            rid, what = answered
+            reply = ("결항이면 기존 이동 제안이 취소돼요. 항공사 앱에서도 결항이면 '결항 맞아'라고 답해 주세요." if what == "cancel?"
+                     else "메일에서 시각을 읽지 못했어요. 위 안내에 항공사 앱에서 본 도착 시각을 넣어 주세요." if what == "time?"
+                     else _flight_answer(s, rid, what == "yes"))
+            _say(s, "user", body.text, request_id=request_id)
+            _say(s, "assistant", reply)
+            return JSONResponse({"reply": reply, "llm_calls": 0, "card": None, "action": None, "trip": _trip(s)})
         s["mode"] = _mode(demo_key)
         button = (body.card_id, body.choice) if body.choice is not None else None
         # 직전에 물은 '오전인가요, 오후인가요?'의 답이면 원래 말에 넣어 처리한다. 대화에는 사용자가 한 말을 남긴다

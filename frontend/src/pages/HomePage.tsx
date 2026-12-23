@@ -1,11 +1,13 @@
 import { connectionStatus } from '../components/chat/Connections'
-import type { OnboardingTrip } from '../services/api'
+import { useState } from 'react'
+import { FlightQuestions, type AnswerFlight } from '../components/bookings/FlightQuestions'
+import { answerFlight, ApiError, type OnboardingTrip } from '../services/api'
 import { ChevronRight, CloudRain } from 'lucide-react'
 import { plainWarning } from '../services/plainText'
 import { itemKind, TINT, VENDOR, rejectionSummary } from '../components/common/labels'
 import { BottomBar, Evidence, Line, type LineProps, type PageProps } from '../components/common/ui'
 import { HeroCarousel } from '../components/home/HeroCarousel'
-import { FlightNotice, flightNotices, flightStatus, Priority } from '../components/bookings/GmailNotice'
+import { FlightNotice, flightNotices, flightStatus, Priority, basis } from '../components/bookings/GmailNotice'
 import { deriveAlerts, itemTime, missedItems, needsNewTime, nextItem, openAlerts } from '../services/alerts'
 import { activeWeather, allMissCheckin, altName, dayKey, dayLabel, delayWarning, exitUnknown, hhmm, minutesBetween, when, type Trip, type TripView } from '../services/tripView'
 import type { Item } from '../types/records'
@@ -105,6 +107,16 @@ export function HomePage({ r, trip, go, demo }: PageProps) {
   const needsDelayFollowup = !!(v.delayImpact?.at_risk.length || v.delayImpact?.unconfirmed.length)
   // 개인 Gmail 항공사 메일: 영향 계산을 보류해도 지연·결항 자체는 '예정대로'로 덮지 않는다
   const monitor = r.personalTrip?.gmail_monitor
+  const [answered, setAnswered] = useState('')
+  const answer: AnswerFlight = async (...args) => {
+    try {
+      const res = await answerFlight(...args)
+      r.sync(res.trip)
+      setAnswered(res.reply)
+    } catch (e) {
+      setAnswered(e instanceof ApiError && e.status < 500 ? e.message : '답을 보내지 못했어요. 잠시 뒤 다시 시도해 주세요.')
+    }
+  }
   const notices = flightNotices(monitor)
   const cancellation = needsDelayFollowup ? notices.find(n => n.cancelled) : undefined
   const mail = cancellation ?? notices.find(n => n.cancelled || n.unclear || n.after !== n.before) ?? monitor?.notice
@@ -188,6 +200,10 @@ export function HomePage({ r, trip, go, demo }: PageProps) {
           className="mt-4 flex min-h-13 w-full items-center gap-2.5 rounded-2xl bg-surface px-4 py-2 text-left text-sm font-medium">
           <CloudRain size={19} className="shrink-0 text-[#1d5fb8]" aria-hidden /><span className="min-w-0 flex-1">{weatherLine}</span><ChevronRight size={18} className="text-mute" aria-hidden /></button>}
         <HeroCarousel alerts={alerts} next={nextItem(v.items, now, hero.arrivals, [...adjusting, ...Object.keys(missed)])} status={status} v={hero} base={now} go={go} />
+
+        {mail && <p className="mt-2 text-[13px] text-sub">{mail.flight} · {basis(mail)}</p>}
+        <FlightQuestions questions={monitor?.unverified} busy={!!r.busy} onAnswer={answer} />
+        {answered && <p role="status" className="box text-sm">{answered}</p>}
 
         {mailChange?.priority && !marked && <section className="mt-6" aria-label="먼저 할 일">
           <h2 className="mt-0">먼저 할 일</h2>

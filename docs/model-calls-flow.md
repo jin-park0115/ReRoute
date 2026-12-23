@@ -91,7 +91,7 @@ flowchart TD
 | 우선 조치 | 실제 Gmail의 지연·결항에서 먼저 할 일 하나를 고른다. 안내 문장만 바뀌고 카드·일정은 그대로다. | `gmail_priority.run` (4.4) |
 | Slack 확인 질문 | 합의로 판정이 끝난 변경만 루티 채팅에서 한 번 묻는다. 판정은 규칙과 Gemma가 끝낸 뒤다. | `slack_guide.ask_text` (7.6) |
 
-**유료 모델을 부르는 곳은 여섯 군데다.** ② 이벤트 판정(AG·R9M), 우선 조치(PR), 예약 메일 읽기(G8), 루티 Deep Agent(CA), 챗봇 기존 해석(C11M), Slack 확인 질문(SQ4). 메일 읽기(G4)는 늘 녹화 재생이라 유료 호출이 없다. 예약 메일은 여행을 만들 때의 예약 카드에서도 같은 방식(메일당 1회)으로 읽는다. 로그인한 사용자의 여행 중 메일은 유료 모델 없이 규칙으로만 읽는다(G8P).
+**유료 모델을 부르는 곳은 일곱 군데다.** ② 이벤트 판정(AG·R9M), 우선 조치(PR), 예약 메일 읽기(G8), 루티 Deep Agent(CA), 챗봇 기존 해석(C11M), Slack 확인 질문(SQ4). 시연 메일함의 메일 읽기(G4)는 늘 녹화 재생이라 유료 호출이 없다. 일곱째는 개인 Gmail의 여행 메일 읽기(`api._read_notices`)다: 여행 검색어에 걸린 메일 중 규칙이 못 읽은 항공편 변경(`mail_read`)과 예약 변경·취소·업체 회신(`booking_news`)을 읽는다. 여행 조회당 호출 최대 3회, 메일당 최대 2회(실패하면 3회까지 다시 시도)이고, 내 편명이 없는 메일은 여행을 만든 뒤에 온 것만 하루 상한의 절반까지 읽는다. 값은 원문과 대조하며 확인 카드나 질문으로만 쓴다. 인증번호 메일은 보내지 않는다. 앱을 닫은 동안의 자동 감지(`gmail_watch`)는 규칙만 쓴다. 예약 메일은 여행을 만들 때의 예약 카드에서도 같은 방식(메일당 1회)으로 읽는다. 로그인한 사용자의 여행 중 메일은 유료 모델 없이 규칙으로만 읽는다(G8P).
 
 로컬 모델(Gemma)은 Slack 말고 두 곳에서 더 쓴다: 챗봇 기존 해석(C10)과, 내 일정 지도에서 문장형 제목("성산일출봉에서 해돋이")의 장소 이름을 뽑을 때(`map_places._extract`, `LOCAL_MODEL`이 있을 때만). 메일 분류 그림자(G4S)는 기록만 한다.
 
@@ -138,7 +138,7 @@ flowchart TD
     "kind": "event",                // event | mail | chat | slack
     // event: source(email|sms|kac|weather|slack|user), type(flight_arrival_changed|user_answer|user_approved|...),
     //        gate(1.1 관문 결과: pass | hold | silent_no_impact | silent_duplicate), body_has_from_time(bool)
-    // mail:  signed(DKIM·DMARC 통과), verified(signed이고 등록 발신자), item(문의한 업체 예약 id|null, verified일 때만), rule_hit(G2 표의 값|none), has_signal, is_booking_mail,
+    // mail:  signed(DMARC 통과, 결과가 없으면 발신 도메인과 같은 DKIM 서명), verified(signed이고 등록 발신자), item(문의한 업체 예약 id|null, verified일 때만), rule_hit(G2 표의 값|none), has_signal, is_booking_mail,
     //        update_notice(bool), accept(bool)
     // chat:  rule_handled(C4 처리기 이름|null), travel_rule(bool, C4T 이동·숙소 길 안내 규칙이 답함), precheck_handled(bool), direct(bool), booking_card(bool), kind_after(answer|other)
     // slack: 7.0 표의 필드(sensitive, command, emotion, chatter, schedule_words, clue_words, reason_words, recovered, rule,
@@ -520,7 +520,7 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    G1{"G1 [규칙]<br/>mail.signed?<br/>수신 서버가 DKIM·DMARC 통과를 남김"}
+    G1{"G1 [규칙]<br/>mail.signed?<br/>수신 서버의 DMARC 통과, 결과가 없으면<br/>발신 도메인과 같은 DKIM 서명"}
     G1 -- 아니오 --> TG_DROP["T_G_DROP [규칙]<br/>보지 않음 · X26"]
     G1 -- 예 --> G2{"G2 [규칙]<br/>mail.rule_hit"}
     G2 -- "flight_change · table" --> EVF["이벤트 flight_arrival_changed<br/>또는 change_unclear"]
@@ -576,7 +576,7 @@ flowchart TD
 | G8X | `outcomes.booking_read == "ok"` | T_G_SYNC | `booking_tries` 2 미만이면 T_G_RETRY, 아니면 T_G_GIVEUP |
 | G9 | 이벤트가 있고 `mail.accept` (문의 대기 업체 · 우리 편 · 1일 안 · 늦어졌거나 이전 안내가 있음 · 도착 낱말) | E1 | T_G_SEEN |
 
-**등록 발신자가 아닌 서명 메일** (G1 아래 `verified == false`): 규칙이 항공 변경 문장을 읽으면 이벤트는 만들어지지만 `sender_verified == false`라 관문이 보류한다(1.1 순서 2). 모델 읽기(G4)와 일정 맞추기(G6~G8)는 하지 않는다. 이런 메일은 여행 만들기의 예약 카드(`gmail_api.booking_cards`)에만 쓰인다.
+**등록 발신자가 아닌 서명 메일** (G1 아래 `verified == false`): 규칙이 항공 변경 문장을 읽으면 이벤트는 만들어지지만 `sender_verified == false`라 관문이 보류한다(1.1 순서 2). 모델 읽기(G4)와 일정 맞추기(G6~G8)는 하지 않는다. 로그인한 개인 여행에서는 내 항공편의 변경·결항이면 편명과 시각만 보여 주며 맞는지 묻는다(`flight_check.ask`). 사용자가 맞다고 하거나 항공사 앱에서 본 시각을 넣으면(`POST /gmail/flight-check`, 채팅의 "맞아") 그 메일 한 통만 "직접 확인한 정보"로 관문에 보낸다. 답하기 전에는 이벤트를 넘기지 않고, 나중에 온 등록 항공사 메일이 이긴다. 그 밖에는 여행 만들기의 예약 카드에만 쓰인다.
 
 **로그인한 사용자의 개인 Gmail 여행** (`session.owned_trip`, #291): 여행 중 메일은 시연 모델·공용 기억·다시 읽기 목록으로 보내지 않는다. 그래서 G4와 G8을 부르지 않고 규칙(G2·G6·G8P)으로만 읽는다. 여행을 만들 때의 예약 카드는 다르다: 실제 모델을 쓸 수 있으면 모델로 읽고(`_booking_ai`, 하루 상한에 셈), 아니면 규칙으로 읽는다.
 
@@ -1356,7 +1356,7 @@ flowchart TD
 
 | ID | 상황 | 바라는 결과 | 지금 |
 |---|---|---|---|
-| X26 | 서명(DKIM·DMARC)이 없는 메일, 또는 서명은 있지만 등록 발신자가 아닌 메일 | 앞의 것은 받지 않음. 뒤의 것은 판정에 쓰지 않음(관문 보류·모델 읽기 없음·일정 맞추기 없음) | ✅ G1·G3·G5 |
+| X26 | DMARC를 통과하지 못했거나(결과가 없으면 발신 도메인과 같은 DKIM 서명이 없는) 메일, 또는 서명은 있지만 등록 발신자가 아닌 메일 | 앞의 것은 받지 않음. 뒤의 것은 판정에 쓰지 않음(관문 보류·모델 읽기 없음·일정 맞추기 없음) | ✅ G1·G3·G5 |
 | X27 | 규칙이 못 읽는 항공 메일이 실제 Gmail로 옴(`REROUTE_GMAIL_LIVE=1`) | 모델로 읽기 | ⚠️ 메일 읽기 모델은 **늘 녹화 재생**이라 실제 메일은 언제나 "못 읽음" 보류. 코드 주석은 "공개 서버는 녹화만"이라 적혀 있어 실제 동작과 다름 |
 | X28 | 메일 읽기가 한 번 실패(녹화 없음·형식) | 나중에 다시 | ⚠️ 서버가 켜져 있는 동안 실패 결과를 기억해 다시 읽지 않음. 예약 메일 읽기는 3번까지 다시 읽음 |
 | X29 | 같은 메일 재수집 | 한 번만 | ✅ |

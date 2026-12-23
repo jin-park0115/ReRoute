@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { gmailExpiresAt } from '../../services/googleAuth'
-import { FlightNotice, GmailNotice } from './GmailNotice'
+import { FlightNotice, GmailNotice, refreshEvery } from './GmailNotice'
 
 vi.mock('../../services/googleAuth', () => ({ gmailExpiresAt: vi.fn() }))
 
@@ -52,6 +52,12 @@ it('탭에 토큰이 없어도 서버 감지 중이면 결항을 표시하고 �
   expect(html).not.toContain('새 메일 확인이 멈췄어요')
 })
 
+it('서버 감지를 켜지 않아도 Gmail이 연결돼 있으면 새로고침 없이 새 메일을 확인한다', () => {
+  expect(refreshEvery(false, true)).toBeGreaterThan(60000) // 서버의 여행별 조회 간격보다 짧으면 헛조회가 된다
+  expect(refreshEvery(true, false)).toBe(15000)
+  expect(refreshEvery(false, false)).toBe(0)
+})
+
 it('저장소 장애를 감지 성공이나 권한 만료로 안내하지 않는다', () => {
   vi.mocked(gmailExpiresAt).mockReturnValue(0)
   const html = renderToStaticMarkup(<GmailNotice tripId="one" monitor={{ missing: [], watch: { status: 'unavailable' } }} />)
@@ -65,6 +71,10 @@ it('지연의 자세한 안내는 루티에만 두고, 결항과 확인할 변�
   const chat = renderToStaticMarkup(<FlightNotice monitor={late} />)
   expect(chat).toContain('12:40')
   expect(chat).toContain('12:10 약속')
+  expect(chat).toContain('등록된 항공사 메일로 확인됨')
+  const mine = renderToStaticMarkup(<FlightNotice monitor={{ missing: [], notice: { ...late.notice, user_confirmed: true } }} />)
+  expect(mine).toContain('직접 확인한 정보')
+  expect(mine).not.toContain('확인됨')
   for (const [notice, text] of [[{ flight: 'RR901', cancelled: true }, '결항 안내'], [{ flight: 'RR901', unclear: true }, '변경 내용을 확인해 주세요']] as const)
     expect(renderToStaticMarkup(<GmailNotice monitor={{ missing: [], notice }} />)).toContain(text)
 })

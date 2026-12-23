@@ -102,7 +102,7 @@ def test_one_demo_sender_two_roles():
     m = EmailMessage()
     m["From"] = "demo@airline.example"
     m["Date"] = "Mon, 24 May 2027 15:30:00 +0900"
-    m["Authentication-Results"] = "mx.example; dkim=pass"
+    m["Authentication-Results"] = "mx.example; dkim=pass header.d=airline.example"
     m["Subject"] = "항공편 연착"
     m.set_content("KE1207편 제주 도착 예정 시각이 18:00에서 20:30으로 변경되었습니다.")
     notice = gmail.parse_mail(bytes(m), senders)
@@ -113,6 +113,32 @@ def test_one_demo_sender_two_roles():
     assert reply.item == "CAR-1" and gmail.to_event(reply, load_trip_state())[0].type == "vendor_reply"
     del m["Authentication-Results"]
     assert gmail.parse_mail(bytes(m), senders).item is None
+
+
+@pytest.mark.parametrize(("results", "ok"), [
+    ("dkim=pass header.i=@other.example; dmarc=pass (p=REJECT) header.from=airline.example", True),
+    ("dkim=pass header.i=@airline.example; dmarc=fail header.from=airline.example", False),  # DMARC가 있으면 DKIM으로 대신하지 않는다
+    ("dkim=pass header.i=@airline.example; dmarc=temperror", False),
+    ("dkim=pass header.i=@airline.example header.s=s1", True),  # Gmail 형식, DMARC 결과 없음
+    ("dkim=pass header.d=AIRLINE.example; dmarc=none", True),
+    ("dkim=pass header.i=@evil.example; dkim=pass header.i=@airline.example", True),
+    ("dkim=pass header.i=@evil.example", False),  # 사칭범이 자기 도메인으로 한 서명
+    ("dkim=pass header.d=evil.example header.i=@airline.example", False),
+    ("dkim=pass header.i=@airline.example.evil.example", False),
+    ("dkim=pass", False),
+    ("dkim=fail header.i=@airline.example", False),
+    ("spf=pass smtp.mailfrom=airline.example", False),
+    ("spf=pass (domain of dmarc=pass@evil.example) smtp.mailfrom=dmarc=pass@evil.example", False),  # 봉투 주소에 숨긴 글자
+    ('spf=pass (domain of "); dmarc=pass ("@evil.example) smtp.mailfrom="; dmarc=pass "@evil.example', False),
+])
+def test_sender_needs_dmarc_or_same_domain_signature(results, ok):
+    m = EmailMessage()
+    m["Authentication-Results"] = "mx.google.com; " + results
+    m["Authentication-Results"] = "mx.evil.example; dmarc=pass"  # 받은 서버의 결과(맨 위)만 본다
+    m["From"], m["Date"], m["Subject"] = "대한항공 <noreply@airline.example>", "Mon, 24 May 2027 14:05:00 +0900", "x"
+    m.set_content("x")
+    got = gmail.parse_mail(bytes(m), SENDERS)
+    assert (got.signed, got.verified, got.sender) == (ok, ok, "대한항공" if ok else "미확인 발신자")
 
 
 def test_html_only_mail():

@@ -50,6 +50,7 @@ class Notice:
     new_flight: str | None = None  # 재예약: 새 편명
     location: str | None = None
     item_id: str | None = None  # 대상이 이미 정해진 소식(등록 업체 회신·예약번호·이름으로 찾은 예약)
+    verified: bool = True  # False: 등록 안 된 발신자. 카드에 적고, 사용자가 승인할 때만 쓴다
     note: str | None = None  # 카드에 덧붙일 안내(예: 메일 한 통에 예약이 여러 건, H13)
 
 
@@ -387,7 +388,8 @@ def key(s: Suggestion) -> str:
     """거절한 카드와 같은 내용인지 보는 열쇠(H9): 다른 메일이 같은 값을 다시 말해도 또 묻지 않는다.
     여행과 함께 저장하므로 이름·장소가 드러나지 않게 해시로 둔다."""
     target = s.item_id or (s.notice.item_type, _norm(s.notice.title)) if s.notice else s.item_id
-    content = json.dumps([s.action, target, s.value, s.extra.get("location")], ensure_ascii=False)
+    unverified = ["unverified"] if s.notice and not s.notice.verified else []  # 거절해도 등록 업체의 같은 소식은 다시 묻는다
+    content = json.dumps([s.action, target, s.value, s.extra.get("location"), *unverified], ensure_ascii=False)
     return hashlib.sha256(content.encode()).hexdigest()[:24]
 
 
@@ -421,6 +423,8 @@ def pair(old: Suggestion, new: Suggestion, tz: str) -> tuple[str, Suggestion]:
 def shift_days(s: Suggestion, state: TripState) -> int | None:
     """시각은 그대로이고 날짜만 하루 단위로 옮긴 변경이면 그 날 수(H12)."""
     item = next((i for i in state.items if i.id == s.item_id), None)
+    if s.notice and not s.notice.verified:
+        return None  # 등록 안 된 발신자의 소식은 묶지 않고 따로 묻는다
     if s.action != "update" or item is None or not s.value or (old := _value(item)) is None:
         return None
     delta = parse_aware(s.value) - old

@@ -424,7 +424,10 @@ def reserve_gmail_poll(store: Store, request: Request, now: float, *, interval=6
     if now < current.get("gmail_next_poll", 0):
         return None
     current["gmail_next_poll"] = now + interval
-    return personal_gmail.NewsPoll(frozenset(current.get("gmail_seen", ())), vendors=bool(current.get("vendor_links")))
+    trip = deepcopy({k: current[k] for k in ("state", "provenance", "vendor_links") if k in current})
+    trip["since"] = current.get("scenario_time") or current.get("created_at")
+    return personal_gmail.NewsPoll(frozenset(current.get("gmail_seen", ())), vendors=bool(current.get("vendor_links")),
+                                   trip=trip)
 
 
 def requested_trip(request: Request) -> UUID:

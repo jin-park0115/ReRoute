@@ -12,9 +12,9 @@ from google.auth.exceptions import GoogleAuthError
 from googleapiclient.errors import Error as GmailError
 from httplib2 import HttpLib2Error
 
+from reroute import flight_check, personal_gmail
 from reroute import flight_monitor as monitor
-from reroute import personal_gmail
-from reroute.agent import agent, booking_extract
+from reroute.agent import agent, booking_extract, booking_news
 from reroute.pipeline import booking_sync, gmail, vendor_replies
 from reroute.tools import schedule
 from reroute.tools.flight_match import departure_day, matching_flights, resolve_flight
@@ -135,8 +135,18 @@ def news(s: dict, *, mails: list[gmail.Mail] | None = None) -> Iterator[Event]:
         if mail.record_id in seen:
             continue
         if mails is not None and mail.reply_only:
-            vendor_replies.consume(s, mail)
+            if not vendor_replies.consume(s, mail) and mail.booking:
+                _booking_mail(s, mail, "", personal=True)
             seen.add(mail.record_id)
+            continue
+        if mails is not None and not mail.verified:
+            # 일정·제안·위험 계산에는 쓰지 않고 사용자에게 물어본다
+            answered = flight_check.ask(s, mail, accept)
+            seen.add(mail.record_id)
+            if answered:
+                yield answered
+            elif mail.record_id not in flight_check.pending(s) and _since_trip(s, mail):
+                _booking_mail(s, mail, "", personal=True)
             continue
         original = mail
         if mail.item:
@@ -145,6 +155,8 @@ def news(s: dict, *, mails: list[gmail.Mail] | None = None) -> Iterator[Event]:
             event, why = gmail.to_event(mail, state, read=_read if mails is None else None)
         except (ValueError, OverflowError):
             event, why = None, ""
+        if mail.notice and event is not None and event.type == "flight_mail_unread":
+            event, why = None, ""  # 모델도 시각을 못 읽었다: 규칙이 못 읽은 메일처럼 직접 확인을 안내한다
         # 항공 공지와 이미 문의 중인 업체는 기존 관문을 거친다. 추가 검색 결과는 새 예약으로 해석하지 않는다.
         if (mails is not None and (event is None or event.type == "vendor_reply" and not accept(event, state))
                 and vendor_replies.consume(s, original)):
@@ -188,9 +200,15 @@ def _booking_mail(s: dict, mail: gmail.Mail, why: str, source: str = "email", *,
                                         mail.received_at, "EVT-" + mail.record_id.upper(), item_id=mail.item, source=source)
     if personal and notice and notice.kind in ("time_change", "place_change") and vendor_replies.change_request(text):
         return
+    if notice is None and mail.booking and mail.booking != booking_news.UNREAD:
+        notice = mail.booking
     if notice is not None:
+        if personal and not mail.verified:
+            notice = dataclasses.replace(notice, verified=False)
         s.setdefault("booking_notices", []).append(notice)
-    elif personal:
+    elif mail.booking:
+        s.setdefault("booking_unread", []).append(mail.subject)
+    elif personal and mail.verified:
         # 개인 메일은 시연 모델·공용 캐시·재시도 큐로 보내지 않는다.
         reading = None
         if new_booking := why.startswith("예약 메일"):
@@ -206,11 +224,17 @@ def _booking_mail(s: dict, mail: gmail.Mail, why: str, source: str = "email", *,
         s.setdefault("booking_inbox", []).append(mail)
 
 
+def _since_trip(s: dict, mail: gmail.Mail) -> bool:
+    """여행을 만든 뒤에 온 메일인지. 그 전 메일은 만들 때 이미 봤다."""
+    since = s.get("scenario_time") or s.get("created_at")
+    return not since or mail.received_at > since
+
+
 def _note_unread(s: dict, mail: gmail.Mail, new_booking: bool) -> None:
     """규칙이 못 읽은 개인 메일은 사용자가 직접 보게 알린다(메일마다 한 번). 여행을 만들기 전 메일은 만들 때 이미 봤고,
     우리 예약 이야기가 아닌 메일(광고 등)은 알리지 않는다."""
-    since, told = s.get("scenario_time") or s.get("created_at"), s.setdefault("booking_told", {})
-    if mail.record_id in told or (since and mail.received_at <= since):
+    told = s.setdefault("booking_told", {})
+    if mail.record_id in told or not _since_trip(s, mail):
         return
     if not (new_booking and not personal_gmail.not_new_booking(mail)
             or booking_sync.mentions(f"{mail.subject}\n{mail.text}", s["state"], s.setdefault("provenance", {}))):
