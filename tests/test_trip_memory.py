@@ -2465,6 +2465,31 @@ def test_map_results_are_transient_and_private(db, monkeypatch):
     assert calls == ["제주 한림공원"] * 2
 
 
+def test_saved_trip_with_airport_written_as_text_is_fixed_on_reopen(db, personal_inbox, monkeypatch):
+    """"CJU 제주"로 저장된 여행은 공항 핀도 여행 이름도 없고, 지역을 몰라 다른 장소도 찾지 않았다."""
+    calls = []
+    monkeypatch.setattr(api.routes, "allowed", lambda: True)
+    monkeypatch.setattr(api.routes, "geocode", lambda text: None)
+    monkeypatch.setattr(api.routes, "taxi_places", lambda q, **kw: calls.append(q) or [])
+    rows, flags = db
+    flags["rental"] = ""
+    c = start()
+    gmail(c, "fake-A")
+    dates = {"start": "2027-01-15", "end": "2027-01-16"}
+    made = c.post("/trip", json={"selected": {k["id"]: {} for k in c.get("/bookings", params=dates).json()["cards"]}, **dates}).json()
+    uid = c.headers["X-Trip-Id"] = made["instance_id"]
+    saved = next(i for i in rows[uid]["itinerary"]["items"] if i["type"] == "flight")
+    saved["location"] = "CJU 제주"
+    del saved["arrival_airport"]
+    trip_memory._active.clear()
+    opened = trip(c)
+    flight, car = (next(i for i in opened["items"] if i["type"] == kind) for kind in ("flight", "rental"))
+    assert (flight["location"], flight["arrival_airport"]) == ("CJU", "CJU")
+    assert opened["label"].startswith("제주 여행")
+    assert c.post("/trip/locations", json={"item_ids": [car["id"]]}).is_success
+    assert calls == ["제주 새렌터카"]
+
+
 def test_overseas_trip_gets_search_link_only(db, monkeypatch):
     monkeypatch.setattr(api.routes, "taxi_places", lambda q, **kw: pytest.fail("해외 주소를 국내 API로 보내면 안 됨"))
     c = start()

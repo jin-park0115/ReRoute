@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 from reroute.agent.booking_extract import Card, hhmm, times
 from reroute.pipeline.gmail import _date
 from reroute.tools.timeutil import parse_aware
+from reroute.trip_history import airport_code
 from reroute.types import Item, TripState
 
 RENTAL_CLOSES = "21:00"  # 렌터카 예약 메일에 영업 마감이 없을 때 쓰는 값(팀 결정)
@@ -76,10 +77,10 @@ def build_trip(template: TripState, cards: list[Card], selected: dict[str, dict[
             if not at:
                 raise ValueError("항공편 도착 시각이 필요해요.")
             if personal and (location := values.get("location")):
-                code = re.search(r"\(([A-Z]{3})\)$", location.upper())
-                item.location = code[1] if code else location
+                code = airport_code(location)
+                item.location = code or location
                 if code:
-                    item.arrival_airport = code[1]
+                    item.arrival_airport = code
             original = card.values["flight"].value if "flight" in card.values else card.title
             if values.get("flight", original) != original:
                 raise ValueError("편명을 바꾸려면 해당 항공편의 이동 정보를 다시 확인해야 해요.")
