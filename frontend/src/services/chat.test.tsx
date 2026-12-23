@@ -822,7 +822,7 @@ describe('개인 Gmail 항공편 상태', () => {
   }
 
   it.each([
-    [{ checking: true }, '확인하고 있어요'],
+    [{ checking: true, watch: { status: 'active' as const } }, '확인하고 있어요'],
     [{ error: 'unavailable' as const }, '아직 확인하지 못했어요'],
     [{ notice: { flight: 'KE1207', unclear: true } }, /변경 내용(을 확인해 주세요| 확인 필요)/],
     [{ notice: { flight: 'KE1207', cancelled: true } }, '결항'],
@@ -831,6 +831,10 @@ describe('개인 Gmail 항공편 상태', () => {
     for (const html of Object.values(result)) expect(html).toMatch(label)
     expect(result.home).not.toContain('예정대로')
     if ('notice' in monitor) expect(result.home).not.toContain('바뀐 게 있으면')
+  })
+
+  it('Gmail이 끊겨 있으면 확인하는 중이라고 하지 않는다', () => {
+    for (const html of Object.values(screens({ missing: [], checking: true }))) expect(html).not.toContain('소식을 확인하고 있어요')
   })
 
   it.each([

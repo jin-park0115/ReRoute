@@ -100,7 +100,8 @@ export function flightStatus(monitor?: Monitor, n = monitor?.notice) {
   if (!monitor || (n?.after && n.after !== n.before)) return
   if (monitor.error === 'reconnect') return 'Gmail 다시 연결 필요'
   if (monitor.error || ['retry', 'unavailable'].includes(monitor.watch?.status ?? '')) return '새 메일을 아직 확인하지 못했어요'
-  if (monitor.checking) return '항공편 소식을 확인하고 있어요'
+  // 연결이 끊겨 있으면 확인하는 중이 아니다(다시 연결하라는 안내가 따로 뜬다). 자동 확인은 이 기기의 연결과 상관없이 돈다
+  if (monitor.checking && (monitor.watch?.status === 'active' || gmailExpiresAt() > Date.now())) return '항공편 소식을 확인하고 있어요'
 }
 
 /** 서버가 보낸 '먼저 할 일' 한 줄을 일정별로 나눈다. 모양이 다르면(null) 문장 그대로 보여 준다 */
