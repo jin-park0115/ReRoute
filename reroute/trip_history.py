@@ -28,6 +28,19 @@ from reroute.types import Event, Item, Proposal, TripState
 RETENTION = timedelta(days=30)
 CITY = {"CJU": "제주", "GMP": "김포", "ICN": "인천", "PUS": "부산"}  # 도착 공항 → 여행 이름(화면 labels.ts와 같은 표)
 
+
+def airport_code(text: str | None) -> str | None:
+    """메일에 적힌 도착지 → 공항 코드. "제주(CJU)"·"CJU 제주"·"제주공항"·"제주"를 같은 곳으로 본다.
+    "서울"처럼 어느 공항인지 모르거나 "김포 → 제주"처럼 두 곳이면 None."""
+    text = (text or "").strip()
+    if code := re.search(r"\(([A-Z]{3})\)$", text.upper()):
+        return code[1]
+    found = {code for code, city in (*CITY.items(), ("PUS", "김해")) if city in text}
+    if code := re.match(r"([A-Z]{3})(?=\s+[가-힣]|$)", text):  # 표로 된 항공권은 코드와 도시가 두 줄로 온다
+        found.add(code[1])
+    return found.pop() if len(found) == 1 else None
+
+
 def _instant(value) -> datetime | None:
     """시간대가 있는 ISO 시각만. 빈 값·형식이 다른 글자는 None."""
     try:
@@ -460,6 +473,9 @@ class Itinerary(BaseModel, extra="forbid"):
             if getattr(item, "place_coords", None) is not None:
                 # 좌표가 깨져도 나머지 일정은 열 수 있게 한다.
                 item.coords = item.place_coords = checked_place_coords(item.place_coords)
+            if item.type == "flight" and (code := airport_code(getattr(item, "location", None))) and code != item.location:
+                item.location = code  # "CJU 제주"처럼 글자로 저장한 예전 여행도 공항을 알아보게
+                item.arrival_airport = getattr(item, "arrival_airport", None) or code
         if self.schedule_log:
             state.schedule_log = [change.model_dump(mode="json") for change in self.schedule_log]
         if self.vendor_requests:
