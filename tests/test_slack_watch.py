@@ -454,3 +454,91 @@ def test_selected_date_starts_at_local_midnight_even_before_trip(monkeypatch, da
     assert len(judged) == worker.count == 102
     assert calls[0] == calls[2] == float(boundary) - 0.000001
     assert calls[1] >= calls[0]
+
+
+@pytest.fixture
+def slow_reading(monkeypatch):
+    """지난 대화 세 줄을 읽는 중. 둘째 줄의 판정이 release까지 멈춰 있다(모델이 느릴 때)."""
+    state, _ = load_scenario_inputs("S1")
+    start = datetime(2026, 12, 21, 5, tzinfo=UTC)
+    worker = watch.Watch()
+    worker.channel = source.Channel("C123", "그룹 DM", False, _account())
+    worker.ticket = "ticket"
+    rows = [{"ts": f"{start.timestamp() - 90 + n * 30:.6f}", "user": f"U{n}", "text": text}
+            for n, text in enumerate(["렌터카 인수 1시간 늦추자", "좋아", "ㅎㅎ"])]
+    events = source._adapter().to_events(rows, "C123", state)
+    busy, release, seen = threading.Event(), threading.Event(), []
+    handle = watch.channel_filter.handle
+
+    def slow(event, batch):
+        seen.append(event.event_id)
+        if len(seen) == 2:
+            busy.set()
+            assert release.wait(5)
+        return handle(event, batch)
+
+    monkeypatch.setattr(watch.channel_filter, "handle", slow)
+    monkeypatch.setattr(source, "read", lambda *_, **__: (events, {"ts": rows[-1]["ts"], "threads": {}}))
+    yield SimpleNamespace(worker=worker, state=state, start=start, busy=busy, release=release, seen=seen, events=events)
+    release.set()
+    worker.stop()
+
+
+def _status_now(worker):
+    """다른 요청이 하듯 다른 스레드에서 상태를 묻는다. 판정을 기다리면 None."""
+    got = []
+    asking = threading.Thread(target=lambda: got.append(worker.status()), daemon=True)
+    asking.start()
+    asking.join(1)
+    return got[0] if got else None
+
+
+def test_status_answers_while_history_is_read(slow_reading):
+    r = slow_reading
+    r.worker.start("ticket", r.state, r.start)
+    assert r.busy.wait(5)
+    shown = _status_now(r.worker)
+    assert shown and shown["phase"] == "running" and shown["reading"] == {"done": 1, "total": 3}
+    assert shown["received"] == 0
+    signal = r.worker.signal
+    r.release.set()
+    for _ in range(100):
+        if r.worker.status()["reading"] is None:
+            break
+        signal.wait(0.05)
+    shown = r.worker.status()
+    assert shown["reading"] is None and shown["received"] == 3
+
+
+def test_stop_while_history_is_read_keeps_nothing(slow_reading):
+    r = slow_reading
+    r.worker.start("ticket", r.state, r.start)
+    assert r.busy.wait(5)
+    r.worker.stop()
+    assert r.worker.status()["reading"] is None and not r.worker.status()["active"]
+    r.release.set()
+    with r.worker.reader:  # 읽던 작업이 끝날 때까지
+        pass
+    assert len(r.seen) == 2 and r.worker.count == 0 and not r.worker.changes and not r.worker.proofs
+
+
+def test_pick_made_while_judging_is_kept(slow_reading):
+    r = slow_reading
+    w = r.worker
+    w.signal, w.started_at = threading.Event(), r.start
+    r.release.set()
+    w._poll(w.signal, w.channel, r.state, r.start, None)
+    assert w.changes
+    r.seen.clear()
+    r.busy.clear()
+    r.release.clear()
+    more = [{"ts": f"{r.start.timestamp() + n:.6f}", "user": "U1", "text": "ㅎㅎ"} for n in range(1, 4)]
+    r.events[:] = source._adapter().to_events(more, "C123", r.state)
+    polling = threading.Thread(target=w._poll, args=(w.signal, w.channel, r.state, r.start, None), daemon=True)
+    polling.start()
+    assert r.busy.wait(5)
+    with w.lock:
+        w.changes[0]["kept"] = True
+    r.release.set()
+    polling.join(5)
+    assert not polling.is_alive() and w.changes[0]["kept"] is True and w.count == 6

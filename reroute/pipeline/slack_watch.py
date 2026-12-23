@@ -81,6 +81,8 @@ class Watch:
     def __init__(self):
         self.lock = RLock()
         self.reader = Lock()
+        self.judging = Lock()  # 판정은 한 번에 하나. lock보다 먼저 잡는다
+        self.reading = None  # 처음 켜고 지난 대화를 읽는 동안만 (읽은 수, 전체 수)
         self.cursor = self.started_at = self.since = self.latest = None
         self.retry_at = 0.0
         self.account = Account()
@@ -134,6 +136,7 @@ class Watch:
                 "live": self.channel.live if self.channel else source.live_enabled(),
                 "last_ok": self.last_ok, "received": self.count,
                 "history_count": self.history_count, "range_label": self.range_label, "tally": dict(self.tally),
+                "reading": dict(zip(("done", "total"), self.reading, strict=True)) if self.reading and active and not error else None,
                 # 여행 기간이 없는 여행의 기획 기록(trip_plan). 원문 없이 뽑은 값만
                 # 아무도 동의하지 않은 기획은 저장만 하고 보이지 않는다(침묵). 동의가 붙으면 그때 보인다
                 "plans": [{**p.display(), "guide": slack_guide.plan_text(p.model_dump(mode="json"))}
@@ -164,7 +167,7 @@ class Watch:
             self._unsubscribe()
             if self.signal:
                 self.signal.set()
-            self.signal = self.ticket = self.error = None
+            self.signal = self.ticket = self.error = self.reading = None
             if self.save_failed:
                 self._persist()
                 if self.save_failed:
@@ -201,6 +204,7 @@ class Watch:
             signal = self.signal = Event()
             self.ticket = None
             self.started_at, self.since = start, since
+            self.reading = (0, 0)
             self.plans = []
             self.update(state)
             self.push = slack_events.subscribe(self)
@@ -214,8 +218,12 @@ class Watch:
                 self.latest = state.model_copy(deep=True)
 
     def _apply(self, state, events, start, checkpoint=None):
-        """원문 대신 제한된 근거와 판정만 남긴다. 조회로 복구할 때도 같은 필터를 쓴다."""
-        rows, proofs, plans = checkpoint or (self.changes, self.proofs, self.plans)
+        self._commit(self._judge(state, events, start, checkpoint or (self.changes, self.proofs, self.plans)))
+
+    def _judge(self, state, events, start, base, signal=None):
+        """원문 대신 제한된 근거와 판정만 남긴다. 조회로 복구할 때도 같은 필터를 쓴다.
+        메시지마다 모델을 부를 수 있어 오래 걸린다. 감지 상태는 바꾸지 않고 결과만 돌려준다. 중지되면 None."""
+        rows, proofs, plans = base
         batch = state.model_copy(deep=True)
         batch._slack_scope = self.generation or state.trip_id
         live = [p for p, _ in trip_plan.valid_rows(plans) if isinstance(p, dict) and "root" in p and "thread" in p]
@@ -225,7 +233,11 @@ class Watch:
         incoming = proofs.copy()
         added = history = 0
         tally = dict(TALLY)
-        for event in events:
+        for done, event in enumerate(events):
+            if signal and signal.is_set():
+                return None
+            if signal and self.reading:
+                self.reading = (done, len(events))
             if (event.event_id in incoming or event.trip_id != batch.trip_id or event.channel != self.channel.id
                     or event.source_record_id in self.deleted):
                 continue
@@ -245,9 +257,11 @@ class Watch:
         records = changes[-100:]
         retained = {r[key] for r in records for key in ("event_id", "settled_by") if key in r}
         recent = set(list(incoming)[-200:])
-        self.proofs = {k: v for k, v in incoming.items() if k in retained or k in recent}
-        self.changes = records
-        self.plans = trip_plan.plans(batch)
+        kept = {k: v for k, v in incoming.items() if k in retained or k in recent}
+        return records, kept, trip_plan.plans(batch), added, history, tally
+
+    def _commit(self, judged):
+        self.changes, self.proofs, self.plans, added, history, tally = judged
         self._persist()
         self.count += added
         self.history_count += history
@@ -259,7 +273,7 @@ class Watch:
 
     def receive(self, signal, msg):
         """서명 확인 후의 작업. 이벤트는 복구 조회의 커서를 앞당기지 않는다."""
-        with self.lock:
+        with self.judging, self.lock:
             if signal is not self.signal or signal.is_set() or not self.push:
                 return
             channel = self.channel
@@ -321,9 +335,15 @@ class Watch:
         if verified is not None:
             options["verified"] = verified
         events, nxt = source.read(channel, trip, cursor, start, signal, since, **options)
+        with self.judging:
+            return self._take(signal, channel, state, start, events, nxt, before)
+
+    def _take(self, signal, channel, state, start, events, nxt, before):
+        """읽어 온 대화를 판정해 반영한다. 판정하는 동안에는 lock을 놓아 화면의 상태 조회가 기다리지 않게 한다."""
         with self.lock:
             if signal is not self.signal or signal.is_set():
                 return None
+            trip, base = self.latest or state, None
             if self.checkpoint:
                 ids = [e.event_id for e in events if e.source_record_id not in self.deleted]
                 # 수정 전 본문이 조회에 잠시 남더라도 최신 버전을 되돌리지 않는다.
@@ -334,13 +354,22 @@ class Watch:
                     # 조회 도중 도착한 글을 이전 응답으로 지우지 않는다. 승인도 다음 조회까지 보류한다.
                     raise source.ReadError("새 대화가 도착했어요. 최신 내용을 다시 확인할게요.", 90 if channel.limited else 3)
                 if ids != list(self.pending):
-                    self._apply(self.latest or state, events, start, self.checkpoint)
-                elif self.save_failed:
-                    self._persist()
-                self.checkpoint = None
-                self.pending.clear()
+                    base = self.checkpoint
             else:
-                self._apply(self.latest or state, events, start)
+                base = self.changes, self.proofs, self.plans
+            frozen = deepcopy(base)
+        judged = self._judge(trip, events, start, frozen, signal) if base else None
+        with self.lock:
+            if signal is not self.signal or signal.is_set():
+                return None
+            if base:
+                if base != frozen:  # 판정하는 사이 사용자가 시각을 골랐다: 그 선택 위에서 다시 판정한다
+                    judged = self._judge(trip, events, start, base)
+                self._commit(judged)
+            elif self.save_failed:
+                self._persist()
+            self.checkpoint = self.reading = None
+            self.pending.clear()
             self.cursor = nxt
             self.last_ok = datetime.now(UTC).isoformat()
             self.error = None

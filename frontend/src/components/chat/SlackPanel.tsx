@@ -96,12 +96,15 @@ function StartWatch({ status, busy, offline, onAction }: Pick<Props, 'busy' | 'o
   const [range, setRange] = useState('now')
   const [date, setDate] = useState('')
   const [consent, setConsent] = useState(false)
+  const [sent, setSent] = useState(false)
   const custom = range === 'date'
   const invalid = (status.live && !consent) || (custom && (!date || date < '1970-01-01' || !!status.today && date > status.today))
   return (
     <form className="mt-3" onSubmit={e => {
       e.preventDefault()
-      if (status.ticket && !busy && !offline && !invalid) onAction('start', status.ticket, custom ? date : range, status.live ? consent : undefined)
+      if (!status.ticket || busy || offline || invalid) return
+      setSent(true)
+      onAction('start', status.ticket, custom ? date : range, status.live ? consent : undefined)
     }}>
       <p className="break-words text-sm">{status.live ? <b>고른 대화방에서 일정 이야기를 찾을게요</b>
         : <><b>#{status.channel}</b> · 체험용 대화예요. 실제 Slack은 읽지 않아요.</>}</p>
@@ -142,7 +145,7 @@ function StartWatch({ status, busy, offline, onAction }: Pick<Props, 'busy' | 'o
       </>}
       <div className="mt-3 flex gap-2">
         <button type="button" disabled={busy} className="btn" onClick={() => onAction('stop')}>취소</button>
-        <button type="submit" disabled={busy || offline || invalid} className="btn-main flex-1">확인 시작</button>
+        <button type="submit" disabled={busy || offline || invalid} className="btn-main flex-1">{busy && sent ? '시작하고 있어요…' : '확인 시작'}</button>
       </div>
       <p className="sub mt-2 text-center">일정은 내가 승인해야 바뀌어요.</p>
     </form>
@@ -194,7 +197,7 @@ export function SlackPanel({ initial, busy, onAction, onConfirm, onAsked }: Prop
         asked = fresh.asked ?? 0
         setStatus(fresh)
         setOffline(false)
-        if (fresh.active) timer = setTimeout(refresh, fresh.live ? 15000 : 4000)
+        if (fresh.active) timer = setTimeout(refresh, fresh.reading ? 2000 : fresh.live ? 15000 : 4000)
       } catch {
         if (done) return
         setOffline(true)
@@ -209,14 +212,17 @@ export function SlackPanel({ initial, busy, onAction, onConfirm, onAsked }: Prop
   const onStatus = useContext(SlackNoticeTarget)?.onStatus
   useEffect(() => { onStatus?.(status) }, [status, onStatus])
   const pending = status?.phase === 'ready' && status.ticket
-  const state = !status ? '' : ({ replay: '체험용 대화를 보고 있어요', running: '대화를 확인하고 있어요', ready: '', stopped: '', error: '확인이 멈췄어요' })[status.phase]
+  const state = !status ? '' : ({ replay: '체험용 대화를 보고 있어요', running: status.reading ? '지난 대화를 확인하고 있어요' : '대화를 확인하고 있어요', ready: '', stopped: '', error: '확인이 멈췄어요' })[status.phase]
   return (
     <div>
       {status?.active && (
         <div className="mt-3 flex items-center justify-between gap-3 rounded-2xl bg-surface py-2 pr-2 pl-4">
           <div className="min-w-0 text-sm" role="status">
             <b className={status.phase === 'error' ? 'text-warn' : 'text-primary'}>{state}</b>
-            {status.tally && status.received > 0 && <p className="text-sub">
+            {status.phase === 'running' && status.reading && <p className="text-sub tabular-nums">
+              조금만 기다려 주세요{status.reading.total > 0 && ` · ${status.reading.total}개 중 ${status.reading.done}개`}
+            </p>}
+            {!status.reading && status.tally && status.received > 0 && <p className="text-sub">
               {status.notices?.length ? `바뀐 일정 ${status.notices.length}건을 찾았어요` : '아직 정해진 변경은 없어요'}
               {!!status.tally.planned && ` · 계획 ${status.tally.planned}개`}
               {status.tally.skipped > 0 && ` · 여행 기간 밖 ${status.tally.skipped}건`}
