@@ -22,6 +22,11 @@ export function savePeriod(p: TripPeriod) {
   try { localStorage.setItem(periodKey(), JSON.stringify(p)) } catch { /* 저장하지 못하면 다음에 다시 고른다 */ }
 }
 
+/** "아직 안 정했어요": 지난 여행의 기간으로 예약을 찾지 않게 지운다 */
+export function clearPeriod() {
+  try { localStorage.removeItem(periodKey()) } catch { /* 저장 공간이 막혀 있으면 지울 기간도 없다 */ }
+}
+
 /** 고칠 점 한 줄, 문제없으면 null */
 export function periodError({ start, end }: TripPeriod): string | null {
   if (!start || !end) return '시작일과 종료일을 골라 주세요.'

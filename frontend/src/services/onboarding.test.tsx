@@ -52,6 +52,13 @@ it('첫 화면은 큰 카드 8개와 건너뛰기, 고르기 전에는 다음을
   expect(SCREENS.flatMap((s) => s.cards).every((c) => GROUP_TITLES[c.group])).toBe(true)
 })
 
+it('돌아갈 여행이 있을 때만 첫 화면에 뒤로가기가 있다', () => {
+  const first = (onBack?: () => void) =>
+    renderToStaticMarkup(<OnboardingPage r={{ openChat: vi.fn() }} base={{}} onBack={onBack} onDone={() => undefined} />)
+  expect(first(() => undefined)).toContain('aria-label="보던 여행으로 돌아가기"')
+  expect(first()).not.toContain('돌아가기')
+})
+
 it('관심사는 여러 개 함께 저장하고, 안 고르면 보내지 않는다', () => {
   expect(pickedOptions(['save'], ['cafe', 'sea', 'art'])).toEqual({ max_extra_cost: 10000, place_interests: ['cafe', 'sea', 'art'] })
   expect(pickedOptions(['save'], [])).toEqual({ max_extra_cost: 10000 })

@@ -786,7 +786,7 @@ def _initialize(s: dict, scenario_id: str, demo_key: str | None, memory: trip_me
                 if archive.taxi_arrival.cancelled:
                     s.setdefault("cancelled_arrivals", set()).add(archive.taxi_arrival.flight_id)
         clock = archive.clock or ("live" if scenario_id == "custom" else "demo")
-        s.update(label=archive.label, named=archive.named, scenario_time=archive.scenario_time, approved=archive.approved, clock=clock,
+        s.update(label=archive.label, named=archive.named, trip_start=archive.start, scenario_time=archive.scenario_time, approved=archive.approved, clock=clock,
                  saved_ride=archive.ride)
         if clock == "demo" and archive.baggage_question:
             question = archive.baggage_question
@@ -1670,7 +1670,7 @@ def new_trip(request: Request, body: NewTrip):
         now = datetime.now(ZoneInfo(state.tz))
         s = {"scenario_id": "custom", "mode": "cached", "state": state, "steps": [], "seq": 0, "events": {},
              "onboarded": False, "chat": [], "cards": {}, "chat_options": [], "bookings": {},
-             "clock": "live", "scenario_time": now, "started": monotonic(), "label": f"{trip_history.clean(body.title)} · {now:%Y.%m.%d}", "named": True}
+             "clock": "live", "scenario_time": now, "started": monotonic(), "label": f"{trip_history.clean(body.title)} · {trip_history.UNDATED}", "named": True}
         trip_memory.start_custom(store, s, None, None)
         request.state.trip_revision = 0
         return _trip(s)
@@ -2669,6 +2669,8 @@ def _recalculate(s: dict, affected: set[str] | None = None) -> None:
 class OnboardingIn(BaseModel, extra="forbid"):
     options: dict = {}
     shared_revision: int = -1  # 예전 화면이 보내던 값. 온보딩이 공통 취향을 바꾸지 않아 쓰지 않는다
+    start: date | None = None  # 고른 여행 기간. "아직 안 정했어요"면 둘 다 없다
+    end: date | None = None
 
 
 def _apply_onboarding(s, body: OnboardingIn):
@@ -2693,9 +2695,12 @@ def _apply_onboarding(s, body: OnboardingIn):
 def post_onboarding_done(request: Request, body: OnboardingIn | None = None,
                          demo_key: str | None = DemoKey) -> dict:
     """완료 표시는 여행마다 따로 남긴다(로컬 시연은 현재 세션에만)."""
+    period = _period(body.start, body.end) if body else None
     with _session(request, demo_key) as s:
         if body and body.options:
             _apply_onboarding(s, body)
+        if s["scenario_id"] == "custom":  # 예제 여행의 날짜는 정해져 있다
+            s["trip_start"] = period and period[0]
         if "instance_id" not in s and getattr(s["state"], "options_log", None):  # 모두 건너뛰면 처음 추천 그대로
             _recalculate(s)
         s["onboarded"] = True
@@ -2857,7 +2862,7 @@ def create_trip(request: Request, body: CreateTripIn, demo_key: str | None = Dem
         # 실제 메일함의 여행은 실제 시각으로 돈다. 이후 소식 메일은 세션을 열 때마다 관문·에이전트로 들어간다
         # 예제 택시·리무진 운임은 실제 메일 여행의 근거로 쓰지 않는다.
         state.alternatives = []
-        s.update(gmail=True, clock="gmail", created_at=datetime.now(ZoneInfo(state.tz)))
+        s.update(gmail=True, clock="gmail", created_at=datetime.now(ZoneInfo(state.tz)), trip_start=period and period[0])
         s["gmail_booking"] = gmail_api.trip_booking([m for m in mails if m.record_id in body.selected], state)
         if store:
             s["vendor_links"] = vendor_replies.links(state, body.selected, mails)

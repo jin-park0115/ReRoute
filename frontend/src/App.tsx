@@ -15,7 +15,7 @@ import { ItineraryPage } from './pages/ItineraryPage'
 import { MessagesPage } from './pages/MessagesPage'
 import { OnboardingPage } from './pages/OnboardingPage'
 import { SettingsPage } from './pages/SettingsPage'
-import { API_URL, chooseTrip, deleteTrip, getTrip, keepSlackTab, type OnboardingTrip, type SlackStatus, type TripSummary } from './services/api'
+import { API_URL, chooseTrip, deleteTrip, getTrip, keepSlackTab, listTrips, type OnboardingTrip, type SlackStatus, type TripSummary } from './services/api'
 import { ConnectHint, useConnectHint } from './components/chat/ConnectHint'
 import { RoutieCall, useFlash, useOutsideCall } from './components/chat/RoutieCall'
 import { demoNews } from './services/news'
@@ -23,6 +23,8 @@ import { TripMenu } from './components/common/TripMenu'
 import { personal } from './services/session'
 import { loadGmail, resumeBookings, resumeLegacyId } from './services/googleAuth'
 import { needsOnboarding, type Traveler } from './services/onboarding'
+import { loadPeriod } from './services/tripPeriod'
+import type { ServerTrip } from './types/records'
 
 // 시연 모드: 주소에 ?demo가 있을 때만 시나리오 전환·기록 정보가 보인다
 const params = new URLSearchParams(window.location.search)
@@ -35,6 +37,9 @@ export default function App() {
   if (!demo && view !== 'onboarding' && (view !== 'routie' || personal)) return <FirstScreen known={view === 'routie'} />
   return <ReplayHome startOnboarding={!demo && view === 'onboarding'} />
 }
+
+const summary = (t: ServerTrip): TripSummary =>
+  ({ id: t.instance_id ?? '', label: t.label ?? null, scenario_id: t.scenario_id, finished_at: null })
 
 /** 첫 화면: 서버가 아직 온보딩 전이라고 하면 취향 설정(#167)부터, 아니면 루티.
  *  서버가 자고 있거나 꺼져 있으면 오래 기다리지 않고(5초) 루티를 연다 */
@@ -57,6 +62,8 @@ function FirstScreen({ known }: { known: boolean }) { // known: 온보딩을 마
   return <ReplayHome startOnboarding={onboarding} />
 }
 
+interface Origin { trip: TripSummary; page: Page; made?: TripSummary }
+
 function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
   const r = useReplay(demo)
   // 권한이 만료돼도 예약 화면에서 재연결 여부를 직접 고를 수 있게 한다.
@@ -65,6 +72,8 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
   const [edits, setEdits] = useState<Record<string, string>>({})
   // 온보딩(#167): 서버가 이 여행은 아직이라고 하면 취향부터 고른다. 값은 고르기 전 설정
   const [taste, setTaste] = useState<Traveler | 'checking' | null>(startOnboarding ? (API_URL ? 'checking' : {}) : demo && API_URL ? 'checking' : null)
+  // 취향 첫 화면에서 돌아갈 여행과 화면. made: 방금 만들어서, 돌아갈 때 지울 여행
+  const [origin, setOrigin] = useState<Origin | null>(null)
   const [legacyId, setLegacyId] = useState(resumeLegacyId)
   const [headerSlot, setHeaderSlot] = useState<HTMLSpanElement | null>(null)
   const [menu, setMenu] = useState(false)
@@ -117,6 +126,12 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
       if (startOnboarding) setTaste(t?.traveler ?? {})
       else if (t && needsOnboarding(t)) setTaste(t.traveler)
       else checked(null)
+      // 새 여행을 만들다 새로고침해도 다른 여행으로 돌아갈 수 있다
+      if (personal && !demo && t && needsOnboarding(t)) listTrips().then((rows) => {
+        const other = rows.find((row) => row.id !== t.instance_id && !row.finished_at && !row.needs_reselection)
+        const empty = t.scenario_id === 'custom' && !t.items.length && !t.chat.length
+        if (active && other) setOrigin({ trip: other, page: 'home', made: empty ? summary(t) : undefined })
+      }, () => undefined)
       if (t?.onboarded && !demo) setResumed(t)
     }, () => {
       if (active) checked(startOnboarding ? {} : null)
@@ -156,8 +171,28 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
   }, [arrival])
 
   /** 새로 만들거나 바꾼 여행이 아직 온보딩 전이면 취향부터 고른다 */
-  const askTaste = (t: OnboardingTrip) => {
-    if (!demo && needsOnboarding(t)) setTaste(t.traveler)
+  const askTaste = (t: OnboardingTrip, from: Origin | null = null) => {
+    if (demo || !needsOnboarding(t)) return
+    setTaste(t.traveler)
+    setOrigin(from)
+  }
+
+  /** 취향을 고르지 않고 보던 여행으로 돌아간다. 이름만 붙인 새 여행은 남기지 않는다 */
+  const leaveTaste = async () => {
+    if (!origin) return
+    const answers = taste
+    setTaste('checking')
+    try {
+      r.sync(await chooseTrip(origin.trip))
+    } catch (e) {
+      setTaste(answers)
+      toast(e instanceof Error ? e.message : '여행을 열지 못했어요.')
+      return
+    }
+    navigate(origin.page)
+    setOrigin(null)
+    setTaste(null)
+    if (origin.made) await deleteTrip(origin.made).catch(() => toast('만들던 여행이 목록에 남았어요. 메뉴에서 삭제해 주세요.'))
   }
 
   // 햄버거 메뉴에서 고른 여행으로 바꾼다. 예전 버전 여행은 예약을 다시 골라 새로 만든다
@@ -169,10 +204,11 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
       return
     }
     try {
+      const before = r.personalTrip
       const opened = await chooseTrip(t)
       r.sync(opened)
       navigate(typeof t === 'string' ? 'chat' : 'home')
-      askTaste(opened)
+      askTaste(opened, before && { trip: summary(before), page, made: typeof t === 'string' ? summary(opened) : undefined })
     } catch (e) {
       toast(e instanceof Error ? e.message : '여행을 열지 못했어요.')
     }
@@ -215,7 +251,8 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
             onReselect={id => { go('bookings'); setLegacyId(id) }} onConnect={() => { setFilling('connect'); window.scrollTo(0, 0) }}
             onAdd={() => { setFilling('add'); setAddFrom('chat'); window.scrollTo(0, 0) }}
             restartAsked={restartAsked} onRestartAsked={() => setRestartAsked(false)}
-            onRestart={(t) => { setAskBooking(false); setTaste(t.traveler) }} onOpenTrip={askTaste} />
+            onRestart={(t) => { setAskBooking(false); setOrigin(null); setTaste(t.traveler) }}
+            onOpenTrip={(t, from) => askTaste(t, { trip: summary(from), page: 'chat' })} />
           : page === 'settings' ? <SettingsPage key={r.session} {...props} toast={toast} />
           : <HomePage {...props} />
   }
@@ -225,15 +262,18 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
     return (
       <main className="mx-auto min-h-dvh max-w-[440px] bg-white px-[21px] min-[600px]:shadow-[0_0_40px_#16252b0f] max-[370px]:px-3.5">
         {taste === 'checking' ? <Busy text="여행 준비를 하고 있어요" />
-          : <OnboardingPage r={r} base={taste} onDone={(saved) => {
+          : <OnboardingPage r={r} base={taste} onBack={origin ? leaveTaste : undefined}
+            planned={r.personalTrip?.scenario_id === 'custom' && r.personalTrip.items.length ? loadPeriod() : null} onDone={(saved) => {
             // 예약으로 만든 여행은 이미 일정이 있으니 예약이 있는지 묻지 않고 일정을 보여 준다
             const filled = !demo && saved?.scenario_id === 'custom' && saved.items.length > 0
             if (saved && !demo) r.sync(saved)
             setTaste(null)
+            setOrigin(null)
             setAskBooking(!!saved && !filled)
             if (!demo) window.history.replaceState(null, '', saved && personal ? '?view=routie&resume=itinerary' : '?view=routie')
             go(filled ? 'itinerary' : saved || !demo ? 'chat' : 'home')
           }} />}
+        {toastNode}
       </main>
     )
   }

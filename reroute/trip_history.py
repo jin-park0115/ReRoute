@@ -1,7 +1,7 @@
 """#199. 다시 열 수 있는 일정과 표시 전용 대화만 저장한다."""
 
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
@@ -35,6 +35,23 @@ def _instant(value) -> datetime | None:
     except ValueError:
         return None
     return t if t and t.tzinfo else None
+
+
+UNDATED = "날짜 미정"
+_DATE = re.compile(rf" · (?:\d{{4}}\.\d{{2}}\.\d{{2}}|{UNDATED})$")
+
+
+def _times(items: list[dict]) -> list[tuple[datetime, dict]]:
+    """취소하지 않은 일정의 시각. 시간대가 있는 ISO만 본다(빈 값·"미정"은 건너뜀)"""
+    return [(t, i) for i in items if i.get("status") != "cancelled"
+            for k in ("at", "depart", "arrive", "pickup_at", "checkin_at", "checkin_until") if (t := _instant(i.get(k)))]
+
+
+def dated(label: str, items: list[dict], tz: str, start: date | None = None) -> str:
+    """이름 뒤의 날짜를 떠나는 날로 맞춘다: 고른 여행 기간 → 첫 일정(여행지 시각) → '날짜 미정'. 만든 날은 쓰지 않는다."""
+    first = min((t for t, _ in _times(items)), default=None)
+    day = start or (first and first.astimezone(ZoneInfo(tz)))
+    return f"{_DATE.sub('', label)} · {f'{day:%Y.%m.%d}' if day else UNDATED}"
 
 
 ITEM_FIELDS = {
@@ -329,6 +346,7 @@ class Itinerary(BaseModel, extra="forbid"):
     legs: list[dict]
     scenario_time: AwareDatetime
     label: str
+    start: date | None = Field(default=None, exclude_if=lambda v: v is None)  # 온보딩에서 고른 여행 시작일
     named: bool = Field(default=False, exclude_if=lambda v: not v)  # 사용자가 직접 붙인 이름
     hidden: bool = Field(default=False, exclude_if=lambda v: not v)  # 사용자가 삭제함: 행은 남기고 목록과 조회에서만 뺀다
     approved: bool = False  # 초기 버전은 승인 여부만 저장했다.
@@ -366,16 +384,10 @@ class Itinerary(BaseModel, extra="forbid"):
                     row[key] = clean(row[key])
             items.append(row)
         # 여행 이름: "제주 여행 · 2027.01.15". 메일 제목·편명은 이름으로 쓰지 않는다(내 일정 제목과 같은 규칙)
-        # 시각은 시간대가 있는 ISO만 본다(빈 값·"미정"은 건너뜀). 문자열이 아니라 실제 시각으로 비교한다
-        times = [(t, i) for i in items if i["status"] != "cancelled"
-                 for k in ("at", "depart", "arrive") if (t := _instant(i.get(k)))]
-        outbound = min(((t, i) for t, i in times if i.get("type") == "flight"), key=lambda x: x[0], default=None)
+        outbound = min(((t, i) for t, i in _times(items) if i.get("type") == "flight"), key=lambda x: x[0], default=None)
         code = outbound and (outbound[1].get("arrival_airport") or outbound[1].get("destination")
                              or outbound[1].get("location"))  # 가장 먼저 뜨는 편(가는 편)의 도착지
         name = f"{CITY[code]} 여행" if code in CITY else "내 여행"
-        day = session.get("scenario_time") or session["created_at"]
-        first = min((t for t, _ in times), default=None)
-        start = first.astimezone(ZoneInfo(state.tz)) if first else day  # 이름에는 여행지 시각의 첫날
         changes = []
         log = getattr(state, "schedule_log", [])
         for entry in log:
@@ -413,14 +425,16 @@ class Itinerary(BaseModel, extra="forbid"):
                 {k: leg[k] for k in ("from", "to", "travel_min") if k in leg}
                 for leg in state.legs
             ],
-            scenario_time=day,
+            scenario_time=session.get("scenario_time") or session["created_at"],
             clock=session.get("clock", "demo"),
             # 완료된 판단의 근거 ID만 연결한다. 실행 대기 제안·원문·카드 명령은 저장하지 않는다.
             settled=None if session.get("legacy_rejection") and not state.proposals else [
                 p for p in state.proposals if p.status != "pending_approval"
             ],
             # 사용자가 붙인 이름만 그대로 둔다. 자동 이름은 저장할 때마다 새 규칙으로 다시 만든다
-            label=session["label"] if session.get("named") and session.get("label") else f"{name} · {start:%Y.%m.%d}",
+            label=dated(session["label"] if session.get("named") and session.get("label") else name,
+                        items, state.tz, session.get("trip_start")),
+            start=session.get("trip_start"),
             named=bool(session.get("named")),
             hidden=bool(session.get("hidden")),
             approved=session.get("approved", False)
