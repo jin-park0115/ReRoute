@@ -292,6 +292,8 @@ def stance(text: str, who: str | None, proposal: str, context: list[str], now: d
     (입장 "agree"·"disagree"·"unrelated", 대답하는 줄 번호), 못 읽으면 None.
     누가 무엇에 답했는지는 규칙(낱말 목록)으로 가리지 않는다(12/21 테스트방). 줄 번호는 코드가 확인한다(channel_filter._reply)."""
     schema = Stance.model_json_schema()
+    # 있는 줄 번호만 고르게 한다: 앞 대화가 한 줄이면 줄 번호 1에 시각 12:44를 붙여 1244로 답해 동의를 놓쳤다
+    schema["properties"]["answers"] = {"enum": [*range(1, len(context) + 1), None]}
     schema["required"] = list(schema["properties"])
     user = ("앞 대화(오래된 것부터):\n" + ("\n".join(context) or "(없음)") + f"\n\n열린 제안: {proposal}"
             + f"\n\n판정할 메시지({who or '누군가'}, {now:%H:%M}):\n{text}")
