@@ -69,7 +69,7 @@ export const lateReview = (trip: OnboardingTrip | null) => !!trip && !flightNoti
 /** 내 여행의 급한 소식. seen: '확인했어요'로 넘긴 소식 */
 export function urgentCall(trip: OnboardingTrip | null, seen: string[]): Call | null {
   if (!trip || trip.expires_at) return null
-  const n = flightNotices(trip.gmail_monitor).find(x => !seen.includes(mailKey(x)))
+  const n = flightNotices(trip.gmail_monitor).find(x => !x.user_confirmed && !seen.includes(mailKey(x)))
   if (n) return { key: mailKey(n), urgent: true, say: n.cancelled ? [`${n.flight}편이`, '결항됐어요!']
     : n.unclear ? [`${n.flight}편에`, '바뀐 소식이 왔어요'] : [`${n.flight}편 시간이`, '바뀌었어요!'] }
   return lateReview(trip) ? { key: 'late:' + trip.response_review!.key, urgent: true, say: ['다음 일정에', '늦을 수 있어요!'] } : null
@@ -80,6 +80,8 @@ export function newCall(trip: OnboardingTrip | null, slack: SlackStatus | undefi
   if (!trip || trip.expires_at) return null
   const inChat = new Set(trip.chat.map(m => m.card?.card_id))
   const fresh = (keys: string[]) => keys.find(k => !placed.includes(k))
+  const asked = fresh((trip.gmail_monitor?.unverified ?? []).map(q => `unverified:${q.id}`))
+  if (asked) return { key: asked, urgent: false, say: ['항공편 메일이 왔어요', '맞는지 봐 주세요'] }
   const talk = fresh((slack?.notices ?? []).filter(n => !n.resolution && !(n.card && inChat.has(n.card.card_id))).map(n => 'slack:' + n.title + n.summary))
   if (talk) return { key: talk, urgent: false, say: ['Slack에서', '새 소식이 왔어요'] }
   const reply = fresh((trip.vendor_replies ?? []).map(x => `reply:${x.item_id}:${x.received}`))

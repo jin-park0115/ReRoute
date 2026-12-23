@@ -270,8 +270,14 @@ export interface TaxiEstimate {
 
 export interface GmailWatch { status: 'off' | 'active' | 'retry' | 'reconnect' | 'unavailable'; version?: string; until?: number }
 
+/** arrive: 예약한 도착 시각. after: 메일에 적힌 새 도착 시각(확인 전) */
+export interface FlightQuestion {
+  id: string; flight: string; kind: 'delay' | 'cancelled' | 'unclear'; received: string; arrive: string; after?: string
+}
+
 interface GmailFlightNotice {
   flight: string; flight_id?: string; priority?: string; cancelled?: boolean; unclear?: boolean
+  user_confirmed?: boolean // 등록 안 된 발신자의 메일을 사용자가 맞다고 확인했다
   before?: string; after?: string; warnings?: Record<string, string>
 }
 
@@ -280,6 +286,7 @@ export interface ServerTrip extends Snapshot {
     missing: string[]; watch?: GmailWatch; checking?: boolean; error?: 'reconnect' | 'unavailable'
     notice?: GmailFlightNotice
     notices?: GmailFlightNotice[]
+    unverified?: FlightQuestion[] // 등록 안 된 발신자의 변경 메일. 답하기 전에는 일정에 쓰지 않는다
   }
   taxi_airports?: Record<string, string>
   has_place_taxi?: boolean

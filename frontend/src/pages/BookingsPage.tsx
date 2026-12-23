@@ -61,6 +61,7 @@ export function BookingsPage({ go, onCreate, onAdd, legacyId }: { legacyId?: str
         <details className="fold"><summary>AI에 보내는 내용 자세히</summary>
           <ul className="list-disc space-y-1.5 pl-5 text-sm text-sub">
             <li>찾은 메일의 제목과 본문 최대 4,000자예요. 여행과 무관한 내용이 들어 있을 수 있어요.</li>
+            <li>여행을 만든 뒤에도 변경·취소·회신 메일을 찾아 내용 일부와 내 예약의 이름·시각을 보낼 수 있어요.</li>
             <li>항공편이 늦거나 결항되면 바뀐 시각이나 결항 문구, 일정의 종류·시각·중요도, 수하물과 여유 시간 설정도 보낼 수 있어요.</li>
           </ul>
         </details>

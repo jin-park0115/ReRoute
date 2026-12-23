@@ -551,4 +551,7 @@ export const sendChat = (text: string, request_id?: string, tripId?: string, pic
 }
 export type DemoOutcome = 'confirmed' | 'declined' | 'timeout'
 export const replayReply = (request_id: string, outcome: DemoOutcome) => chat('/chat/demo-reply', { request_id, outcome })
+/** 등록 안 된 발신자의 항공편 메일에 대한 답. after는 항공사 앱에서 본 도착 시각(YYYY-MM-DDTHH:MM) */
+export const answerFlight = (id: string, answer: 'yes' | 'no', after?: string) =>
+  chat('/gmail/flight-check', { id, answer, ...(after && { after }) })
 export const confirmCard = (card_id: string, ok: boolean) => chat('/chat/confirm', { card_id, ok })

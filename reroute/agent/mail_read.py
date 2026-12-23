@@ -49,7 +49,7 @@ SYSTEM = (
 )
 
 _FIELDS = ("flight", "date", "before", "after", "depart", "arrive", "origin", "destination")
-_KEEP = re.compile(r"\d{1,2}:\d{2}|[A-Z0-9]{2}\d{3,4}|\d{1,2}월|\d{4}[-./]|결항|취소|변경|지연|도착|출발|운항|"
+_KEEP = re.compile(r"\d{1,2}:\d{2}|\b[A-Z0-9]{2}[ -]\d{3,4}\b|[A-Z0-9]{2}\d{3,4}|\d{1,2}월|\d{4}[-./]|결항|취소|변경|지연|도착|출발|운항|"
                    r"예약|e-?티켓|arriv|depart|cancel|delay|resched|flight|\b[A-Z][a-z]{2}\.? \d{1,2}\b", re.IGNORECASE)
 _REF = re.compile(r"((?:예약|예매|발권)\s*번호|booking\s*(?:ref\w*|number|code)|PNR|confirmation\s*(?:no\.?|number|code)|"
                   r"e-?ticket\s*(?:no\.?|number)|항공권\s*번호)(\s*[:：#]?\s*)[A-Z0-9-]{4,}", re.IGNORECASE)

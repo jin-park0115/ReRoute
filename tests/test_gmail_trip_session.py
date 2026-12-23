@@ -433,7 +433,7 @@ def test_html_quote_is_not_new_news(html, kind):
     m = EmailMessage()
     m["From"], m["Subject"] = "air@example.com", "Re: 항공권 예약 확정"
     m["Date"], m["Message-ID"] = "Mon, 14 Dec 2026 15:30:00 +0900", "<html-quote@example.com>"
-    m["Authentication-Results"] = "mx.example; dkim=pass"
+    m["Authentication-Results"] = "mx.example; dkim=pass header.d=example.com"
     m.set_content(html, subtype="html")
     notice = gmail.parse_mail(bytes(m), {"air@example.com": {"label": "항공사"}})
     state = build_trip(load_trip_state(), cards(), {c.id: {} for c in cards()})

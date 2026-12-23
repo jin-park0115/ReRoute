@@ -5,8 +5,9 @@ import hashlib
 import json
 from collections import OrderedDict
 from copy import deepcopy
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
@@ -18,7 +19,7 @@ from fastapi.testclient import TestClient
 from reroute import api, gmail_api, trip_memory
 from reroute.agent import chat, tools_read, user_events
 from reroute.agent.chat import interpret
-from reroute.types import Event
+from reroute.types import Event, Item
 
 
 @pytest.fixture
@@ -924,6 +925,8 @@ def personal_inbox(monkeypatch, db):
             ids = ["delay"] if "delay" in db[1] else ["one", "unsigned"]
             if "rental" in db[1]:
                 ids.append("rental")
+            if "extra" in db[1]:
+                ids.insert(0, "extra")
             return httpx.Response(200, json={"messages": [{"id": mid} for mid in ids]})
         assert req.url.params["format"] == "raw"
         msg = EmailMessage()
@@ -931,13 +934,13 @@ def personal_inbox(monkeypatch, db):
         msg["Date"] = "Mon, 21 Dec 2026 09:00:00 +0900"
         msg["Subject"] = "항공권 예약 확정"
         if path in ("messages/one", "messages/rental"):
-            msg["Authentication-Results"] = "mx.google.com; dkim=pass"
+            msg["Authentication-Results"] = "mx.google.com; dkim=pass header.i=@example.test"
         msg.set_content("편명: RR901 김포(GMP) → 제주(CJU)\n출발: 2027년 1월 15일 09:30\n"
                         "도착: 2027년 1월 15일 10:40\nprivate body")
-        if path == "messages/delay":
-            msg["Authentication-Results"] = "mx.google.com; dkim=pass"
+        if path in ("messages/delay", "messages/extra"):
+            msg["Authentication-Results"] = "mx.google.com; dkim=pass header.i=@example.test"
             msg.replace_header("Subject", "항공편 변경")
-            msg.set_content(db[1]["delay"] + "\nprivate body")
+            msg.set_content(db[1][path.split("/")[1]] + "\nprivate body")
         if path == "messages/rental":
             msg.replace_header("Subject", "렌터카 예약 확정")
             msg.set_content("지점: 새렌터카\n인수: 2027년 1월 15일 11:40\n" + db[1]["rental"])
@@ -987,6 +990,194 @@ def test_gmail_reconnect_only_resets_own_poll(db, personal_inbox, monkeypatch):
     assert "notice" in trip(a)["gmail_monitor"]
     assert personal_inbox.count(("A", "messages/delay")) == 1
     assert ("B", "messages") not in personal_inbox
+
+
+@pytest.fixture
+def asked(db, personal_inbox, monkeypatch):
+    """등록 안 된 발신자의 변경 메일을 받은 여행. ask(본문) → 질문. official(본문)은 등록 항공사의 다음 메일."""
+    monkeypatch.setattr(api, "monotonic", lambda: 100)
+    a = start()
+    gmail(a, "fake-A")
+    card, = a.get("/bookings").json()["cards"]
+    a.headers["X-Trip-Id"] = a.post("/trip", json={"selected": {card["id"]: {}}}).json()["instance_id"]
+    a.before = trip(a)
+
+    def senders(known):
+        monkeypatch.setattr(api.personal_gmail.gmail, "load_senders",
+                            lambda: {"air@example.test": {"label": "항공사"}} if known else {})
+
+    def ask(text):
+        senders(False)
+        db[1]["delay"] = "2027년 1월 15일 " + text
+        gmail(a, "fake-A")
+        return trip(a)
+
+    def official(text):
+        senders(True)
+        db[1].update(extra="2027년 1월 15일 " + text, received="1797811260000")
+        gmail(a, "fake-A")
+        return trip(a)
+
+    a.ask, a.official = ask, official
+    a.answer = lambda **body: a.post("/gmail/flight-check", json={
+        "id": trip(a)["gmail_monitor"]["unverified"][0]["id"], **body})
+    return a
+
+
+DELAYED = "RR901편 도착 시각 10:40에서 12:40으로 변경"
+
+
+def test_unregistered_sender_only_asks_until_answered(asked, db):
+    after = asked.ask(DELAYED)
+    row, = after["gmail_monitor"]["unverified"]
+    assert (row["flight"], row["kind"], row["after"][11:16]) == ("RR901", "delay", "12:40")
+    assert "notice" not in after["gmail_monitor"] and "private body" not in str(after)
+    assert (after["items"], after["steps"]) == (asked.before["items"], asked.before["steps"])
+    del db[1]["delay"]
+    card, = asked.get("/bookings").json()["cards"]
+    assert (card["status"], card["reason"]) == ("check", "발신자 미확인 · 예약한 곳에서 확인해 주세요.")
+
+
+def test_confirmed_mail_is_calculated_but_itinerary_waits_for_approval(asked):
+    asked.ask(DELAYED)
+    r = asked.answer(answer="yes")
+    assert r.status_code == 200 and "12:40" in r.json()["reply"], r.text
+    now = r.json()["trip"]
+    notice = now["gmail_monitor"]["notice"]
+    assert notice["user_confirmed"] and notice["after"][11:16] == "12:40"
+    # 수하물 시간을 몰라 보류한 계산을 '늦는 일정 없음'이라고 하지 않는다
+    assert notice["unknown"] and "늦는 일정은 없어요" not in r.json()["reply"]
+    assert "unverified" not in now["gmail_monitor"] and now["items"] == asked.before["items"]
+    # 서버를 다시 켜도 답을 기억한다: 다시 묻지 않고 같은 소식을 보여 준다
+    trip_memory._active.clear()
+    trip(asked)  # 첫 조회는 여행만 되살리고 다음 조회부터 메일을 읽는다
+    gmail(asked, "fake-A")
+    again = trip(asked)["gmail_monitor"]
+    assert again["notice"]["user_confirmed"] and again["notice"]["after"] == notice["after"] and "unverified" not in again
+
+
+def test_denied_mail_stays_out_even_after_restart(asked, personal_inbox):
+    asked.ask(DELAYED)
+    r = asked.answer(answer="no")
+    assert r.status_code == 200 and "gmail_monitor" in r.json()["trip"]
+    trip_memory._active.clear()
+    trip(asked)  # 첫 조회는 여행만 되살리고 다음 조회부터 메일을 읽는다
+    gmail(asked, "fake-A")
+    monitor = trip(asked)["gmail_monitor"]
+    assert ("A", "messages/delay") in personal_inbox[-1:]
+    assert "notice" not in monitor and "unverified" not in monitor
+
+
+def test_time_from_airline_app_replaces_the_mail(asked):
+    asked.ask(DELAYED)
+    assert asked.answer(answer="yes", after="2027-01-15T10:40").status_code == 422
+    assert asked.answer(answer="yes", after="2027-01-18T10:40").status_code == 422
+    r = asked.answer(answer="yes", after="2027-01-15T13:10")
+    assert r.json()["trip"]["gmail_monitor"]["notice"]["after"][11:16] == "13:10"
+    assert asked.post("/gmail/flight-check", json={"id": "mail-none", "answer": "yes"}).status_code == 409
+
+
+@pytest.mark.parametrize(("text", "after", "mine"), [
+    (DELAYED, "12:40", None),  # 같은 시각이면 근거만 공식 메일로 바뀐다
+    ("RR901편 도착 시각 10:40에서 11:30으로 변경", "11:30", None),  # 다르면 공식 메일이 이긴다
+    ("RR901편 도착 시각 12:40에서 13:20으로 변경", "13:20", None),  # 확인한 시각에서 이어지는 공지
+])
+def test_official_mail_wins_over_confirmed_one(asked, text, after, mine):
+    asked.ask(DELAYED)
+    asked.answer(answer="yes")
+    notice = asked.official(text)["gmail_monitor"]["notice"]
+    assert (notice.get("after", "")[11:16], notice.get("user_confirmed")) == (after, mine)
+
+
+def test_official_delay_clears_wrongly_confirmed_cancellation(asked):
+    assert asked.ask("RR901편이 결항되었습니다")["gmail_monitor"]["unverified"][0]["kind"] == "cancelled"
+    assert asked.answer(answer="yes").json()["trip"]["gmail_monitor"]["notice"]["cancelled"]
+    notice = asked.official(DELAYED)["gmail_monitor"]["notice"]
+    assert notice["after"][11:16] == "12:40" and not notice.get("cancelled")
+
+
+def test_routie_takes_yes_and_asks_twice_for_cancellation(asked):
+    def say(text):
+        r = asked.post("/chat", json={"text": text})
+        assert r.status_code == 200, r.text
+        return r.json()["trip"]["gmail_monitor"]
+    asked.ask("RR901편이 결항되었습니다")
+    assert "notice" not in say("맞아")
+    assert say("결항 맞아")["notice"]["cancelled"]
+
+
+def test_routie_yes_applies_delay_and_no_dismisses(asked):
+    asked.ask(DELAYED)
+    r = asked.post("/chat", json={"text": "맞아요"}).json()
+    assert r["trip"]["gmail_monitor"]["notice"]["user_confirmed"] and r["llm_calls"] == 0
+
+
+ARROW = "운항편: RR 901 (1월 15일)\n제주 도착 예정 10:40 → 12:40\n예약번호: ZX9Q1A\n연락처 010-1234-5678"
+_LINES = ARROW.split("\n")
+AI_DELAY = {"kind": "time_change", "flight": {"value": "RR 901", "quote": _LINES[0]},
+            "date": {"value": "1월 15일", "quote": _LINES[0]},
+            "before": {"value": "10:40", "quote": _LINES[1]}, "after": {"value": "12:40", "quote": _LINES[1]}}
+
+
+@pytest.fixture
+def ai(monkeypatch):
+    """실제 Gmail을 읽는 모델의 각본. replies를 차례로 답하고, seen에는 모델이 본 글이 남는다."""
+    fake = SimpleNamespace(replies=[], seen=[])
+
+    def answer(messages):
+        fake.seen.append(messages[-1].content)
+        reply = fake.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    model = SimpleNamespace(with_structured_output=lambda *a, **k: SimpleNamespace(invoke=answer))
+    monkeypatch.setattr(api, "_gmail_mode", lambda key: "replay")
+    monkeypatch.setattr(api.agent, "make_model", lambda *a, **k: model)
+    monkeypatch.setattr(api, "_NOTICES", {})
+    monkeypatch.setattr(api, "_NOTICE_FAILS", {})
+    monkeypatch.setitem(api._USED, "calls", 0)
+    return fake
+
+
+def test_ai_reads_mail_rules_missed_but_unregistered_sender_is_still_asked(asked, ai):
+    ai.replies = [AI_DELAY]
+    row, = asked.ask(ARROW)["gmail_monitor"]["unverified"]
+    assert (row["kind"], row["after"][11:16]) == ("delay", "12:40")
+    assert "ZX9Q1A" not in ai.seen[0] and "010-1234" not in ai.seen[0] and "private body" not in ai.seen[0]
+    notice = asked.answer(answer="yes").json()["trip"]["gmail_monitor"]["notice"]
+    assert notice["user_confirmed"] and len(ai.seen) == 1 and api._used_today() == 1
+
+
+def test_ai_read_mail_from_registered_airline_is_notice(asked, ai):
+    ai.replies = [AI_DELAY]
+    notice = asked.official(ARROW)["gmail_monitor"]["notice"]
+    assert notice["after"][11:16] == "12:40" and not notice.get("user_confirmed")
+
+
+def test_ai_invented_time_is_not_used(asked, ai):
+    ai.replies = [{**AI_DELAY, "after": {"value": "13:40", "quote": "제주 도착 예정 10:40 → 13:40"}}]
+    row, = asked.ask(ARROW)["gmail_monitor"]["unverified"]
+    assert row["kind"] == "unclear" and "after" not in row  # 시각은 사용자에게 묻는다
+
+
+@pytest.mark.parametrize("text", [
+    "RR902편 (1월 15일)\n제주 도착 예정 10:40 → 12:40",  # 내 항공편이 아니다
+    "RR901편 도착 시각 10:40에서 12:40으로 변경",  # 규칙이 읽는다
+])
+def test_ai_is_not_called_for_other_flights_or_rule_read_mail(asked, ai, text):
+    asked.ask(text)
+    assert not ai.seen
+
+
+def test_ai_error_keeps_mail_for_next_poll_and_budget_falls_back_to_rules(asked, ai, monkeypatch):
+    ai.replies = [TimeoutError(), AI_DELAY]
+    assert "unverified" not in asked.ask(ARROW)["gmail_monitor"]
+    monkeypatch.setitem(api._USED, "calls", api.DAILY_LLM_CALLS - 1)
+    assert asked.ask(ARROW)["gmail_monitor"]["unverified"]
+    monkeypatch.setattr(api, "_NOTICES", {})
+    mail = api.gmail.Mail(record_id="m", sender="", verified=False, signed=True, subject="", text=ARROW, received_at=datetime.now(UTC))
+    assert api._read_notices([mail], {"state": api.load_trip_state().model_copy(update={"items": [Item(id="f", type="flight", flight="RR901", arrive="2027-01-15T10:40:00+09:00")]})}) == [mail] and mail.notice is None and len(ai.seen) == 2
 
 
 def test_personal_gmail_period_isolation_create_restore(db, personal_inbox):
@@ -2903,7 +3094,7 @@ def background_mail(monkeypatch, personal_inbox, db):
         message["Date"] = "Fri, 15 Jan 2027 09:00:00 +0900"
         message["Subject"] = "항공사 변경 소식"
         if trusted:
-            message["Authentication-Results"] = "mx.google.com; dkim=pass"
+            message["Authentication-Results"] = "mx.google.com; dkim=pass header.i=@example.test"
         message.set_content(text + "\nprivate body")
         status.cursor += 1
         status.ids.append(mid)
@@ -2967,6 +3158,36 @@ def test_offline_gmail_push_reaches_only_selected_trip(background_mail, db):
     assert g.stopped == 1
     assert c.get("/gmail/watch").json()["status"] == "off"
     assert watch._row(row["id"]) is None
+
+
+def test_watch_asks_about_unregistered_sender_without_reload(background_mail, monkeypatch):
+    """서버 감지: 등록 안 된 발신자의 소식도 화면이 보는 버전을 바꾸고, 다음 조회에서 묻는다."""
+    from reroute import gmail_watch as watch
+
+    g = background_mail
+    c = g.client
+    before = trip(c)
+    assert c.post("/gmail/watch", headers=g.headers).is_success
+    watch.drain()
+    version = c.get("/gmail/watch").json()["version"]
+    monkeypatch.setattr(api.personal_gmail.gmail, "load_senders", dict)
+    monkeypatch.setattr(watch, "_judge", lambda *a: pytest.fail("미확인 메일로 모델 판단"))
+    g.add("fake", "2027년 1월 15일 RR901편 도착 시각 10:40에서 12:40으로 변경")
+    g.add("unsigned", "2027년 1월 15일 RR901편 도착 시각 10:40에서 13:40으로 변경", trusted=False)
+    g.signal()
+    watch.drain()
+    row, = g.rows.values()
+    assert not watch._open(row)["events"] and "private body" not in str(watch._open(row)["asks"])
+    assert c.get("/gmail/watch").json()["version"] != version
+    after = trip(c)
+    asked, = after["gmail_monitor"]["unverified"]
+    assert asked["after"][11:16] == "12:40" and "notice" not in after["gmail_monitor"]
+    assert (after["items"], after["steps"]) == (before["items"], before["steps"])
+    r = c.post("/gmail/flight-check", json={"id": asked["id"], "answer": "yes"})
+    assert r.json()["trip"]["gmail_monitor"]["notice"]["user_confirmed"], r.text
+    trip_memory._active.clear()  # 재시작해도 답을 기억하고 다시 묻지 않는다
+    again = trip(c)["gmail_monitor"]
+    assert again["notice"]["user_confirmed"] and "unverified" not in again
 
 
 @pytest.mark.parametrize("another_push", [False, True])

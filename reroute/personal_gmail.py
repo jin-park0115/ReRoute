@@ -33,6 +33,7 @@ class NewsPoll:
     seen: frozenset[str]
     skipped: set[str] = field(default_factory=set)
     vendors: bool = False
+    trip: dict | None = None  # 메일을 모델로 읽을 때 견줄 여행(잠금 안에서 복사한 것)
 
 
 def news_ids(fetch, added=None, *, query=_NEWS) -> list[str]:
@@ -153,7 +154,8 @@ def inbox(request: Request, store, *, news: NewsPoll | None = None) -> list[gmai
                 mail.reply_only = reply_only
                 if message.get("threadId"):
                     mail.thread_key = record_id(store.owner, message["threadId"])
-                if mail.signed and (not news or mail.verified):
+                # 등록 안 된 발신자의 변경 메일은 일정에 쓰지 않고 '발신자 미확인' 안내로만 쓴다(gmail_api.news)
+                if mail.signed and (not news or mail.verified or not reply_only):
                     mails.append(mail)
                 elif news:
                     news.skipped.add(rid)
@@ -264,7 +266,9 @@ def bookings(request: Request, store, period=None, ai=None):
     cards = bx.cards_for(mails, readings, template, period)
     known = {m.record_id for m in mails if m.verified}
     for card in cards:
-        if period is None or (card.id not in known and card.status != "excluded"):
+        if card.id not in known and card.status != "excluded":
+            card.status, card.reason = "check", "발신자 미확인 · 예약한 곳에서 확인해 주세요."
+        elif period is None:
             card.status, card.reason = "check", "보낸 사람과 여행 날짜를 확인해 주세요."
     return [c.model_dump(mode="json") for c in cards], mails
 

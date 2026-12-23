@@ -2,12 +2,13 @@ import { PlaceNames } from '../components/chat/Emphasis'
 import { Check, ChevronRight, LoaderCircle, ArrowUp, ArrowDown, CarTaxiFront, CalendarClock, BedDouble, CarFront, Route, Undo2 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { FlightNotice, flightHeadline, flightNotices, flightStatus } from '../components/bookings/GmailNotice'
+import { FlightQuestions } from '../components/bookings/FlightQuestions'
 import { VendorReplies as GmailReplies } from '../components/bookings/VendorReplies'
 import { createPortal } from 'react-dom'
 import { askedAgain, ChatLog, UserBubble, hasTalk } from '../components/chat/ChatLog'
 import { chooseRoutie, myRoutie, Routie, ROUTIE_NAMES, type RoutieSheet } from '../components/chat/Routie'
 import { BottomBar, type PageProps } from '../components/common/ui'
-import { API_URL, ApiError, clearChat, confirmCard, controlSlack, getTrip, replayReply, resetTrip, reviewChanges, sendChat, type ChatResult, type OnboardingTrip } from '../services/api'
+import { answerFlight, API_URL, ApiError, clearChat, confirmCard, controlSlack, getTrip, replayReply, resetTrip, reviewChanges, sendChat, type ChatResult, type OnboardingTrip } from '../services/api'
 import { ChangeReview } from '../components/ChangeReview'
 import { VendorReplies } from '../components/chat/VendorReplies'
 import { AlertMark, goTo, SirenBubble, Slot, useArrivals, useSeen, type Arrival } from '../components/chat/arrivals'
@@ -285,6 +286,8 @@ export function ChatPage({ story, heard, onHeard, jump, onJumped, headerSlot, r,
         {urgentAt >= 0 ? <button type="button" className="btn mt-4 w-full" onClick={() => markSeen(mailKeys)}><Check size={17} aria-hidden />확인했어요</button>
           : <p className="mt-3 flex items-center gap-1 text-sm font-semibold text-sub"><Check size={15} aria-hidden />확인한 소식</p>}
       </section>) },
+    ...(trip.gmail_monitor?.unverified ?? []).map(q => ({ keys: [`unverified:${q.id}`], node:
+      <FlightQuestions questions={[q]} busy={busy} onAnswer={(...args) => run(() => answerFlight(...args))} /> })),
     { keys: live && weatherSpeaks(live, trip.items) ? [...live.watches.filter(w => w.advice || w.status !== 'ok').map(w => `weather:${w.item_id}`), ...(live.asks ?? []).map(id => `area:${id}`)] : [],
       node: live && <WeatherPanel key={live.trip_key} data={live} error={r.weather.error}
         items={trip.items} tz={trip.tz} busy={busy || !!r.weather.saving} onChange={r.weather.change}

@@ -157,6 +157,7 @@ def enroll(store, trip, refresh):
                 raise Reconnect()
             prior = _open(previous)
             data["plans"] = prior.get("plans", {})
+            data["asks"] = prior.get("asks", [])
             for field in ("events", "pending", "recent"):
                 data[field] = prior[field]
             cursor = previous["cursor"]
@@ -213,20 +214,22 @@ def snapshot(uid, address, *, plans=None):
         state = "reconnect"
     if plans is not None:
         plans.update(data.get("plans", {}))
-    events = [Event.model_validate(record) for record in data["events"]]
-    return {"status": state, "version": _digest(json.dumps([data["events"], data.get("plans")]))[:16],
+    asks = data.get("asks", [])  # 등록 안 된 발신자의 소식. 화면이 사용자에게 묻는다
+    events = [Event.model_validate(record) for record in data["events"] + asks]
+    return {"status": state, "version": _digest(json.dumps([data["events"], data.get("plans"), *([asks] if asks else [])]))[:16],
             "checked": data["checked"], "until": row["expires"]}, events
 
 
 def _classify(data, mails):
     """원문은 메모리에서만 판정한다. 화면에는 항공편·운항일과 확인한 시각 구간만 전달한다."""
     state = TripState.model_validate(data["state"])
-    known = {item["source_record_id"] for item in data["events"]}
+    asks = data.setdefault("asks", [])
+    known = {item["source_record_id"] for item in data["events"] + asks}
     for previous in data["events"]:
         if previous.get("after"):
             state.notified.append({"key": {"flight": previous["flight"], "after": previous["after"]}})
     for mail in sorted(mails, key=lambda item: item.received_at):
-        if mail.record_id in known or not mail.signed or not mail.verified:
+        if mail.record_id in known or not mail.signed:
             continue
         try:
             event, _ = gmail.to_event(mail, state)
@@ -251,12 +254,17 @@ def _classify(data, mails):
         # 직전 시각을 모르는 공지도 남긴다. 읽는 쪽이 앞 공지와 이어 판정한다 (#351)
         event.type = "flight_arrival_changed" if linkable(event) else event.type
         event.body = gmail_priority.evidence(event)
+        if not mail.verified:  # 판정·모델에는 쓰지 않는다
+            asks.append(event.model_dump(mode="json"))
+            known.add(mail.record_id)
+            continue
         event.sender = "항공사"
         data["events"].append(event.model_dump(mode="json"))
         known.add(mail.record_id)
         if event.after:
             state.notified.append({"key": {"flight": event.flight, "after": event.after.isoformat()}})
     data["events"] = data["events"][-64:]
+    data["asks"] = asks[-16:]
 
 
 def _candidates(users, added):

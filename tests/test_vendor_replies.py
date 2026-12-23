@@ -3,6 +3,7 @@
 import base64
 from datetime import datetime, timedelta
 from email.message import EmailMessage
+from types import SimpleNamespace
 
 import pytest
 import test_trip_memory as memory
@@ -23,7 +24,7 @@ def raw(subject, body, sender="team@example.test"):
     msg["From"] = sender
     msg["Subject"] = subject
     msg["Date"] = "Mon, 21 Dec 2026 09:00:00 +0900"
-    msg["Authentication-Results"] = "mx.google.com; dkim=pass"
+    msg["Authentication-Results"] = "mx.google.com; dkim=pass header.i=@example.test"
     msg.set_content(body)
     return msg.as_bytes()
 
@@ -786,3 +787,102 @@ def test_legacy_hotel_history_uses_only_matching_contiguous_changes(session):
     assert vr._hotel_base(state, "h", moved) == moved
     state.schedule_log.append({"item_id": "h", "before": None, "after": latest.isoformat()})
     assert vr._hotel_base(state, "h", latest) == latest
+
+
+def q(value, quote):
+    return {"value": value, "quote": quote}
+
+
+@pytest.fixture
+def ai(session, receive, monkeypatch):
+    """규칙이 못 읽은 메일을 모델 각본으로 읽고 여행에 넣는다. seen에는 모델이 본 글이 남는다."""
+    seen = []
+    monkeypatch.setattr(api, "_gmail_mode", lambda key: "replay")
+    monkeypatch.setattr(api, "_NOTICES", {})
+    monkeypatch.setattr(api, "_NOTICE_FAILS", {})
+    monkeypatch.setitem(api._USED, "calls", 0)
+
+    def run(row, *replies, **trip):
+        left = list(replies)
+
+        def invoke(messages):
+            seen.append(messages[-1].content)
+            return left.pop(0)
+
+        model = SimpleNamespace(with_structured_output=lambda *a, **k: SimpleNamespace(invoke=invoke))
+        monkeypatch.setattr(api.agent, "make_model", lambda *a, **k: model)
+        receive(*api._read_notices([row], {k: session[k] for k in ("state", "vendor_links")} | trip))
+        return list(session["booking_suggestions"].values())
+
+    run.seen = seen
+    return run
+
+
+LATE = "차량은 오후 2시 30분에 준비해 두는 것으로 처리해 드렸어요."
+MOVED = {"kind": "time_change", "item": 1, "time": q("오후 2시 30분", LATE)}
+
+
+def test_ai_reads_free_form_vendor_change_as_card(session, ai):
+    before = session["state"].model_dump()
+    card, = ai(mail("한라렌터카 안내", LATE + "\n연락처 010-1234-5678\n예약번호 ZX-99887"), MOVED)
+    assert (card.item_id, card.action, card.value[11:16]) == ("r", "update", "14:30")
+    assert session["state"].model_dump() == before and "등록되지 않은" not in card.text
+    assert "010-1234" not in ai.seen[0] and "ZX-99887" not in ai.seen[0]
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_unregistered_vendor_card_warns_and_never_replaces_registered_one(session, ai, receive, known):
+    if known:
+        receive(mail("한라렌터카 회신 (HL-0115)", "픽업을 13:00으로 변경했습니다."))
+    row = mail("한라렌터카 안내", LATE, 2).model_copy(update={"verified": False})
+    card, = ai(row, MOVED)
+    assert card.value[11:16] == ("13:00" if known else "14:30")
+    assert ("등록되지 않은 발신자" in card.text) is not known
+
+
+@pytest.mark.parametrize("reading", [
+    MOVED | {"time": q("오후 3시", "오후 3시로 바꿨어요")},  # 지어낸 인용
+    MOVED | {"time": q("2시", LATE)},  # 오전·오후를 모름
+    MOVED | {"time": q("2시 30분", LATE)},
+    MOVED | {"date": q("다음 날", "다음 날")},
+    MOVED | {"time": None},
+])
+def test_ai_unclear_value_asks_to_read_the_mail(session, ai, reading):
+    assert not ai(mail("한라렌터카 안내", LATE), reading)
+    assert "직접 확인" in session["chat"][-1]["text"]
+
+
+def test_ai_late_night_check_in_moves_to_next_day(session, ai):
+    line = "체크인은 새벽 1시까지 받아 드리기로 변경해 두었습니다."
+    card, = ai(mail("늦은 입실", line), {"kind": "time_change", "item": 2, "time": q("새벽 1시까지", line)})
+    assert card.value.startswith("2027-01-16T01:00")
+
+
+@pytest.mark.parametrize("row,trip", [
+    (mail("한라렌터카 회신 (HL-0115)", "픽업을 14:30으로 변경했습니다."), {}),  # 규칙이 읽는다
+    (mail("본인 확인", "인증번호 482913을 입력해 변경을 완료하세요."), {}),
+    (mail("한라렌터카 안내", LATE), {"since": NOW + timedelta(days=1)}),  # 여행을 만들기 전 메일
+])
+def test_ai_is_not_called(session, ai, row, trip):
+    ai(row, **trip)
+    assert not ai.seen
+
+
+def test_ai_booking_reads_stop_at_half_of_daily_cap(session, ai, monkeypatch):
+    monkeypatch.setitem(api._USED, "calls", 0)
+    api._used_today()
+    monkeypatch.setitem(api._USED, "calls", api.DAILY_LLM_CALLS // 2)
+    ai(mail("한라렌터카 안내", LATE))
+    assert not ai.seen
+
+
+@pytest.mark.parametrize("before,event", [("10:40", True), ("11:40", False)])
+def test_airline_mail_without_flight_number(session, ai, monkeypatch, before, event):
+    """바뀌기 전 도착 시각이 내 예약과 같을 때만 내 항공편으로 본다."""
+    line = f"항공편 제주 도착 예정 {before} → 12:40"
+    session["state"].notified = []
+    got = []
+    monkeypatch.setattr(api, "_process", lambda s, e, **k: got.append(e))
+    ai(mail("항공편 스케줄 안내", line), {"kind": "time_change", "before": q(before, line), "after": q("12:40", line)},
+       {"kind": "other"})
+    assert [(e.flight, e.after.strftime("%H:%M")) for e in got] == ([("RR901", "12:40")] if event else [])
