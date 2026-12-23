@@ -6,7 +6,7 @@ import type { Replay } from '../hooks/useReplay'
 import { personal } from '../services/session'
 import { finishOnboarding, setOption, type OnboardingTrip } from '../services/api'
 import { GROUP_TITLES, INTERESTS, personality, pickedOptions, SCREENS, toggleCard, type OptionName, type Traveler } from '../services/onboarding'
-import { loadPeriod, periodError, savePeriod, type TripPeriod } from '../services/tripPeriod'
+import { clearPeriod, periodError, savePeriod, type TripPeriod } from '../services/tripPeriod'
 import type { PlaceCategory } from '../types/records'
 import { PLACE_ICON } from './AddItemPage'
 
@@ -18,6 +18,8 @@ const ICON: Record<string, LucideIcon> = {
 interface Props {
   r: Pick<Replay, 'openChat'>
   base: Traveler // 고르기 전 설정
+  planned?: TripPeriod | null // 이 여행의 예약을 고를 때 이미 정한 기간. 지난 여행의 기간은 넘기지 않는다
+  onBack?: () => void // 첫 화면에서 나가기. 돌아갈 여행이 없으면 버튼을 그리지 않는다
   onDone: (saved: OnboardingTrip | null) => void // 저장한 여행. 저장하지 않고 시작하면 null
 }
 
@@ -52,14 +54,14 @@ export function InterestCards({ picked, onChange }: { picked: PlaceCategory[]; o
 
 /** 새 여행마다(#167): 취향 2화면 → 관심사 → 성향 카드 → 루티 고르기 → 여행 기간. 마지막에 루티를 만나러 갈 때 한 번에 저장한다.
  *  여행 기간은 메일에서 예약을 고를 때 쓴다(그 기간의 예약만 '확실') */
-export function OnboardingPage({ r, base, onDone }: Props) {
+export function OnboardingPage({ r, base, planned, onBack, onDone }: Props) {
   const [step, setStep] = useState(0)
   const [picked, setPicked] = useState<string[]>([])
   const [interests, setInterests] = useState<PlaceCategory[]>([])
   useEffect(() => { window.scrollTo(0, 0) }, []) // 대화를 내려 보다 처음부터 다시 시작해도 첫 줄부터 보인다
   const [state, setState] = useState<'idle' | 'saving' | 'failed'>('idle')
   const [sheet, setSheet] = useState<RoutieSheet>(myRoutie)
-  const [period, setPeriod] = useState<TripPeriod>(() => loadPeriod() ?? { start: '', end: '' })
+  const [period, setPeriod] = useState<TripPeriod>(planned ?? { start: '', end: '' })
   const screen = SCREENS[step] as (typeof SCREENS)[number] | undefined
   const move = (n: number) => {
     setState('idle')
@@ -70,11 +72,12 @@ export function OnboardingPage({ r, base, onDone }: Props) {
   async function save(withPeriod: boolean) {
     setState('saving')
     if (withPeriod) savePeriod(period)
+    else clearPeriod()
     try {
       await r.openChat()
       const options = pickedOptions(picked, interests)
       if (!personal) for (const [name, value] of Object.entries(options)) await setOption(name as OptionName, value)
-      const saved = await finishOnboarding(personal ? options : undefined)
+      const saved = await finishOnboarding(personal ? options : undefined, withPeriod ? period : undefined)
       chooseRoutie(sheet)
       onDone(saved)
     } catch {
@@ -82,8 +85,8 @@ export function OnboardingPage({ r, base, onDone }: Props) {
     }
   }
 
-  const back = step > 0 && (
-    <button type="button" aria-label="이전" className="-ml-2.5 grid size-11 place-items-center" disabled={state === 'saving'} onClick={() => move(step - 1)}>
+  const back = (step > 0 || onBack) && (
+    <button type="button" aria-label={step ? '이전' : '보던 여행으로 돌아가기'} className="-ml-2.5 grid size-11 place-items-center" disabled={state === 'saving'} onClick={() => step ? move(step - 1) : onBack?.()}>
       <ArrowLeft size={22} aria-hidden />
     </button>
   )

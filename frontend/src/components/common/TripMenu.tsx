@@ -76,22 +76,23 @@ export function TripMenu({ current, trips: hasTrips, links, onPick, onDelete, on
         if (left >= 48 && left > 1.5 * Math.abs(end.clientY - origin.clientY)) dismiss(e.currentTarget)
       }}
       className="trip-menu fixed inset-y-0 left-[max(0px,50%-220px)] m-0 h-dvh max-h-none w-[min(82vw,320px)] overflow-y-auto overscroll-contain touch-pan-y touch-pinch-zoom bg-white p-5 text-left backdrop:mx-auto backdrop:max-w-[440px] backdrop:bg-black/40">
-      <div className="flex min-h-full flex-col">
-        <div className="flex items-center justify-between">
+      <div className="flex h-full flex-col">
+        <div className="flex shrink-0 items-center justify-between">
           <h2 className="m-0">{hasTrips ? '내 여행' : '메뉴'}</h2>
           <button type="button" aria-label="메뉴 닫기" onClick={() => dialog.current && dismiss(dialog.current)} className="-mr-2.5 grid size-11 place-items-center rounded-full text-icon">
             <X size={20} aria-hidden />
           </button>
         </div>
-        {hasTrips && <section aria-label="내 여행" className="mt-1">
-          {trips === null && <p role="status" className="sub">불러오고 있어요.</p>}
-          {trips === 'error' && <button type="button" className="link" onClick={load}>목록 다시 불러오기</button>}
-          {Array.isArray(trips) && !trips.length && <p className="sub">아직 만든 여행이 없어요.</p>}
+        {/* 여행이 많아지면 목록 안에서만 스크롤한다. 아래 메뉴와 계정은 밀리지 않는다 */}
+        {hasTrips && <section aria-label="내 여행" className={`-mx-2.5 mt-1 ${Array.isArray(trips) && trips.length > 2 ? 'min-h-36 overflow-y-auto' : 'shrink-0'}`}>
+          {trips === null && <p role="status" className="sub px-2.5">불러오고 있어요.</p>}
+          {trips === 'error' && <button type="button" className="link px-2.5" onClick={load}>목록 다시 불러오기</button>}
+          {Array.isArray(trips) && !trips.length && <p className="sub px-2.5">아직 만든 여행이 없어요.</p>}
           {Array.isArray(trips) && trips.map((t) => {
             const here = t.id === current
-            const [name, date] = (t.label || '이름 없는 여행').split(/ · (?=\d{4}\.\d{2}\.\d{2})/u, 2)
+            const [name, date] = (t.label || '이름 없는 여행').split(/ · (?=(?:\d{4}\.\d{2}\.\d{2}|날짜 미정)$)/u, 2)
             return (
-              <div key={t.id} className={`-mx-2.5 flex items-center rounded-xl ${here ? 'bg-chosen-bg text-primary' : ''}`}>
+              <div key={t.id} className={`flex items-center rounded-xl ${here ? 'bg-chosen-bg text-primary' : ''}`}>
                 <button type="button" disabled={here || deleting} aria-current={here || undefined}
                   className="flex min-h-14 min-w-0 flex-1 items-center gap-2 px-2.5 py-2 text-left"
                   onClick={() => leave(() => onPick(t))}>
@@ -110,19 +111,20 @@ export function TripMenu({ current, trips: hasTrips, links, onPick, onDelete, on
               </div>
             )
           })}
-          {naming ? (
-            <form className="mt-2 flex gap-2" onSubmit={(e) => { e.preventDefault(); if (title.trim()) leave(() => onPick(title.trim())) }}>
-              <input autoFocus className="field min-h-11 flex-1" placeholder="예: 부산 여행" aria-label="새 여행 이름" maxLength={36}
-                value={title} onChange={(e) => setTitle(e.target.value)} />
-              <button className="btn-main shrink-0" disabled={!title.trim()}>만들기</button>
-            </form>
-          ) : (
-            <button type="button" onClick={() => setNaming(true)} className="flex min-h-12 items-center gap-2 text-sm font-semibold text-primary">
-              <Plus size={18} aria-hidden /> 새 여행 만들기
-            </button>
-          )}
         </section>}
-        <nav aria-label="메뉴" className={hasTrips ? 'mt-3 border-t border-line pt-3' : 'mt-1'}>
+        {hasTrips && (naming ? (
+          <form className="mt-2 grid shrink-0 grid-cols-2 gap-2" onSubmit={(e) => { e.preventDefault(); if (title.trim()) leave(() => onPick(title.trim())) }}>
+            <input autoFocus className="field col-span-2 min-h-11" placeholder="예: 부산 여행" aria-label="새 여행 이름" maxLength={36}
+              value={title} onChange={(e) => setTitle(e.target.value)} />
+            <button type="button" className="btn" onClick={() => { setNaming(false); setTitle('') }}>취소</button>
+            <button className="btn-main" disabled={!title.trim()}>만들기</button>
+          </form>
+        ) : (
+          <button type="button" onClick={() => setNaming(true)} className="flex min-h-12 shrink-0 items-center gap-2 text-sm font-semibold text-primary">
+            <Plus size={18} aria-hidden /> 새 여행 만들기
+          </button>
+        ))}
+        <nav aria-label="메뉴" className={`shrink-0 ${hasTrips ? 'mt-3 border-t border-line pt-3' : 'mt-1'}`}>
           {links.map(({ icon: Icon, label, onClick }) => (
             <button key={label} type="button" onClick={() => leave(onClick)} className="flex min-h-13 w-full items-center gap-3 text-left font-medium">
               <Icon size={20} strokeWidth={1.9} className="text-icon" aria-hidden /><span className="flex-1">{label}</span>
@@ -130,7 +132,7 @@ export function TripMenu({ current, trips: hasTrips, links, onPick, onDelete, on
             </button>
           ))}
         </nav>
-        {hasTrips && <div className="mt-auto pt-6">
+        {hasTrips && <div className="mt-auto shrink-0 pt-6">
           <a href="?account" className="flex min-h-14 items-center gap-3 border-t border-line pt-3 text-sm">
             <UserRound size={20} strokeWidth={1.9} className="text-icon" aria-hidden />
             <span className="min-w-0 flex-1">

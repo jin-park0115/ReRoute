@@ -3,7 +3,7 @@
 import { authHeaders, forget, personal, readSession, remember, withTripScope, type Scope } from './session'
 import { forgetGmail } from './googleAuth'
 import type { OptionName, Traveler } from './onboarding'
-import { loadPeriod, periodQuery } from './tripPeriod'
+import { loadPeriod, periodQuery, type TripPeriod } from './tripPeriod'
 import type { BookingRecord, GmailWatch, PlaceCategory, PlaceRecommendations, Proposal, Run, RunLogLine, ServerStep, ServerTrip, Step, TripEvent, WeatherPanelStatus } from '../types/records'
 
 export const API_URL = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '')
@@ -498,8 +498,8 @@ export async function actOnServer(event: TripEvent): Promise<ServerTrip> {
 
 export const setOption = async (name: OptionName, value: unknown) =>
   (await call<{ traveler: Traveler }>('/options', postBody({ name, value }))).traveler
-export const finishOnboarding = (options?: Traveler) =>
-  call<OnboardingTrip>('/onboarding/done', postBody(options ? { options } : {}))
+export const finishOnboarding = (options?: Traveler, period?: TripPeriod) =>
+  call<OnboardingTrip>('/onboarding/done', postBody({ options, ...period }))
 export const followCommon = (name: string) => call<OnboardingTrip>('/options/' + name, { method: 'DELETE' })
 /** 직접 추가(#167). at은 여행지 시각(2027-05-25T10:00) */
 export const addItem = (name: string, at: string, place_id?: string, near?: string) =>

@@ -132,7 +132,7 @@ def db(monkeypatch, gmail_inbox):
             assert params["user_id"] == f"eq.{owner}" and params["scenario_id"] == "neq.kac-monitor-v1"
             return httpx.Response(200, json=[{"id": r["id"], "scenario_id": r["scenario_id"],
                                                   "finished_at": r.get("finished_at"), "label": (r.get("itinerary") or {}).get("label"),
-                                                  "hidden": (r.get("itinerary") or {}).get("hidden")}
+                                                  **{k: (r.get("itinerary") or {}).get(k) for k in ("hidden", "start", "tz", "items")}}
                                              for r in rows.values() if r["user_id"] == owner])
         row = rows.get(params["id"].removeprefix("eq."))
         assert params["user_id"] == f"eq.{owner}"
@@ -1977,6 +1977,44 @@ def test_deleted_trip_disappears_at_once_but_row_stays(db):
     assert other.delete("/trip").is_success and rows[kept]["itinerary"]["items"]  # 열지 않은 여행도 목록에서 바로 삭제
     done = start()
     assert done.post("/trip/finish").is_success and done.delete("/trip").status_code == 412  # 종료한 여행은 읽기 전용
+
+
+def test_trip_date_is_the_travel_day_never_the_day_it_was_made(db):
+    rows, _ = db
+    a = start()
+    example = a.headers["X-Trip-Id"]
+
+    def listed(uid):
+        row = next(r for r in a.get("/trips").json() if r["id"] == uid)
+        assert set(row) == {"id", "scenario_id", "finished_at", "label"}  # 날짜 계산에 쓴 일정은 화면에 보내지 않는다
+        return row["label"]
+
+    def make(**period):
+        made = a.post("/trips", json={"title": "부산 여행"}).json()
+        assert made["label"] == "부산 여행 · 날짜 미정"
+        uid = a.headers["X-Trip-Id"] = made["instance_id"]
+        return uid, a.post("/onboarding/done", json={"options": {}, **period})
+
+    undecided, done = make()  # 아직 안 정했어요
+    assert done.json()["label"] == listed(undecided) == "부산 여행 · 날짜 미정"
+    assert a.post("/items", json={"name": "전시", "at": "2027-03-05T10:00"}).is_success
+    assert listed(undecided) == "부산 여행 · 2027.03.05"  # 일정이 생기면 첫 일정 날짜
+    assert a.delete("/items/USR-1").is_success and listed(undecided) == "부산 여행 · 날짜 미정"
+
+    picked, done = make(start="2027-01-15", end="2027-01-17")
+    assert done.json()["label"] == listed(picked) == "부산 여행 · 2027.01.15"
+    assert a.post("/items", json={"name": "전시", "at": "2027-01-16T10:00"}).is_success
+    trip_memory._active.clear()  # 서버를 다시 켜도 고른 기간이 먼저다
+    assert trip(a)["label"] == listed(picked) == "부산 여행 · 2027.01.15"
+    assert make(start="2027-01-17", end="2027-01-15")[1].status_code == 422
+
+    old = rows[undecided]["itinerary"]
+    old["label"] = "부산 여행 · 2026.12.21"  # 예전 서버가 만든 날을 붙여 저장한 여행: 열지 않아도 바로잡힌다
+    assert listed(undecided) == "부산 여행 · 날짜 미정"
+
+    a.headers["X-Trip-Id"] = example  # 예제 여행은 일정 날짜가 정해져 있다
+    trip(a)
+    assert a.post("/onboarding/done", json={"start": "2027-01-15", "end": "2027-01-17"}).json()["label"].endswith(" · 2027.05.24")
 
 
 def test_legacy_trip_freezes_latest_shared_taste_on_finish(db, monkeypatch):

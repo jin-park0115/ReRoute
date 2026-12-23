@@ -6,7 +6,7 @@ import secrets
 from collections import OrderedDict
 from contextlib import contextmanager
 from copy import deepcopy
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -201,11 +201,15 @@ class Store:
 
     def trips(self):
         params = {"user_id": f"eq.{self.owner}", "scenario_id": "neq.kac-monitor-v1",
-                  "select": "id,scenario_id,finished_at,label:itinerary->>label,hidden:itinerary->hidden",
+                  "select": "id,scenario_id,finished_at,label:itinerary->>label,hidden:itinerary->hidden,"
+                            "start:itinerary->>start,tz:itinerary->>tz,items:itinerary->items",
                   "order": "updated_at.desc,id"}
         rows = [r for r in self._request("GET", "/rest/v1/trip_memory", params=params) if not r.pop("hidden", None)]
         for row in rows:
-            if row["scenario_id"] == "custom" and row.get("label") is None:
+            start, tz, items = (row.pop(k, None) for k in ("start", "tz", "items"))
+            if row.get("label") is not None:  # 예전에 만든 날로 저장한 이름도 다시 열기 전에 떠나는 날로 보여 준다
+                row["label"] = history.dated(row["label"], items, tz, start and date.fromisoformat(start))
+            elif row["scenario_id"] == "custom":
                 row["needs_reselection"] = True
         return rows
 

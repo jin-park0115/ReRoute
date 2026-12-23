@@ -600,7 +600,15 @@ def test_trip_name_is_destination_and_first_day_not_mail_subject():
     for item in state.items:
         if item.type == "flight":
             item.status = "cancelled"
-    assert Itinerary.capture({"state": state, "created_at": datetime(2026, 12, 21, tzinfo=UTC)}).label.startswith("내 여행 · ")
+    created = {"state": state, "created_at": datetime(2026, 12, 21, tzinfo=UTC)}
+    assert Itinerary.capture(created).label.startswith("내 여행 · ")
+    # 렌터카·숙소만 남아도 그 날짜를 쓰고, 남은 일정이 없으면 만든 날 대신 날짜 미정
+    car = next(i for i in state.items if i.type == "rental")
+    for field in ("pickup_at", "checkin_at", "checkin_until"):
+        state.items = [car.model_copy(update={"pickup_at": None, field: "2027-01-15T19:00:00+09:00"})]
+        assert Itinerary.capture(created).label == "내 여행 · 2027.01.15"
+    state.items = []
+    assert Itinerary.capture(created).label == "내 여행 · 날짜 미정"
 
 
 def test_trip_name_survives_odd_times_round_trips_and_reopening():
@@ -623,7 +631,7 @@ def test_trip_name_survives_odd_times_round_trips_and_reopening():
     session = {"state": state, "created_at": created, "label": old.label, "named": old.named}
     assert Itinerary.capture(session).label.startswith("제주 여행 · ")
     named = Itinerary.capture({**session, "label": "가족 여행 · 2026.12.21", "named": True})
-    assert named.label == "가족 여행 · 2026.12.21" and named.named
+    assert named.label == saved.label.replace("제주 여행", "가족 여행") and named.named  # 이름은 그대로, 만든 날은 떠나는 날로
     assert Itinerary.model_validate_json(named.model_dump_json()).named
 
 

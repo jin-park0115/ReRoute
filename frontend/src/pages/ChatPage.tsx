@@ -45,7 +45,7 @@ export function ChatPage({ story, heard, onHeard, jump, onJumped, headerSlot, r,
   onRestartAsked: () => void
   onSlack?: (seen: { id?: string; status?: OnboardingTrip['slack'] }) => void // 다른 화면의 연결 표시에 쓴다
   needsLink?: boolean // 연결이 빠졌거나 끊겼다: 연결 아이콘에 점을 찍는다
-  onOpenTrip: (t: OnboardingTrip) => void // 새 여행을 만들거나 다른 여행으로 바꿈
+  onOpenTrip: (t: OnboardingTrip, from: OnboardingTrip) => void // 새 여행을 만들거나 다른 여행으로 바꿈
 }) {
   const [trip, setTrip] = useState<OnboardingTrip | null>(null)
   const [linked, setLinked] = useState(true)
@@ -189,7 +189,7 @@ export function ChatPage({ story, heard, onHeard, jump, onJumped, headerSlot, r,
       }
       // 못 보낸 말은 이 화면에 남겨 다시 보낼 수 있게 하고, 온보딩은 다음에 열 때 뜬다
       if (suggestion && !await deliver(text, selected)) return
-      if (target) onOpenTrip(selected)
+      if (target) onOpenTrip(selected, trip)
     } catch (e) {
       setError(reason(e))
     } finally {
