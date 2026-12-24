@@ -244,6 +244,7 @@ describe('mergeTrip: 챗봇이 바꾼 것을 다른 화면에', () => {
     expect(show([place, late, undoTime], late.before).schedule_change).toBe('장소 변경')
     expect(show([late, later, undoPlace], late.after, item.name).schedule_change).toBe('시간 변경')
     expect(show([place, undoPlace], late.before, item.name).chat_edited).toBeFalsy()
+    expect(show([{ item_id: item.id, before: late.before, after: late.before }], late.before, item.name).chat_edited).toBeFalsy() // 장소만 정한 것
   })
 
   it('예약으로 새 여행을 만들면 예제의 제안이나 다음 소식을 이어 쓰지 않는다', () => {

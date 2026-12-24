@@ -1,9 +1,12 @@
-// 장소 추천(#297): 쿼리, 카드 문구, 선택한 장소 전송, 늦은 응답 무시. 서버는 fetch를 바꿔 끼운다.
+// 장소 추천(#297)과 직접 찾기: 쿼리, 카드 문구, 선택한 장소 전송, 늦은 응답 무시. 서버는 fetch를 바꿔 끼운다.
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, expect, it, vi } from 'vitest'
-import { KINDS, PlaceList, placeLoader, TasteRow, type Recs } from '../pages/AddItemPage'
-import type { PlaceRecommendation } from '../types/records'
-import { addItem, getPlaceRecommendations } from './api'
+import { PlaceSearch, SpotList, type Found } from '../components/common/PlaceSearch'
+import { MapLocations } from '../components/itinerary/MapLocations'
+import { fillName, KINDS, PlaceList, placeLoader, TasteRow, type Recs } from '../pages/AddItemPage'
+import { placeDetail } from '../pages/ItineraryPage'
+import type { Item, PlaceRecommendation } from '../types/records'
+import { addItem, getPlaceRecommendations, searchPlaces, setItemPlace, type MapLocationsResult, type Spot } from './api'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -59,7 +62,7 @@ it('빈 결과는 찾지 못했다고, 실패는 불러오지 못했다고 하�
 it('추천을 고르면 place_id를 함께 보내고, 직접 넣으면 보내지 않는다', async () => {
   const fetch = vi.fn(async () => ok({ message: '넣었어요', trip: {} }))
   vi.stubGlobal('fetch', fetch)
-  await addItem('장소 a', '2027-05-24T13:00', 'a', '부산')
+  await addItem('장소 a', '2027-05-24T13:00', { place_id: 'a', near: '부산' })
   await addItem('직접 쓴 곳', '2027-05-24T13:00')
   const bodies = fetch.mock.calls.map((c) => JSON.parse(String(((c as unknown[])[1] as RequestInit).body)))
   expect(bodies).toEqual([
@@ -132,4 +135,76 @@ it('실제 검색은 어디서 몇 곳을 찾았는지와 영업시간을, 모�
   const none = (more: object) => renderToStaticMarkup(<PlaceList title="" info={{ ...info, ...more }} onPick={() => undefined} recs={[]} />)
   expect(none({ reason: '아직 국내 장소만 찾을 수 있어요.' })).toContain('아직 국내 장소만 찾을 수 있어요.')
   expect(none({ need_area: true })).toBe('') // 지역을 묻는 칸이 대신 보인다
+})
+
+const beach: Spot = { id: 'KAKAO-1', name: '협재해수욕장', address: '제주시 한림읍 협재리', query: '제주 협재' }
+const byAddress: Spot = { id: 'KAKAO-ADDR-ab', name: '제주시 첨단로 242', address: '제주시 첨단로 242', query: '제주 첨단로 242' }
+
+it('직접 찾을 때는 쓴 말만, 고른 뒤에는 장소 ID와 찾은 말만 보낸다', async () => {
+  const { query, ...row } = beach
+  const fetch = vi.fn(async (url: string, _init: RequestInit) => ok(url.endsWith('/places/search') ? { places: [row], query, area: '제주' } : { message: '', trip: {} }))
+  vi.stubGlobal('fetch', fetch)
+  expect(await searchPlaces('협재')).toEqual({ area: '제주', places: [beach] })
+  await searchPlaces('협재', true)
+  await addItem('바다 산책', '2027-05-24T13:00', { place_id: beach.id, query: beach.query, category: 'sea' })
+  await setItemPlace('USR-1', beach)
+  expect(fetch.mock.calls.map(([url, init]) => [url.replace(/^.*(?=\/(places|items))/, ''), JSON.parse(String(init.body))])).toEqual([
+    ['/places/search', { query: '협재', nationwide: false }],
+    ['/places/search', { query: '협재', nationwide: true }],
+    ['/items', { name: '바다 산책', at: '2027-05-24T13:00', place_id: 'KAKAO-1', query: '제주 협재', category: 'sea' }],
+    ['/items/USR-1/place', { place_id: 'KAKAO-1', query: '제주 협재' }],
+  ])
+})
+
+it('찾은 곳은 이름과 주소로 보이고, 못 찾아도 이름만 넣을 수 있다', () => {
+  const none = () => undefined
+  const list = (found: Found | null, skip = true) => renderToStaticMarkup(<SpotList found={found} busy={false} onPick={none} onNationwide={none} onSkip={skip ? none : undefined} />)
+  const out = list({ area: '제주', places: [beach, byAddress] })
+  for (const text of ['협재해수욕장', '제주시 한림읍 협재리', '전국에서 찾기', '장소 없이 이름만 넣기', '장소 검색 카카오']) expect(out).toContain(text)
+  expect(out.match(/제주시 첨단로 242/g)).toHaveLength(1) // 주소로 찾은 곳은 같은 말을 두 번 적지 않는다
+  expect(list({ area: '', places: [beach] })).not.toContain('전국에서 찾기')
+  expect(list(null)).toContain('장소 없이 이름만 넣기')
+  expect(list(null, false)).not.toContain('장소 없이')
+
+  const field = (picked?: Spot) => renderToStaticMarkup(<PlaceSearch label="어디로 가나요?" picked={picked} onPick={none} />)
+  expect(field()).toContain('쓴 말을 카카오에 보내 찾아요. 국내 장소만 나와요.')
+  expect(field(beach)).toContain('aria-label="장소 바꾸기"')
+  expect(field(beach)).toContain('협재해수욕장 골랐어요')
+  expect(field(beach)).not.toContain('<input')
+})
+
+it('찾은 말로 이름을 채우되 따로 쓴 이름은 그대로 둔다', () => {
+  expect(fillName({ name: '' }, '', '협재', beach)).toEqual({ name: '협재', spot: beach, filled: '협재' })
+  expect(fillName({ name: '바다' }, '바다', '협재', beach).name).toBe('협재')
+  expect(fillName({ name: '협재', filled: '협재' }, '', '비양도', beach).name).toBe('비양도') // 다시 찾으면 따라 바뀐다
+  expect(fillName({ name: '맛집' }, '맛집', '우진해장국')).toEqual({ name: '우진해장국', filled: '우진해장국' }) // 장소 없이
+  expect(fillName({ name: '바다 산책' }, '바다', '협재', beach).name).toBe('바다 산책')
+  expect(fillName({ name: '약속' }, '약속', '첨단로 242', byAddress).name).toBe('약속') // 주소는 이름이 되지 않는다
+})
+
+it('내 일정은 찾은 곳의 이름과 주소를 보이고, 없으면 아직 안 정했다고 한다', () => {
+  const line = (more: Partial<Item>) => renderToStaticMarkup(<>{placeDetail({ id: 'USR-1', type: 'appointment', name: '바다 산책', ...more } as Item)}</>)
+  const kakao = { name: beach.name, location: beach.address }
+  expect(line({ kakao, location: beach.address })).toBe('협재해수욕장 · 제주시 한림읍 협재리')
+  expect(line({ kakao, location: beach.address, name: beach.name })).toBe('제주시 한림읍 협재리')
+  expect(line({ kakao, location: '서귀포시 중문' })).toBe('서귀포시 중문') // 장소가 바뀌면 옛 이름을 붙이지 않는다
+  expect(line({ location: '협재', name: '협재' })).toBe('')
+  // 다시 열었는데 카카오가 안 되면 링크나 찾은 말로 확인하게 한다
+  expect(line({ place_id: 'KAKAO-1', place_query: '제주 협재' })).toContain('href="https://place.map.kakao.com/1"')
+  expect(line({ place_id: byAddress.id, place_query: byAddress.query })).toBe('제주 첨단로 242')
+  expect(line({})).toBe('장소를 아직 안 정했어요')
+})
+
+it('약속의 장소는 지도 위 상자가 아니라 목록에서 정한다', () => {
+  const choices = [{ label: '협재해수욕장 · 제주시', point: { latitude: 33.39, longitude: 126.23 } }]
+  const box = (items: Partial<Item>[], results: MapLocationsResult = {}) => renderToStaticMarkup(<MapLocations items={items as Item[]}
+    lookup={{ key: '', results, picked: {}, choose: () => undefined, retry: () => undefined }} />)
+  const walk = { id: 'USR-1', type: 'appointment', name: '협재' } as const
+  const stay = { id: 'BOOK-1', type: 'hotel', name: '협재 펜션' } as const
+  const asked = box([walk], { 'USR-1': { choices } })
+  expect(asked).toContain('장소를 정하면 지도에도 보여 드려요.')
+  expect(asked).not.toContain('<button')
+  expect(box([{ ...walk, place_id: 'KAKAO-1' }])).toContain('정해 둔 장소를 지금은 불러오지 못했어요.')
+  expect(box([stay], { 'BOOK-1': { choices } })).toContain('맞는 장소를 골라 주세요.')
+  expect(box([stay])).toContain('위치 다시 찾기')
 })

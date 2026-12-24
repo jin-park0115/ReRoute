@@ -238,7 +238,7 @@ export function ChatPage({ story, heard, onHeard, jump, onJumped, headerSlot, r,
   const waiting = !!last?.card && last.role === 'assistant' // 확인 카드에 답을 기다리는 중
   const chip = 'relative inline-flex min-h-9 shrink-0 items-center after:absolute after:inset-x-0 after:-inset-y-1 gap-1.5 rounded-full border border-field/70 bg-white px-3.5 text-[13px] font-medium hover:bg-surface'
   const quick = API_URL && trip && !trip.expires_at && !asking && last?.card?.action?.type !== 'airport_taxi' && <>
-      {lastChange?.after && !lastChange.undo && !trip.chat.at(-1)?.card && (
+      {lastChange?.after && (lastChange.before !== lastChange.after || lastChange.before_name) && !lastChange.undo && !trip.chat.at(-1)?.card && ( // 장소만 정한 것은 되돌리지 못한다
         <button disabled={busy} type="button" className={chip}
           onClick={() => say('마지막 일정 변경 되돌리기')}><Undo2 size={16} aria-hidden />마지막 일정 변경 되돌리기</button>
       )}

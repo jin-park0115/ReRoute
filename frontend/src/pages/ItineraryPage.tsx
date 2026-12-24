@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { FlightBooking } from '../components/flight/FlightBooking'
 import { flightNotices, flightStatus } from '../components/bookings/GmailNotice'
 import { airport, itemKind, VENDOR, rejectionSummary } from '../components/common/labels'
+import { PlaceSearch } from '../components/common/PlaceSearch'
 import { BottomBar, WaitButton, type LineProps, type PageProps } from '../components/common/ui'
 import { DayMap, MAP_MAX, type MapProps, type Pin } from '../components/itinerary/DayMap'
 import { continuousRoads, roadGroups } from '../components/itinerary/continuousRoads'
@@ -14,14 +15,24 @@ import { TimeGrid } from '../components/itinerary/TimeGrid'
 import { AIRPORTS, placePoint } from '../services/places'
 import { Timeline, dayNo, type TimelineDay, type TimelineRow } from '../components/itinerary/Timeline'
 import { missedItems, needsNewTime } from '../services/alerts'
-import { API_URL, ApiError, deleteItem, roadPaths, type RoadLeg } from '../services/api'
+import { API_URL, ApiError, deleteItem, roadPaths, setItemPlace, type RoadLeg, type Spot } from '../services/api'
 import { allMissCheckin, altCost, altName, altTravelMin, dayKey, dayLabel, delayWarning, hhmm, minutesBetween, won } from '../services/tripView'
 import type { Item } from '../types/records'
+import { KINDS } from './AddItemPage'
 
-/** 다시 연 여행에는 카카오 장소 ID만 남는다. 다시 찾지 못했으면 카카오맵에서 확인하게 한다 */
-const kakaoLink = (i: Item) => i.place_id?.startsWith('KAKAO-')
-  ? <a className="link" target="_blank" rel="noopener noreferrer" href={`https://place.map.kakao.com/${i.place_id.slice(6)}`}>카카오맵에서 장소 보기 ↗</a>
-  : undefined
+const NO_PLACE = '장소를 아직 안 정했어요'
+/** 약속의 장소 줄. 직접 찾은 곳은 이름도 함께 보이고, 제목과 같은 말은 되풀이하지 않는다.
+ *  다시 연 여행에는 카카오 장소 ID만 남는다. 다시 찾지 못했으면 카카오맵이나 찾은 말로 확인하게 한다 */
+export function placeDetail(i: Item) {
+  if (i.location) return [...new Set([i.kakao?.location === i.location ? i.kakao.name : '', i.location])].filter((x) => x && x !== i.name).join(' · ') || undefined
+  if (placePoint(i)) return '지도에서 위치 보기'
+  if (/^KAKAO-\d+$/.test(i.place_id ?? ''))
+    return <a className="link" target="_blank" rel="noopener noreferrer" href={`https://place.map.kakao.com/${i.place_id!.slice(6)}`}>카카오맵에서 장소 보기 ↗</a>
+  return i.place_query ?? NO_PLACE
+}
+
+/** 장소 칸에 미리 써 둘 말. '맛집'처럼 종류만 적은 이름은 찾아도 소용이 없어 비워 둔다 */
+const placeWords = (i?: Item) => i?.place_query ?? (i?.place_id || KINDS.some((k) => k.label === i?.name) ? '' : i?.name ?? '')
 
 type Row = LineProps & { at: string; key: string; delayed?: boolean }
 
@@ -64,7 +75,8 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
     setLift(0)
     document.getElementById('day-map')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
   }
-  const [deleting, setDeleting] = useState(false)
+  const [placing, setPlacing] = useState<{ id: string; spot?: Spot } | null>(null) // 장소를 정하는 일정
+  const [saving, setSaving] = useState(false)
   const [selectedKey, setSelectedKey] = useState<string | null>(null) // 지도와 목록에 보일 날
   const [grid, setGrid] = useState(false) // 전체 시간표(지도·시트 없이 격자만)
   const openRow = (row: TimelineRow) => { // 시간표 블록을 누르면 그날 목록에서 그 일정으로
@@ -134,17 +146,18 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
     })
   }
   const canDelete = !!API_URL && !demo && !r.personalTrip?.expires_at
-  const remove = async (id: string) => {
-    setDeleting(true)
+  const change = async (request: () => ReturnType<typeof deleteItem>, failed: string) => {
+    setSaving(true)
     try {
       if (!r.personalTrip) await r.openChat()
-      const res = await deleteItem(id)
-      toast(r.sync(res.trip) ? res.message : `${res.message} 지금 보는 화면에는 아직 남아 있어요.`)
+      const res = await request()
+      toast(r.sync(res.trip) ? res.message : `${res.message} 지금 보는 화면에는 아직 반영되지 않았어요.`)
       setAsking(null)
+      setPlacing(null)
     } catch (e) {
-      toast(e instanceof ApiError && e.status === 400 ? e.message : '지우지 못했어요. 잠시 뒤 다시 시도해 주세요.')
+      toast(e instanceof ApiError && e.status === 400 ? e.message : `${failed} 잠시 뒤 다시 시도해 주세요.`)
     } finally {
-      setDeleting(false)
+      setSaving(false)
     }
   }
   const v = r.view!
@@ -176,7 +189,7 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
     if (i.status === 'cancelled') continue
     const risk = v.openRisks.includes(i.id)
     const late = unchecked.includes(i.id)
-    const icon = itemKind(i.type, i.name).icon
+    const icon = itemKind(i.type, i.name, i.place_category).icon
     const warning = delayWarning(v, i)
     const mailWarning = notice?.warnings?.[i.id]
     const at = i.at ?? i.pickup_at ?? i.checkin_until
@@ -230,7 +243,7 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
       })
     } else if (i.type === 'appointment' && i.at) {
       rows.push({ key: i.id, at: i.at, icon, time: late ? old(i.at) : hhmm(i.at, tz), title: i.name,
-        detail: risk ? '새 시간 정하기 · 약속 상대에게 연락' : i.location === i.name ? undefined : i.location || (placePoint(i) ? '지도에서 위치 보기' : kakaoLink(i) ?? '장소 미정'),
+        detail: risk ? '새 시간 정하기 · 약속 상대에게 연락' : placeDetail(i),
         badge: risk || late ? { text: '연락 필요', tone: 'warn' } : i.schedule_change ? { text: i.schedule_change, tone: 'neutral' }
           : i.chat_edited && !i.added_by ? { text: '루티가 변경', tone: 'neutral' } : undefined,
         action: deleteAction })
@@ -272,7 +285,7 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
   // 카드 둘째 줄의 분류: 항목 종류(약속은 이름으로 식당·카페 등), 공항→숙소 이동 줄은 '이동'
   const timeline: TimelineRow[] = rows.map((x) => {
     const item = itemOf(x.key)
-    return { ...x, category: x.key === 'move' ? '이동' : item ? itemKind(item.type, item.name).category : '일정' }
+    return { ...x, category: x.key === 'move' ? '이동' : item ? itemKind(item.type, item.name, item.place_category).category : '일정' }
   })
   const [clock, setClock] = useState(() => Date.now())
   useEffect(() => {
@@ -344,7 +357,12 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
       return { ...row, at, time: hhmm(at, tz) }
     }
     const place = lookup.picked[row.key]?.label ?? lookup.results[row.key]?.maps_query
-    return place && row.detail === '장소 미정' ? { ...row, detail: place === row.title ? undefined : place } : row
+    if (place) return row.detail === NO_PLACE ? { ...row, detail: place === row.title ? undefined : place } : row
+    const lost = missing.find((i) => i.id === row.key && i.type === 'appointment')
+    if (!canDelete || !lost || (lookup.busy && !lookup.results[row.key])) return row
+    return { ...row, detail: <>{row.detail}
+      <button type="button" className="mt-1 flex min-h-11 items-center gap-1 font-semibold text-link" onClick={() => { setAsking(null); setPlacing({ id: row.key }) }}>
+        <MapPin size={16} aria-hidden />{lost.place_id ? '장소 다시 정하기' : '장소 정하기'}</button></> }
   }) }
   const plan = status === 'approved' ? '바꾼 이동 계획' : status === 'pending_approval' ? '이동 방법을 아직 정하지 않았어요' : ''
   const route = day && !grid ? groundRoute({ ...v, items: mapItems }, day, trip) : undefined
@@ -445,11 +463,21 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
             <button type="button" className="min-h-11 shrink-0 text-sm font-medium text-sub" onClick={() => setGrid(!grid)}>{grid ? '하루씩 보기' : '전체 시간표'}</button>
           </div>}
         {grid ? <TimeGrid days={days} tz={tz} open={openRow} /> : shownDay && <Timeline single now={now} nextKey={nextKey} legs={legs} days={[shownDay]} renderRow={(row) => asking === row.key ? (
-          <div role="group" aria-label="일정 지우기" className="mb-6 rounded-2xl bg-surface p-4">
+          <div role="group" aria-label="일정 지우기" className="relative mb-6 rounded-2xl bg-surface p-4">
             <b className="block">‘{row.title}’ 일정을 지울까요?</b>
             <div className="mt-3 flex gap-2">
-            <button type="button" disabled={deleting} onClick={() => setAsking(null)} className="btn flex-1">취소</button>
-            <WaitButton busy={deleting} onClick={() => remove(row.key)} className="btn-main flex-1 bg-warn">{deleting ? '지우고 있어요' : '지우기'}</WaitButton>
+            <button type="button" disabled={saving} onClick={() => setAsking(null)} className="btn flex-1">취소</button>
+            <WaitButton busy={saving} onClick={() => change(() => deleteItem(row.key), '지우지 못했어요.')} className="btn-main flex-1 bg-warn">{saving ? '지우고 있어요' : '지우기'}</WaitButton>
+            </div>
+          </div>
+        ) : placing?.id === row.key ? (
+          <div role="group" aria-label="장소 정하기" className="relative mb-6 rounded-2xl bg-surface p-4">
+            <b className="mb-3 block">‘{row.title}’ 장소 정하기</b>
+            <PlaceSearch label="어디로 가나요?" start={placeWords(itemOf(row.key))} picked={placing.spot} onPick={(spot) => setPlacing({ id: row.key, spot })} />
+            <div className="mt-3 flex gap-2">
+              <button type="button" disabled={saving} onClick={() => setPlacing(null)} className="btn flex-1">취소</button>
+              <WaitButton busy={saving} disabled={!placing.spot} onClick={() => change(() => setItemPlace(row.key, placing.spot!), '장소를 정하지 못했어요.')}
+                className="btn-main flex-1">{saving ? '정하고 있어요' : '이 장소로 정하기'}</WaitButton>
             </div>
           </div>
         ) : undefined} onNumber={(row) => showMap && pins.some((p) => p.key === row.key) ? () => toMap(row.key) : undefined} />}

@@ -54,8 +54,11 @@ export function googleMapsUrl(query: string) {
 export function MapLocations({ items, lookup }: { items: Item[]; lookup: ReturnType<typeof useMapLocations> }) {
   const { busy, error, results, picked, choose, retry } = lookup
   const pending = items.filter(i => !picked[i.id])
-  const hasPlaces = pending.some(i => results[i.id]?.choices?.length)
-  const hasMissing = pending.some(i => !results[i.id]?.choices?.length && !results[i.id]?.maps_query)
+  // 여기서 고른 곳은 저장되지 않는다. 약속은 목록의 '장소 정하기'에서 찾아 저장한다
+  const choicesOf = (i: Item) => (i.type !== 'appointment' && results[i.id]?.choices) || []
+  const hasPlaces = pending.some(i => choicesOf(i).length)
+  const missing = pending.filter(i => !choicesOf(i).length && !results[i.id]?.maps_query)
+  const hasMissing = missing.some(i => i.type !== 'appointment')
   const found = items.filter(i => results[i.id]).length
   const counted = busy && items.length > 3 // 세 곳씩 찾아서, 네 곳부터 중간 결과가 있다
   return <section className="mt-2 rounded-2xl bg-chip px-4 py-3 text-sm" aria-label="일정 위치 확인">
@@ -63,6 +66,8 @@ export function MapLocations({ items, lookup }: { items: Item[]; lookup: ReturnT
       : error ? '일부 장소의 위치를 찾지 못했어요.'
       : hasPlaces ? '맞는 장소를 골라 주세요.'
       : hasMissing ? '위치를 찾지 못한 일정은 목록에만 보여 드려요.'
+      : missing.some(i => i.place_id) ? '정해 둔 장소를 지금은 불러오지 못했어요.'
+      : missing.length ? '장소를 정하면 지도에도 보여 드려요.'
       : pending.length ? '해외 일정은 Google 지도에서 확인해 주세요.'
       : '찾은 위치를 지도에 표시했어요.'}</p>
     {counted && <Meter done={found} total={items.length} />}
@@ -73,9 +78,9 @@ export function MapLocations({ items, lookup }: { items: Item[]; lookup: ReturnT
       if (result?.maps_query) return <a className="mt-2 block rounded-xl bg-white p-3 font-bold underline underline-offset-4"
         key={i.id} target="_blank" rel="noopener noreferrer" href={googleMapsUrl(result.maps_query)}>
         {i.name || i.location} · Google 지도에서 열기</a>
-      return result?.choices?.length ? <div className="mt-2" key={i.id}>
+      return choicesOf(i).length ? <div className="mt-2" key={i.id}>
         <b>{i.name || i.location}</b>
-        {result.choices.map((choice, n) => <button type="button" key={n} disabled={busy}
+        {choicesOf(i).map((choice, n) => <button type="button" key={n} disabled={busy}
           className="mt-1 block min-h-11 w-full rounded-xl bg-white px-3 py-2 text-left"
           onClick={() => choose(i.id, choice)}>{choice.label}</button>)}
       </div> : null

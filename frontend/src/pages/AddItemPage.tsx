@@ -1,8 +1,9 @@
 import { Check, Coffee, Fish, Landmark, MapPin, Palette, ShoppingBag, Sparkles, Trees, Users, Utensils, Waves, type LucideIcon } from 'lucide-react'
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { DateField } from '../components/common/DateField'
+import { PlaceSearch } from '../components/common/PlaceSearch'
 import { BackLink, BottomBar, WaitButton, type PageProps } from '../components/common/ui'
-import { addItem, API_URL, ApiError, getPlaceRecommendations, setOption } from '../services/api'
+import { addItem, API_URL, ApiError, getPlaceRecommendations, setOption, type Spot } from '../services/api'
 import { INTERESTS } from '../services/onboarding'
 import { dayKey } from '../services/tripView'
 import type { PlaceCategory, PlaceInfo, PlaceRecommendation, PlaceTaste, PriceTier } from '../types/records'
@@ -107,12 +108,21 @@ export function PlaceList({ title, recs, info, picked, onPick }: { title: string
 }
 
 
+/** 넣을 일정. place_id는 추천에서, spot은 직접 찾아 고른 장소다. filled는 찾은 말로 채워 둔 이름 */
+export type Entry = { name: string; place_id?: string; spot?: Spot; filled?: string }
+
+/** 장소를 찾은 말로 이름을 채운다. 사용자가 따로 쓴 이름은 그대로 두고, 주소로 찾은 곳은 고른 종류('약속')를 이름으로 남긴다 */
+export function fillName({ name, filled }: Entry, kind: string, words: string, spot?: Spot): Entry {
+  const byAddress = !!spot && spot.name === spot.address
+  return !name.trim() || name === filled || (name === kind && !byAddress) ? { name: words, spot, filled: words } : { name, spot, filled }
+}
+
 /** 예약이 없을 때 일정을 직접 넣는다(#167). 겹치거나 지난 시각은 서버가 막고 이유를 알려 준다 */
 export function AddItemPage({ r, go, from, onDone }: PageProps & { from: 'chat' | 'itinerary'; onDone: (p: 'chat' | 'itinerary') => void }) {
   const v = r.view!
   const days = v.items.flatMap((i) => i.arrive ?? i.pickup_at ?? i.at ?? i.checkin_until ?? []).map((at) => dayKey(at, v.tz)).sort()
   const [kind, setKind] = useState('')
-  const [entry, setEntry] = useState<{ name: string; place_id?: string }>({ name: '' }) // 이름을 직접 고치면 place_id는 풀린다
+  const [entry, setEntry] = useState<Entry>({ name: '' }) // 이름을 직접 고치면 추천에서 고른 장소만 풀린다
   const name = entry.name
   const [recs, setRecs] = useState<Recs>(null)
   const [taste, setTaste] = useState<PlaceTaste | null>(null) // 첫 추천 응답에서 받은 지금 값
@@ -169,10 +179,12 @@ export function AddItemPage({ r, go, from, onDone }: PageProps & { from: 'chat' 
     setBusy(true)
     setError(null)
     try {
-      const res = await addItem(name, `${day}T${time}`, entry.place_id, near)
+      const res = await addItem(name, `${day}T${time}`, entry.spot ? { place_id: entry.spot.id, query: entry.spot.query, category }
+        : { place_id: entry.place_id, near: (entry.place_id && near) || undefined, category })
       r.sync(res.trip)
       setAdded([...added, res.message])
       setEntry({ name: '' })
+      if (!open) setKind('') // 고른 종류가 다음 일정에 붙지 않게. 추천을 펼쳤으면 같은 종류를 이어서 고른다
     } catch (err) {
       setError(err instanceof ApiError && err.status === 400 ? err.message : '일정을 추가하지 못했어요. 잠시 뒤 다시 시도해 주세요.')
     } finally {
@@ -191,7 +203,7 @@ export function AddItemPage({ r, go, from, onDone }: PageProps & { from: 'chat' 
             {KINDS.map(({ label, icon: Icon }) => {
               const on = kind === label
               return (
-                <button key={label} type="button" aria-pressed={on} onClick={() => { setKind(on ? '' : label); setEntry({ name: on ? '' : label }) }}
+                <button key={label} type="button" aria-pressed={on} onClick={() => { setKind(on ? '' : label); if (!entry.spot) setEntry({ name: on ? '' : label }) }}
                   className={`flex min-h-[72px] flex-col items-center justify-center gap-1.5 rounded-2xl text-[13px] ${on ? 'bg-chosen-bg text-chosen ring-2 ring-chosen' : 'bg-choice font-medium text-ink'}`}>
                   <Icon size={22} strokeWidth={1.8} aria-hidden />{label}
                 </button>
@@ -216,10 +228,15 @@ export function AddItemPage({ r, go, from, onDone }: PageProps & { from: 'chat' 
             <button type="button" className="link mt-3 min-h-11 text-sm" onClick={() => setChanging(true)}>다른 지역에서 찾기</button>
           )}
           <PlaceList title={category ? `${kind} 추천` : '취향에 맞는 추천'} recs={recs} info={info} picked={entry.place_id} onPick={(p) => setEntry({ name: p.name, place_id: p.id })} />
+          {API_URL && !entry.place_id && <div className="mt-6">
+            <PlaceSearch key={addedCount} label="어디로 가나요?" note="안 정해도 돼요" picked={entry.spot}
+              onPick={(spot, words) => setEntry(spot ? fillName(entry, kind, words, spot) : { ...entry, spot })}
+              onSkip={(words) => setEntry(fillName(entry, kind, words))} />
+          </div>}
           <label className="mt-6 block text-sm font-semibold">일정 이름
-            <input required maxLength={50} value={name} onChange={(e) => setEntry({ name: e.target.value })} placeholder={PLACEHOLDER} aria-describedby="name-hint" className="field mt-1.5" />
+            <input required maxLength={50} value={name} onChange={(e) => setEntry({ ...entry, name: e.target.value, place_id: undefined })} placeholder={PLACEHOLDER} aria-describedby="name-hint" className="field mt-1.5" />
           </label>
-          <p id="name-hint" className="sub">지역을 함께 적으면 날씨도 챙겨 드려요.</p>
+          {!entry.spot && <p id="name-hint" className="sub">장소를 고르거나 이름에 지역을 적으면 날씨도 챙겨 드려요.</p>}
           <div className="mt-5 grid grid-cols-2 gap-2.5">
             <DateField label="날짜" title="어느 날 일정인가요?" min={days[0]} value={{ start: day, end: '' }} onChange={(p) => setDay(p.start)} />
             <label className="text-sm font-semibold">시각

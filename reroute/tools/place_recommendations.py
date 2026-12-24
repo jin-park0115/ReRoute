@@ -158,8 +158,8 @@ def is_kakao(item) -> bool:
 
 
 def kakao_named(item) -> bool:
-    """이름도 카카오가 준 것인가. 예약 메일이 이름을 바꾼 일정은 글자가 같아도 메일의 이름이다."""
-    return is_kakao(item) and getattr(item, "added_by", None) != "booking_mail"
+    """이름도 카카오가 준 것인가. 예약 메일이 이름을 바꿨거나 사용자가 직접 찾은(place_query) 일정은 글자가 같아도 그쪽이 붙인 이름이다."""
+    return is_kakao(item) and getattr(item, "added_by", None) != "booking_mail" and not getattr(item, "place_query", None)
 
 
 def unresolved(item) -> bool:

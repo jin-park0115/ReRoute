@@ -1,6 +1,7 @@
 // 기록의 코드 값(판단 종류, 초안 종류, 업체 회신 상태 …)을 사용자 문구로 바꾸는 표. 판단은 하지 않는다.
-import { BedDouble, CalendarDays, CarFront, Coffee, Landmark, PlaneLanding, Ticket, Users, Utensils, Waves, type LucideIcon } from 'lucide-react'
-import type { DecisionKind, DraftKind, RunLogLine, TripEvent, VendorStatus } from '../../types/records'
+import { BedDouble, CalendarDays, CarFront, Coffee, Fish, Landmark, PlaneLanding, ShoppingBag, Ticket, Users, Utensils, Waves, type LucideIcon } from 'lucide-react'
+import type { DecisionKind, DraftKind, PlaceCategory, RunLogLine, TripEvent, VendorStatus } from '../../types/records'
+import { INTERESTS } from '../../services/onboarding'
 import { hhmm, type TripView } from '../../services/tripView'
 import type { Tone } from './ui'
 
@@ -16,16 +17,19 @@ export const TINT: Record<string, string> = {
 }
 
 const CATEGORY: Record<string, string> = { flight: '항공', rental: '렌터카', appointment: '약속', hotel: '숙소', ticket: '입장권' }
-// ponytail: 일정 이름의 낱말로만 가른다. 예약 메일에서 업종(식당·카페…)을 읽게 되면 그 값으로 바꾼다
+// ponytail: 일정 이름의 낱말로 가른다. 예약 메일에서 업종(식당·카페…)을 읽게 되면 그 값으로 바꾼다
 const PLACE_KINDS: [RegExp, string, LucideIcon][] = [
   [/식당|레스토랑|맛집|다이닝|흑돼지|횟집|고깃집|국수|저녁 식사|점심 식사|restaurant|bistro/i, '식당', Utensils],
   [/카페|커피|베이커리|디저트|cafe|coffee/i, '카페', Coffee],
   [/박물관|미술관|전시|공연|관람/, '관람', Landmark],
   [/해변|바다|오름|산책|공원|폭포/, '관광', Waves],
+  [/수족관|체험/, '체험', Fish],
+  [/시장|쇼핑/, '쇼핑', ShoppingBag],
 ]
-/** 일정 카드의 종류 이름과 아이콘. 약속·입장권은 이름으로 식당·카페 등을 구분한다 */
-export function itemKind(type: string, name?: string | null): { category: string; icon: LucideIcon } {
-  const found = (type === 'appointment' || type === 'ticket') && name ? PLACE_KINDS.find(([re]) => re.test(name)) : undefined
+/** 일정 카드의 종류 이름과 아이콘. 약속·입장권은 이름으로 식당·카페 등을 구분하고, 이름('우진해장국')으로 모르면 넣을 때 고른 종류로 한다 */
+export function itemKind(type: string, name?: string | null, kind?: PlaceCategory): { category: string; icon: LucideIcon } {
+  const byWords = (text?: string | null) => PLACE_KINDS.find(([re]) => re.test(text ?? ''))
+  const found = type === 'appointment' || type === 'ticket' ? byWords(name) ?? byWords(INTERESTS.find((x) => x.id === kind)?.label) : undefined
   if (found) return { category: found[1], icon: found[2] }
   return { category: CATEGORY[type] ?? '일정', icon: type === 'appointment' ? Users : iconFor(type) }
 }

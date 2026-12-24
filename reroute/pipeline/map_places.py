@@ -43,6 +43,23 @@ def _booked(item):
     return item.id.startswith(("BOOK-", "MAIL-")) or getattr(item, "added_by", None) == "booking_mail"
 
 
+def region_of(session, item=None) -> str:
+    """검색어 앞에 붙일 지역. 일정의 날씨 지역 → 여행 이름 → 항공편 도착지 순. 하나로 정해지지 않으면 빈 글자."""
+    label = session.get("label") or ""
+    area = getattr(item, "weather_area", None) or ""
+    region = next((c for c in _CITIES if c in area), "")
+    if not region:
+        region = next((c for c in _CITIES if label.startswith(c)), "")
+    if not region or region == "제주":
+        region = _district(area) or _district(label) or region
+    if not region:
+        cities = {(trip_history.CITY | _JAPAN).get(getattr(i, "location", None)) for i in session["state"].items
+                  if i.type == "flight" and i.status != "cancelled"}
+        if len(cities) == 1:
+            region = cities.pop() or ""
+    return region
+
+
 def target(session, item):
     if (item.status == "cancelled" or item.type == "flight" or unresolved(item)
             or place_coords(getattr(item, "place_coords", None)) or routes.point(item)):
@@ -56,19 +73,7 @@ def target(session, item):
     if (not re.fullmatch(r"[\w .(),·&'’-]{2,100}", text) or _SKIP.search(text)
             or trip_history.clean(text) != text):
         return None
-    label = session.get("label") or ""
-    area = getattr(item, "weather_area", None) or ""
-    region = next((c for c in _CITIES if c in area), "")
-    if not region:
-        region = next((c for c in _CITIES if label.startswith(c)), "")
-    if not region or region == "제주":
-        region = _district(area) or _district(label) or region
-    if not region:
-        cities = {(trip_history.CITY | _JAPAN).get(getattr(i, "location", None)) for i in session["state"].items
-                  if i.type == "flight" and i.status != "cancelled"}
-        if len(cities) == 1:
-            region = cities.pop() or ""
-    return Target(item.id, item.revision, text, region, not location or location == getattr(item, "name", None),
+    return Target(item.id, item.revision, text, region_of(session, item), not location or location == getattr(item, "name", None),
                   _booked(item))
 
 

@@ -2,6 +2,7 @@
 
 갈 수 있는지(겹침·이동·영업시간)는 시연 목록과 같은 check_place가 판단한다. 확인 못 한 값은 만들지 않고 None으로 둔다.
 좌표와 검색어만 보낸다. 일정 이름과 사용자 정보는 보내지 않는다.
+직접 추가할 때는 사용자가 쓴 이름이나 주소를 그대로 찾는다(search).
 """
 
 import math
@@ -10,6 +11,7 @@ import re
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+from hashlib import sha256
 from itertools import chain, zip_longest
 from time import monotonic
 
@@ -41,6 +43,9 @@ DOWNTOWN = {"CJU": ("제주 시내", {"latitude": 33.4996, "longitude": 126.5312
             "GMP": ("서울 시내", {"latitude": 37.5663, "longitude": 126.9779}), "ICN": ("서울 시내", {"latitude": 37.5663, "longitude": 126.9779})}
 BATCH, MAX_CHECKS = 3, 9
 CLOSED = re.compile(r"휴관|휴업|휴무|폐관|폐업")
+# 검색어가 지역 이름으로 시작하면("부산 해운대", "서울특별시 종로구 …") 여행 지역을 덧붙이지 않는다
+REGION = re.compile(r"(?:서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충[청북남]|전[라북남]|경[상북남]|제주|서귀포|김포)"
+                    r"(?:특별자치도|특별자치시|특별시|광역시|[북남]?도|시)?(?=\s|$)")
 GOOGLE_FIELDS = ("places.displayName,places.location,places.businessStatus,places.regularOpeningHours.periods,"
                  "places.currentOpeningHours.periods,places.priceRange,places.priceLevel")
 GOOGLE_PAUSE = 3600  # 구글 하루 한도를 넘기면 이만큼 쉬고 다시 물어본다
@@ -56,19 +61,73 @@ def enabled() -> bool:
     return bool((os.getenv("REROUTE_KAKAO_REST_KEY") or "").strip()) and external.allowed() and os.getenv("REROUTE_PLACES_LIVE") != "0"
 
 
+def _ask(kind, **params) -> list[dict]:
+    return httpx.get(routes.KAKAO_LOCAL.format(kind), params=params, timeout=3,
+                     headers={"Authorization": "KakaoAK " + os.environ["REROUTE_KAKAO_REST_KEY"]},
+                     ).raise_for_status().json()["documents"]
+
+
 def _kakao(query, center, group):
     params = {"query": query, "x": center["longitude"], "y": center["latitude"], "radius": RADIUS, "size": 15,
               **({"category_group_code": group} if group else {})}
 
     def fetch():
         try:
-            return httpx.get(routes.KAKAO_LOCAL.format("keyword"), params=params, timeout=3,
-                             headers={"Authorization": "KakaoAK " + os.environ["REROUTE_KAKAO_REST_KEY"]},
-                             ).raise_for_status().json()["documents"]
+            return _ask("keyword", **params)
         except routes.ERRORS:
             return None
 
     return external.cached(("kakao_places", query, group, *center.values()), fetch)
+
+
+def _spot(doc) -> dict | None:
+    try:
+        address = doc.get("road_address_name") or doc["address_name"]
+        # 주소 검색 결과에는 ID가 없다. 다시 찾을 때 같은 곳인지 맞춰 볼 표시로 주소의 해시를 쓴다
+        spot_id = doc.get("id") or "ADDR-" + sha256(address.encode()).hexdigest()[:16]
+        coords = routes._coords(doc["y"], doc["x"])
+        return coords and {"id": "KAKAO-" + spot_id, "name": doc.get("place_name") or address, "location": address, "coords": coords}
+    except routes.ERRORS:
+        return None
+
+
+def _spots(text: str) -> list[dict] | None:
+    """이름이나 주소로 찾은 곳. 숫자가 있으면 주소로 먼저 찾는다. 연결하지 못했거나 하루 상한이면 None."""
+    def fetch():
+        found = []
+        for kind in ("address", "keyword") if re.search(r"\d", text) else ("keyword",):
+            if not external.spend():
+                return None
+            try:
+                found = [spot for doc in _ask(kind, query=text, size=15) if (spot := _spot(doc))]
+            except routes.ERRORS:
+                return None
+            if found:
+                break
+        return found
+
+    return external.cached(("kakao_spots", text), fetch, spend_once=False)
+
+
+def search(query: str, area: str = "") -> dict:
+    """직접 추가할 장소 최대 5곳. 여행 지역(area)에서 먼저 찾고 없으면 전국에서 찾는다.
+    돌려주는 query는 실제로 찾은 말이다. 일정에 저장했다가 그대로 다시 찾는다."""
+    tries = [("", query)]
+    if area and not REGION.match(query):
+        tries.insert(0, (area, f"{area} {query}"))
+    for where, text in tries:
+        found = _spots(text)
+        if found is None:
+            raise Unavailable
+        if found:
+            break
+    found = sorted(found, key=lambda p: p["name"].replace(" ", "") != query.replace(" ", ""))  # 이름이 똑같은 곳을 맨 위로
+    return {"places": [{"id": p["id"], "name": p["name"], "address": p["location"]} for p in found[:5]], "query": text, "area": where}
+
+
+def spot(place_id: str, query: str) -> dict | None:
+    """검색 결과에서 고른 곳. 방금 찾은 말이면 캐시에서 꺼낸다."""
+    return next((p for p in _spots(query) or [] if p["id"] == place_id), None)
 
 
 def _candidates(category, center) -> list[dict] | None:
@@ -294,19 +353,30 @@ def find(place_id: str) -> dict | None:
     return _FOUND.get(place_id)
 
 
-def relive(state) -> None:
-    """다시 연 여행의 카카오 장소를 실시간으로 다시 찾는다. 저장된 것은 ID와 우리 검색 조건(종류·지역)뿐이다.
+def relive(state) -> bool:
+    """다시 연 여행의 카카오 장소를 실시간으로 다시 찾는다. 저장된 것은 ID와 우리 검색 조건(종류·지역 또는 직접 찾은 말)뿐이다.
+    지도에 연결하지 못한 곳이 있으면 True(나중에 다시 묻는다).
     shortcut: 카카오에는 ID 조회가 없어 같은 조건으로 검색해 ID를 맞춘다. 검색에 안 나오면 저장용 이름으로 남는다."""
-    for item in state.items:
-        if item.status == "cancelled" or getattr(item, "relocated", False) or not rules.unresolved(item):
-            continue
+    lost = [i for i in state.items
+            if i.status != "cancelled" and not getattr(i, "relocated", False) and rules.unresolved(i)]
+    texts = list({i.place_query for i in lost if getattr(i, "place_query", None)})
+    with ThreadPoolExecutor(max_workers=8) as pool:  # 여행 잠금을 쥔 채라 한꺼번에 묻는다
+        spots = dict(zip(texts, pool.map(_spots, texts), strict=True))
+    failed = False
+    for item in lost:
         place, category = find(item.place_id), getattr(item, "place_category", None)
-        if place is None and category in SEARCH:
+        if query := getattr(item, "place_query", None):
+            rows = spots[query]
+        elif place is None and category in SEARCH:
             center = _center(state, schedule._local(item.at, state), item.duration_min, getattr(item, "place_near", None))
-            place = next((p for p in center and _candidates(category, center[1]) or [] if p["id"] == item.place_id), None)
-        if place:
-            if rules.kakao_named(item):  # 예약 메일이 바꾼 이름은 그대로 둔다
+            rows = center and _candidates(category, center[1])
+        else:
+            rows = []
+        failed |= rows is None
+        if place := place or next((p for p in rows or [] if p["id"] == item.place_id), None):
+            if rules.kakao_named(item):  # 예약 메일이나 사용자가 붙인 이름은 그대로 둔다
                 item.name = place["name"]
             item.location = place["location"]
             item.coords = item.place_coords = place["coords"]
             item.kakao = {"name": place["name"], "location": place["location"]}
+    return failed
