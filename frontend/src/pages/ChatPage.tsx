@@ -1,5 +1,5 @@
 import { PlaceNames } from '../components/chat/Emphasis'
-import { Check, ChevronRight, LoaderCircle, ArrowUp, ArrowDown, CarTaxiFront, CalendarClock, BedDouble, CarFront, Route, Undo2 } from 'lucide-react'
+import { Check, ChevronRight, ArrowUp, ArrowDown, CarTaxiFront, CalendarClock, BedDouble, CarFront, Route, Undo2 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { FlightNotice, flightHeadline, flightNotices, flightStatus } from '../components/bookings/GmailNotice'
 import { FlightQuestions } from '../components/bookings/FlightQuestions'
@@ -7,7 +7,7 @@ import { VendorReplies as GmailReplies } from '../components/bookings/VendorRepl
 import { createPortal } from 'react-dom'
 import { askedAgain, ChatLog, UserBubble, hasTalk } from '../components/chat/ChatLog'
 import { chooseRoutie, myRoutie, Routie, ROUTIE_NAMES, type RoutieSheet } from '../components/chat/Routie'
-import { BottomBar, type PageProps } from '../components/common/ui'
+import { BottomBar, Busy, type PageProps } from '../components/common/ui'
 import { answerFlight, API_URL, ApiError, clearChat, confirmCard, controlSlack, getTrip, replayReply, resetTrip, reviewChanges, sendChat, type ChatResult, type OnboardingTrip } from '../services/api'
 import { ChangeReview } from '../components/ChangeReview'
 import { VendorReplies } from '../components/chat/VendorReplies'
@@ -445,9 +445,9 @@ export function ChatPage({ story, heard, onHeard, jump, onJumped, headerSlot, r,
             onConfirm={confirm} onChoose={(choice, pick) => deliver(choice, trip, false, pick)} />}
           {trip?.airport_taxi_notice && last?.text !== trip.airport_taxi_notice && <p role="status" className="my-5 text-base leading-[1.65]">{trip.airport_taxi_notice}</p>}
           {sending && <UserBubble text={sending} />}
-          {(busy || (API_URL && !trip && !error)) && (
-            <p className="sub mt-4 flex items-center gap-2"><LoaderCircle size={16} className="animate-spin" aria-hidden />
-              {trip ? '루티가 확인하고 있어요' : '대화를 불러오고 있어요'}</p>
+          {API_URL && !trip && !error ? <Busy text="대화를 불러오고 있어요" /> : busy && (
+            <p className="fade-in mt-6 flex items-center gap-2.5 text-sm text-sub">
+              <span aria-hidden className="dots flex h-10 items-center gap-[5px] rounded-[6px_18px_18px_18px] bg-chip px-[15px]"><i /><i /><i /></span>루티가 확인하고 있어요</p>
           )}
         </div>
         {error && (

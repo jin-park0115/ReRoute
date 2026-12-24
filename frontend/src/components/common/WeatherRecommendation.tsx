@@ -1,9 +1,8 @@
-import { LoaderCircle } from 'lucide-react'
 import { useState } from 'react'
 import type { Weather } from '../../hooks/useWeather'
 import { ApiError, confirmCard, getTrip, isOpenTrip, type OnboardingTrip, type WeatherAsk } from '../../services/api'
 import type { WeatherPanelStatus } from '../../types/records'
-import { Badge } from './ui'
+import { Badge, Spinner, WaitButton } from './ui'
 
 const button = 'btn flex-1'
 
@@ -72,7 +71,7 @@ export function WeatherRecommendation({ watch, weather, busy, onTrip }: {
   return (
     <div className="mt-3" role="group" aria-label="루티의 날씨 대응 추천" aria-live="polite" aria-busy={loading || working}>
       {loading ? (
-        <p className="flex items-center gap-2 text-sm"><LoaderCircle size={16} className="shrink-0 animate-spin" aria-hidden />
+        <p className="flex items-center gap-2 text-sm"><Spinner />
           다른 시간과 실내 장소를 찾아보고 있어요.</p>
       ) : card ? <>
         {card.selection === 'safety' && <Badge tone="warn">안전 우선</Badge>}
@@ -81,12 +80,12 @@ export function WeatherRecommendation({ watch, weather, busy, onTrip }: {
         {card.warnings[0] && <p className="mt-1 text-sm text-sub">{card.warnings[0]}</p>}
         {card.place && <a className="link inline-flex items-center" href={card.place.url} target="_blank" rel="noreferrer">{card.place.name} 지도에서 보기</a>}
         <div className="mt-3 flex flex-wrap gap-2">
-          {card.can_apply && <button type="button" disabled={off} onClick={() => void apply(card.card_id)}
-            className="btn-main w-full">{card.apply_label}</button>}
+          {card.can_apply && <WaitButton busy={off} onClick={() => void apply(card.card_id)}
+            className="btn-main w-full">{card.apply_label}</WaitButton>}
           {card.can_retry && <button type="button" disabled={off} aria-expanded={retrying === card.card_id} className={button}
             onClick={() => { setRetrying(retrying === card.card_id ? '' : card.card_id); setFeedback('') }}>다른 걸로</button>}
-          <button type="button" disabled={off} className={button} onClick={() => void ask('dismiss')}>
-            {card.can_apply ? '그대로 둘게요' : '알겠어요'}</button>
+          <WaitButton busy={off} className={button} onClick={() => void ask('dismiss')}>
+            {card.can_apply ? '그대로 둘게요' : '알겠어요'}</WaitButton>
         </div>
         {card.can_retry && retrying === card.card_id && (
           <form className="mt-3" onSubmit={e => { e.preventDefault(); void ask('retry', feedback.trim() || undefined) }}>
@@ -94,12 +93,12 @@ export function WeatherRecommendation({ watch, weather, busy, onTrip }: {
               <input value={feedback} onChange={e => setFeedback(e.target.value)} maxLength={200} placeholder="예: 박물관은 별로야"
                 className="field mt-1" />
             </label>
-            <button type="submit" disabled={off} className={button + ' mt-2 w-full'}>다시 고르기</button>
+            <WaitButton type="submit" busy={off} className={button + ' mt-2 w-full'}>다시 고르기</WaitButton>
           </form>
         )}
       </> : again && <>
         <p className="text-sm">{status === 'expired' ? '제안한 지 시간이 지났거나 상황이 바뀌었어요.' : '추천을 아직 받지 못했어요.'}</p>
-        <button type="button" disabled={off} className={button + ' mt-3 w-full'} onClick={() => void ask('initial')}>다시 확인하기</button>
+        <WaitButton busy={off} className={button + ' mt-3 w-full'} onClick={() => void ask('initial')}>다시 확인하기</WaitButton>
       </>}
       {!loading && alert && <p role="alert" className="mt-2 text-sm text-warn">{alert}</p>}
     </div>

@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { FlightBooking } from '../components/flight/FlightBooking'
 import { flightNotices, flightStatus } from '../components/bookings/GmailNotice'
 import { airport, itemKind, VENDOR, rejectionSummary } from '../components/common/labels'
-import { BottomBar, type LineProps, type PageProps } from '../components/common/ui'
+import { BottomBar, WaitButton, type LineProps, type PageProps } from '../components/common/ui'
 import { DayMap, MAP_MAX, type MapProps, type Pin } from '../components/itinerary/DayMap'
 import { continuousRoads, roadGroups } from '../components/itinerary/continuousRoads'
 import { groundRoute } from '../components/itinerary/groundRoute'
@@ -449,7 +449,7 @@ export function ItineraryPage({ r, trip, go, demo, toast, onAdd }: PageProps & {
             <b className="block">‘{row.title}’ 일정을 지울까요?</b>
             <div className="mt-3 flex gap-2">
             <button type="button" disabled={deleting} onClick={() => setAsking(null)} className="btn flex-1">취소</button>
-            <button type="button" disabled={deleting} onClick={() => remove(row.key)} className="btn-main flex-1 bg-warn">지우기</button>
+            <WaitButton busy={deleting} onClick={() => remove(row.key)} className="btn-main flex-1 bg-warn">{deleting ? '지우고 있어요' : '지우기'}</WaitButton>
             </div>
           </div>
         ) : undefined} onNumber={(row) => showMap && pins.some((p) => p.key === row.key) ? () => toMap(row.key) : undefined} />}

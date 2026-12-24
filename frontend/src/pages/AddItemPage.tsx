@@ -1,6 +1,6 @@
 import { Check, Coffee, Fish, Landmark, MapPin, Palette, ShoppingBag, Sparkles, Trees, Users, Utensils, Waves, type LucideIcon } from 'lucide-react'
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { BackLink, BottomBar, type PageProps } from '../components/common/ui'
+import { BackLink, BottomBar, WaitButton, type PageProps } from '../components/common/ui'
 import { addItem, API_URL, ApiError, getPlaceRecommendations, setOption } from '../services/api'
 import { INTERESTS } from '../services/onboarding'
 import { dayKey } from '../services/tripView'
@@ -237,7 +237,7 @@ export function AddItemPage({ r, go, from, onDone }: PageProps & { from: 'chat' 
         </ul>
       </div>
       <BottomBar page={from} go={go} cta={<>
-        <button type="submit" form="add-item" disabled={busy || !name.trim()} className="primary">{busy ? '넣고 있어요' : '일정에 넣기'}</button>
+        <WaitButton type="submit" form="add-item" busy={busy} disabled={!name.trim()} className="primary">{busy ? '넣고 있어요' : '일정에 넣기'}</WaitButton>
         <button type="button" className="link w-full text-center text-sub" onClick={() => onDone(added.length ? 'itinerary' : 'chat')}>
           {added.length ? `${added.length}개 넣었어요 · 내 일정 보기` : '나중에 할게요'}</button>
       </>} />

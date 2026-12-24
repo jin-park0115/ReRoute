@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { ChevronDown, ChevronRight } from 'lucide-react'
-import { BottomBar, type PageProps } from '../common/ui'
+import { BottomBar, WaitButton, type PageProps } from '../common/ui'
 import { clearChat, clearMemory, finishTrip, followCommon, saveCommon, saveOptions, type OnboardingTrip } from '../../services/api'
 import { changedOptions, type Traveler } from '../../services/onboarding'
 
@@ -132,31 +132,31 @@ export function TravelMemory({ trip, go, onSaved }: {
             <a className={row + ' text-ink'} href="?view=onboarding">여행 취향 다시 고르기<ChevronRight size={18} aria-hidden /></a>
           </div>}
           {common && <div className={group}>
-            <button className={row + ' w-full text-warn disabled:opacity-40'} disabled={dirty || !Object.keys(base).length}
+            <WaitButton className={row + ' w-full text-warn disabled:opacity-40'} busy={busy} disabled={dirty || !Object.keys(base).length}
               onClick={() => run(() => saveCommon({}, trip.shared_revision ?? -1),
-                '모든 여행 설정을 처음으로 되돌릴까요? 여행마다 따로 정한 값과 대화는 남아요.')}>처음 설정으로 되돌리기</button>
+                '모든 여행 설정을 처음으로 되돌릴까요? 여행마다 따로 정한 값과 대화는 남아요.')}>처음 설정으로 되돌리기</WaitButton>
           </div>}
         </div>}
       {!common && <details className={group + ' group'}>
         <summary className={summary}>여행 관리{arrow}</summary>
         <div className="flex flex-col items-start text-warn [&>button]:min-h-12 [&>button:disabled]:opacity-40">
-          {!trip.expires_at && !!trip.traveler.must_keep?.length && <button disabled={dirty}
+          {!trip.expires_at && !!trip.traveler.must_keep?.length && <WaitButton busy={busy} disabled={dirty}
             onClick={() => run(() => saveOptions({ must_keep: [] }), '꼭 지키기로 한 일정을 모두 풀까요? 일정은 그대로 남아요.')}>
             꼭 지킬 일정 모두 풀기
-          </button>}
-          {!trip.expires_at && !!trip.preferences_log.length && <button disabled={dirty} onClick={() => run(clearMemory,
-            '이 여행에서 추천 대신 고른 방법을 잊을까요? 일정과 설정은 그대로예요.')}>기억한 선택 지우기</button>}
-          <button disabled={dirty || !trip.chat.length} onClick={() => run(clearChat,
-            '이 여행에서 루티와 나눈 대화를 모두 지울까요? 일정과 취향은 남아요.')}>대화 지우기</button>
-          {!trip.expires_at && <button disabled={dirty} onClick={() => run(finishTrip,
-            '이 여행을 종료할까요? 종료하면 고칠 수 없고, 30일 뒤 일정·대화·예약 선택·여행별 기억이 삭제돼요. 모든 여행 설정은 남아요.')}>여행 종료</button>}
+          </WaitButton>}
+          {!trip.expires_at && !!trip.preferences_log.length && <WaitButton busy={busy} disabled={dirty} onClick={() => run(clearMemory,
+            '이 여행에서 추천 대신 고른 방법을 잊을까요? 일정과 설정은 그대로예요.')}>기억한 선택 지우기</WaitButton>}
+          <WaitButton busy={busy} disabled={dirty || !trip.chat.length} onClick={() => run(clearChat,
+            '이 여행에서 루티와 나눈 대화를 모두 지울까요? 일정과 취향은 남아요.')}>대화 지우기</WaitButton>
+          {!trip.expires_at && <WaitButton busy={busy} disabled={dirty} onClick={() => run(finishTrip,
+            '이 여행을 종료할까요? 종료하면 고칠 수 없고, 30일 뒤 일정·대화·예약 선택·여행별 기억이 삭제돼요. 모든 여행 설정은 남아요.')}>여행 종료</WaitButton>}
         </div>
       </details>}
       {error && <p role="alert" className="text-warn">{error}</p>}
     </fieldset>
-    <BottomBar page="settings" go={go} cta={dirty && <button className="primary" disabled={busy || invalid}
+    <BottomBar page="settings" go={go} cta={dirty && <WaitButton className="primary" busy={busy} disabled={invalid}
       onClick={() => run(() => common ? saveCommon(draft, trip.shared_revision ?? -1) : saveOptions(Object.fromEntries(edits)))}>
       {busy ? '저장하고 있어요' : common ? '모든 여행에 저장' : '이번 여행에 저장'}
-    </button>} />
+    </WaitButton>} />
   </>
 }

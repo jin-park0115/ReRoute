@@ -64,6 +64,7 @@ function LocatedMap(props: MapProps & { center: [number, number] }) {
   const [ready, setReady] = useState(false)
   const [w, setW] = useState(375)
   const latest = useRef(props)
+  const seen = useRef(new Set<string>()) // 이미 보여 준 핀은 다시 그려도 떨어지지 않는다
   useLayoutEffect(() => { latest.current = props })
   useLayoutEffect(() => {
     const el = box.current
@@ -119,10 +120,12 @@ function LocatedMap(props: MapProps & { center: [number, number] }) {
       }
       for (const p of pins) {
         const big = p.key === focus
+        const fresh = !seen.current.has(p.key)
+        seen.current.add(p.key)
         L.marker([p.lat, p.lng], {
           keyboard: false, zIndexOffset: big ? 1000 : 0,
           icon: L.divIcon({ className: '', iconSize: [28, 28], iconAnchor: [14, 14],
-            html: `<span class="${PIN} ${pinColor(p, routes)} ${big ? 'scale-125 ring-4 ring-[#8b7fd6]/35' : ''}">${p.n}</span>` }),
+            html: `<span class="${PIN} ${pinColor(p, routes)} ${big ? 'scale-125 ring-4 ring-[#8b7fd6]/35' : ''} ${fresh ? 'pin-drop' : ''}">${p.n}</span>` }),
         }).on('click', () => latest.current.onPin?.(p)).addTo(group)
       }
     })

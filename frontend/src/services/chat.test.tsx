@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { VendorReplies } from '../components/chat/VendorReplies'
-import type { PageProps } from '../components/common/ui'
+import { WaitButton, type PageProps } from '../components/common/ui'
 import { ItineraryPage } from '../pages/ItineraryPage'
 import type { Replay } from '../hooks/useReplay'
 import { HomePage } from '../pages/HomePage'
@@ -662,7 +662,7 @@ it('날씨 대안 버튼은 채팅 문장과 함께 카드 ID와 항목 번호�
     if (Array.isArray(node)) return node.forEach(walk)
     const el = node as { type?: unknown; props?: { children?: unknown; 'aria-pressed'?: boolean } }
     if (!el?.props) return
-    if (el.type === 'button' && el.props['aria-pressed'] !== undefined) buttons.push(el as never)
+    if (el.type === WaitButton && el.props['aria-pressed'] !== undefined) buttons.push(el as never)
     walk(el.props.children)
   }
   walk(tree)

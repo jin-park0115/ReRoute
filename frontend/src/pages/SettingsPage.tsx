@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { BottomBar, Busy, ErrorState, type PageProps } from '../components/common/ui'
+import { BottomBar, Busy, ErrorState, WaitButton, type PageProps } from '../components/common/ui'
 import { Choice, Field, Toggle } from '../components/settings/controls'
 import { TravelMemory } from '../components/settings/TravelMemory'
 import { API_URL, finishOnboarding, saveOptions, setOption, type OnboardingTrip } from '../services/api'
@@ -196,9 +196,9 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
       <BottomBar page="settings" go={go} cta={!changed ? null : server ? (
         <>
           {saving === 'failed' && <p role="alert" className="mb-2 text-center text-sm text-warn">저장하지 못했어요. 다시 눌러 주세요.</p>}
-          <button type="button" className="primary" disabled={!changed || saving === 'saving'} onClick={() => save()}>
+          <WaitButton className="primary" busy={saving === 'saving'} disabled={!changed} onClick={() => save()}>
             {saving === 'saving' ? '저장하고 있어요' : '저장하기'}
-          </button>
+          </WaitButton>
         </>
       ) : (
         <button type="button" className="primary" disabled={!match || !!r.busy} onClick={apply}>

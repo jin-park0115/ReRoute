@@ -2,6 +2,7 @@ import { AlertMark } from './chat/arrivals'
 import { Emphasis } from './chat/Emphasis'
 import { plainReason } from '../services/plainText'
 import type { ServerTrip } from '../types/records'
+import { WaitButton } from './common/ui'
 
 type Props = {
   review: NonNullable<ServerTrip['response_review']>
@@ -38,9 +39,9 @@ export function ChangeReview({ review, busy, alert, onAction }: Props) {
       {status === 'running' && <p role="status" className="sub mt-3">무엇부터 하면 좋을지 살펴보고 있어요.</p>}
       {status === 'ready' && <p className="sub mt-3">일정은 그대로예요. 바꿀 때는 카드마다 직접 승인해 주세요.</p>}
       <div className="mt-4 flex flex-wrap items-center gap-x-4">
-        {canReview && <button type="button" className="btn-main" disabled={busy}
-          onClick={() => onAction('review')}>{status === 'retry' ? '동의하고 다시 검토하기' : '동의하고 대응 순서 보기'}</button>}
-        <button type="button" className="min-h-11 text-sm font-medium text-sub underline underline-offset-4" disabled={busy} onClick={() => onAction('dismiss')}>이번 안내 닫기</button>
+        {canReview && <WaitButton className="btn-main" busy={busy}
+          onClick={() => onAction('review')}>{status === 'retry' ? '동의하고 다시 검토하기' : '동의하고 대응 순서 보기'}</WaitButton>}
+        <WaitButton className="min-h-11 text-sm font-medium text-sub underline underline-offset-4" busy={busy} onClick={() => onAction('dismiss')}>이번 안내 닫기</WaitButton>
       </div>
       {canReview && <details className="fold text-[13px] text-sub">
         <summary>일정 정보를 외부 AI에 보내요</summary>

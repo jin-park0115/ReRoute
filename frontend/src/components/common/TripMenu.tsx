@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronRight, Plus, Trash2, UserRound, X, type LucideIcon } from 'lucide-react'
 import { accountEmail } from '../../services/googleAuth'
 import { listTrips, type TripSummary } from '../../services/api'
+import { SkeletonRows, WaitButton } from './ui'
 
 export interface MenuLink { icon: LucideIcon; label: string; onClick: () => void }
 
@@ -84,8 +85,8 @@ export function TripMenu({ current, trips: hasTrips, links, onPick, onDelete, on
           </button>
         </div>
         {/* 여행이 많아지면 목록 안에서만 스크롤한다. 아래 메뉴와 계정은 밀리지 않는다 */}
-        {hasTrips && <section aria-label="내 여행" className={`-mx-2.5 mt-1 ${Array.isArray(trips) && trips.length > 2 ? 'min-h-36 overflow-y-auto' : 'shrink-0'}`}>
-          {trips === null && <p role="status" className="sub px-2.5">불러오고 있어요.</p>}
+        {hasTrips && <section aria-label="내 여행" className={`fill -mx-2.5 mt-1 ${Array.isArray(trips) && trips.length > 2 ? 'min-h-36 overflow-y-auto' : 'shrink-0'}`}>
+          {trips === null && <div className="px-2.5"><SkeletonRows text="여행 목록을 불러오고 있어요" /></div>}
           {trips === 'error' && <button type="button" className="link px-2.5" onClick={load}>목록 다시 불러오기</button>}
           {Array.isArray(trips) && !trips.length && <p className="sub px-2.5">아직 만든 여행이 없어요.</p>}
           {Array.isArray(trips) && trips.map((t) => {
@@ -152,7 +153,7 @@ export function TripMenu({ current, trips: hasTrips, links, onPick, onDelete, on
       {error && <p role="alert" className="mt-3 text-sm text-warn">{error}</p>}
       <div className="mt-5 flex gap-2">
         <button type="button" autoFocus className="btn flex-1" disabled={deleting} onClick={() => confirming.current?.close()}>취소</button>
-        <button type="button" className="btn-main flex-1 bg-warn" disabled={deleting} onClick={() => void remove()}>{deleting ? '삭제하고 있어요' : '삭제'}</button>
+        <WaitButton className="btn-main flex-1 bg-warn" busy={deleting} onClick={() => void remove()}>{deleting ? '삭제하고 있어요' : '삭제'}</WaitButton>
       </div>
     </dialog>
   </>)

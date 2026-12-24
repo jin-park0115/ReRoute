@@ -1,6 +1,7 @@
 import { Check, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { listTrips, type OnboardingTrip, type TripSummary } from '../../services/api'
+import { SkeletonRows } from '../common/ui'
 
 /** 다른 여행 이야기로 보일 때만 어느 여행인지 묻는다. 여행을 바꾸는 곳은 머리말 메뉴다 */
 export function TripPicker({ trip, suggestion, onPick, onReselect, onClose, onList }: {
@@ -62,7 +63,7 @@ export function TripPicker({ trip, suggestion, onPick, onReselect, onClose, onLi
               {row.needs_reselection && <span className="text-[13px] font-normal text-sub">예약을 다시 골라 새로 만들기</span>}
             </button>)}
         </div>
-        {loading && <p role="status" className="sub">불러오고 있어요.</p>}
+        {loading && <SkeletonRows text="여행 목록을 불러오고 있어요" />}
         {failed && <button type="button" className="link" onClick={refresh}>목록 다시 불러오기</button>}
         <form className="mt-4 flex gap-2" onSubmit={e => { e.preventDefault(); if (title.trim()) pick(title.trim()) }}>
           <input className="field flex-1" placeholder="새 여행 이름" aria-label="새 여행 이름"
