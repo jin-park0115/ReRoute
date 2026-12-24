@@ -23,7 +23,7 @@ export function DateField({ label, className = '', ...props }: Props & { label: 
       {label}
       {/* 사파리는 눌린 버튼에 초점을 주지 않는다. 직접 주지 않으면 달력을 닫을 때 앞서 쓰던 글자 칸으로 돌아가 키보드가 뜬다 */}
       <button type="button" aria-haspopup="dialog" aria-label={`${label}, ${text || '고르지 않음'}`}
-        onClick={(e) => { e.currentTarget.focus(); setOpen(true) }}
+        onClick={(e) => { e.currentTarget.focus({ focusVisible: !e.detail }); setOpen(true) }} // detail 0은 키보드로 누른 것
         className="field mt-1.5 flex items-center justify-between gap-2 py-2 text-left">
         <span className={text ? 'tabular-nums' : 'text-mute'}>{text || '날짜를 골라 주세요'}</span>
         <CalendarDays size={18} className="flex-none text-icon" aria-hidden />
@@ -40,12 +40,16 @@ export function DateSheet({ title, value, range, min = '', max = '', onChange, o
   const [draft, setDraft] = useState(value)
   const [cursor, setCursor] = useState(() => clamp(value.start || today)) // 보이는 달과 키보드로 고를 날짜
   const refocus = useRef(true) // 열 때와 키보드로 옮길 때만 그 날짜로 초점을 보낸다
+  const ring = useRef(false) // 초점 테두리는 키보드로 쓸 때만 보인다. 사파리는 손가락으로 열어도 그려서 오늘 표시와 겹친다
 
-  useEffect(() => { dialog.current?.showModal() }, [])
+  useEffect(() => {
+    ring.current = !!document.activeElement?.matches(':focus-visible')
+    dialog.current?.showModal()
+  }, [])
   useEffect(() => {
     if (!refocus.current) return
     refocus.current = false
-    dialog.current?.querySelector<HTMLElement>('[data-cursor]')?.focus()
+    dialog.current?.querySelector<HTMLElement>('[data-cursor]')?.focus({ focusVisible: ring.current })
   }, [cursor])
 
   // 브라우저의 닫힘 알림은 늦게 올 수 있다. 기다리면 닫자마자 다시 누른 것이 무시된다
@@ -63,7 +67,7 @@ export function DateSheet({ title, value, range, min = '', max = '', onChange, o
     e.preventDefault()
     const to = clamp(days ? addDays(cursor, days) : addMonths(cursor, months!))
     if (to === cursor) return
-    refocus.current = true
+    refocus.current = ring.current = true
     setCursor(to)
   }
 
@@ -109,10 +113,10 @@ export function DateSheet({ title, value, range, min = '', max = '', onChange, o
               disabled={(!!min && day < min) || (!!max && day > max)} aria-pressed={from || to} aria-current={day === today ? 'date' : undefined}
               aria-label={`${day.slice(0, 4)}년 ${dateLabel(day)}${range && from ? ', 가는 날' : ''}${range && to ? ', 오는 날' : ''}`}
               style={i ? undefined : { gridColumnStart: blank + 1 }} onClick={() => pick(day)}
-              className="relative h-11 text-[15px] font-medium tabular-nums disabled:opacity-35">
+              className="group relative h-11 text-[15px] font-medium tabular-nums outline-none disabled:opacity-35">
               {band && <span className={`absolute inset-y-0.5 bg-chosen-bg ${from ? 'left-1/2' : 'left-0'} ${to ? 'right-1/2' : 'right-0'}`} />}
-              <span className={`relative mx-auto grid size-10 place-items-center rounded-full ${from || to ? 'bg-primary font-bold text-white'
-                : `${day === today ? 'border border-input' : ''} ${day < today && !band ? 'text-mute' : ''}`}`}>{+day.slice(8)}</span>
+              <span className={`relative mx-auto grid size-10 place-items-center rounded-full outline-primary group-focus-visible:outline-2 ${from || to ? 'bg-primary font-bold text-white outline-offset-1'
+                : `-outline-offset-2 ${day === today ? 'border border-input' : ''} ${day < today && !band ? 'text-mute' : ''}`}`}>{+day.slice(8)}</span>
             </button>
           )
         })}
