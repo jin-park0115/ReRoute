@@ -116,7 +116,7 @@ export function DateSheet({ title, value, range, min = '', max = '', onChange, o
               className="group relative h-11 text-[15px] font-medium tabular-nums outline-none disabled:opacity-35">
               {band && <span className={`absolute inset-y-0.5 bg-chosen-bg ${from ? 'left-1/2' : 'left-0'} ${to ? 'right-1/2' : 'right-0'}`} />}
               <span className={`relative mx-auto grid size-10 place-items-center rounded-full outline-primary group-focus-visible:outline-2 ${from || to ? 'bg-primary font-bold text-white outline-offset-1'
-                : `-outline-offset-2 ${day === today ? 'border border-input' : ''} ${day < today && !band ? 'text-mute' : ''}`}`}>{+day.slice(8)}</span>
+                : `-outline-offset-2 ${day === today ? 'border border-primary' : ''} ${day < today && !band ? 'text-mute' : ''}`}`}>{+day.slice(8)}</span>
             </button>
           )
         })}
