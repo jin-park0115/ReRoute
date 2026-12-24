@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import bird from '../../assets/routie/bird.webp'
 import cloud from '../../assets/routie/cloud.webp'
 import mochi from '../../assets/routie/mochi.webp'
@@ -101,5 +101,26 @@ export function Routie({ pose = 'idle', burst = 'jumping', burstKey, size = 80, 
         backgroundPosition: `${still ? 0 : -frame * w}px ${-a.row * h}px`,
         backgroundRepeat: 'no-repeat',
       }} />
+  )
+}
+
+/** 루티 고르는 창. 대화와 설정에서 같이 쓴다. 고르면 바로 저장하고 닫는다 */
+export function RoutiePicker({ ref, sheet, onPick }: {
+  ref: RefObject<HTMLDialogElement | null>; sheet: RoutieSheet; onPick: (s: RoutieSheet) => void
+}) {
+  return (
+    <dialog ref={ref} aria-label="루티 캐릭터 선택" className="fixed inset-0 m-auto w-[min(92vw,360px)] rounded-3xl bg-white p-5 text-ink shadow-xl backdrop:bg-black/40">
+      <h2 className="m-0 text-center">함께할 루티를 골라 주세요</h2>
+      <div className="my-3 grid grid-cols-4 gap-1">
+        {(Object.keys(ROUTIE_NAMES) as RoutieSheet[]).map(id => (
+          <button key={id} type="button" aria-label={ROUTIE_NAMES[id]} aria-pressed={sheet === id}
+            className="grid place-items-center rounded-xl py-2 aria-pressed:bg-chosen-bg aria-pressed:ring-2 aria-pressed:ring-primary"
+            onClick={() => { chooseRoutie(id); onPick(id); ref.current?.close() }}>
+            <Routie sheet={id} size={56} still />
+          </button>
+        ))}
+      </div>
+      <button type="button" className="btn w-full" onClick={() => ref.current?.close()}>닫기</button>
+    </dialog>
   )
 }

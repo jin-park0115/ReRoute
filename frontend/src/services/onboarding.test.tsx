@@ -52,6 +52,13 @@ it('첫 화면은 큰 카드 8개와 건너뛰기, 고르기 전에는 다음을
   expect(SCREENS.flatMap((s) => s.cards).every((c) => GROUP_TITLES[c.group])).toBe(true)
 })
 
+it('새 여행에서 다시 고를 때는 이번 여행의 취향이라고 알리고, 건너뛸 수 있다', () => {
+  const html = renderToStaticMarkup(<OnboardingPage again r={{ openChat: vi.fn() }} base={{}} onBack={() => undefined} onDone={() => undefined} />)
+  expect(html).toContain('이번 여행의 취향이에요. 건너뛰면 평소 취향을 써요.')
+  expect(html).toContain('건너뛰기')
+  expect(html).toContain('aria-label="보던 여행으로 돌아가기"')
+})
+
 it('돌아갈 여행이 있을 때만 첫 화면에 뒤로가기가 있다', () => {
   const first = (onBack?: () => void) =>
     renderToStaticMarkup(<OnboardingPage r={{ openChat: vi.fn() }} base={{}} onBack={onBack} onDone={() => undefined} />)
