@@ -4,7 +4,8 @@ import { GmailNotice } from './components/bookings/GmailNotice'
 import { DemoPanel } from './components/common/DemoPanel'
 import { decisionToast } from './components/common/labels'
 import { move, moveKind } from './components/common/move'
-import { BottomBar, Busy, EmptyState, ErrorState, Header, RoutieNews, useToast, type Page } from './components/common/ui'
+import { BottomBar, Busy, ErrorState, Header, RoutieNews, useToast, type Page } from './components/common/ui'
+import { EmptyHome } from './components/home/EmptyHome'
 import { useReplay } from './hooks/useReplay'
 import { AddItemPage } from './pages/AddItemPage'
 import { AlternativesPage } from './pages/AlternativesPage'
@@ -249,6 +250,8 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
   const { hint, missing } = useConnectHint(personal && !!API_URL && !demo ? mine && { ...mine, slack: slackHere ?? mine.slack } : null)
   const v = r.view
   const trip = r.load.status === 'ready' ? r.load.index.trip : null
+  // 온보딩만 마치고 일정을 하나도 넣지 않은 여행: '예정대로'라고 하지 않고 여행 등록부터 권한다
+  const emptyHome = page === 'home' && !demo && !!API_URL && !!mine && mine.scenario_id === 'custom' && !mine.items.length
   let body
   if (opening) body = <Busy text="여행을 열고 있어요" />
   else if (page === 'bookings') body = <BookingsPage legacyId={legacyId} go={go} onCreate={(t) => {
@@ -260,7 +263,7 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
   }} onAdd={r.view ? () => go('chat', { fill: 'add' }) : undefined} /> // 여행 기록과 따로 읽는다
   else if (r.load.status === 'loading') body = <Busy text="여행 정보를 불러오고 있어요" />
   else if (r.load.status === 'error') body = <ErrorState onRetry={r.retry} />
-  else if (!v || !trip) body = <EmptyState onStart={API_URL ? () => go('bookings') : undefined} />
+  else if (!v || !trip) body = <EmptyHome page={page} go={go} onCreate={API_URL ? () => go('bookings') : undefined} />
   else if (r.busy) body = <Busy text={r.busy === 'rechecking' ? '최신 항공 정보를 확인하고 있어요' : '바뀐 소식을 일정에 맞춰 보고 있어요'} />
   else {
     const props = { r, trip, go, demo }
@@ -278,9 +281,11 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
             onRestart={(t) => { setAskBooking(false); setOrigin(null); setAgain(false); setTaste(t.traveler) }}
             onOpenTrip={(t, from, made) => askTaste(t, made, { trip: summary(from), page: 'chat' })} />
           : page === 'settings' ? <SettingsPage key={r.session} {...props} toast={toast} />
+          : emptyHome ? <EmptyHome go={go} onCreate={() => go('chat', { fill: 'connect' })}
+            onAdd={() => go('chat', { fill: 'add', also: () => setAddFrom('itinerary') })} />
           : <HomePage {...props} />
   }
-  const bare = opening || page !== 'bookings' && (!v || !trip || r.busy) // 페이지가 그리지 않을 때도 탭은 남긴다
+  const bare = opening || page !== 'bookings' && (r.load.status !== 'ready' || (v && r.busy)) // 페이지가 그리지 않을 때도 탭은 남긴다
 
   if (taste && trip && v) {
     return (
@@ -315,7 +320,7 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
         <GmailNotice key={r.personalTrip.instance_id} monitor={r.personalTrip.gmail_monitor}
           compact quiet tripId={r.personalTrip.instance_id} onUpdate={r.busy ? undefined : r.sync} />}
       {/* 끊긴 Gmail은 홈에서 위 안내가 이미 알린다 */}
-      {hint && trip && v && !filling && (page === 'chat' || (page === 'home' && hint.kind !== 'broken')) && <ConnectHint hint={hint} onOpen={openConnections} />}
+      {hint && trip && v && !filling && !emptyHome && (page === 'chat' || (page === 'home' && hint.kind !== 'broken')) && <ConnectHint hint={hint} onOpen={openConnections} />}
       {r.connectionError && <p role="alert" className="mb-3 rounded-2xl bg-warn-bg px-4 py-3 text-sm text-warn">{r.connectionError}</p>}
       {body}
       </div>

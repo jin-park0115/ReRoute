@@ -1,5 +1,5 @@
 // 목업의 공통 조각: 머리말, 일정 줄, 배지, 하단 고정 영역, 알림, 상태 화면
-import { CalendarDays, ChevronLeft, CornerUpRight, Headset, House, Inbox, Link2, LoaderCircle, Menu, RefreshCw, type LucideIcon } from 'lucide-react'
+import { CalendarDays, ChevronLeft, CornerUpRight, Headset, House, Link2, LoaderCircle, Menu, RefreshCw, type LucideIcon } from 'lucide-react'
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import type { Replay } from '../../hooks/useReplay'
 import type { Trip, TripView } from '../../services/tripView'
@@ -231,17 +231,6 @@ export function ErrorState({ onRetry }: { onRetry: () => void }) {
       <b>여행 정보를 불러오지 못했어요</b>
       <p className="sub">연결 상태를 확인한 뒤 다시 시도해 주세요.</p>
       <button type="button" className="primary mt-2 max-w-60" onClick={onRetry}>다시 시도</button>
-    </Centered>
-  )
-}
-
-export function EmptyState({ onStart }: { onStart?: () => void }) {
-  return (
-    <Centered>
-      <Inbox size={36} className="text-icon" aria-hidden />
-      <b className="text-lg">아직 여행이 없어요</b>
-      <p className="sub">예약 메일을 불러오면 일정을 한 번에 정리해 드려요.</p>
-      {onStart && <button type="button" className="primary mt-2 max-w-60" onClick={onStart}>예약 불러오기</button>}
     </Centered>
   )
 }
