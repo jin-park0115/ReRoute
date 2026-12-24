@@ -1,4 +1,4 @@
-// 여행 기간: 온보딩 끝과 메일 연결 화면에서 고르고, 예약 메일을 고를 때 서버에 보낸다.
+// 여행 기간: 새 여행을 만들 때나 메일 연결 화면에서 고르고, 예약 메일을 고를 때 서버에 보낸다.
 // 예약 목록 조회와 여행 만들기가 같은 기간을 써야 같은 카드가 나온다(그래서 한곳에 둔다)
 
 import { personal, readSession, storage } from './session'
@@ -22,7 +22,7 @@ export function savePeriod(p: TripPeriod) {
   try { localStorage.setItem(periodKey(), JSON.stringify(p)) } catch { /* 저장하지 못하면 다음에 다시 고른다 */ }
 }
 
-/** "아직 안 정했어요": 지난 여행의 기간으로 예약을 찾지 않게 지운다 */
+/** 기간 없이 새 여행을 만들 때: 지난 여행의 기간으로 예약을 찾지 않게 지운다 */
 export function clearPeriod() {
   try { localStorage.removeItem(periodKey()) } catch { /* 저장 공간이 막혀 있으면 지울 기간도 없다 */ }
 }

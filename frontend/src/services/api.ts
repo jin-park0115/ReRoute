@@ -3,7 +3,7 @@
 import { authHeaders, forget, personal, readSession, remember, withTripScope, type Scope } from './session'
 import { forgetGmail } from './googleAuth'
 import type { OptionName, Traveler } from './onboarding'
-import { loadPeriod, periodQuery, type TripPeriod } from './tripPeriod'
+import { clearPeriod, loadPeriod, periodQuery, savePeriod, type TripPeriod } from './tripPeriod'
 import type { BookingRecord, GmailWatch, PlaceCategory, PlaceRecommendations, Proposal, Run, RunLogLine, ServerStep, ServerTrip, Step, TripEvent, WeatherPanelStatus } from '../types/records'
 
 export const API_URL = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '')
@@ -419,21 +419,23 @@ export async function deleteTrip(target: TripSummary): Promise<OnboardingTrip | 
 export const saveCommon = (options: Traveler, revision: number) =>
   call('/preferences', postBody({ options, revision })).then(() => getTrip())
 
-/** 30일이 지난 여행을 다시 열면 선택만 해제한다. 다른 여행에 자동으로 쓰지 않는다. */
-export async function chooseTrip(target: TripSummary | string) {
+/** 30일이 지난 여행을 다시 열면 선택만 해제한다. 다른 여행에 자동으로 쓰지 않는다.
+ *  이름(문자열)이면 새 여행을 만든다. period: 새 여행의 기간, 아직 안 정했으면 없다 */
+export async function chooseTrip(target: TripSummary | string, period?: TripPeriod) {
   const prior = active
   if (!personal || !prior) throw new ApiError(412, '먼저 계정을 연결해 주세요.')
   const scope = typeof target === 'string' ? { owner: prior.owner, scenario: 'custom' }
     : { owner: prior.owner, scenario: target.scenario_id, id: target.id }
   const seq = ++lastOpen
   const { body } = typeof target === 'string'
-    ? await send<OnboardingTrip>('/trips', postBody({ title: target }), 30000, scope)
+    ? await send<OnboardingTrip>('/trips', postBody({ title: target, ...period }), 30000, scope)
     : await send<OnboardingTrip>('/trip', undefined, 30000, scope)
   if (seq !== lastOpen || !body.instance_id || (scope.id && scope.id !== body.instance_id) || scope.scenario !== body.scenario_id) {
     throw new ApiError(412, '여행이 바뀌었어요. 다시 선택해 주세요.')
   }
   active = { ...scope, id: body.instance_id }
   sessionStorage.setItem(customKey, JSON.stringify(active))
+  if (typeof target === 'string') { if (period) savePeriod(period); else clearPeriod() } // 지난 여행의 기간으로 예약을 찾지 않는다
   return body
 }
 
@@ -500,8 +502,7 @@ export async function actOnServer(event: TripEvent): Promise<ServerTrip> {
 
 export const setOption = async (name: OptionName, value: unknown) =>
   (await call<{ traveler: Traveler }>('/options', postBody({ name, value }))).traveler
-export const finishOnboarding = (options?: Traveler, period?: TripPeriod) =>
-  call<OnboardingTrip>('/onboarding/done', postBody({ options, ...period }))
+export const finishOnboarding = (options?: Traveler) => call<OnboardingTrip>('/onboarding/done', postBody({ options }))
 export const followCommon = (name: string) => call<OnboardingTrip>('/options/' + name, { method: 'DELETE' })
 /** 직접 추가(#167). at은 여행지 시각(2027-05-25T10:00) */
 export const addItem = (name: string, at: string, place_id?: string, near?: string) =>

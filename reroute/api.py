@@ -1840,11 +1840,14 @@ def list_trips(request: Request):
 
 class NewTrip(BaseModel, extra="forbid"):
     title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=36)]
+    start: date | None = None  # 여행 기간. 아직 안 정했으면 둘 다 없다
+    end: date | None = None
 
 
 @app.post("/trips")
 def new_trip(request: Request, body: NewTrip):
     store = _personal(request)
+    period = _period(body.start, body.end)
     with _LOCK:
         state = load_trip_state()
         state.items, state.plan, state.legs, state.alternatives = [], [], [], []
@@ -1853,8 +1856,9 @@ def new_trip(request: Request, body: NewTrip):
         state.trip_id = f"TRIP-{uuid.uuid4().hex}"
         now = datetime.now(ZoneInfo(state.tz))
         s = {"scenario_id": "custom", "mode": "cached", "state": state, "steps": [], "seq": 0, "events": {},
-             "onboarded": False, "chat": [], "cards": {}, "chat_options": [], "bookings": {},
-             "clock": "live", "scenario_time": now, "started": monotonic(), "label": f"{trip_history.clean(body.title)} · {trip_history.UNDATED}", "named": True}
+             "onboarded": store.onboarded(), "chat": [], "cards": {}, "chat_options": [], "bookings": {},
+             "clock": "live", "scenario_time": now, "started": monotonic(), "trip_start": period and period[0], "named": True,
+             "label": trip_history.dated(trip_history.clean(body.title), [], state.tz, period and period[0])}
         trip_memory.start_custom(store, s, None, None)
         request.state.trip_revision = 0
         return _trip(s)
@@ -2860,39 +2864,45 @@ def _recalculate(s: dict, affected: set[str] | None = None) -> None:
 
 class OnboardingIn(BaseModel, extra="forbid"):
     options: dict = {}
-    shared_revision: int = -1  # 예전 화면이 보내던 값. 온보딩이 공통 취향을 바꾸지 않아 쓰지 않는다
-    start: date | None = None  # 고른 여행 기간. "아직 안 정했어요"면 둘 다 없다
+    shared_revision: int = -1  # 예전 화면이 보내던 값. 저장할 때 이 여행이 읽은 버전으로 확인한다
+    start: date | None = None  # 예전 화면이 보내던 여행 기간. 이제 새 여행을 만들 때 정한다(NewTrip)
     end: date | None = None
 
 
 def _apply_onboarding(s, body: OnboardingIn):
-    """고른 카드만 이 여행에 저장한다. 계정 공통 취향은 바꾸지 않는다."""
+    """고른 카드만 저장한다. 처음이면 계정 공통 취향으로, 다시 고르면 이 여행에만. 공통 취향이 된 값을 돌려준다."""
     if "instance_id" not in s:
         raise HTTPException(422, "온보딩에서 선택할 수 없는 항목이에요.")
     options = dict(body.options)
     if "place_interests" in options and (
             error := policy._check_option(s["state"], "place_interests", options["place_interests"])):
         raise HTTPException(422, error)
-    prefs.check_preferences({k: v for k, v in options.items() if k != "place_interests"})
-    s["overrides"].update(prefs.SHARED.intersection(options))
+    common = {k: v for k, v in options.items() if k != "place_interests"}
+    prefs.check_preferences(common)
+    if s["onboarded"]:
+        s["overrides"].update(common)
+        common = {}
+    s["shared"].update(common)
     traveler = s["state"].traveler
     changed = any(traveler.get(k) != v for k, v in options.items())
     traveler.update(options)
     if changed:
         s["cards"].clear()
         _recalculate(s)
+    return common
 
 
 @app.post("/onboarding/done")
 def post_onboarding_done(request: Request, body: OnboardingIn | None = None,
                          demo_key: str | None = DemoKey) -> dict:
-    """완료 표시는 여행마다 따로 남긴다(로컬 시연은 현재 세션에만)."""
+    """완료 표시는 계정에 한 번 남긴다(로컬 시연은 현재 세션에만)."""
     period = _period(body.start, body.end) if body else None
     with _session(request, demo_key) as s:
-        if body and body.options:
-            _apply_onboarding(s, body)
-        if s["scenario_id"] == "custom":  # 예제 여행의 날짜는 정해져 있다
-            s["trip_start"] = period and period[0]
+        common = _apply_onboarding(s, body) if body and body.options else {}
+        if "instance_id" in s and not s["onboarded"]:
+            s["onboarding"] = common  # trip_memory.journey가 계정에 함께 저장한다
+        if period and s["scenario_id"] == "custom":  # 예제 여행의 날짜는 정해져 있다
+            s["trip_start"] = period[0]
         if "instance_id" not in s and getattr(s["state"], "options_log", None):  # 모두 건너뛰면 처음 추천 그대로
             _recalculate(s)
         s["onboarded"] = True
@@ -3001,7 +3011,7 @@ class CreateTripIn(BaseModel):
 
 
 def _preparing(s) -> bool:
-    """예약을 넣기 전의 여행(처음 열리는 예제·빈 여행). 여기서 한 온보딩은 곧 만들 여행의 답으로 이어 쓴다."""
+    """예약을 넣기 전의 여행(처음 열리는 예제·빈 여행). 여기서 따로 정한 취향은 곧 만들 여행에 이어 쓴다."""
     return s["scenario_id"] != "custom" or not s["state"].items
 
 
@@ -3016,7 +3026,7 @@ def create_trip(request: Request, body: CreateTripIn, demo_key: str | None = Dem
     with _LOCK:
         template = load_trip_state()
         current = None
-        onboarded, taste = False, {}
+        onboarded, taste = bool(store and store.onboarded()), {}
         previous = None
         if store and "X-Trip-Id" in request.headers:
             target = trip_memory.requested_trip(request)
@@ -3024,7 +3034,7 @@ def create_trip(request: Request, body: CreateTripIn, demo_key: str | None = Dem
                 with trip_memory.journey(store, request) as current:
                     previous = current["instance_id"]
                     if _preparing(current):
-                        onboarded, taste = current["onboarded"], prefs.trip_taste(current)
+                        taste = prefs.trip_taste(current)
             except HTTPException as exc:
                 if exc.status_code != 410:
                     raise
@@ -3032,13 +3042,13 @@ def create_trip(request: Request, body: CreateTripIn, demo_key: str | None = Dem
             choices = store.booking_choices(target)
             if any(c["id"] in body.selected and choices.get(_review_key(c)) is False for c in cards):
                 raise HTTPException(412, "이미 제외한 예약이 있어요. 예약 목록을 다시 열어 주세요.")
-            if choices:  # 이 여행의 온보딩 답은 이미 다른 예약 여행에 썼다. 새 여행은 다시 묻는다
-                onboarded, taste = False, {}
+            if choices:  # 이 여행에서 따로 정한 취향은 이미 다른 예약 여행에 썼다
+                taste = {}
         elif not store and _S:
             _check_local_owner(request)
+            onboarded = _S["onboarded"]
             if _preparing(_S):
                 template.traveler = dict(_S["state"].traveler)
-                onboarded = _S["onboarded"]
         if store:
             template.traveler["must_keep"] = []
             template.traveler.pop("food_taste", None)

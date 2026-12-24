@@ -24,7 +24,7 @@ import { TripMenu } from './components/common/TripMenu'
 import { personal } from './services/session'
 import { loadGmail, resumeBookings, resumeLegacyId } from './services/googleAuth'
 import { needsOnboarding, type Traveler } from './services/onboarding'
-import { loadPeriod } from './services/tripPeriod'
+import type { TripPeriod } from './services/tripPeriod'
 import type { ServerTrip } from './types/records'
 
 // 시연 모드: 주소에 ?demo가 있을 때만 시나리오 전환·기록 정보가 보인다
@@ -179,7 +179,7 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
     window.scrollTo(0, 0)
   }, [arrival])
 
-  /** 새로 만들거나 바꾼 여행이 아직 온보딩 전이면 취향부터 고른다 */
+  /** 아직 온보딩을 안 한 계정이면 새로 만들거나 바꾼 여행에서 취향부터 고른다 */
   const askTaste = (t: OnboardingTrip, from: Origin | null = null) => {
     if (demo || !needsOnboarding(t)) return
     setTaste(t.traveler)
@@ -205,7 +205,7 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
   }
 
   // 햄버거 메뉴에서 고른 여행으로 바꾼다. 예전 버전 여행은 예약을 다시 골라 새로 만든다
-  const pickTrip = async (t: TripSummary | string) => {
+  const pickTrip = async (t: TripSummary | string, period?: TripPeriod) => {
     if (!canLeave()) return
     if (typeof t !== 'string' && t.needs_reselection) {
       navigate('bookings')
@@ -215,9 +215,10 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
     setOpening(true)
     try {
       const before = r.personalTrip
-      const opened = await chooseTrip(t)
+      const opened = await chooseTrip(t, period)
       r.sync(opened)
       navigate(typeof t === 'string' ? 'chat' : 'home')
+      setAskBooking(typeof t === 'string') // 새 여행은 비어 있으니 예약이 있는지부터 묻는다
       askTaste(opened, before && { trip: summary(before), page, made: typeof t === 'string' ? summary(opened) : undefined })
     } catch (e) {
       toast(e instanceof Error ? e.message : '여행을 열지 못했어요.')
@@ -273,8 +274,7 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
     return (
       <main className="mx-auto min-h-dvh max-w-[440px] bg-white px-[21px] min-[600px]:shadow-[0_0_40px_#16252b0f] max-[370px]:px-3.5">
         {taste === 'checking' ? <Busy text="여행 준비를 하고 있어요" />
-          : <OnboardingPage r={r} base={taste} onBack={origin ? leaveTaste : undefined}
-            planned={r.personalTrip?.scenario_id === 'custom' && r.personalTrip.items.length ? loadPeriod() : null} onDone={(saved) => {
+          : <OnboardingPage r={r} base={taste} onBack={origin ? leaveTaste : undefined} onDone={(saved) => {
             // 예약으로 만든 여행은 이미 일정이 있으니 예약이 있는지 묻지 않고 일정을 보여 준다
             const filled = !demo && saved?.scenario_id === 'custom' && saved.items.length > 0
             if (saved && !demo) r.sync(saved)

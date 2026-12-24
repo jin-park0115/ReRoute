@@ -55,7 +55,7 @@ class Memory(BaseModel):
     cleared: list[ProposalKey] = []
     overrides: list[str] | None = None
     overrides_version: Literal[1, 2] = 1
-    onboarded: bool | None = Field(default=None, exclude_if=lambda v: v is None)  # None은 계정 단위로 완료를 저장하던 예전 여행
+    onboarded: bool | None = Field(default=None, exclude_if=lambda v: v is None)  # None은 여행별 완료 값이 생기기 전의 여행
 
     def explicit_keys(self):
         if self.overrides is None:
@@ -299,12 +299,44 @@ class Store:
 
         return registered.slack_plans, write
 
+    def save_onboarding(self, row, memory, shared, revision):
+        """여행의 답·계정 공통 취향·계정 완료 표시를 함께 저장한다. 하나라도 실패하면 모두 취소된다."""
+        rows = self._request("POST", "/rest/v1/rpc/save_travel_onboarding",
+                             json={"p_trip": str(row.id), "p_revision": row.revision, "p_memory": memory,
+                                   "p_shared_revision": revision, "p_shared": shared})
+        return self._validate_row(rows, row.id)
+
+    def onboarded_memories(self) -> list[Memory]:
+        """온보딩을 끝낸 최근 여행들의 기억."""
+        rows = self._request("GET", "/rest/v1/trip_memory",
+                             params={"user_id": f"eq.{self.owner}", "scenario_id": "neq.kac-monitor-v1",
+                                     "memory->>onboarded": "eq.true", "select": "memory",
+                                     "order": "updated_at.desc,id", "limit": 10})
+        try:
+            return [Memory.model_validate(r["memory"]) for r in rows]
+        except (KeyError, TypeError, ValueError):
+            raise HTTPException(503, _ERROR) from None
+
+    def last_taste(self, shared: dict) -> dict:
+        """새 여행이 지난 여행에서 이어받는 취향. 장소 취향은 계정 공통 설정이 없어 최근 여행의 값을 쓴다.
+        온보딩 답을 여행에만 저장하던 때(12/22~24)의 계정은 공통 취향이 비어 있어 나머지도 이어받는다."""
+        for memory in self.onboarded_memories():
+            keys = {*prefs.PLACE_TASTE, *(() if shared else memory.explicit_keys())}
+            if taste := {k: v for k, v in memory.options.items() if k in keys}:
+                return taste
+        return {}
+
     def onboarded(self) -> bool:
-        """여행별 완료 값이 없는 예전 여행만 계정 단위 기록을 따른다."""
+        """온보딩은 계정에서 한 번만 한다."""
         rows = self._request("GET", "/rest/v1/user_onboarding",
                              params={"user_id": f"eq.{self.owner}", "select": "user_id,onboarding_done"})
-        if rows == []:
-            return False
+        if rows == []:  # 계정 기록 없이 여행에만 완료를 남기던 때(12/22~24)의 계정
+            if not self.onboarded_memories():
+                return False
+            # 여행을 모두 지워도 다시 묻지 않게 계정에도 남긴다
+            self._request("POST", "/rest/v1/user_onboarding", json={"onboarding_done": True},
+                          prefer="resolution=ignore-duplicates,return=representation")
+            return True
         if rows != [{"user_id": str(self.owner), "onboarding_done": True}]:
             raise HTTPException(503, _ERROR)
         return True
@@ -402,12 +434,12 @@ def release_custom_watch(store: Store, trip_id: UUID) -> None:
 
 
 def start_custom(store: Store, session: dict, previous: str | None, reviews: list[dict] | None, taste=None) -> None:
-    """예약·빈 여행에는 공통으로 지정한 값과, 준비용 여행의 온보딩에서 방금 답한 값(taste)만 적용한다."""
-    taste = taste or {}
+    """예약·빈 여행은 공통 취향과 지난 여행의 장소 취향으로 시작한다. 준비용 여행에서 따로 정한 값(taste)이 먼저다."""
     shared, revision = store.preferences()
+    taste = {**store.last_taste(shared), **(taste or {})}
     session.update(shared=shared, shared_revision=revision, overrides=set(prefs.SHARED.intersection(taste)))
     prefs.apply_preferences(session["state"], prefs.defaults("custom"), shared, session["overrides"])
-    session["state"].traveler.update(taste)
+    Memory(options=taste).restore(session["state"])
     row = store.create_reviewed(session, previous, reviews) if reviews is not None else store.create(session)
     session.update(instance_id=str(row.id), records={})
     _close_other_cards(store, row.id)
@@ -492,15 +524,12 @@ def journey(store: Store, request: Request, reset_id: str | None = None, initial
                 if stale and reset_id is None and stale["state"].trip_id == session["state"].trip_id:
                     # 다른 화면이 저장해 세션을 새로 읽어도, 저장하지 못한 안내 기록은 잇는다(같은 안내를 되풀이하지 않게)
                     session["booking_told"] = {**session.get("booking_told", {}), **stale.get("booking_told", {})}
-                if not row:
-                    session["onboarded"] = False  # 온보딩은 새 여행마다 한다
-                elif memory.onboarded is None:
-                    session["onboarded"] = store.onboarded()
-                else:
-                    session["onboarded"] = memory.onboarded
+                session["onboarded"] = bool(memory.onboarded) or store.onboarded()
                 if not row:
                     row = store.create(session)
                 session["instance_id"] = str(row.id)
+            elif not session["onboarded"] and request.method == "GET":  # 다른 여행에서 온보딩을 끝냈을 수 있다
+                session["onboarded"] = store.onboarded()
             if current and reset_id is None and initialize is not None and not row.finished_at:
                 shared, revision = store.preferences()
                 if session["shared_revision"] != revision:
@@ -536,6 +565,10 @@ def journey(store: Store, request: Request, reset_id: str | None = None, initial
                 return
             if request.method == "GET" and not row.finished_at and row.itinerary:
                 row = store.save_told(row, session)
+            if (common := session.pop("onboarding", None)) is not None:
+                row = store.save_onboarding(row, after["memory"], common, session["shared_revision"])
+                session["shared_revision"] += bool(common)
+                before["memory"] = after["memory"]  # 여행 기간은 일정에 있어 아래에서 이어 저장한다
             if writing and after != before:
                 if row.finished_at:
                     row = store.save(row, {"chat_log": []})

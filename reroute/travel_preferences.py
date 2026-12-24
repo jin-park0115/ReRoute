@@ -1,4 +1,4 @@
-"""설정 화면에서 정한 계정 기본 취향은 여행별 지정이 없을 때 쓴다. 온보딩 답은 그 여행에만 저장한다."""
+"""처음 온보딩과 설정 화면에서 정한 계정 공통 취향은 여행별 지정이 없을 때 쓴다."""
 
 from fastapi import HTTPException
 
@@ -11,7 +11,7 @@ SHARED = frozenset({
 })
 
 
-PLACE_TASTE = ("place_interests", "pace", "place_budget")  # 장소 취향(#297)은 늘 여행별 값이다
+PLACE_TASTE = ("place_interests", "pace", "place_budget")  # 장소 취향(#297)은 여행별 값이고, 새 여행이 지난 여행 것을 이어받는다
 
 
 def defaults(scenario_id):

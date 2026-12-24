@@ -44,7 +44,7 @@ it('첫 화면은 큰 카드 8개와 건너뛰기, 고르기 전에는 다음을
   expect(html).toContain('어떤 여행이 좋아요?')
   expect(html.match(/aria-pressed="false"/g)).toHaveLength(SCREENS[0].cards.length)
   expect(html).toContain('건너뛰기')
-  expect(html).toContain('이번 여행에 쓸 취향이에요')
+  expect(html).toContain('나중에 바꿀 수 있어요')
   expect(html.replaceAll('<!-- -->', '')).toContain('>1/3<') // 취향 2화면 + 관심사
   expect(html).toMatch(/disabled=""[^>]*>하나 이상 골라 주세요/)
   // 카테고리마다 소제목이 붙는다

@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronRight, Plus, Trash2, UserRound, X, type LucideIcon } from 'lucide-react'
 import { accountEmail } from '../../services/googleAuth'
 import { listTrips, type TripSummary } from '../../services/api'
+import { periodError, type TripPeriod } from '../../services/tripPeriod'
+import { PeriodFields } from '../bookings/PeriodFields'
 import { SkeletonRows, WaitButton } from './ui'
 
 export interface MenuLink { icon: LucideIcon; label: string; onClick: () => void }
@@ -9,10 +11,13 @@ export interface MenuLink { icon: LucideIcon; label: string; onClick: () => void
 /** 머리말 메뉴: 여행 바꾸기·새 여행, 예약·연결·설정으로 가는 길, 계정을 한곳에 모은다 */
 export function TripMenu({ current, trips: hasTrips, links, onPick, onDelete, onClose }: {
   current?: string; trips: boolean; links: MenuLink[]
-  onPick: (t: TripSummary | string) => void; onDelete: (t: TripSummary) => Promise<boolean>; onClose: () => void
+  onPick: (t: TripSummary | string, period?: TripPeriod) => void; onDelete: (t: TripSummary) => Promise<boolean>; onClose: () => void
 }) {
   const [naming, setNaming] = useState(false)
   const [title, setTitle] = useState('')
+  const [period, setPeriod] = useState<TripPeriod>({ start: '', end: '' })
+  const dated = !!(period.start || period.end)
+  const ready = !!title.trim() && (!dated || periodError(period) === null)
   const leave = (then: () => void) => { dialog.current?.close(); then() }
   const email = accountEmail()
   const dialog = useRef<HTMLDialogElement>(null)
@@ -114,11 +119,13 @@ export function TripMenu({ current, trips: hasTrips, links, onPick, onDelete, on
           })}
         </section>}
         {hasTrips && (naming ? (
-          <form className="mt-2 grid shrink-0 grid-cols-2 gap-2" onSubmit={(e) => { e.preventDefault(); if (title.trim()) leave(() => onPick(title.trim())) }}>
+          <form className="mt-2 grid shrink-0 grid-cols-2 gap-2" onSubmit={(e) => { e.preventDefault(); if (ready) leave(() => onPick(title.trim(), dated ? period : undefined)) }}>
             <input autoFocus className="field col-span-2 min-h-11" placeholder="예: 부산 여행" aria-label="새 여행 이름" maxLength={36}
               value={title} onChange={(e) => setTitle(e.target.value)} />
-            <button type="button" className="btn" onClick={() => { setNaming(false); setTitle('') }}>취소</button>
-            <button className="btn-main" disabled={!title.trim()}>만들기</button>
+            <div className="col-span-2 mt-1 [&_input]:px-2"><PeriodFields value={period} onChange={setPeriod} /></div>
+            <p className="sub col-span-2 m-0 text-[13px]">날짜를 아직 안 정했으면 비워 두세요.</p>
+            <button type="button" className="btn" onClick={() => { setNaming(false); setTitle(''); setPeriod({ start: '', end: '' }) }}>취소</button>
+            <button className="btn-main" disabled={!ready}>만들기</button>
           </form>
         ) : (
           <button type="button" onClick={() => setNaming(true)} className="flex min-h-12 shrink-0 items-center gap-2 text-sm font-semibold text-primary">
