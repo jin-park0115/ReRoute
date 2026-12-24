@@ -3,6 +3,7 @@ import { dayLabel, hhmm } from '../../services/tripView'
 import type { WeatherAnswer } from '../../services/api'
 import type { Item, WeatherPanelStatus } from '../../types/records'
 import { WeatherNotice } from '../common/WeatherNotice'
+import { WaitButton } from '../common/ui'
 
 /** 날씨 때문에 대화에 보여 줄 것이 있는지. 없으면 루티가 빈 화면 대신 인사한다 */
 export const weatherSpeaks = (data: WeatherPanelStatus, items: Item[]) =>
@@ -26,8 +27,8 @@ export function WeatherPanel({ data, items, tz, busy, error, onChange, recommend
         {w.unclear ? <div role="group" aria-label={`${w.advice.name} 야외인지 답하기`} className="mt-1">
           <p><b>야외 일정인가요?</b> <span className="text-sm text-sub">{w.area} 예보 기준</span></p>
           <div className="mt-3 flex gap-2">
-            <button type="button" className="btn-main flex-1" disabled={busy} onClick={() => void onChange('outdoor', w.item_id)}>네, 야외예요</button>
-            <button type="button" className="btn flex-1" disabled={busy} onClick={() => void onChange('indoor', w.item_id)}>아니요, 실내예요</button>
+            <WaitButton className="btn-main flex-1" busy={busy} onClick={() => void onChange('outdoor', w.item_id)}>네, 야외예요</WaitButton>
+            <WaitButton className="btn flex-1" busy={busy} onClick={() => void onChange('indoor', w.item_id)}>아니요, 실내예요</WaitButton>
           </div>
         </div> : status && status !== 'none' ? recommendation?.(w) : undefined}
       </WeatherNotice>
@@ -44,7 +45,7 @@ export function WeatherPanel({ data, items, tz, busy, error, onChange, recommend
           <option value="" disabled>지역 선택</option>
           {data.areas.map((a) => <option key={a} value={a}>{a}</option>)}
         </select>
-        <button type="submit" className="btn shrink-0" disabled={busy}>알려 주기</button>
+        <WaitButton type="submit" className="btn shrink-0" busy={busy}>알려 주기</WaitButton>
       </form>
     </section>)}
     {error && <p role="alert" className="mt-2 text-sm text-warn">{error}</p>}

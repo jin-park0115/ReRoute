@@ -9,6 +9,7 @@ import { GROUP_TITLES, INTERESTS, personality, pickedOptions, SCREENS, toggleCar
 import { clearPeriod, periodError, savePeriod, type TripPeriod } from '../services/tripPeriod'
 import type { PlaceCategory } from '../types/records'
 import { PLACE_ICON } from './AddItemPage'
+import { WaitButton } from '../components/common/ui'
 
 const ICON: Record<string, LucideIcon> = {
   fast: Zap, save: PiggyBank, relaxed: Coffee, tight: Timer, pick: Sparkles, compare: Scale, flex: ArrowLeftRight, fixed: Plane,
@@ -107,10 +108,10 @@ export function OnboardingPage({ r, base, planned, onBack, onDone }: Props) {
               <button type="button" className="link" onClick={() => { chooseRoutie(sheet); onDone(null) }}>저장하지 않고 시작하기</button>
             </div>
           )}
-          <button type="button" className="primary" disabled={state === 'saving' || !ready} onClick={() => save(true)}>
+          <WaitButton className="primary" busy={state === 'saving'} disabled={!ready} onClick={() => save(true)}>
             {state === 'saving' ? '저장하고 있어요' : ready ? '루티 만나러 가기' : '여행 기간을 골라 주세요'}
-          </button>
-          <button type="button" className="link mt-1 min-h-11 w-full text-center" disabled={state === 'saving'} onClick={() => save(false)}>아직 안 정했어요</button>
+          </WaitButton>
+          <WaitButton className="link mt-1 min-h-11 w-full text-center" busy={state === 'saving'} onClick={() => save(false)}>아직 안 정했어요</WaitButton>
         </div>
       </div>
     )

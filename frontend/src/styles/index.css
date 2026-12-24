@@ -105,16 +105,60 @@
     background: var(--color-input); transition: background-color 150ms;
   }
   .switch::before {
-    content: ""; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: white; transition: transform 150ms;
+    content: ""; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: white; transition: translate 150ms;
   }
   .switch:checked { background: var(--color-primary); }
-  .switch:checked::before { transform: translateX(20px); }
+  .switch:checked::before { translate: 20px; }
+  .switch[aria-busy=true]::before { box-sizing: border-box; border: 3px solid #cfe3e0; border-top-color: var(--color-primary); animation: turn 800ms linear infinite; }
   .switch:disabled { opacity: .5; }
   .switch:focus-visible { border-radius: 999px; }
   .fade-in { animation: fade-in 200ms ease-out; }
+
+  /* 기다리는 표시. 0.3초 안에 끝나면 보이지 않는다(깜빡임 방지) */
+  .late { animation: fade-in 200ms ease-out 300ms backwards; }
+  .spinner { display: inline-block; flex: none; vertical-align: -3px; animation: turn 800ms linear infinite, appear 200ms 300ms backwards; }
+  .primary[aria-busy=true] { background: var(--color-primary); color: white; }
+  button[aria-busy=true], .switch[aria-busy=true] { opacity: 1 !important; }
+  .dots > i { width: 8px; height: 8px; border-radius: 50%; background: var(--color-primary); animation: dot 1.2s ease-in-out infinite; }
+  .dots > :nth-child(2) { animation-delay: 160ms; }
+  .dots > :nth-child(3) { animation-delay: 320ms; }
+  /* 불러온 내용은 위에서부터 차례로 채워진다 */
+  .fill > * { animation: fill-in 300ms cubic-bezier(.22, 1, .36, 1) 360ms backwards; }
+  .fill > :nth-child(1) { animation-delay: 0ms; }
+  .fill > :nth-child(2) { animation-delay: 90ms; }
+  .fill > :nth-child(3) { animation-delay: 180ms; }
+  .fill > :nth-child(4) { animation-delay: 270ms; }
+  .pin-drop { animation: pin-drop 380ms cubic-bezier(.3, 1.4, .6, 1); }
 }
 
 @keyframes fade-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@keyframes appear { from { opacity: 0; } }
+@keyframes turn { to { rotate: 1turn; } }
+@keyframes dot { 0%, 60%, 100% { opacity: .45; transform: none; } 30% { opacity: 1; transform: translateY(-5px); } }
+@keyframes fill-in { from { opacity: 0; transform: translateY(10px); } }
+@keyframes pin-drop { from { opacity: 0; transform: translateY(-14px); } }
+
+/* 페이지 전환(components/common/move.ts): 본문만 움직이고 머리말과 아래 탭은 제자리에 있다.
+   --in·--out: 새 화면이 오는 곳과 보던 화면이 가는 곳 */
+[data-move] { --in-at: 0; --out-at: 0; --in-ms: 260ms; --out-ms: 160ms; }
+[data-move=next] { --in: 28px; --out: -28px; }
+[data-move=prev] { --in: -28px; --out: 28px; }
+[data-move=push] { --in: 100%; --out: -24%; --in-at: 1; --in-ms: 340ms; --out-ms: 340ms; }
+[data-move=pop] { --in: -24%; --out: 100%; --out-at: 1; --in-ms: 300ms; --out-ms: 300ms; }
+[data-move=rise] { --in: 0, 46px; --out: 0; --in-ms: 380ms; }
+[data-move] .page { view-transition-name: page; }
+[data-move] .tabbar { view-transition-name: tabbar; }
+::view-transition { pointer-events: none; } /* 움직이는 동안에도 다른 탭을 누를 수 있다 */
+::view-transition-group(page) { animation: none; overflow-x: clip; }
+::view-transition-old(page), ::view-transition-new(page) { mix-blend-mode: normal; animation: page-in var(--in-ms) cubic-bezier(.22, 1, .36, 1) both; }
+::view-transition-old(page) { top: var(--left-at); animation-name: page-out; animation-duration: var(--out-ms); }
+[data-move=pop]::view-transition-old(page) { z-index: 1; }
+/* 아래 바는 바로 바뀐다. 서서히 겹치면 큰 버튼 뒤로 본문이 비친다 */
+::view-transition-group(tabbar) { animation: none; z-index: 1; }
+::view-transition-new(tabbar) { animation: none; }
+::view-transition-old(tabbar) { display: none; }
+@keyframes page-in { from { opacity: var(--in-at); transform: translate(var(--in)); } }
+@keyframes page-out { to { opacity: var(--out-at); transform: translate(var(--out)); } }
 
 @media (prefers-reduced-motion: no-preference) {
   .connection-sheet[open] { animation: sheet-rise 220ms ease-out; }
@@ -184,5 +228,5 @@
 @media (prefers-reduced-motion: reduce) { .routie-float { animation: none !important; } }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: 1ms !important; transition-duration: 1ms !important; }
+  *, *::before, *::after { animation-duration: 1ms !important; animation-delay: 0ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; }
 }

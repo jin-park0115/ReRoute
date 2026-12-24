@@ -1,6 +1,7 @@
 // 날씨 추천: 자동 요청·실패·다시 고르기·승인. DOM 시험 도구가 없어 훅만 돌리는 작은 실행기를 쓴다. 서버는 가짜 응답만.
 import { isValidElement, type ReactElement, type ReactNode } from 'react'
 import { beforeEach, expect, it, vi } from 'vitest'
+import { WaitButton } from '../components/common/ui'
 import { WeatherRecommendation } from '../components/common/WeatherRecommendation'
 import { ApiError, confirmCard, getTrip, readWeather, recommendWeather } from '../services/api'
 import type { WeatherPanelStatus, WeatherPick, WeatherRecommend } from '../types/records'
@@ -76,7 +77,7 @@ function screen(onTrip = vi.fn()) {
     : isValidElement<{ children?: ReactNode }>(node) ? text(node.props.children) : typeof node === 'string' ? node : ''
   return { settle: view.settle, tree: () => view.current.tree, onTrip, weather: () => view.current.weather, text: () => text(view.current.tree),
     find: (type: string) => all(view.current.tree).find(e => e.type === type)!,
-    button: (label: string) => all(view.current.tree).find(e => e.type === 'button' && text(e) === label) }
+    button: (label: string) => all(view.current.tree).find(e => (e.type === 'button' || e.type === WaitButton) && text(e) === label) }
 }
 
 beforeEach(() => {

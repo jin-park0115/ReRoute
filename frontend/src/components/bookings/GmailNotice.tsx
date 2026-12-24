@@ -3,6 +3,7 @@ import { useEffect, useEffectEvent, useState } from 'react'
 import { gmailExpiresAt, googleRedirect } from '../../services/googleAuth'
 import { getTrip, gmailWatch, type OnboardingTrip } from '../../services/api'
 import type { ServerTrip } from '../../types/records'
+import { WaitButton } from '../common/ui'
 
 type Monitor = NonNullable<ServerTrip['gmail_monitor']>
 
@@ -82,7 +83,7 @@ export function GmailNotice({ monitor, compact = false, inSheet = false, quiet =
   useEffect(() => { onAttention?.(attention) }, [attention, onAttention])
   if (compact && paused) return <>{panel}<section role="status" className="mt-3 mb-3 flex w-full items-center justify-between gap-3 rounded-2xl bg-warn-bg px-4 py-1 text-sm">
     <span>{error ? '연결하지 못했어요. 다시 눌러 주세요.' : 'Gmail 연결이 끊겼어요. 새 소식을 받으려면 다시 연결해 주세요.'}</span>
-    <button type="button" disabled={busy} className="link shrink-0 font-bold" aria-label="Gmail 다시 연결" onClick={reconnect}>다시 연결</button>
+    <WaitButton busy={busy} className="link shrink-0 font-bold" aria-label="Gmail 다시 연결" onClick={reconnect}>다시 연결</WaitButton>
   </section></>
   return <>
     {panel}
@@ -90,7 +91,7 @@ export function GmailNotice({ monitor, compact = false, inSheet = false, quiet =
       <b>Gmail 연결이 끊겨 새 메일 확인이 멈췄어요.</b>
       <p className="mt-1">저장된 일정은 그대로예요. 새 메일을 확인하려면 같은 Google 계정으로 다시 연결해 주세요.</p>
       {error && <p role="alert">연결을 시작하지 못했어요. 잠시 후 다시 시도해 주세요.</p>}
-      <button type="button" disabled={busy} className="link min-h-11" onClick={reconnect}>Gmail 다시 연결</button>
+      <WaitButton busy={busy} className="link min-h-11" onClick={reconnect}>Gmail 다시 연결</WaitButton>
     </section> : monitor.error === 'unavailable' &&
       <p role="status" className="sub mb-3">새 메일을 아직 확인하지 못했어요. 잠시 후 다시 확인할게요.</p>}
   </>

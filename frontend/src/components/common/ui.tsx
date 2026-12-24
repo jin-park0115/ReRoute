@@ -1,9 +1,10 @@
 // 목업의 공통 조각: 머리말, 일정 줄, 배지, 하단 고정 영역, 알림, 상태 화면
 import { CalendarDays, ChevronLeft, CornerUpRight, Headset, House, Inbox, Link2, LoaderCircle, Menu, RefreshCw, type LucideIcon } from 'lucide-react'
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import type { Replay } from '../../hooks/useReplay'
 import type { Trip, TripView } from '../../services/tripView'
 import type { Citation } from '../../types/records'
+import { myRoutie, Routie } from '../chat/Routie'
 
 export type Page = 'home' | 'itinerary' | 'messages' | 'alternatives' | 'settings' | 'bookings' | 'chat'
 export type Tone = 'warn' | 'ok' | 'neutral'
@@ -95,7 +96,7 @@ export function BottomBar({ page, go, cta, showChat = true }: {
 }) {
   const news = useContext(RoutieNews)
   return (
-    <footer className="fixed bottom-0 left-1/2 z-20 w-[min(440px,100%)] -translate-x-1/2 bg-white px-[21px] pt-2.5 pb-[max(10px,env(safe-area-inset-bottom))] shadow-[0_-8px_20px_#12333311] max-[370px]:px-3.5">
+    <footer className="tabbar fixed bottom-0 left-1/2 z-20 w-[min(440px,100%)] -translate-x-1/2 bg-white px-[21px] pt-2.5 pb-[max(10px,env(safe-area-inset-bottom))] shadow-[0_-8px_20px_#12333311] max-[370px]:px-3.5">
       {cta}
       <nav className={`relative mt-2 flex items-end ${cta ? 'h-20' : 'h-[60px]'}`}>
         {page !== 'chat' && news.bubble}
@@ -167,12 +168,59 @@ export function Centered({ children }: { children: ReactNode }) {
   return <div className="fade-in flex min-h-[60dvh] flex-col items-center justify-center gap-3 text-center">{children}</div>
 }
 
-export function Busy({ text }: { text: string }) {
+/** 화면 전체를 기다릴 때: 고른 루티가 살펴보고 있다. 금방 끝나면 깜빡이지 않게 0.3초 뒤에 나타난다 */
+export function Busy({ text, hint }: { text: string; hint?: string }) {
   return (
-    <Centered>
-      <LoaderCircle size={32} className="animate-spin text-primary" aria-hidden />
-      <b role="status">{text}</b>
-    </Centered>
+    <div className="late flex min-h-[60dvh] flex-col items-center justify-center text-center">
+      <div className="bg-[radial-gradient(ellipse_closest-side,#d8f5ed,transparent)] px-12 py-6">
+        <Routie size={150} sheet={myRoutie()} pose="review" greet={false} />
+      </div>
+      <b role="status" className="text-lg">{text}</b>
+      {hint && <p className="sub mt-1 text-sm">{hint}</p>}
+    </div>
+  )
+}
+
+export const Spinner = () => <LoaderCircle size={18} strokeWidth={2.6} className="spinner" aria-hidden />
+
+/** 서버를 기다리는 버튼. 같은 busy를 나눠 쓰는 버튼 가운데 누른 것에만 도는 표시를 단다 */
+export function WaitButton({ busy, disabled, onClick, children, ...rest }: ComponentProps<'button'> & { busy: boolean }) {
+  const [pressed, setPressed] = useState(false)
+  // 제출 버튼은 누른 뒤에 submit이 와서야 busy가 되므로 한 박자 뒤에 푼다
+  useEffect(() => {
+    if (busy) return
+    const timer = window.setTimeout(() => setPressed(false))
+    return () => clearTimeout(timer)
+  }, [busy, pressed])
+  const waiting = busy && pressed
+  return (
+    <button type="button" disabled={busy || disabled} aria-busy={waiting || undefined} {...rest}
+      onClick={(e) => { setPressed(true); onClick?.(e) }}>
+      {waiting && <><Spinner /> </>}{children}
+    </button>
+  )
+}
+
+/** 목록이 나올 자리. 금방 오면 보이지 않는다 */
+export function SkeletonRows({ text }: { text: string }) {
+  return (
+    <div className="late">
+      <p role="status" className="sr-only">{text}</p>
+      {['w-[58%]', 'w-[44%]', 'w-[66%]'].map((w) => (
+        <div key={w} aria-hidden className="grid min-h-14 animate-pulse content-center gap-2">
+          <span className={`h-3.5 rounded-full bg-choice ${w}`} /><span className="h-2.5 w-[32%] rounded-full bg-choice" />
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/** 몇 개 중 몇 개까지 했는지 아는 기다림 */
+export function Meter({ done, total }: { done: number; total: number }) {
+  return (
+    <div role="progressbar" aria-valuenow={done} aria-valuemax={total} className="mt-2 h-1.5 overflow-hidden rounded-full bg-[#d5e3e2]">
+      <div className="h-full rounded-full bg-primary transition-[width] duration-400 ease-out" style={{ width: `${total ? Math.min(100, done / total * 100) : 0}%` }} />
+    </div>
   )
 }
 

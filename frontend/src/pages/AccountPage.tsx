@@ -1,7 +1,7 @@
 import { CornerUpRight, MapPin, Plane, ShieldCheck } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { Routie, myRoutie } from '../components/chat/Routie'
-import { Busy } from '../components/common/ui'
+import { Busy, WaitButton } from '../components/common/ui'
 import { clearAccountTab, enableGmailWatch, resumeAccount } from '../services/api'
 import { accountEmail, clearGmail, completeGoogle, googleRedirect, signOut, takeCallback } from '../services/googleAuth'
 import { authRequest, personal, readSession, storage, verifyAccount } from '../services/session'
@@ -127,12 +127,12 @@ export function AccountPage({ message, retry }: Screen) {
         {retry && <button className="primary" onClick={() => location.replace('/')}>다시 시도</button>}
         {email ? <>
           {!retry && <button className="primary" onClick={() => location.replace('/')}>내 여행으로 돌아가기</button>}
-          <button className="min-h-12 text-primary" disabled={busy} onClick={() => run()}>이 기기에서 로그아웃</button>
+          <WaitButton className="min-h-12 text-primary" busy={busy} onClick={() => run()}>이 기기에서 로그아웃</WaitButton>
         </> : <>
-          <button className="flex min-h-13 items-center justify-center gap-3 rounded-full border border-[#747775] bg-white text-base font-medium text-[#1f1f1f] disabled:opacity-50"
-            disabled={busy} onClick={() => run()}>
+          <WaitButton className="flex min-h-13 items-center justify-center gap-3 rounded-full border border-[#747775] bg-white text-base font-medium text-[#1f1f1f] disabled:opacity-50"
+            busy={busy} onClick={() => run()}>
             <GoogleMark />Google로 로그인
-          </button>
+          </WaitButton>
           <p className="mt-2 flex items-start justify-center gap-1.5 text-[14px] leading-5 text-sub">
             <ShieldCheck className="mt-0.5 shrink-0" size={16} aria-hidden />
             <span>로그인만으로는 메일을 읽지 않아요.<br />Gmail 연결은 나중에 직접 고를 수 있어요.</span>

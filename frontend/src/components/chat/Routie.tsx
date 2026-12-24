@@ -58,10 +58,12 @@ interface Props {
   sheet?: RoutieSheet
   /** 움직이지 않고 서 있는다(고르는 화면에서 고르지 않은 루티) */
   still?: boolean
+  /** false면 인사 없이 pose부터 한다(기다리는 화면) */
+  greet?: boolean
 }
 
-export function Routie({ pose = 'idle', burst = 'jumping', burstKey, size = 80, sheet = 'bird', still = false }: Props) {
-  const [now, setNow] = useState<RoutiePose | RoutieBurst>('waving') // 처음 열면 인사
+export function Routie({ pose = 'idle', burst = 'jumping', burstKey, size = 80, sheet = 'bird', still = false, greet = true }: Props) {
+  const [now, setNow] = useState<RoutiePose | RoutieBurst>(greet ? 'waving' : pose) // 처음 열면 인사
   const [frame, setFrame] = useState(0)
   const lastKey = useRef(burstKey)
 

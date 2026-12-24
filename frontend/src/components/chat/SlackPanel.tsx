@@ -5,6 +5,7 @@ import { Check, Hash } from 'lucide-react'
 import { getSlackWatch, type SlackStatus, type SlackAction, type SlackNotice, type SlackPlan } from '../../services/api'
 import { SlackAccount } from './SlackAccount'
 import { createPortal } from 'react-dom'
+import { Meter, WaitButton } from '../common/ui'
 
 // 연결 관리는 시트에 두고, 같은 감지 결과의 일정 카드만 대화에 표시한다.
 export const SlackNoticeTarget = createContext<{
@@ -79,8 +80,8 @@ function ScheduleReview({ notice, disabled, onConfirm }: {
       <p className="break-words leading-relaxed"><Emphasis text={plainReply(card.impact)} /></p>
       {card.type === 'vendor_request' && <p className="sub">업체에 실제로 연락하지는 않아요.</p>}
       <div className="mt-3 flex gap-2">
-        <button type="button" disabled={disabled} className="btn" onClick={() => onConfirm(card.card_id, false)}>그대로 두기</button>
-        <button type="button" disabled={disabled} onClick={() => onConfirm(card.card_id, true)} className="btn-main flex-1">{label}</button>
+        <WaitButton busy={disabled} className="btn" onClick={() => onConfirm(card.card_id, false)}>그대로 두기</WaitButton>
+        <WaitButton busy={disabled} onClick={() => onConfirm(card.card_id, true)} className="btn-main flex-1">{label}</WaitButton>
       </div>
     </div>
   )
@@ -144,8 +145,8 @@ function StartWatch({ status, busy, offline, onAction }: Pick<Props, 'busy' | 'o
         </label>
       </>}
       <div className="mt-3 flex gap-2">
-        <button type="button" disabled={busy} className="btn" onClick={() => onAction('stop')}>취소</button>
-        <button type="submit" disabled={busy || offline || invalid} className="btn-main flex-1">{busy && sent ? '시작하고 있어요…' : '확인 시작'}</button>
+        <WaitButton busy={busy} className="btn" onClick={() => onAction('stop')}>취소</WaitButton>
+        <WaitButton type="submit" busy={busy} disabled={offline || invalid} className="btn-main flex-1">{busy && sent ? '시작하고 있어요' : '확인 시작'}</WaitButton>
       </div>
       <p className="sub mt-2 text-center">일정은 내가 승인해야 바뀌어요.</p>
     </form>
@@ -217,18 +218,19 @@ export function SlackPanel({ initial, busy, onAction, onConfirm, onAsked }: Prop
     <div>
       {status?.active && (
         <div className="mt-3 flex items-center justify-between gap-3 rounded-2xl bg-surface py-2 pr-2 pl-4">
-          <div className="min-w-0 text-sm" role="status">
+          <div className="min-w-0 flex-1 text-sm" role="status">
             <b className={status.phase === 'error' ? 'text-warn' : 'text-primary'}>{state}</b>
-            {status.phase === 'running' && status.reading && <p className="text-sub tabular-nums">
-              조금만 기다려 주세요{status.reading.total > 0 && ` · ${status.reading.total}개 중 ${status.reading.done}개`}
-            </p>}
+            {status.phase === 'running' && status.reading && <>
+              <p className="text-sub tabular-nums">조금만 기다려 주세요{status.reading.total > 0 && ` · ${status.reading.total}개 중 ${status.reading.done}개`}</p>
+              {status.reading.total > 0 && <Meter {...status.reading} />}
+            </>}
             {!status.reading && status.tally && status.received > 0 && <p className="text-sub">
               {status.notices?.length ? `바뀐 일정 ${status.notices.length}건을 찾았어요` : '아직 정해진 변경은 없어요'}
               {!!status.tally.planned && ` · 계획 ${status.tally.planned}개`}
               {status.tally.skipped > 0 && ` · 여행 기간 밖 ${status.tally.skipped}건`}
             </p>}
           </div>
-          <button type="button" disabled={busy} className="btn shrink-0 bg-white" onClick={() => onAction('stop')}>그만 보기</button>
+          <WaitButton busy={busy} className="btn shrink-0 bg-white" onClick={() => onAction('stop')}>그만 보기</WaitButton>
         </div>
       )}
       <div aria-live="polite" aria-relevant="additions text">
@@ -245,8 +247,8 @@ export function SlackPanel({ initial, busy, onAction, onConfirm, onAsked }: Prop
             <p className="sub break-words">{plainSlackEvidence(n.evidence)}</p>
             {!!n.options?.length && <div className="mt-3 flex flex-wrap gap-2">
               {n.options.map(o => (
-                <button key={o.choice_id} type="button" disabled={busy || offline || !!status.error}
-                  className="btn-main tabular-nums" onClick={() => onAction('answer', o.choice_id)}>{o.label}</button>
+                <WaitButton key={o.choice_id} busy={busy} disabled={offline || !!status.error}
+                  className="btn-main tabular-nums" onClick={() => onAction('answer', o.choice_id)}>{o.label}</WaitButton>
               ))}
             </div>}
             <ScheduleReview notice={n} disabled={busy || offline || !!status.error} onConfirm={onConfirm} />
@@ -268,14 +270,14 @@ export function SlackPanel({ initial, busy, onAction, onConfirm, onAsked }: Prop
             }}>
               <p className="sub mb-2">체험용 대화방을 골라 볼 수 있어요. 실제 Slack은 읽지 않아요.</p>
               <div className="mb-2 flex gap-2">
-                {['제주여행', '공항픽업'].map(name => <button key={name} type="button" disabled={busy}
-                  className="btn" onClick={() => onAction('select', name)}>#{name}</button>)}
+                {['제주여행', '공항픽업'].map(name => <WaitButton key={name} busy={busy}
+                  className="btn" onClick={() => onAction('select', name)}>#{name}</WaitButton>)}
               </div>
               <div className="flex gap-2">
                 <input className="field min-h-11 flex-1" value={target}
                   maxLength={500} disabled={busy} onChange={e => setTarget(e.currentTarget.value)}
                   aria-label="Slack 대화방 이름" placeholder="대화방 이름" />
-                <button className="btn" disabled={busy || !target.trim()}>확인</button>
+                <WaitButton className="btn" type="submit" busy={busy} disabled={!target.trim()}>확인</WaitButton>
               </div>
             </form>
           )}

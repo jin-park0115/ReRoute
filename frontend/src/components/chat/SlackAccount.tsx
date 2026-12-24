@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { beginSlack, finishSlack, getSlackGroups, type SlackAction, type SlackGroup } from '../../services/api'
+import { WaitButton } from '../common/ui'
 
 interface Props {
   connected: boolean
@@ -116,7 +117,7 @@ export function SlackAccount({ connected, selecting, busy, onAction }: Props) {
         <div className="flex justify-between">
           {selecting ? <button type="button" className="link" disabled={busy || (!groups && !error)}
             onClick={() => setReload(n => n + 1)}>목록 새로고침</button> : <span />}
-          <button type="button" className="link text-sub" disabled={busy} onClick={() => onAction('disconnect')}>Slack 연결 끊기</button>
+          <WaitButton className="link text-sub" busy={busy} onClick={() => onAction('disconnect')}>Slack 연결 끊기</WaitButton>
         </div>
       </>}
       {error && <p role="alert" className="mt-2 text-warn">{error}</p>}

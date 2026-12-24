@@ -7,7 +7,7 @@ import type { ChatMessage, HotelCheckin } from '../../types/records'
 import { plainReply } from '../../services/plainText'
 import { splitReply, type Part } from '../../services/chatText'
 import { prepareReply, ReplyBody } from './ReplyBody'
-import { Badge, Evidence } from '../common/ui'
+import { Badge, Evidence, WaitButton } from '../common/ui'
 import { FlightBooking } from '../flight/FlightBooking'
 
 interface Props {
@@ -89,12 +89,12 @@ export function ChatLog({ animateLatest, chat, tz, heldAt, busy, onConfirm, onCh
         {choosing && (
           <div role="group" aria-label={taxi ? '공항 택시 견적 선택' : '날씨 대안 선택'} className="mt-2 flex flex-col gap-2">
             {card!.choices!.map((label, n) => (
-              <button key={n} type="button" disabled={busy || n === m.card?.action.index}
+              <WaitButton key={n} busy={busy} disabled={n === m.card?.action.index}
                 aria-pressed={taxi ? undefined : n === m.card?.action.index} onClick={() => onChoose!(`${n + 1}번`, { card_id: card!.card_id, choice: n })}
                 className="min-h-12 rounded-[13px] bg-white px-4 py-3 text-left ring-1 ring-field aria-pressed:bg-chosen-bg aria-pressed:text-primary aria-pressed:ring-2 aria-pressed:ring-primary disabled:opacity-100">
                 {n === m.card?.action.index ? '✓ ' : ''}{n + 1}. {label}
                 {reply.details[n]?.map((d, k) => <span key={k} className="mt-0.5 block text-sm text-sub">{d}</span>)}
-              </button>
+              </WaitButton>
             ))}
           </div>
         )}
@@ -118,19 +118,19 @@ export function ChatLog({ animateLatest, chat, tz, heldAt, busy, onConfirm, onCh
         )}
         {open && (
           <div className={rejectId ? 'mt-3 grid gap-2' : 'mt-3 flex gap-2'}>
-            {taxi && !card.buttons.length && <button type="button" disabled={busy} onClick={() => onConfirm(card.card_id, false)}
-              className="btn flex-1">취소</button>}
+            {taxi && !card.buttons.length && <WaitButton busy={busy} onClick={() => onConfirm(card.card_id, false)}
+              className="btn flex-1">취소</WaitButton>}
             {card.buttons.map((label, k) => (
-              <button key={label} type="button" disabled={busy || (k === 0 && card.action.type === 'weather_choice' && card.action.index == null)} onClick={() => onConfirm(card.card_id, k === 0)}
+              <WaitButton key={label} busy={busy} disabled={k === 0 && card.action.type === 'weather_choice' && card.action.index == null} onClick={() => onConfirm(card.card_id, k === 0)}
                 className={`flex-1 ${k === 0 ? 'btn-main' : 'btn'}`}>
                 {k > 0 ? label : notice ? approveLabel(notice) : confirmLabel(card, label)}
-              </button>
+              </WaitButton>
             ))}
             {rejectId && (
-              <button type="button" disabled={busy} onClick={() => onConfirm(rejectId, true)}
+              <WaitButton busy={busy} onClick={() => onConfirm(rejectId, true)}
                 className="btn row-start-2">
                 추천 거절하기
-              </button>
+              </WaitButton>
             )}
           </div>
         )}
