@@ -1,6 +1,6 @@
 // 목업의 공통 조각: 머리말, 일정 줄, 배지, 하단 고정 영역, 알림, 상태 화면
 import { CalendarDays, ChevronLeft, CornerUpRight, Headset, House, Link2, LoaderCircle, Menu, RefreshCw, type LucideIcon } from 'lucide-react'
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import type { Replay } from '../../hooks/useReplay'
 import type { Trip, TripView } from '../../services/tripView'
 import type { Citation } from '../../types/records'
@@ -90,13 +90,23 @@ const NAV: [Page, string, LucideIcon][] = [
 /** 루티에게 아직 보지 않은 소식이 있으면 아래 바의 루티 탭에 뱃지를 달고, 막 왔을 때는 말풍선도 띄운다 */
 export const RoutieNews = createContext<{ mark?: 'urgent' | 'new'; bubble?: ReactNode }>({})
 
-/** 하단 고정 CTA + 탭. 본문은 이 높이만큼 아래 여백을 둔다(main의 pb) */
+/** 하단 고정 CTA + 탭. 버튼 줄 수마다 높이가 달라, 잰 높이(--bar)를 main에 알려 본문 아래를 그만큼 비운다(main의 pb) */
 export function BottomBar({ page, go, cta, showChat = true }: {
   page: Page; go: (p: Page) => void; cta?: ReactNode; showChat?: boolean
 }) {
   const news = useContext(RoutieNews)
+  const bar = useRef<HTMLElement>(null)
+  // 그릴 때마다 잰다. 루티 화면은 버튼이 바뀌자마자 맨 아래로 내려가서, 늦게 재면 마지막 말이 가려진다
+  useLayoutEffect(() => {
+    const el = bar.current!
+    const fit = () => el.closest('main')?.style.setProperty('--bar', `${el.offsetHeight}px`)
+    fit()
+    const resize = new ResizeObserver(fit)
+    resize.observe(el, { box: 'border-box' }) // 아이폰은 주소창이 접힐 때 안쪽 여백만 바뀐다
+    return () => resize.disconnect()
+  })
   return (
-    <footer className="tabbar fixed bottom-0 left-1/2 z-20 w-[min(440px,100%)] -translate-x-1/2 bg-white px-[21px] pt-2.5 pb-[max(10px,env(safe-area-inset-bottom))] shadow-[0_-8px_20px_#12333311] max-[370px]:px-3.5">
+    <footer ref={bar} className="tabbar fixed bottom-0 left-1/2 z-20 w-[min(440px,100%)] -translate-x-1/2 bg-white px-[21px] pt-2.5 pb-[max(10px,env(safe-area-inset-bottom))] shadow-[0_-8px_20px_#12333311] max-[370px]:px-3.5">
       {cta}
       <nav className={`relative mt-2 flex items-end ${cta ? 'h-20' : 'h-[60px]'}`}>
         {page !== 'chat' && news.bubble}
