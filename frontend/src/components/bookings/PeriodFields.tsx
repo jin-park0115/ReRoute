@@ -1,25 +1,7 @@
-import { periodError, type TripPeriod } from '../../services/tripPeriod'
-
-const field = 'field mt-1.5'
+import type { TripPeriod } from '../../services/tripPeriod'
+import { DateField } from '../common/DateField'
 
 /** 여행 시작일·종료일. 새 여행 만들기와 메일 연결 화면이 같이 쓴다 */
 export function PeriodFields({ value, onChange }: { value: TripPeriod; onChange: (p: TripPeriod) => void }) {
-  const error = value.start && value.end ? periodError(value) : null
-  return (
-    <div>
-      <div className="grid grid-cols-2 gap-3">
-        <label className="text-sm font-semibold">
-          가는 날
-          <input type="date" className={field} value={value.start} max={value.end || undefined}
-            onChange={(e) => onChange({ ...value, start: e.target.value })} />
-        </label>
-        <label className="text-sm font-semibold">
-          오는 날
-          <input type="date" className={field} value={value.end} min={value.start || undefined}
-            onChange={(e) => onChange({ ...value, end: e.target.value })} />
-        </label>
-      </div>
-      {error && <p role="alert" className="sub mt-2 text-warn">{error}</p>}
-    </div>
-  )
+  return <DateField range label="여행 기간" title="언제 여행하세요?" value={value} onChange={onChange} />
 }

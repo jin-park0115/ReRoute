@@ -27,6 +27,11 @@ export function clearPeriod() {
   try { localStorage.removeItem(periodKey()) } catch { /* 저장 공간이 막혀 있으면 지울 기간도 없다 */ }
 }
 
+/** 달력에서 날짜를 누른 뒤의 기간. 가는 날, 오는 날 순서로 채우고, 둘 다 있거나 가는 날보다 앞을 누르면 새로 시작한다 */
+export function pickPeriod({ start, end }: TripPeriod, day: string): TripPeriod {
+  return !start || end || day < start ? { start: day, end: '' } : { start, end: day }
+}
+
 /** 고칠 점 한 줄, 문제없으면 null */
 export function periodError({ start, end }: TripPeriod): string | null {
   if (!start || !end) return '시작일과 종료일을 골라 주세요.'

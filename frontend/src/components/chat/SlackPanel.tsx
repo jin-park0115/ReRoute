@@ -5,6 +5,7 @@ import { Check, Hash } from 'lucide-react'
 import { getSlackWatch, type SlackStatus, type SlackAction, type SlackNotice, type SlackPlan } from '../../services/api'
 import { SlackAccount } from './SlackAccount'
 import { createPortal } from 'react-dom'
+import { DateField } from '../common/DateField'
 import { Meter, WaitButton } from '../common/ui'
 
 // 연결 관리는 시트에 두고, 같은 감지 결과의 일정 카드만 대화에 표시한다.
@@ -122,11 +123,8 @@ function StartWatch({ status, busy, offline, onAction }: Pick<Props, 'busy' | 'o
             </label>
           ))}
         </div>
-        {custom && <label className="mt-3 block text-sm">이날 0시부터
-          <input type="date" className="field mt-1" required min="1970-01-01"
-            max={status.today} value={date} onChange={e => setDate(e.currentTarget.value)} />
-          {date && (date < '1970-01-01' || !!status.today && date > status.today) && <span role="alert" className="text-warn">오늘까지의 날짜를 골라 주세요.</span>}
-        </label>}
+        {custom && <DateField className="mt-3" label="이날 0시부터" title="언제 대화부터 볼까요?" min="1970-01-01"
+          max={status.today} value={{ start: date, end: '' }} onChange={p => setDate(p.start)} />}
       </fieldset>
       {status.live && <>
         <p className="mt-4 text-sm">일정 이야기를 짧게 인용해 보여 드리고, 대화 속 여행 계획은 가명으로 저장해요.</p>

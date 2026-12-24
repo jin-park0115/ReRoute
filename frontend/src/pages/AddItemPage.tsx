@@ -1,5 +1,6 @@
 import { Check, Coffee, Fish, Landmark, MapPin, Palette, ShoppingBag, Sparkles, Trees, Users, Utensils, Waves, type LucideIcon } from 'lucide-react'
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { DateField } from '../components/common/DateField'
 import { BackLink, BottomBar, WaitButton, type PageProps } from '../components/common/ui'
 import { addItem, API_URL, ApiError, getPlaceRecommendations, setOption } from '../services/api'
 import { INTERESTS } from '../services/onboarding'
@@ -220,9 +221,7 @@ export function AddItemPage({ r, go, from, onDone }: PageProps & { from: 'chat' 
           </label>
           <p id="name-hint" className="sub">지역을 함께 적으면 날씨도 챙겨 드려요.</p>
           <div className="mt-5 grid grid-cols-2 gap-2.5">
-            <label className="text-sm font-semibold">날짜
-              <input type="date" required min={days[0]} value={day} onChange={(e) => setDay(e.target.value)} className="field mt-1.5" />
-            </label>
+            <DateField label="날짜" title="어느 날 일정인가요?" min={days[0]} value={{ start: day, end: '' }} onChange={(p) => setDay(p.start)} />
             <label className="text-sm font-semibold">시각
               <input type="time" required value={time} onChange={(e) => setTime(e.target.value)} className="field mt-1.5" />
             </label>
@@ -237,7 +236,7 @@ export function AddItemPage({ r, go, from, onDone }: PageProps & { from: 'chat' 
         </ul>
       </div>
       <BottomBar page={from} go={go} cta={<>
-        <WaitButton type="submit" form="add-item" busy={busy} disabled={!name.trim()} className="primary">{busy ? '넣고 있어요' : '일정에 넣기'}</WaitButton>
+        <WaitButton type="submit" form="add-item" busy={busy} disabled={!name.trim() || !day} className="primary">{busy ? '넣고 있어요' : '일정에 넣기'}</WaitButton>
         <button type="button" className="link w-full text-center text-sub" onClick={() => onDone(added.length ? 'itinerary' : 'chat')}>
           {added.length ? `${added.length}개 넣었어요 · 내 일정 보기` : '나중에 할게요'}</button>
       </>} />
