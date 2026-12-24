@@ -99,6 +99,11 @@
     display: block; width: 100%; min-width: 0; min-height: 44px; border: 1px solid var(--color-input); border-radius: 12px;
     background: white; padding: 0 12px; font-size: 1rem; font-weight: 400; color: var(--color-ink);
   }
+  /* 아이폰은 기본 모양의 날짜·시각 칸에 너비와 높이를 따로 정해 옆 칸을 덮는다(WebKit). flex는 값을 세로 가운데에 둔다.
+     touch-callout은 아이폰·아이패드 브라우저만 안다 */
+  @supports (-webkit-touch-callout: none) {
+    .field:is([type='date'], [type='time'], [type='datetime-local']) { display: flex; appearance: none; }
+  }
   .field:focus-visible { border-color: var(--color-primary); outline: 2px solid var(--color-primary); outline-offset: -2px; border-radius: 12px; }
   .switch {
     position: relative; flex: none; width: 50px; height: 30px; cursor: pointer; appearance: none; border-radius: 999px;
