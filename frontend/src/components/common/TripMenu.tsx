@@ -122,7 +122,7 @@ export function TripMenu({ current, trips: hasTrips, links, onPick, onDelete, on
           <form className="mt-2 grid shrink-0 grid-cols-2 gap-2" onSubmit={(e) => { e.preventDefault(); if (ready) leave(() => onPick(title.trim(), dated ? period : undefined)) }}>
             <input autoFocus className="field col-span-2 min-h-11" placeholder="예: 부산 여행" aria-label="새 여행 이름" maxLength={36}
               value={title} onChange={(e) => setTitle(e.target.value)} />
-            <div className="col-span-2 mt-1 [&_input]:px-2"><PeriodFields value={period} onChange={setPeriod} /></div>
+            <div className="col-span-2 mt-1"><PeriodFields value={period} onChange={setPeriod} /></div>
             <p className="sub col-span-2 m-0 text-[13px]">날짜를 아직 안 정했으면 비워 두세요.</p>
             <button type="button" className="btn" onClick={() => { setNaming(false); setTitle(''); setPeriod({ start: '', end: '' }) }}>취소</button>
             <button className="btn-main" disabled={!ready}>만들기</button>

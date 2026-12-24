@@ -4,12 +4,11 @@ import { BookingCard } from '../components/bookings/BookingCard'
 import { PeriodFields } from '../components/bookings/PeriodFields'
 import { BackLink, BottomBar, Busy, ErrorState, Spinner, WaitButton, type Page } from '../components/common/ui'
 import { accountEmail, gmailExpiresAt, googleRedirect, resumeBookings } from '../services/googleAuth'
+import { monthDay } from '../services/calendar'
 import { personal } from '../services/session'
 import { ApiError, createTrip, getBookings, type OnboardingTrip } from '../services/api'
 import { loadPeriod, periodError, savePeriod, type TripPeriod } from '../services/tripPeriod'
 import type { BookingRecord } from '../types/records'
-
-const day = (ymd: string) => `${+ymd.slice(5, 7)}월 ${+ymd.slice(8, 10)}일`
 
 /** 예약 확인(#113). Gmail 예약 메일에서 읽은 카드를 고른다. 서버가 없으면 예제로 대신하지 않고 오류를 보인다 */
 export function BookingsPage({ go, onCreate, onAdd, legacyId }: { legacyId?: string; onAdd?: () => void; onCreate: (t: OnboardingTrip) => void; go: (p: Page) => void }) {
@@ -123,7 +122,7 @@ export function BookingsPage({ go, onCreate, onAdd, legacyId }: { legacyId?: str
     <>
       <BackLink onClick={() => go('chat')}>루티</BackLink>
       <h1>{data.cards.length ? '여행에 넣을 예약을 골라 주세요' : '이 기간의 예약을 찾지 못했어요'}</h1>
-      {period && <p className="flex flex-wrap items-center gap-x-2 text-sub"><span className="tabular-nums">{day(period.start)} – {day(period.end)}</span>
+      {period && <p className="flex flex-wrap items-center gap-x-2 text-sub"><span className="tabular-nums">{monthDay(period.start)} – {monthDay(period.end)}</span>
         <button type="button" className="link" onClick={() => { setDraft(period); setPeriod(null) }}>기간 바꾸기</button></p>}
       {personal && <p className="text-[13px] break-all text-sub">{accountEmail()}</p>}
       {legacyId && <p className="box text-sm">예전에 만든 여행에는 일정이 저장돼 있지 않아요. 예약을 다시 고르면 새 여행을 만들고, 예전 여행은 그대로 둬요.</p>}

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { clearPeriod, loadPeriod, periodError, periodQuery, savePeriod } from './tripPeriod'
+import { clearPeriod, loadPeriod, periodError, periodQuery, pickPeriod, savePeriod } from './tripPeriod'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -22,6 +22,15 @@ describe('여행 기간', () => {
     clearPeriod()
     expect(loadPeriod()).toBeNull()
     expect(periodQuery()).toBe('')
+  })
+
+  it('달력에서 가는 날과 오는 날을 이어서 고른다', () => {
+    const start = pickPeriod({ start: '', end: '' }, '2027-01-15')
+    expect(start).toEqual({ start: '2027-01-15', end: '' })
+    expect(pickPeriod(start, '2027-01-17')).toEqual({ start: '2027-01-15', end: '2027-01-17' })
+    expect(pickPeriod(start, '2027-01-15')).toEqual({ start: '2027-01-15', end: '2027-01-15' }) // 당일
+    expect(pickPeriod(start, '2027-01-10')).toEqual({ start: '2027-01-10', end: '' }) // 앞을 누르면 가는 날을 바꾼다
+    expect(pickPeriod({ start: '2027-01-15', end: '2027-01-17' }, '2027-01-20')).toEqual({ start: '2027-01-20', end: '' })
   })
 
   it('예약 목록 조회 검색어', () => {
