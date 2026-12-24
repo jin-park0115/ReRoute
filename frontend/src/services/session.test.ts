@@ -178,6 +178,23 @@ describe('개인 여행 세션', () => {
     expect(memory.has('reroute.active.custom.' + apiUrl)).toBe(false)
   })
 
+  it.each(['getTrip', 'resetTrip'] as const)('기기에 적어 둔 예제 여행이 없어졌으면 %s가 새 예제를 연다', async (open) => {
+    const key = 'reroute.google.' + authUrl + '.A.S1'
+    memory.set(key, 'gone')
+    const example = { instance_id: 'fresh', scenario_id: 'S1' }
+    const network = vi.fn().mockResolvedValueOnce(result(identity('A')))
+      .mockResolvedValueOnce(result({ detail: '삭제한 여행이에요.' }, 404))
+      .mockResolvedValueOnce(result(example))
+    vi.stubGlobal('fetch', network)
+    vi.stubGlobal('localStorage', { ...localStorage, removeItem: (k: string) => memory.delete(k) })
+    const api = await import('./api')
+    expect(await api[open]('S1')).toEqual(example)
+    expect(network.mock.calls[1][1].headers['X-Trip-Id']).toBe('gone')
+    expect(network.mock.calls[2][0]).toBe(apiUrl + '/reset')
+    expect(network.mock.calls[2][1].headers).not.toHaveProperty('X-Trip-Id')
+    expect(memory.get(key)).toBe('fresh')
+  })
+
   it('첫 요청을 합치고 브라우저를 다시 열면 같은 여행에서 시작한다', async () => {
     const network = vi.fn(async (url: string, init: RequestInit) => {
       if (url === authUrl + '/auth/v1/token?grant_type=refresh_token') return result(identity('A'))
