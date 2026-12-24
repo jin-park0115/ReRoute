@@ -587,7 +587,7 @@ def _apply(state: TripState, provenance: dict, s: Suggestion, now: datetime) -> 
         if getattr(item, "place_id", None):  # 더는 추천에서 고른 그 장소가 아니다. item.kakao는 지난 대화를 저장할 때 가리려고 남긴다
             if kakao_named(item):  # 카카오가 준 이름은 옮긴 곳에 맞지 않고 저장할 수도 없다
                 item.name = CATEGORY_LABELS.get(getattr(item, "place_category", None), "장소")
-            for name in ("place_id", "place_near", "opens", "closes"):
+            for name in ("place_id", "place_near", "place_query", "opens", "closes"):
                 if hasattr(item, name):
                     delattr(item, name)
         _log(copy, item, before)

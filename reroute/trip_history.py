@@ -86,6 +86,7 @@ ITEM_FIELDS = {
     "place_id",
     "place_category",
     "place_near",
+    "place_query",
     "added_by",
     "flight",
     "depart",
@@ -123,11 +124,19 @@ def clean(text: str) -> str:
     return "(민감 정보 가림)" if _SECRET.search(text) else mask(text)
 
 
+def _kakao_name(item) -> str | None:
+    """저장하지 않을 카카오 이름. 사용자나 메일이 붙인 일정 이름에 들어 있는 말이면 그쪽 글자라 가리지 않는다."""
+    name = (getattr(item, "kakao", None) or {}).get("name")
+    return name if name and (kakao_named(item) or name not in item.display_name) else None
+
+
 def _without_kakao(text, items):
     """카카오가 준 이름·주소는 저장하지 않는다. 사용자가 직접 쓴 다른 글자는 그대로 둔다."""
     for item in items:
         if text and (live := getattr(item, "kakao", None)):
-            text = text.replace(live["location"], "").replace(live["name"], saved_label(item.place_category))
+            text = text.replace(live["location"], "")
+            if name := _kakao_name(item):
+                text = text.replace(name, saved_label(getattr(item, "place_category", None)))
     return text or None
 
 
@@ -405,8 +414,8 @@ class Itinerary(BaseModel, extra="forbid"):
         log = getattr(state, "schedule_log", [])
         for entry in log:
             own = next((i for i in state.items if i.id == entry.get("item_id")), None)
-            live = getattr(own, "kakao", None) or {}
-            row = {k: clean(saved_label(getattr(own, "place_category", None)) if v == live.get("name") else v)
+            live = _kakao_name(own)
+            row = {k: clean(saved_label(getattr(own, "place_category", None)) if v == live else v)
                    if k in ("before_name", "after_name") and v else v
                    for k, v in entry.items() if k != "before_place"}
             # 마지막 변경만 복원 가능하다. 종료한 여행에는 이전 위치를 남기지 않는다.

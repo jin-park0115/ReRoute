@@ -66,7 +66,7 @@ async function send<T>(path: string, init?: RequestInit, ms = 15000, scope = act
   if (path === '/trip' && mail && body.gmail_monitor?.error === 'reconnect') forgetGmail()
   const revision = res.headers?.get?.('X-Trip-Revision')
   const id = body.instance_id ?? body.trip?.instance_id ?? scope?.id
-  if (secure && id && path !== '/trip/locations' && revision != null && (init?.method || path === '/trip')) {
+  if (secure && id && path !== '/trip/locations' && path !== '/places/search' && revision != null && (init?.method || path === '/trip')) {
     revisions.set(id, Number(revision))
   }
   return { held: res.status === 409, body: body as T }
@@ -213,6 +213,7 @@ export function mergeTrip(run: Run, pos: number, trip: ServerTrip, serverSchedul
   // 되돌린 작업은 짝으로 지우고, 항목별로 남은 장소와 시각 변경을 각각 비교한다.
   const edited = new Map<string, ServerTrip['schedule_log']>()
   for (const entry of trip.schedule_log) {
+    if (entry.before === entry.after && !entry.before_name) continue // 장소만 정한 것
     const entries = edited.get(entry.item_id) ?? []
     if (entry.undo) entries.pop()
     else entries.push(entry)
@@ -509,8 +510,19 @@ export const setOption = async (name: OptionName, value: unknown) =>
 export const finishOnboarding = (options?: Traveler) => call<OnboardingTrip>('/onboarding/done', postBody({ options }))
 export const followCommon = (name: string) => call<OnboardingTrip>('/options/' + name, { method: 'DELETE' })
 /** 직접 추가(#167). at은 여행지 시각(2027-05-25T10:00) */
-export const addItem = (name: string, at: string, place_id?: string, near?: string) =>
-  call<{ message: string; trip: OnboardingTrip }>('/items', postBody(place_id ? { name, at, place_id, ...(near && { near }) } : { name, at }))
+/** near는 추천받을 때 쓴 지역, query는 직접 찾은 장소를 찾은 말, category는 고른 종류 */
+export const addItem = (name: string, at: string, more: { place_id?: string; near?: string; query?: string; category?: PlaceCategory } = {}) =>
+  call<{ message: string; trip: OnboardingTrip }>('/items', postBody({ name, at, ...more }))
+/** 직접 찾은 장소. query는 이 곳을 찾은 말로, 여행 기록에는 장소 ID와 이 말만 남는다 */
+export interface Spot { id: string; name: string; address: string; query: string }
+/** 이름이나 주소로 장소 찾기. 여행 지역에서 먼저 찾고 없으면 전국에서 찾는다. area는 찾은 지역(전국이면 빈 글자) */
+export async function searchPlaces(query: string, nationwide = false) {
+  const res = await call<{ places: Omit<Spot, 'query'>[]; query: string; area: string }>('/places/search', postBody({ query, nationwide }))
+  return { area: res.area, places: res.places.map((p): Spot => ({ ...p, query: res.query })) }
+}
+/** 장소 없이 넣은 일정에 장소를 정한다 */
+export const setItemPlace = (id: string, spot: Spot) =>
+  call<{ message: string; trip: OnboardingTrip }>(`/items/${encodeURIComponent(id)}/place`, postBody({ place_id: spot.id, query: spot.query }))
 /** 장소 추천(#297). at은 YYYY-MM-DDTHH:MM, 종류를 안 고르면 category 없이. near는 직접 쓴 지역 */
 export const getPlaceRecommendations = (at: string, category?: PlaceCategory, near?: string) =>
   call<PlaceRecommendations>('/places/recommendations?' + new URLSearchParams({ at, ...(category && { category }), ...(near && { near }) }))

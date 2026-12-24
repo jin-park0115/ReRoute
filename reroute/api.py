@@ -26,7 +26,7 @@ from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from langsmith import tracing_context
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 
 from reroute import (
     alerts,
@@ -1446,9 +1446,9 @@ def review_changes(request: Request, body: ReviewIn, demo_key: str | None = Demo
 @app.get("/trip")
 def get_trip(request: Request, demo_key: str | None = DemoKey) -> dict:
     with _session(request, demo_key) as s:
-        if place_search.enabled() and not s.get("finished_at") and not s.get("places_relived"):
-            s["places_relived"] = True  # 여행을 다시 열 때 한 번만 묻는다
-            place_search.relive(s["state"])
+        if place_search.enabled() and not s.get("finished_at") and monotonic() >= s.get("places_relive_at", 0):
+            # 여행을 다시 열 때 한 번만 묻는다. 지도에 연결하지 못했을 때만 10분 뒤 다시 묻는다
+            s["places_relive_at"] = monotonic() + 600 if place_search.relive(s["state"]) else float("inf")
         data = _trip(s)
         if "gmail_monitor" in data:
             error = getattr(request.state, "gmail_error", None)
@@ -2562,11 +2562,50 @@ def _chat_option(s, name, value):
     return text, 200
 
 
+def _place_words(text: str) -> str:
+    """카카오로 보내고 여행 기록에 남기는 말이라 전화번호·메일 주소·긴 숫자·비밀번호는 받지 않는다.
+    메일 원문과 달리 사용자가 직접 찾는 말이라 'Guesthouse'나 '이름 없는 카페' 같은 가게 이름은 막지 않는다."""
+    text = " ".join(text.split())
+    if re.search(r"\d{2,4}[ .-]\d{3,4}[ .-]\d{4}|\d{8,}|\S@\S", text) or trip_history._SECRET.search(text):
+        raise ValueError("장소 이름이나 주소로 찾아 주세요.")
+    return text
+
+
+PlaceWords = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80), AfterValidator(_place_words)]
+
+
+class PlaceSearchIn(BaseModel, extra="forbid"):
+    query: PlaceWords
+    nationwide: bool = False
+
+
+class PlaceIn(BaseModel, extra="forbid"):
+    """/places/search 결과에서 고른 곳. query는 그 결과를 찾은 말이다."""
+    place_id: str
+    query: PlaceWords
+
+
+PlaceKind = Literal["history", "art", "cafe", "food", "activity", "shopping", "sea", "nature"]
+
+
 class ItemIn(BaseModel):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)]
     at: datetime  # 시간대가 없으면 여행지 시각으로 본다
     place_id: str | None = None  # 추천(#297)에서 고른 장소. 이름 대신 후보의 이름·위치·머무는 시간을 쓴다
     near: Annotated[str, StringConstraints(strip_whitespace=True, max_length=40)] | None = None  # 추천받을 때 쓴 지역
+    query: PlaceWords | None = None  # 직접 찾은 장소면 찾은 말. 이름은 사용자가 쓴 그대로 둔다
+    category: PlaceKind | None = None  # 고른 종류. 이름이 '우진해장국'이어도 목록에 식당으로 보인다
+
+
+SPOT_GONE = "장소를 다시 찾아 주세요."
+
+
+def _spot_fields(place_id: str, query: str) -> dict | None:
+    """직접 찾아 고른 곳을 일정에 붙일 값. 여행 기록에는 장소 ID와 찾은 말만 남는다(trip_history)."""
+    if not (place := place_search.spot(place_id, query)):
+        return None
+    return {"location": place["location"], "place_id": place["id"], "place_query": query, "coords": place["coords"],
+            "place_coords": place["coords"], "kakao": {"name": place["name"], "location": place["location"]}}
 
 
 @app.post("/items")
@@ -2574,8 +2613,12 @@ def post_items(request: Request, body: ItemIn, demo_key: str | None = DemoKey) -
     """사용자가 정한 일정을 직접 추가한다(#167). 겹침·지난 시각 검사는 챗봇과 같은 add_item. 모델 호출 0회."""
     with _session(request, demo_key) as s:
         at = body.at if body.at.tzinfo else body.at.replace(tzinfo=ZoneInfo(s["state"].tz))
-        fields = {"name": body.name, "at": at.isoformat()}
-        if body.place_id:
+        fields = {"name": body.name, "at": at.isoformat(), "place_category": body.category}
+        if body.place_id and body.query:
+            if (found := _spot_fields(body.place_id, body.query)) is None:
+                return JSONResponse({"error": SPOT_GONE}, status_code=400)
+            fields |= found
+        elif body.place_id:
             live = body.place_id.startswith("KAKAO-")
             place = (place_search.find(body.place_id) if live
                      else None if s["scenario_id"] == "custom"  # 실제 여행에 가상 가게를 넣지 않는다
@@ -2614,9 +2657,39 @@ def post_items(request: Request, body: ItemIn, demo_key: str | None = DemoKey) -
         return JSONResponse({"message": message, "trip": _trip(s)})
 
 
+@app.post("/items/{item_id}/place")
+def post_item_place(request: Request, item_id: str, body: PlaceIn, demo_key: str | None = DemoKey) -> JSONResponse:
+    """장소 없이 넣은 일정에 장소를 정한다. 지도·날씨·택시가 이 위치를 쓴다."""
+    with _session(request, demo_key) as s:
+        if (fields := _spot_fields(body.place_id, body.query)) is None:
+            return JSONResponse({"error": SPOT_GONE}, status_code=400)
+        item = next((i for i in s["state"].items if i.id == item_id), None)
+        if item and place_recommendations.kakao_named(item):  # 다시 찾지 못한 추천 장소의 저장용 이름은 새 장소에 맞지 않는다
+            fields["name"] = body.query
+        r = schedule.set_place(s["state"], item_id, fields)
+        if not r.ok:
+            return JSONResponse({"error": r.message}, status_code=400)
+        before, s["state"] = s["state"], r.state
+        _touch(s, before)
+        return JSONResponse({"message": "\n".join([r.message, *_after_change(s, before)]), "trip": _trip(s)})
+
+
+@app.post("/places/search")
+def search_places(request: Request, body: PlaceSearchIn, demo_key: str | None = DemoKey) -> dict:
+    """직접 추가할 장소를 이름이나 주소로 찾는다. 집 주소를 쓸 수도 있어 주소(URL)에 싣지 않는다."""
+    with _session(request, demo_key) as s:
+        area = "" if body.nationwide else map_places.region_of(s)
+    if not place_search.enabled():
+        raise HTTPException(503, "지금은 장소를 찾을 수 없어요.")
+    try:  # 김포·인천은 공항이 있는 곳일 뿐이고 해외는 카카오에 없다. 전국에서 찾는다
+        return place_search.search(body.query, area if area in ("제주", "제주시", "서귀포", "서울", "부산") else "")
+    except place_search.Unavailable:
+        raise HTTPException(503, "지금은 장소를 찾을 수 없어요.") from None
+
+
 @app.get("/places/recommendations")
 def get_place_recommendations(request: Request, at: datetime,
-                              category: Literal["history", "art", "cafe", "food", "activity", "shopping", "sea", "nature"] | None = None,
+                              category: PlaceKind | None = None,
                               near: Annotated[str, StringConstraints(strip_whitespace=True, max_length=40)] | None = None,
                               demo_key: str | None = DemoKey) -> dict:
     """취향에 맞는 장소 최대 3곳(#297). 지도 키가 있으면 실제로 검색하고, 없으면 예제 여행만 시연 목록을 쓴다. 모델 호출은 없다."""

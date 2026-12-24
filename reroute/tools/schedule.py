@@ -306,6 +306,28 @@ def remove_item(state: TripState, item_id: str) -> Result:
     return Result(True, f"{name} 일정을 지웠어요.", copy)
 
 
+def set_place(state: TripState, item_id: str, fields: dict[str, Any]) -> Result:
+    """장소가 없는 사용자 일정에 고른 장소(fields)를 붙인다. 시각은 그대로라 겹침은 다시 보지 않는다."""
+    item = next((i for i in state.items if i.id == item_id and i.status != "cancelled"), None)
+    if item is None:
+        return Result(False, "여행에 없는 일정이에요.")
+    name = item.display_name
+    if item.type not in EDITABLE:
+        return Result(False, f"{name}은(는) 실제 예약이라 여기서 장소를 정할 수 없어요.", vendor=True)
+    if getattr(item, "coords", None):
+        return Result(False, f"{name}은(는) 이미 장소가 있어요.")
+    copy = state.model_copy(deep=True)
+    target = next(i for i in copy.items if i.id == item_id)
+    # 날씨 지역과 이동 시간은 장소를 모를 때 정한 값이라 새 장소로 다시 본다
+    for key, value in {**fields, "weather_area": None, "relocated": False, "revision": item.revision + 1}.items():
+        setattr(target, key, value)
+    for leg in copy.legs:
+        if item_id in (leg.get("from"), leg.get("to")):
+            leg["travel_min"] = None
+    copy.schedule_log = [*getattr(copy, "schedule_log", []), {"item_id": item_id, "before": item.at, "after": item.at}]
+    return Result(True, f"{name}의 장소를 정했어요.", copy)
+
+
 def add_item(state: TripState, fields: dict[str, Any], now: datetime) -> Result:
     """fields: name, at(ISO), duration_min(기본 60), opens·closes(선택). 새 id는 USR-n."""
     if not fields.get("name") or not fields.get("at"):
@@ -322,7 +344,7 @@ def add_item(state: TripState, fields: dict[str, Any], now: datetime) -> Result:
     item = Item(id=f"USR-{n}", type="appointment", name=fields["name"], at=_local(fields["at"], state).isoformat(),
                 duration_min=fields.get("duration_min") or DEFAULT_MIN, location=fields.get("location"),
                 added_by="chat", **{k: fields[k] for k in ("opens", "closes", "place_id", "place_category", "place_near",
-                                                                "kakao", "coords", "place_coords") if fields.get(k)})
+                                                                "place_query", "kakao", "coords", "place_coords") if fields.get(k)})
     copy = state.model_copy(deep=True)
     copy.items.append(item)
     found = conflicts(copy, item, now)

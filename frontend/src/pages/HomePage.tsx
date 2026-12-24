@@ -38,7 +38,7 @@ function itemLine(i: Item, v: TripView, trip: Trip, base: string, missed: string
   if (i.status === 'cancelled') return null
   const t = v.impact?.new_times ?? {}
   const risk = v.openRisks.includes(i.id) || missed.includes(i.id)
-  const { icon, category } = itemKind(i.type, i.name)
+  const { icon, category } = itemKind(i.type, i.name, i.place_category)
   const tint = TINT[category]
   const warning = delayWarning(v, i)
   const at = i.at ?? i.pickup_at ?? i.checkin_until

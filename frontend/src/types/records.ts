@@ -91,7 +91,10 @@ export interface Item {
   chat_edited?: boolean // 화면에서만 붙인다: 시각을 바꾸거나 추가하거나 지운 일정(ServerTrip.schedule_log)
   schedule_change?: '장소 변경' | '시간 변경' | '장소·시간 변경'
   place_coords?: { latitude: number; longitude: number } | null
-  place_id?: string // 장소 추천에서 고른 곳. KAKAO-로 시작하면 카카오 장소 ID
+  place_id?: string // 추천이나 검색에서 고른 곳. KAKAO-로 시작하면 카카오 장소 ID, KAKAO-ADDR-는 주소로 찾은 곳
+  place_query?: string // 직접 찾은 장소를 찾은 말
+  place_category?: PlaceCategory // 넣을 때 고른 종류나 추천받은 종류
+  kakao?: { name: string; location: string } // 카카오가 준 이름·주소. 저장하지 않고 여행을 열 때마다 다시 찾는다
 }
 
 export interface Proposal { source_event_id?: string; proposal_id: string; alternative_id: string; status: ProposalStatus }
