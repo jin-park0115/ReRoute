@@ -458,7 +458,11 @@ async function loadTrip(scenario: string, reset: boolean): Promise<OnboardingTri
   const seq = ++lastOpen
   const open = (scope: Scope) => fetchTrip(scope, reset, seq)
   if (scenario === active?.scenario && active.id) return open(active)
-  return withTripScope(scenario, open)
+  // 기기에 적어 둔 예제 여행이 다른 기기에서 지워졌거나 만료됐으면 새 예제를 연다
+  return withTripScope(scenario, (scope) => open(scope).catch((e) => {
+    if (!scope.id || seq !== lastOpen || !(e instanceof ApiError) || ![404, 410].includes(e.status)) throw e
+    return open({ ...scope, id: undefined })
+  }))
 }
 
 async function fetchTrip(scope: Scope, reset: boolean, seq: number): Promise<OnboardingTrip> {
