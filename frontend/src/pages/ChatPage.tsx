@@ -6,7 +6,7 @@ import { FlightQuestions } from '../components/bookings/FlightQuestions'
 import { VendorReplies as GmailReplies } from '../components/bookings/VendorReplies'
 import { createPortal } from 'react-dom'
 import { askedAgain, ChatLog, UserBubble, hasTalk } from '../components/chat/ChatLog'
-import { chooseRoutie, myRoutie, Routie, ROUTIE_NAMES, type RoutieSheet } from '../components/chat/Routie'
+import { myRoutie, Routie, RoutiePicker } from '../components/chat/Routie'
 import { BottomBar, Busy, type PageProps } from '../components/common/ui'
 import { answerFlight, API_URL, ApiError, clearChat, confirmCard, controlSlack, getTrip, replayReply, resetTrip, reviewChanges, sendChat, type ChatResult, type OnboardingTrip } from '../services/api'
 import { ChangeReview } from '../components/ChangeReview'
@@ -46,7 +46,7 @@ export function ChatPage({ story, heard, onHeard, jump, onJumped, headerSlot, r,
   onRestartAsked: () => void
   onSlack?: (seen: { id?: string; status?: OnboardingTrip['slack'] }) => void // 다른 화면의 연결 표시에 쓴다
   needsLink?: boolean // 연결이 빠졌거나 끊겼다: 연결 아이콘에 점을 찍는다
-  onOpenTrip: (t: OnboardingTrip, from: OnboardingTrip) => void // 새 여행을 만들거나 다른 여행으로 바꿈
+  onOpenTrip: (t: OnboardingTrip, from: OnboardingTrip, made: boolean) => void // 새 여행을 만들거나(made) 다른 여행으로 바꿈
 }) {
   const [trip, setTrip] = useState<OnboardingTrip | null>(null)
   const [linked, setLinked] = useState(true)
@@ -188,9 +188,9 @@ export function ChatPage({ story, heard, onHeard, jump, onJumped, headerSlot, r,
         setReplies(0)
         show(selected)
       }
-      // 못 보낸 말은 이 화면에 남겨 다시 보낼 수 있게 하고, 온보딩은 다음에 열 때 뜬다
+      // 못 보낸 말은 이 화면에 남겨 다시 보낼 수 있게 하고, 온보딩은 다음에 열 때 뜬다(새 여행의 취향은 설정에서 고를 수 있다)
       if (suggestion && !await deliver(text, selected)) return
-      if (target) onOpenTrip(selected, trip)
+      if (target) onOpenTrip(selected, trip, typeof target === 'string')
     } catch (e) {
       setError(reason(e))
     } finally {
@@ -356,19 +356,7 @@ export function ChatPage({ story, heard, onHeard, jump, onJumped, headerSlot, r,
     <PlaceNames value={trip?.items.flatMap(i => i.name ?? []) ?? []}>
       <div className="fade-in">
         <h1 className="sr-only">루티</h1>
-        <dialog ref={picker} aria-label="루티 캐릭터 선택" className="fixed inset-0 m-auto w-[min(92vw,360px)] rounded-3xl bg-white p-5 text-ink shadow-xl backdrop:bg-black/40">
-          <h2 className="m-0 text-center">함께할 루티를 골라 주세요</h2>
-          <div className="my-3 grid grid-cols-4 gap-1">
-            {(Object.keys(ROUTIE_NAMES) as RoutieSheet[]).map(id => (
-              <button key={id} type="button" aria-label={ROUTIE_NAMES[id]} aria-pressed={sheet === id}
-                className="grid place-items-center rounded-xl py-2 aria-pressed:bg-chosen-bg aria-pressed:ring-2 aria-pressed:ring-primary"
-                onClick={() => { chooseRoutie(id); setSheet(id); picker.current?.close() }}>
-                <Routie sheet={id} size={56} still />
-              </button>
-            ))}
-          </div>
-          <button type="button" className="btn w-full" onClick={() => picker.current?.close()}>닫기</button>
-        </dialog>
+        <RoutiePicker ref={picker} sheet={sheet} onPick={setSheet} />
         <dialog ref={restarting} aria-labelledby="restart-title" className="fixed inset-0 m-auto w-[min(92vw,360px)] rounded-3xl bg-white p-5 text-ink shadow-xl backdrop:bg-black/40">
           <h2 id="restart-title" className="m-0">체험을 처음부터 다시 할까요?</h2>
           <p className="sub mt-2 text-sm">나눈 대화와 바꾼 일정이 지워지고 되돌릴 수 없어요.</p>

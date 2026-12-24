@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { BottomBar, WaitButton, type PageProps } from '../common/ui'
+import { RoutieRow } from './RoutieRow'
 import { clearChat, clearMemory, finishTrip, followCommon, saveCommon, saveOptions, type OnboardingTrip } from '../../services/api'
 import { changedOptions, type Traveler } from '../../services/onboarding'
 
@@ -94,6 +95,7 @@ export function TravelMemory({ trip, go, onSaved }: {
 
   return <>
     <h1 className="mb-4">여행 설정</h1>
+    <RoutieRow />
     <fieldset disabled={busy} className="min-w-0 space-y-4">
       {!trip.expires_at && <div className="flex rounded-2xl bg-chip p-1">
         {['이번 여행', '모든 여행'].map((text, i) =>

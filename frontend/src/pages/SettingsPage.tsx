@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { BottomBar, Busy, ErrorState, WaitButton, type PageProps } from '../components/common/ui'
 import { Choice, Field, Toggle } from '../components/settings/controls'
+import { RoutieRow } from '../components/settings/RoutieRow'
 import { TravelMemory } from '../components/settings/TravelMemory'
 import { API_URL, finishOnboarding, saveOptions, setOption, type OnboardingTrip } from '../services/api'
 import { changedOptions, type Traveler } from '../services/onboarding'
@@ -115,6 +116,7 @@ function SettingsForm({ r, trip, go, toast, server, onSaved }: Props & { server:
   return (
     <>
       <h1 className="mb-4">여행 설정</h1>
+      <RoutieRow />
       {server && <a className="link inline-flex min-h-11 items-center" href="?view=onboarding">여행 취향 다시 고르기</a>}
       {!server && <p className="sub">바꾸기 전에 추천이 어떻게 달라지는지 먼저 보여 드려요.</p>}
       {now && (

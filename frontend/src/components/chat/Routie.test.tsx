@@ -1,6 +1,7 @@
 // 루티 캐릭터: 시트에서 알맞은 칸을 잘라 보여 주는지(움직임은 브라우저에서 확인)
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { RoutieRow } from '../settings/RoutieRow'
 import { chooseRoutie, myRoutie, Routie } from './Routie'
 
 const style = (html: string) => html.match(/style="([^"]*)"/)![1]
@@ -42,6 +43,14 @@ describe('고른 루티(#167)', () => {
     expect(myRoutie()).toBe('puppy')
     browser('?routie=cloud', { routie: 'puppy' })
     expect(myRoutie()).toBe('cloud')
+  })
+  it('설정에서도 지금 고른 루티를 보여 주고 바꿀 수 있다', () => {
+    browser('', { routie: 'puppy' })
+    const html = renderToStaticMarkup(<RoutieRow />)
+    expect(html).toContain('루티 바꾸기')
+    expect(html).toContain('지금은 강아지')
+    expect(html).toMatch(/aria-label="강아지" aria-pressed="true"/)
+    expect(html.match(/aria-pressed="false"/g)).toHaveLength(3)
   })
   it('모르는 값이거나 저장소가 막혀 있으면 아기새', () => {
     browser('?routie=toString', { routie: 'dragon' })

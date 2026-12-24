@@ -17,6 +17,7 @@ const ICON: Record<string, LucideIcon> = {
 interface Props {
   r: Pick<Replay, 'openChat'>
   base: Traveler // 고르기 전 설정
+  again?: boolean // 온보딩을 했던 계정의 새 여행: 이 여행의 취향만 고르고 루티는 다시 묻지 않는다
   onBack?: () => void // 첫 화면에서 나가기. 돌아갈 여행이 없으면 버튼을 그리지 않는다
   onDone: (saved: OnboardingTrip | null) => void // 저장한 여행. 저장하지 않고 시작하면 null
 }
@@ -50,9 +51,9 @@ export function InterestCards({ picked, onChange }: { picked: PlaceCategory[]; o
   )
 }
 
-/** 계정에서 처음 한 번(#167): 취향 2화면 → 관심사 → 성향 카드 → 루티 고르기. 마지막에 루티를 만나러 갈 때 한 번에 저장한다.
+/** 처음(#167): 취향 2화면 → 관심사 → 성향 카드 → 루티 고르기. 새 여행(again)은 성향 카드에서 끝난다. 마지막에 한 번에 저장한다.
  *  여행 기간은 여행마다 달라서 새 여행을 만들 때 묻는다(TripMenu) */
-export function OnboardingPage({ r, base, onBack, onDone }: Props) {
+export function OnboardingPage({ r, base, again, onBack, onDone }: Props) {
   const [step, setStep] = useState(0)
   const [picked, setPicked] = useState<string[]>([])
   const [interests, setInterests] = useState<PlaceCategory[]>([])
@@ -87,6 +88,18 @@ export function OnboardingPage({ r, base, onBack, onDone }: Props) {
   )
   const foot = 'sticky bottom-0 mt-auto bg-white pt-3 pb-[calc(20px+env(safe-area-inset-bottom))]'
 
+  const finish = (
+    <>
+      {state === 'failed' && (
+        <div role="alert" className="mb-3 text-center text-sm">
+          <p className="text-warn">고른 취향을 저장하지 못했어요. 다시 눌러 주세요.</p>
+          <button type="button" className="link" onClick={() => { chooseRoutie(sheet); onDone(null) }}>저장하지 않고 시작하기</button>
+        </div>
+      )}
+      <WaitButton className="primary" busy={state === 'saving'} onClick={save}>{state === 'saving' ? '저장하고 있어요' : again ? '이 취향으로 시작하기' : '루티 만나러 가기'}</WaitButton>
+    </>
+  )
+
   if (step > STEPS) {
     return (
       <div key="routie" className="fade-in flex min-h-dvh flex-col pt-3">
@@ -106,13 +119,7 @@ export function OnboardingPage({ r, base, onBack, onDone }: Props) {
           })}
         </div>
         <div className={foot}>
-          {state === 'failed' && (
-            <div role="alert" className="mb-3 text-center text-sm">
-              <p className="text-warn">고른 취향을 저장하지 못했어요. 다시 눌러 주세요.</p>
-              <button type="button" className="link" onClick={() => { chooseRoutie(sheet); onDone(null) }}>저장하지 않고 시작하기</button>
-            </div>
-          )}
-          <WaitButton className="primary" busy={state === 'saving'} onClick={save}>{state === 'saving' ? '저장하고 있어요' : '루티 만나러 가기'}</WaitButton>
+          {finish}
         </div>
       </div>
     )
@@ -131,11 +138,11 @@ export function OnboardingPage({ r, base, onBack, onDone }: Props) {
             {type.axes.map((a) => <span key={a} className="rounded-full bg-chosen-bg px-4 py-2 text-sm font-semibold text-chosen">{a}</span>)}
           </div>
           <p className="mx-auto mt-6 max-w-[300px] break-keep">{type.line}</p>
-          {guessed && <p className="sub mt-4">고르지 않은 항목은 가장 무난하게 봤어요. 설정에서 언제든 바꿀 수 있어요.</p>}
+          {guessed && <p className="sub mt-4">고르지 않은 항목은 {again ? '평소 취향을 그대로 써요' : '가장 무난하게 봤어요'}. 설정에서 언제든 바꿀 수 있어요.</p>}
         </section>
         <div className={foot}>
-          <button type="button" className="primary" onClick={() => move(step + 1)}>함께할 루티 고르기</button>
-          <button type="button" className="link mt-1 min-h-11 w-full text-center" onClick={() => move(0)}>다시 고르기</button>
+          {again ? finish : <button type="button" className="primary" onClick={() => move(step + 1)}>함께할 루티 고르기</button>}
+          <button type="button" className="link mt-1 min-h-11 w-full text-center" disabled={state === 'saving'} onClick={() => move(0)}>다시 고르기</button>
         </div>
       </div>
     )
@@ -155,7 +162,7 @@ export function OnboardingPage({ r, base, onBack, onDone }: Props) {
         }}>건너뛰기</button>
       </div>
       <h1>{screen?.title ?? '뭐 할 때 제일 즐거워요?'}</h1>
-      <p className="sub">마음에 드는 걸 모두 골라 주세요. 나중에 바꿀 수 있어요.</p>
+      <p className="sub">{again ? '이번 여행의 취향이에요. 건너뛰면 평소 취향을 써요.' : '마음에 드는 걸 모두 골라 주세요. 나중에 바꿀 수 있어요.'}</p>
       {screen ? <div className="mt-2 mb-4">
         {[...new Set(screen.cards.map((c) => c.group))].map((group) => (
           <section key={group} role="group" aria-labelledby={`taste-${group}`} className="mt-7">
