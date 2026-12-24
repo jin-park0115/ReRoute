@@ -112,10 +112,7 @@ export function ChatPage({ story, heard, onHeard, jump, onJumped, headerSlot, r,
       check()
       if (!below()) { follow.current = true; setUnread(false) } else if (up) follow.current = false
     }
-    const resize = new ResizeObserver(() => {
-      marker.style.height = 'max(0px, calc(' + footer.offsetHeight + 'px - 176px - env(safe-area-inset-bottom, 0px)))'
-      check()
-    })
+    const resize = new ResizeObserver(check)
     resize.observe(footer)
     const log = marker.parentElement?.querySelector('[role=log]')
     if (log) resize.observe(log)
@@ -446,7 +443,7 @@ export function ChatPage({ story, heard, onHeard, jump, onJumped, headerSlot, r,
           </div>
         )}
 
-        <div ref={end} className="h-12 scroll-mb-[calc(200px+env(safe-area-inset-bottom))]" />
+        <div ref={end} className="scroll-mb-[calc(var(--bar)+24px)]" />
       </div>
       <BottomBar page="chat" go={go} cta={API_URL && !trip?.expires_at && (
         <>

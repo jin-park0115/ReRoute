@@ -309,7 +309,7 @@ function ReplayHome({ startOnboarding }: { startOnboarding: boolean }) {
   return (
     <RoutieNews value={{ mark: call ? call.urgent ? 'urgent' : 'new' : undefined,
       bubble: call && flash && <RoutieCall key={call.key} call={call} onOpen={() => { setJump(call.urgent); go('chat') }} /> }}>
-    <main className="mx-auto min-h-dvh max-w-[440px] bg-white px-[21px] pb-[calc(184px+env(safe-area-inset-bottom))] min-[600px]:shadow-[0_0_40px_#16252b0f] max-[370px]:px-3.5">
+    <main className="mx-auto min-h-dvh max-w-[440px] bg-white px-[21px] pb-[max(184px+env(safe-area-inset-bottom),var(--bar,0px)+24px)] min-[600px]:shadow-[0_0_40px_#16252b0f] max-[370px]:px-3.5">
       <p role="status" className="sr-only">{call && page !== 'chat' && `루티 소식. ${call.say.join(' ')}`}</p>
       {demo && <DemoPanel r={r} />}
       <Header actionRef={setHeaderSlot} onHome={() => go('home')} onMenu={() => setMenu(true)}
