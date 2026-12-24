@@ -55,9 +55,6 @@ describe('개인 여행 세션', () => {
     await api.finishOnboarding(options)
     await api.saveOptions({ buffer_min: 15 })
     await api.followCommon('buffer_min')
-    network.mockResolvedValueOnce(result(trip))
-    await api.finishOnboarding(options, { start: '2027-01-15', end: '2027-01-17' })
-    expect(JSON.parse(network.mock.calls[5][1].body)).toEqual({ options, start: '2027-01-15', end: '2027-01-17' })
     expect(network.mock.calls[2][0]).toBe(apiUrl + '/onboarding/done')
     expect(JSON.parse(network.mock.calls[2][1].body)).toEqual({ options })
     expect(network.mock.calls[3][0]).toBe(apiUrl + '/options')
@@ -86,6 +83,31 @@ describe('개인 여행 세션', () => {
     expect(network).toHaveBeenCalledTimes(4)
     expect(network.mock.calls[3][1].headers).toMatchObject({ 'X-Trip-Id': 'japan', 'X-Trip-Revision': '3' })
     expect(JSON.parse(network.mock.calls[3][1].body)).toEqual({ text: '일본 일정', request_id: 'new' })
+  })
+
+  it('새 여행은 이름과 기간을 함께 보내고, 기간 없이 만들면 지난 여행의 기간을 지운다', async () => {
+    const store = {
+      getItem: (k: string) => memory.get(k) ?? null,
+      setItem: (k: string, v: string) => memory.set(k, v),
+      removeItem: (k: string) => memory.delete(k),
+    }
+    vi.stubGlobal('sessionStorage', store)
+    vi.stubGlobal('localStorage', store)
+    const made = (id: string) => result({ instance_id: id, scenario_id: 'custom' })
+    const network = vi.fn().mockResolvedValueOnce(result(identity('A')))
+      .mockResolvedValueOnce(result({ instance_id: 'jeju', scenario_id: 'S1' })).mockResolvedValueOnce(made('busan')).mockResolvedValueOnce(made('gangneung'))
+    vi.stubGlobal('fetch', network)
+    const api = await import('./api')
+    const { loadPeriod } = await import('./tripPeriod')
+    const period = { start: '2027-01-15', end: '2027-01-17' }
+    await api.getTrip()
+    await api.chooseTrip('부산', period)
+    expect(network.mock.calls[2][0]).toBe(apiUrl + '/trips')
+    expect(JSON.parse(network.mock.calls[2][1].body)).toEqual({ title: '부산', ...period })
+    expect(loadPeriod()).toEqual(period)
+    await api.chooseTrip('강릉')
+    expect(JSON.parse(network.mock.calls[3][1].body)).toEqual({ title: '강릉' })
+    expect(loadPeriod()).toBeNull()
   })
 
   it('여행을 삭제하면 남은 진행 중 여행을 열고 삭제한 여행은 다시 찾지 않는다', async () => {

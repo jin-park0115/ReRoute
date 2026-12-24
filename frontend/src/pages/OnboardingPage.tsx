@@ -1,12 +1,10 @@
 import { ArrowLeft, ArrowLeftRight, Backpack, Bus, CarTaxiFront, Check, Coffee, Luggage, PiggyBank, Plane, Scale, Shuffle, Sparkles, Timer, TrainFront, Zap, type LucideIcon } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { PeriodFields } from '../components/bookings/PeriodFields'
 import { chooseRoutie, myRoutie, Routie, ROUTIE_NAMES, type RoutieSheet } from '../components/chat/Routie'
 import type { Replay } from '../hooks/useReplay'
 import { personal } from '../services/session'
 import { finishOnboarding, setOption, type OnboardingTrip } from '../services/api'
 import { GROUP_TITLES, INTERESTS, personality, pickedOptions, SCREENS, toggleCard, type OptionName, type Traveler } from '../services/onboarding'
-import { clearPeriod, periodError, savePeriod, type TripPeriod } from '../services/tripPeriod'
 import type { PlaceCategory } from '../types/records'
 import { PLACE_ICON } from './AddItemPage'
 import { WaitButton } from '../components/common/ui'
@@ -19,7 +17,6 @@ const ICON: Record<string, LucideIcon> = {
 interface Props {
   r: Pick<Replay, 'openChat'>
   base: Traveler // 고르기 전 설정
-  planned?: TripPeriod | null // 이 여행의 예약을 고를 때 이미 정한 기간. 지난 여행의 기간은 넘기지 않는다
   onBack?: () => void // 첫 화면에서 나가기. 돌아갈 여행이 없으면 버튼을 그리지 않는다
   onDone: (saved: OnboardingTrip | null) => void // 저장한 여행. 저장하지 않고 시작하면 null
 }
@@ -53,16 +50,15 @@ export function InterestCards({ picked, onChange }: { picked: PlaceCategory[]; o
   )
 }
 
-/** 새 여행마다(#167): 취향 2화면 → 관심사 → 성향 카드 → 루티 고르기 → 여행 기간. 마지막에 루티를 만나러 갈 때 한 번에 저장한다.
- *  여행 기간은 메일에서 예약을 고를 때 쓴다(그 기간의 예약만 '확실') */
-export function OnboardingPage({ r, base, planned, onBack, onDone }: Props) {
+/** 계정에서 처음 한 번(#167): 취향 2화면 → 관심사 → 성향 카드 → 루티 고르기. 마지막에 루티를 만나러 갈 때 한 번에 저장한다.
+ *  여행 기간은 여행마다 달라서 새 여행을 만들 때 묻는다(TripMenu) */
+export function OnboardingPage({ r, base, onBack, onDone }: Props) {
   const [step, setStep] = useState(0)
   const [picked, setPicked] = useState<string[]>([])
   const [interests, setInterests] = useState<PlaceCategory[]>([])
   useEffect(() => { window.scrollTo(0, 0) }, []) // 대화를 내려 보다 처음부터 다시 시작해도 첫 줄부터 보인다
   const [state, setState] = useState<'idle' | 'saving' | 'failed'>('idle')
   const [sheet, setSheet] = useState<RoutieSheet>(myRoutie)
-  const [period, setPeriod] = useState<TripPeriod>(planned ?? { start: '', end: '' })
   const screen = SCREENS[step] as (typeof SCREENS)[number] | undefined
   const move = (n: number) => {
     setState('idle')
@@ -70,15 +66,13 @@ export function OnboardingPage({ r, base, planned, onBack, onDone }: Props) {
     window.scrollTo(0, 0)
   }
 
-  async function save(withPeriod: boolean) {
+  async function save() {
     setState('saving')
-    if (withPeriod) savePeriod(period)
-    else clearPeriod()
     try {
       await r.openChat()
       const options = pickedOptions(picked, interests)
       if (!personal) for (const [name, value] of Object.entries(options)) await setOption(name as OptionName, value)
-      const saved = await finishOnboarding(personal ? options : undefined, withPeriod ? period : undefined)
+      const saved = await finishOnboarding(personal ? options : undefined)
       chooseRoutie(sheet)
       onDone(saved)
     } catch {
@@ -92,30 +86,6 @@ export function OnboardingPage({ r, base, planned, onBack, onDone }: Props) {
     </button>
   )
   const foot = 'sticky bottom-0 mt-auto bg-white pt-3 pb-[calc(20px+env(safe-area-inset-bottom))]'
-
-  if (step > STEPS + 1) {
-    const ready = periodError(period) === null
-    return (
-      <div key="period" className="fade-in flex min-h-dvh flex-col pt-3">
-        <div className="h-11">{back}</div>
-        <h1>언제 여행을 떠나요?</h1>
-        <p className="sub">Gmail을 연결하면 이 기간의 예약을 찾아 드려요. 나중에 바꿀 수 있어요.</p>
-        <div className="mt-6 mb-4"><PeriodFields value={period} onChange={setPeriod} /></div>
-        <div className={foot}>
-          {state === 'failed' && (
-            <div role="alert" className="mb-3 text-center text-sm">
-              <p className="text-warn">고른 취향을 저장하지 못했어요. 다시 눌러 주세요.</p>
-              <button type="button" className="link" onClick={() => { chooseRoutie(sheet); onDone(null) }}>저장하지 않고 시작하기</button>
-            </div>
-          )}
-          <WaitButton className="primary" busy={state === 'saving'} disabled={!ready} onClick={() => save(true)}>
-            {state === 'saving' ? '저장하고 있어요' : ready ? '루티 만나러 가기' : '여행 기간을 골라 주세요'}
-          </WaitButton>
-          <WaitButton className="link mt-1 min-h-11 w-full text-center" busy={state === 'saving'} onClick={() => save(false)}>아직 안 정했어요</WaitButton>
-        </div>
-      </div>
-    )
-  }
 
   if (step > STEPS) {
     return (
@@ -136,7 +106,13 @@ export function OnboardingPage({ r, base, planned, onBack, onDone }: Props) {
           })}
         </div>
         <div className={foot}>
-          <button type="button" className="primary" onClick={() => move(step + 1)}>다음 · 여행 기간 고르기</button>
+          {state === 'failed' && (
+            <div role="alert" className="mb-3 text-center text-sm">
+              <p className="text-warn">고른 취향을 저장하지 못했어요. 다시 눌러 주세요.</p>
+              <button type="button" className="link" onClick={() => { chooseRoutie(sheet); onDone(null) }}>저장하지 않고 시작하기</button>
+            </div>
+          )}
+          <WaitButton className="primary" busy={state === 'saving'} onClick={save}>{state === 'saving' ? '저장하고 있어요' : '루티 만나러 가기'}</WaitButton>
         </div>
       </div>
     )
@@ -179,7 +155,7 @@ export function OnboardingPage({ r, base, planned, onBack, onDone }: Props) {
         }}>건너뛰기</button>
       </div>
       <h1>{screen?.title ?? '뭐 할 때 제일 즐거워요?'}</h1>
-      <p className="sub">이번 여행에 쓸 취향이에요. 마음에 드는 걸 모두 골라 주세요</p>
+      <p className="sub">마음에 드는 걸 모두 골라 주세요. 나중에 바꿀 수 있어요.</p>
       {screen ? <div className="mt-2 mb-4">
         {[...new Set(screen.cards.map((c) => c.group))].map((group) => (
           <section key={group} role="group" aria-labelledby={`taste-${group}`} className="mt-7">

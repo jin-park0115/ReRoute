@@ -38,7 +38,7 @@ export function ChatPage({ story, heard, onHeard, jump, onJumped, headerSlot, r,
   onLinked?: () => void
   headerSlot: HTMLSpanElement | null
   onReselect: (id: string) => void
-  askBooking: boolean // 온보딩(#167)을 막 끝냄: 인사 뒤에 예약이 있는지 묻는다
+  askBooking: boolean // 온보딩(#167)을 막 끝냈거나 새 여행을 만듦: 인사 뒤에 예약이 있는지 묻는다
   onConnect: () => void // 예약이 있다고 답함: 읽어 올 곳 고르기
   onAdd: () => void // 예약이 없다고 답함: 직접 추가
   onRestart: (t: OnboardingTrip) => void

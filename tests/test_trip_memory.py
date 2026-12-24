@@ -131,6 +131,11 @@ def db(monkeypatch, gmail_inbox):
             return httpx.Response(201, json=[rows[uid]])
         if method == "GET" and "select" in params:
             assert params["user_id"] == f"eq.{owner}" and params["scenario_id"] == "neq.kac-monitor-v1"
+            if params["select"] == "memory":  # 온보딩을 끝낸 최근 여행
+                assert params["memory->>onboarded"] == "eq.true" and params["order"].startswith("updated_at.desc")
+                done = [r for r in rows.values() if r["user_id"] == owner and r["memory"].get("onboarded")]
+                done.sort(key=lambda r: r["updated_at"], reverse=True)
+                return httpx.Response(200, json=[{"memory": deepcopy(r["memory"])} for r in done[:params["limit"]]])
             return httpx.Response(200, json=[{"id": r["id"], "scenario_id": r["scenario_id"],
                                                   "finished_at": r.get("finished_at"), "label": (r.get("itinerary") or {}).get("label"),
                                                   **{k: (r.get("itinerary") or {}).get(k) for k in ("hidden", "start", "tz", "items")}}
@@ -669,7 +674,7 @@ def test_onboarding_settings_and_items_are_private(db):
     assert restored["onboarded"] and any(i["id"] == "USR-1" for i in restored["items"])
 
 
-def test_onboarding_and_options_are_per_trip(db):
+def test_onboarding_is_once_per_account_and_options_are_per_trip(db):
     a, other, b = start(), start(), start("B")
     settings = {"decide_style": "pick", "buffer_min": 0, "can_drive": False, "max_extra_cost": 45000,
                 "max_transfers": 0, "checked_bag": False, "heavy_luggage": True, "preferred_transport": "taxi",
@@ -677,12 +682,12 @@ def test_onboarding_and_options_are_per_trip(db):
     assert a.post("/options", json=settings).is_success
     assert a.post("/onboarding/done").is_success
     assert a.post("/onboarding/done").is_success
-    assert not trip(other)["onboarded"] and trip(other)["traveler"]["max_extra_cost"] == 50000
+    assert trip(other)["onboarded"] and trip(other)["traveler"]["max_extra_cost"] == 50000
     trip_memory._active.clear()
     restored = trip(a)
     assert restored["onboarded"] and settings.items() <= restored["traveler"].items()
     assert not trip(b)["onboarded"]
-    assert not trip(start())["onboarded"]
+    assert trip(start())["onboarded"]
 
 
 def onboard(c, options):
@@ -690,32 +695,55 @@ def onboard(c, options):
 
 
 def share(c, options):
-    """설정 화면의 기본 취향 저장. 온보딩은 공통 취향을 바꾸지 않는다."""
+    """설정 화면의 '모든 여행' 취향 저장."""
     now = trip(c)
     return c.post("/preferences", json={"options": {**now["shared"], **options}, "revision": now["shared_revision"]})
 
 
-def test_onboarding_answers_stay_in_their_trip(db):
+def test_first_onboarding_answers_start_every_new_trip(db):
     a, other = start(), start()
     answers = {"max_extra_cost": 10000, "checked_bag": False, "place_interests": ["art", "cafe"]}
     assert not trip(a)["onboarded"]
     done = onboard(a, answers).json()
-    assert done["onboarded"] and answers.items() <= done["traveler"].items() and not done["shared"]
-    assert set(done["overrides"]) == {"max_extra_cost", "checked_bag"}
+    common = {"max_extra_cost": 10000, "checked_bag": False}
+    assert done["onboarded"] and done["shared"] == common and not done["overrides"]
+    assert all(done["traveler"][k] == v for k, v in answers.items())
     trip_memory._active.clear()
-    assert trip(a)["onboarded"] and answers.items() <= trip(a)["traveler"].items()
-    for c in (other, start()):  # 이미 있던 여행도, 새로 연 여행도 따로 묻는다
-        assert not trip(c)["onboarded"] and "place_interests" not in trip(c)["traveler"]
-        assert trip(c)["traveler"]["max_extra_cost"] == 50000
+    assert trip(a)["onboarded"] and all(trip(a)["traveler"][k] == v for k, v in answers.items())
+    for c in (other, start()):  # 이미 있던 여행도, 새로 연 여행도 다시 묻지 않는다
+        assert trip(c)["onboarded"] and common.items() <= trip(c)["traveler"].items()
+    # 다시 고른 취향은 그 여행에만 남는다
+    again = onboard(a, {"max_extra_cost": 45000, "place_interests": ["sea"]}).json()
+    assert again["traveler"]["max_extra_cost"] == 45000 and again["overrides"] == ["max_extra_cost"]
+    assert again["shared"] == common
     made = a.post("/trips", json={"title": "부산"}).json()
+    assert made["onboarded"] and common.items() <= made["traveler"].items() and not made["overrides"]
+    assert made["traveler"]["place_interests"] == ["sea"]  # 관심사는 최근 여행에서 이어받는다
     real = start()
     real.headers["X-Trip-Id"] = made["instance_id"]  # 실제 여행에는 예시 장소를 추천하지도 넣지도 않는다
     when = "2030-05-25T10:00"
     assert real.get("/places/recommendations", params={"at": when}).status_code == 503
     assert real.post("/items", json={"name": "애월 식당", "at": when, "place_id": "AEWOL-REST"}).status_code == 400
-    assert not made["onboarded"] and "place_interests" not in made["traveler"]
     for bad in (["bar"], ["art", "art"], "art"):
         assert onboard(a, {"place_interests": bad}).status_code == 422
+
+
+def test_account_onboarded_only_in_its_trip_is_not_asked_again(db):
+    """12/22~24에는 완료와 답을 여행에만 저장했다. 그 계정도 다시 묻지 않고 지난 답으로 시작한다."""
+    rows, _ = db
+    a = start()
+    memory = rows[a.headers["X-Trip-Id"]]["memory"]
+    memory.update(onboarded=True, overrides=["max_extra_cost"])
+    memory["options"].update(max_extra_cost=10000, place_interests=["cafe"])
+    trip_memory._active.clear()
+    made = a.post("/trips", json={"title": "부산"}).json()
+    assert made["onboarded"] and not made["shared"]
+    assert made["traveler"]["max_extra_cost"] == 10000 and made["traveler"]["place_interests"] == ["cafe"]
+    assert share(a, {"max_extra_cost": 30000}).is_success  # 설정의 '모든 여행' 값이 생기면 그 값이 먼저다
+    assert a.post("/trips", json={"title": "강릉"}).json()["traveler"]["max_extra_cost"] == 30000
+    rows.clear()  # 여행을 모두 지워도 다시 묻지 않는다
+    trip_memory._active.clear()
+    assert trip(start())["onboarded"] and not trip(start("B"))["onboarded"]
 
 
 def test_trip_saved_before_per_trip_onboarding_follows_account(db, monkeypatch):
@@ -864,9 +892,7 @@ def test_first_pick_reason_uses_only_what_the_traveler_chose(db):
     assert saved["title"] == "택시가 편하다고 하셨지만, 1만 원 한도를 넘어서 리무진 버스를 추천해요."
     trip_memory._active.clear()
     assert why(a) == saved  # 다시 열어도 같다
-    assert why(start()) is None  # 온보딩 답은 그 여행에만 남는다(#297)
-    assert share(start(), {"preferred_transport": "taxi", "max_extra_cost": 10000}).is_success
-    assert why(start()) == saved  # 설정에서 저장한 공통 취향은 새 여행도 물려받는다
+    assert why(start()) == saved  # 처음 온보딩에서 고른 취향은 새 여행도 물려받는다
     assert why(start("B")) is None
     assert a.post("/options", json={"preferred_transport": "limousine"}).is_success
     assert why(a)["title"] == "리무진이 좋다고 하셔서 리무진 버스를 추천해요."
@@ -1916,10 +1942,11 @@ def test_created_booking_trip_keeps_answers_given_while_preparing(db, booking_fi
     assert result.is_success, result.text
     new = result.json()
     assert new["scenario_id"] == "custom" and new["instance_id"] != original
-    answers.update(preferred_transport="limousine", checked_bag=True)
-    assert new["onboarded"] and answers.items() <= new["traveler"].items() and not new["shared"]
-    again = a.post("/trip", json=selection).json()  # 같은 준비 화면에서 또 만든 여행은 다시 묻는다
-    assert not again["onboarded"] and "place_interests" not in again["traveler"]
+    assert new["onboarded"]
+    changed = {**answers, "preferred_transport": "limousine", "checked_bag": True}
+    assert all(new["traveler"][k] == v for k, v in changed.items())
+    again = a.post("/trip", json=selection).json()  # 같은 준비 화면에서 또 만들어도 다시 묻지 않고 처음 답으로 시작한다
+    assert again["onboarded"] and all(again["traveler"][k] == v for k, v in answers.items())
     assert not new["preferences_log"] and not new["proposals"] and not new["chat"]
     assert len(trip(a)["preferences_log"]) == 1
     a.headers["X-Trip-Id"] = new["instance_id"]
@@ -2181,10 +2208,10 @@ def test_trip_date_is_the_travel_day_never_the_day_it_was_made(db):
         return row["label"]
 
     def make(**period):
-        made = a.post("/trips", json={"title": "부산 여행"}).json()
-        assert made["label"] == "부산 여행 · 날짜 미정"
-        uid = a.headers["X-Trip-Id"] = made["instance_id"]
-        return uid, a.post("/onboarding/done", json={"options": {}, **period})
+        made = a.post("/trips", json={"title": "부산 여행", **period})
+        if made.is_success:
+            a.headers["X-Trip-Id"] = made.json()["instance_id"]
+        return a.headers["X-Trip-Id"], made
 
     undecided, done = make()  # 아직 안 정했어요
     assert done.json()["label"] == listed(undecided) == "부산 여행 · 날짜 미정"
@@ -2198,6 +2225,13 @@ def test_trip_date_is_the_travel_day_never_the_day_it_was_made(db):
     trip_memory._active.clear()  # 서버를 다시 켜도 고른 기간이 먼저다
     assert trip(a)["label"] == listed(picked) == "부산 여행 · 2027.01.15"
     assert make(start="2027-01-17", end="2027-01-15")[1].status_code == 422
+    assert a.post("/onboarding/done", json={"options": {}}).json()["label"] == "부산 여행 · 2027.01.15"  # 취향을 다시 골라도 그대로
+    b = start("B")  # 예전 화면은 온보딩 끝에서 기간을 함께 보낸다
+    b.headers["X-Trip-Id"] = b.post("/trips", json={"title": "부산 여행"}).json()["instance_id"]
+    done = b.post("/onboarding/done", json={"options": {"buffer_min": 15}, "start": "2027-01-15", "end": "2027-01-17"})
+    assert done.json()["label"] == "부산 여행 · 2027.01.15"
+    trip_memory._active.clear()
+    assert trip(b)["label"] == "부산 여행 · 2027.01.15" and trip(b)["shared"] == {"buffer_min": 15}
 
     old = rows[undecided]["itinerary"]
     old["label"] = "부산 여행 · 2026.12.21"  # 예전 서버가 만든 날을 붙여 저장한 여행: 열지 않아도 바로잡힌다

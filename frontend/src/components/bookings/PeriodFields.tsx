@@ -2,7 +2,7 @@ import { periodError, type TripPeriod } from '../../services/tripPeriod'
 
 const field = 'field mt-1.5'
 
-/** 여행 시작일·종료일. 온보딩 끝과 메일 연결 화면이 같이 쓴다 */
+/** 여행 시작일·종료일. 새 여행 만들기와 메일 연결 화면이 같이 쓴다 */
 export function PeriodFields({ value, onChange }: { value: TripPeriod; onChange: (p: TripPeriod) => void }) {
   const error = value.start && value.end ? periodError(value) : null
   return (

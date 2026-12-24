@@ -39,7 +39,7 @@ export const INTERESTS: { id: PlaceCategory; label: string; hint: string }[] = [
   { id: 'activity', label: '수족관·체험', hint: '보고 만지고 즐겨요' }, { id: 'shopping', label: '쇼핑·시장', hint: '구경하고 사는 재미' }, { id: 'sea', label: '바다', hint: '파도 소리 들으며' }, { id: 'nature', label: '자연·산책', hint: '숲과 오름을 걸어요' },
 ]
 
-/** 온보딩은 여행마다 한 번: 아직 안 했고 끝나지 않은 여행에서 띄운다. 말부터 보내며 만든 여행도 묻는다 */
+/** 온보딩은 계정에서 한 번: 서버가 아직 안 했다고 하고, 끝나지 않은 여행에서만 띄운다 */
 export const needsOnboarding = (t: Pick<OnboardingTrip, 'onboarded' | 'expires_at'>) =>
   t.onboarded === false && !t.expires_at
 
