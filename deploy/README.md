@@ -21,7 +21,18 @@
 - 실제 모델 호출은 서버 하나당 하루(UTC) 100회까지다. 이벤트마다 호출 전에 확인해 넘으면 429로 멈추고(넘쳐도 이벤트 하나, 최대 12회까지), 암호 없는 녹화 재생은 계속 된다. 서버를 재시작하면 횟수가 0으로 돌아간다.
 - 저장소가 공개라 서버 주소를 숨기는 것은 보호가 아니다. 시연 암호는 화면 코드에 넣지 않는다(공개 저장소에 그대로 보임).
 
-## 서버 배포 순서 (#125, Render)
+## 화면 배포 (AWS EC2)
+
+서버와 같은 EC2의 Caddy가 https://rerroute.duckdns.org 에서 화면(`/srv/web`)과 서버(`/api`)를 함께 제공한다. Git Bash에서 아래처럼 올린다. Supabase 두 값은 Vercel과 같은 공개 값이다.
+
+```bash
+VITE_SUPABASE_URL=... VITE_SUPABASE_PUBLISHABLE_KEY=... SSH_KEY=~/Downloads/reroute-key.pem bash deploy/frontend.sh
+```
+
+- 되돌리기: 서버에서 `sudo mv /srv/web /srv/web.bad && sudo mv /srv/web.old /srv/web`
+- 새 주소를 쓰려면 Supabase Redirect URLs에 `https://rerroute.duckdns.org/`, Slack 앱 Redirect URLs에 `https://rerroute.duckdns.org/slack-callback.html`을 추가한다.
+
+## 이전 서버 배포 순서 (#125, Render. 지금은 EC2로 옮겨 중지)
 
 1. Render 가입 → New → Blueprint → 이 저장소를 고른다. `render.yaml`대로 `reroute-api`(싱가포르, 무료)가 만들어진다.
 2. Render 화면에서 비밀값을 넣는다: `LLM_MODEL`(예: `gpt-…` 또는 `claude-…`), 그 회사 키(`OPENAI_API_KEY` 또는 `ANTHROPIC_API_KEY`), `REROUTE_DEMO_KEY`. 이미 넣은 `OPENAI_MODEL`도 그대로 동작한다. 팀 구성(12/16)은 애매한 판단만 Claude라 `LLM_MODEL_LARGE=claude-sonnet-5-5`와 `ANTHROPIC_API_KEY`도 넣는다. 녹화를 재생하려면 두 모델 이름이 녹화 때와 같아야 한다. 비워 두면 녹화 재생만 된다. 값은 채팅·이슈에 붙이지 않는다.
