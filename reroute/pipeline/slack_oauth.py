@@ -26,7 +26,7 @@ _CIPHER = Fernet(Fernet.generate_key())
 
 
 def allowed_origin(origin):
-    return origin == PRODUCTION if deployed() else origin in ORIGINS
+    return origin in (PRODUCTION if deployed() else ORIGINS)
 
 
 def valid_scopes(scopes):

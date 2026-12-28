@@ -189,10 +189,10 @@ def trip(c):
     return r.json()
 
 
-def test_slack_public_oauth_per_user_trip_and_workspace(db, monkeypatch):
-    origin = "https://reroute-demo.vercel.app"
+@pytest.mark.parametrize("origin", ["https://reroute-demo.vercel.app", "https://rerroute.duckdns.org"])
+def test_slack_public_oauth_per_user_trip_and_workspace(db, monkeypatch, origin):
     for key, value in {"REROUTE_PUBLIC": "1", "RENDER_EXTERNAL_URL": "https://example.onrender.com",
-                       "REROUTE_SLACK_LIVE": "1", "REROUTE_SLACK_ORIGIN": origin,
+                       "REROUTE_SLACK_LIVE": "1", "REROUTE_SLACK_ORIGIN": "https://reroute-demo.vercel.app",
                        "SLACK_CLIENT_ID": "123.456", "SLACK_CLIENT_SECRET": "fixture-secret"}.items():
         monkeypatch.setenv(key, value)
     calls = []
