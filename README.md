@@ -232,7 +232,7 @@ python scripts/export_demo.py
 
 **반영 범위.** 승인하면 앱 일정에만 반영됩니다. 렌터카 예약 변경과 메시지 발송은 하지 않고, 초안을 복사해 직접 보내도록 안내합니다.
 
-**배포(#39).** 운영 주소는 https://rerroute.duckdns.org 입니다. 화면과 서버를 같은 AWS EC2에서 제공하며, 화면은 [배포 스크립트](deploy/README.md)로 올립니다. main에 병합해도 자동으로 바뀌지 않습니다. 예전 주소 https://reroute-demo.vercel.app 은 새 주소로 이동합니다. 운영 앱은 [Google 로그인](docs/manual/google-login.md) 후 이용하며 다른 기기에서도 여행과 취향을 이어 볼 수 있습니다. 프런트에는 API 주소와 [개인별 여행 저장](docs/manual/trip-memory.md)에 필요한 Supabase 주소·공개 키를 설정합니다.
+**배포(#39).** 운영 주소는 https://rerroute.duckdns.org 입니다. 화면과 서버를 같은 AWS EC2에서 제공하며, main에 병합하면 검사를 통과한 뒤 화면과 서버가 [자동으로 배포](deploy/README.md)됩니다. 예전 주소 https://reroute-demo.vercel.app 은 새 주소로 이동합니다. 운영 앱은 [Google 로그인](docs/manual/google-login.md) 후 이용하며 다른 기기에서도 여행과 취향을 이어 볼 수 있습니다. 프런트에는 API 주소와 [개인별 여행 저장](docs/manual/trip-memory.md)에 필요한 Supabase 주소·공개 키를 설정합니다.
 
 ## 더 읽을 자료
 

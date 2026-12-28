@@ -23,7 +23,22 @@
 
 ## 화면 배포 (AWS EC2)
 
-서버와 같은 EC2의 Caddy가 https://rerroute.duckdns.org 에서 화면(`/srv/web`)과 서버(`/api`)를 함께 제공한다. Git Bash에서 아래처럼 올린다. Supabase 두 값은 Vercel과 같은 공개 값이다.
+서버와 같은 EC2의 Caddy가 https://rerroute.duckdns.org 에서 화면(`/srv/web`)과 서버(`/api`)를 함께 제공한다.
+
+### 자동 배포
+
+main에 병합하면 CI가 모두 통과한 뒤 화면을 빌드해 `refs/deploy/web`에 올린다. EC2의 `reroute-deploy.timer`가 1분마다 확인해 서버 코드와 화면을 함께 바꾼다. GitHub에 서버 접속 키를 두지 않고 22번 포트도 더 열지 않는다.
+
+- 결과: GitHub Actions의 `deploy` 작업이 초록색이면 실제 사이트까지 바뀐 것이다. 지금 버전은 https://rerroute.duckdns.org/version.txt 에 있다.
+- 화면·문서만 바뀌면 서버를 다시 켜지 않는다. 서버 코드가 바뀌면 다시 켜며 Slack 감지 연결이 끊긴다.
+- 새 서버가 켜지지 않으면 이전 코드로 되돌리고 `deploy` 작업이 실패한다. 잘못 병합한 변경은 PR을 Revert하면 다시 배포된다.
+- 서버 로그: `journalctl -u reroute-deploy -n 50`. 잠시 멈추기: `sudo systemctl stop reroute-deploy.timer`, 다시 켜기: `sudo systemctl start reroute-deploy.timer`
+- Supabase 마이그레이션과 서버 `.env`는 자동으로 바꾸지 않는다. 필요한 변경은 병합 전에 직접 적용한다.
+- 처음 한 번 설치: 저장소 변수 `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`(공개 값)를 넣고, 서버에서 `sudo cp ~/ReRoute/deploy/reroute-deploy.{service,timer} /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now reroute-deploy.timer`
+
+### 직접 올리기
+
+자동 배포가 안 될 때만 쓴다. Git Bash에서 아래처럼 올린다. Supabase 두 값은 Vercel과 같은 공개 값이다.
 
 ```bash
 VITE_SUPABASE_URL=... VITE_SUPABASE_PUBLISHABLE_KEY=... SSH_KEY=~/Downloads/reroute-key.pem bash deploy/frontend.sh
