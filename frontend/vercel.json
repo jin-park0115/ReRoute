@@ -1,6 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "redirects": [
+    { "source": "/", "destination": "https://rerroute.duckdns.org/", "permanent": false },
     { "source": "/:path*", "destination": "https://rerroute.duckdns.org/:path*", "permanent": false }
   ]
 }
