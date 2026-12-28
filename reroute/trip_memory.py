@@ -155,10 +155,10 @@ class Store:
         except (KeyError, ValueError, TypeError, AttributeError):
             raise HTTPException(401, "사용자를 확인할 수 없어요.") from None
 
-    def _request(self, method, path, *, prefer="return=representation", **kwargs):
+    def _request(self, method, path, *, prefer="return=representation", timeout=8, **kwargs):
         try:
             res = httpx.request(method, self.url + path, headers={**self.headers, "Prefer": prefer},
-                                timeout=8, follow_redirects=False, **kwargs)
+                                timeout=timeout, follow_redirects=False, **kwargs)
             if res.status_code in (401, 403):
                 raise HTTPException(401, "인증이 만료됐어요. 다시 연결해 주세요.")
             if res.status_code in (409, 412):
@@ -317,6 +317,8 @@ class Store:
                              self._plan_writer(row, saved.writer))
                 session["slack_watch"] = watch
             session["checked_slack"] = row.slack_plan_writer
+        except slack_recovery.PendingRegistration as error:
+            session["slack_recovery_error"] = str(error)
         except (HTTPException, slack_source.ReadError):
             session["slack_recovery_error"] = True
         else:

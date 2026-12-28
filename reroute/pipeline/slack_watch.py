@@ -88,6 +88,7 @@ class Watch:
         self.account = Account()
         self.recovery = None
         self.resume_context = frozenset()
+        self.applied_context = set()
         self.verifying = False
         self.generation = None
         self.channel = self.ticket = self.signal = None
@@ -136,7 +137,7 @@ class Watch:
                 "channel_id": self.channel.id if self.channel else None,
                 "connected": self.account.connected,
                 "can_remember": bool(session and session.get("instance_id") and self.account.user and slack_recovery.enabled()),
-                "remembered": bool(self.recovery),
+                "remembered": bool(self.recovery and self.recovery.confirmed),
                 "checkpoint_failed": bool(self.recovery and self.recovery.failed),
                 "events_enabled": self.push if active else slack_events.enabled(), "last_push": self.last_push,
                 "live": self.channel.live if self.channel else source.live_enabled(),
@@ -180,6 +181,7 @@ class Watch:
                     self.error = "마지막 여행 기획 변경을 저장하지 못했어요. 다시 연결해 같은 기간을 조회해 주세요."
             self.write_plans = self.recovery = None
             self.resume_context = frozenset()
+            self.applied_context.clear()
             self.verifying = False
             self.save_failed = False
             self.cursor = self.started_at = self.since = self.latest = None
@@ -296,6 +298,27 @@ class Watch:
             logger.info("slack_watch read=%d history=%d skipped=%d ignored=%d found=%d planned=%d other=%d",
                         added, history, tally["skipped"], tally["ignored"], tally["found"], tally["planned"], tally["other"])
 
+    def remember_approval(self, target, sources):
+        """승인한 변경과 같은 일정의 옛 제안을 다음 복구에서 다시 계산하지 않는다."""
+        if not self.recovery:
+            return True
+        if self.save_failed or self.pending:
+            return False
+        # 새 약속은 아직 일정 ID가 없다. 다른 새 약속까지 일괄 제거하지 않는다.
+        consumed = set(sources)
+        if isinstance(target, str):
+            consumed.update(self._change_ids(row for row in self.changes if row.get("item_id") == target))
+        context = [key for key in self._context_ids() if key not in consumed]
+        try:
+            self.recovery.checkpoint(self.cursor, context)
+        except source.ReadError as error:
+            self._read_error(self.signal, error)
+            return False
+        if self.recovery.failed:
+            return False
+        self.applied_context.update(consumed)
+        return True
+
     def remember_decline(self, anchor):
         """감지 잠금 안에서 거절한 합의의 시작 메시지만 즉시 저장한다."""
         if not self.recovery:
@@ -395,9 +418,13 @@ class Watch:
         with self.judging:
             return self._take(signal, channel, state, start, events, nxt, before)
 
+    @staticmethod
+    def _change_ids(rows):
+        return {row[k] for row in rows for k in ("event_id", "proposal_event_id", "settled_by") if row.get(k)}
+
     def _context_ids(self):
         """변경은 최근 100건의 합의·번복까지, 기획은 최근 대화와 연결되는 묶음을 복구한다."""
-        ids = {row[k] for row in self.changes for k in ("event_id", "proposal_event_id", "settled_by") if row.get(k)}
+        ids = self._change_ids(self.changes)
         cutoff = datetime.now(UTC) - channel_filter.REPLY_WINDOW
         for plan in self.plans:
             if not isinstance(plan, dict) or plan.get("dated"):
@@ -405,7 +432,8 @@ class Watch:
             group = {plan["event_id"], (plan.get("again") or {}).get("event_id"), *plan.get("answers", ())}
             if any(k in self.proofs and self.proofs[k]["at"] >= cutoff for k in group):
                 ids.update(group)
-        return sorted(k for k in ids if k and re.fullmatch(r"SLK-\d+(?:\.\d+)?(?:-e\d+(?:\.\d+)?)?", k))
+        self.applied_context.intersection_update(ids)
+        return sorted(k for k in ids - self.applied_context if k and re.fullmatch(r"SLK-\d+(?:\.\d+)?(?:-e\d+(?:\.\d+)?)?", k))
 
     def _take(self, signal, channel, state, start, events, nxt, before):
         """읽어 온 대화를 판정해 반영한다. 판정하는 동안에는 lock을 놓아 화면의 상태 조회가 기다리지 않게 한다."""
@@ -523,7 +551,10 @@ def snapshot(session, targets=None):
     if watch := session.get("slack_watch"):
         return watch.status(session, targets)
     status = Watch().status(session)
-    if session.get("slack_recovery_error"):
+    error = session.get("slack_recovery_error")
+    if isinstance(error, str):
+        status.update(phase="error", error=error)
+    elif error:
         status.update(phase="error", error="Slack 연결 유지 정보를 확인하지 못했어요. 복구를 다시 시도할게요.",
                       recovery_error=True)
     if replay := session.get("slack_replay"):

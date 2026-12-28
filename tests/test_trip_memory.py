@@ -4783,6 +4783,8 @@ def slack_link(db, monkeypatch):
         uid = args["trip"]
         row = rows[uid]
         calls.append(op)
+        if op == "enroll" or (op == "get" and calls[-2:-1] == ["enroll"]):
+            assert kwargs["timeout"] == 3
         if flags.get("offline") == op:
             raise httpx.ConnectError("private failure")
         if op in ("active", "checkpoint"):
@@ -5155,3 +5157,131 @@ def test_slack_recovery_only_from_production_origins(slack_link, origin, allowed
     t.restart()
     t.c.headers["Origin"] = origin
     assert trip(t.c).get("slack", {}).get("remembered", False) is allowed
+
+
+@pytest.mark.parametrize("first", ["/trip", "/slack/watch"])
+def test_slack_recovery_double_loss_never_resumes_without_consent_retry(slack_link, db, first):
+    t = slack_link
+    db[1].update(lost_response=True, offline="get")
+    response = t.begin()
+    assert response.status_code == 503 and not t.watch().signal
+    assert t.calls[-2:] == ["enroll", "get"]
+    marker = t.stored[t.uid][1]
+    assert marker.startswith("pending:") and len(marker) == 104
+    db[1].pop("offline")
+    t.restart()
+    result = t.c.get(first).json()
+    status = result["slack"] if first == "/trip" else result
+    assert not status["active"] and not status["remembered"]
+    assert "등록 여부" in response.json()["detail"] and "감지를 시작하지 않았어요" in response.json()["detail"]
+    assert "다시 연결" in status["error"] and not status.get("recovery_error")
+    assert not t.c.get("/slack/watch").json()["active"]
+    assert "checkpoint" not in t.calls and "auth.test" not in t.calls and "history" not in t.calls
+    assert t.c.post("/slack/watch", json={"action": "disconnect"}).is_success and not t.stored
+
+
+def test_slack_recovery_explicit_retry_after_double_loss(slack_link, db):
+    t = slack_link
+    db[1].update(lost_response=True, offline="get")
+    assert t.begin().status_code == 503
+    previous = t.stored[t.uid]
+    db[1].pop("offline")
+    db[1].pop("lost_response")
+    assert t.begin().is_success and t.stored[t.uid] != previous
+    t.restart()
+    assert trip(t.c)["slack"]["remembered"] and t.poll()
+    assert t.calls.count("history") == 1
+
+
+def test_slack_recovery_unconfirmed_first_checkpoint_does_not_claim_saved(slack_link, db):
+    t = slack_link
+    db[1]["offline"] = "checkpoint"
+    assert t.begin().is_success
+    status = t.watch().status()
+    assert status["active"] and status["checkpoint_failed"] and not status["remembered"]
+    db[1].pop("offline")
+    assert t.poll() and t.watch().status()["remembered"]
+    t.restart()
+    assert trip(t.c)["slack"]["active"] and t.poll()
+
+
+@pytest.mark.parametrize("lines,reply,replaced,again", [
+    (["저녁 약속 한 시간 미루자", "좋아"], [], False, False),
+    (["저녁 9시로 미루자", "저녁 약속 8시로 바꿨어"], ["ㅇㅋ"], False, False),
+    (["저녁 약속 한 시간 미루자", "좋아"], [], True, True),
+    (["저녁 약속 한 시간 미루자", "좋아"], ["저녁 약속 30분 더 미루자", "좋아"], False, True),
+])
+def test_slack_recovery_approved_messages_never_shift_again(slack_link, lines, reply, replaced, again):
+    from reroute.pipeline import slack_cards
+    from reroute.tools.loader import load_trip_state
+
+    t = slack_link
+    assert t.begin(lookback="24h").is_success
+    morning = (t.watch().started_at.astimezone(ZoneInfo("Asia/Seoul")) + timedelta(days=1)).replace(hour=10, minute=0)
+    dinner = next(i for i in load_trip_state().items if i.id == "APT-1")
+    dinner.at = morning.replace(hour=19, second=0, microsecond=0).isoformat()
+
+    def read(items, messages):
+        w = t.watch()
+        w.latest.items = items
+        for i, line in enumerate(messages):
+            ts = morning.timestamp() + len(t.posts)
+            users = ("UA", "UB") if messages is lines else ("UC", "UD")
+            t.posts.append({"ts": f"{ts:.6f}", "text": line, "user": users[i % 2]})
+        assert t.poll()
+        session = {"slack_watch": w, "state": w.latest}
+        notices = slack_cards.panel(session, morning)["notices"]
+        return session, [n for n in notices if n.get("card")]
+
+    session, cards = read([dinner], lines)
+    assert len(cards) == 1 and "20:00" in cards[0]["summary"]
+    message, code = slack_cards.confirm(session, cards[0]["card"]["card_id"], True, morning)
+    assert code == 200, message
+    applied = session["state"].items[0]
+    assert "20:00" in applied.at
+    if again:
+        t.watch().update(session["state"])
+        assert t.poll()
+    t.restart()
+    assert trip(t.c)["slack"]["remembered"]
+    current = dinner.model_copy(update={"id": "APT-NEW"}) if replaced else applied
+    _, restored = read([current], reply)
+    assert len(t.watch().changes) <= len(reply)
+    if len(reply) == 2:
+        assert len(restored) == 1 and "20:30" in restored[0]["summary"]
+    else:
+        assert not restored
+
+
+def test_slack_recovery_approval_waits_for_checkpoint_and_keeps_other_trip_items(slack_link, db):
+    from reroute.pipeline import slack_cards
+    from reroute.tools.loader import load_trip_state
+
+    t = slack_link
+    assert t.begin().is_success
+    w = t.watch()
+    morning = (w.started_at.astimezone(ZoneInfo("Asia/Seoul")) + timedelta(days=1)).replace(
+        hour=10, minute=0, second=0, microsecond=0)
+    dinner = next(i for i in load_trip_state().items if i.id == "APT-1")
+    dinner.at = morning.replace(hour=19).isoformat()
+    lunch = dinner.model_copy(update={"id": "APT-LUNCH", "name": "점심 약속", "at": morning.replace(hour=12).isoformat()})
+    w.latest.items = [dinner, lunch]
+    for i, line in enumerate(["저녁 약속 한 시간 미루자", "좋아", "점심 약속 한 시간 미루자", "좋아"]):
+        t.posts.append({"ts": f"{morning.timestamp() + i:.6f}", "text": line, "user": ("UA", "UB")[i % 2]})
+    assert t.poll()
+    session = {"slack_watch": w, "state": w.latest}
+    cards = [n for n in slack_cards.panel(session, morning)["notices"] if n.get("card")]
+    assert len(cards) == 2
+    card_id = next(n["card"]["card_id"] for n in cards if "20:00" in n["summary"])
+    db[1]["offline"] = "checkpoint"
+    assert slack_cards.confirm(session, card_id, True, morning)[1] == 409
+    assert "19:00" in session["state"].items[0].at
+    db[1].pop("offline")
+    assert slack_cards.confirm(session, card_id, True, morning)[1] == 200
+    t.restart()
+    assert trip(t.c)["slack"]["remembered"]
+    revived = t.watch()
+    revived.update(session["state"])
+    assert t.poll()
+    notices = slack_cards.panel({"slack_watch": revived, "state": revived.latest}, morning)["notices"]
+    assert len(notices) == 1 and "13:00" in notices[0]["summary"] and notices[0]["card"]

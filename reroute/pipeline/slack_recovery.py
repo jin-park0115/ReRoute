@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import secrets
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -12,8 +13,14 @@ from pydantic import AwareDatetime, BaseModel, Field
 from reroute.pipeline import slack_source as source
 
 _PATH = "/rest/v1/rpc/slack_recovery"
+_PENDING = "pending:"
+_UNCONFIRMED = "Slack 연결 유지 등록 여부를 확인하지 못해 감지를 시작하지 않았어요. 잠시 후 감지 시작을 다시 눌러 주세요."
 _FAILED = "Slack 연결 유지 정보를 확인하지 못했어요. 잠시 후 여행을 다시 열거나 연결을 해제해 주세요."
 _EXPIRED = "Slack 연결 유지가 만료됐어요. 다시 연결해 주세요."
+
+
+class PendingRegistration(source.ReadError):
+    """등록 확인 전 중단되어 복구할 토큰이 없는 상태."""
 
 
 def _cipher():
@@ -60,12 +67,13 @@ def _body(op, owner, trip, **args):
 class Recovery:
     """작업자는 브라우저의 인증 헤더를 받지 않는다. 시작 시각부터 최대 7일."""
 
-    def __init__(self, store, saved):
+    def __init__(self, store, saved, *, confirmed=True):
         self.url = store.url + _PATH
         self.apikey = store.headers["apikey"]
         self.expires = saved.start + timedelta(days=7)
         self.sealed = saved.seal()
         self.declined = list(saved.declined)
+        self.confirmed = confirmed
         self.failed = False
 
     def expired(self):
@@ -100,12 +108,13 @@ class Recovery:
             # 거절 직후에는 저장된 커서와 기획 문맥을 그대로 두고 식별자만 기록한다.
             if context is None:
                 cursor, context = saved.cursor, saved.context
-            if saved.cursor == cursor and saved.context == context and saved.declined == self.declined:
+            if (self.confirmed and not self.failed and saved.cursor == cursor and saved.context == context
+                    and saved.declined == self.declined):
                 return
             saved.cursor, saved.context, saved.declined = cursor, context, self.declined
             sealed = saved.seal()
             self._worker("checkpoint", saved, sealed=sealed)
-            self.sealed, self.failed = sealed, False
+            self.sealed, self.failed, self.confirmed = sealed, False, True
         except (httpx.HTTPError, KeyError, ValueError, InvalidToken):
             self.failed = True
 
@@ -117,20 +126,29 @@ def enroll(store, row, secret, watch, start, since):
     saved = Saved(owner=str(store.owner), trip=str(row.id), team=account.team, user=account.user,
                   room=watch.channel.id, token=account.token_for(watch.channel.id), writer=secret,
                   start=start, since=since, label=watch.range_label)
-    recovery = Recovery(store, saved)
-    body = _body("enroll", store.owner, row.id, writer=row.slack_plan_writer, sealed=recovery.sealed)
+    # 등록·재조회 응답이 모두 유실돼도 실패한 연결이 살아나지 않도록 토큰 없이 먼저 등록한다.
+    # sealed의 최소 길이는 100바이트다. 이번 요청을 구분할 난수 외에는 어떤 복구 정보도 없다.
+    pending = _PENDING + secrets.token_hex(48)
+    recovery = Recovery(store, saved, confirmed=False)
+    body = _body("enroll", store.owner, row.id, writer=row.slack_plan_writer, sealed=pending)
+    # 화면의 15초 제한 안에 등록과 재확인을 모두 시도할 수 있도록 대기 시간을 나눈다.
     try:
-        registered = store._request("POST", _PATH, json=body)
+        registered = store._request("POST", _PATH, json=body, timeout=3)
     except HTTPException as error:
         if error.status_code != 503:
             raise
-        # 응답만 유실될 수 있다. 같은 소유자·여행·쓰기 키로 방금 보낸 암호문까지 대조한다.
-        result = store._request("POST", _PATH, json=_body("get", store.owner, row.id, writer=row.slack_plan_writer))
-        if not isinstance(result, dict) or result.get("sealed") != recovery.sealed:
-            raise
+        try:
+            check = _body("get", store.owner, row.id, writer=row.slack_plan_writer)
+            result = store._request("POST", _PATH, json=check, timeout=3)
+        except HTTPException:
+            raise HTTPException(503, _UNCONFIRMED) from None
+        if not isinstance(result, dict) or result.get("sealed") != pending:
+            raise HTTPException(503, _UNCONFIRMED) from None
         registered = True
     if registered is not True:
         raise source.ReadError(_FAILED)
+    # 등록 확인 뒤에만 암호문을 쓴다. 저장 지연은 감지 상태에서 알리고 다음 조회에서 재시도한다.
+    recovery.checkpoint()
     return recovery
 
 
@@ -141,6 +159,8 @@ def load(store, row):
         raise source.ReadError(_FAILED)
     if result["sealed"] is None:
         return None
+    if isinstance(result["sealed"], str) and result["sealed"].startswith(_PENDING):
+        raise PendingRegistration("Slack 연결 유지 등록이 완료되지 않아 감지를 복구하지 않았어요. Slack을 다시 연결해 주세요.")
     try:
         saved = Saved.model_validate_json(_cipher().decrypt(result["sealed"]))
     except (InvalidToken, TypeError, ValueError):

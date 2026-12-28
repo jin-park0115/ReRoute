@@ -255,3 +255,17 @@ it('복구 오류 중에도 저장된 연결을 삭제할 수 있다', () => {
   expect(html).toContain('저장된 연결 지우기')
   expect(html).not.toContain('Slack 계정 연결하기')
 })
+
+it('감지를 시작해도 첫 저장이 확인될 때까지 연결 유지를 약속하지 않는다', () => {
+  const html = render({ ...pending, live: true, connected: true, ticket: null, phase: 'running',
+    active: true, remembered: false, checkpoint_failed: true })
+  expect(html).toContain('연결 유지 정보가 저장됐는지 확인하지 못했어요')
+  expect(html).not.toContain('이 여행에서 연결 유지 중')
+})
+
+it('미완료 등록은 자동 복구를 기다리는 대신 다시 연결할 수 있다', () => {
+  const html = render({ ...pending, live: true, ticket: null, phase: 'error', error: 'Slack을 다시 연결해 주세요.' })
+  expect(html).toContain('Slack을 다시 연결해 주세요.')
+  expect(html).toContain('Slack 계정 연결하기')
+  expect(html).not.toContain('저장된 연결 지우기')
+})

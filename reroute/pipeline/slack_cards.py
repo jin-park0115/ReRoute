@@ -258,6 +258,8 @@ def confirm(session, card_id, ok, now):
             slack_evidence.invalidate_events(watch.changes, missing)
             _build(session, now)
             return "Slack에서 제안 또는 합의 원문을 다시 확인할 수 없어 적용을 보류했어요.", 409
+        if ok and watch and not watch.remember_approval(outcome[1], sources):
+            return "Slack 복구 정보를 갱신하지 못해 적용을 보류했어요. 잠시 후 다시 확인해 주세요.", 409
         resolution = "declined"
         if ok and vendor:
             state = session["state"]

@@ -13,6 +13,7 @@ begin
     insert into public.trip_memory(id,user_id,scenario_id,slack_plan_writer) values(tr,u,'custom',h);
     perform set_config('request.jwt.claim.sub',u::text,true);
     set local role authenticated;
+    assert not has_function_privilege('reroute_slack.recovery_active(text,jsonb)', 'EXECUTE');
     assert not has_table_privilege('reroute_slack.recovery','SELECT');
     assert not has_table_privilege('reroute_slack.recovery_config','SELECT');
     begin
@@ -28,6 +29,7 @@ begin
     exception when insufficient_privilege then null; end;
     perform set_config('request.jwt.claim.sub','',true);
     set local role anon;
+    assert has_function_privilege('reroute_slack.recovery_active(text,jsonb)', 'EXECUTE');
     assert not has_table_privilege('reroute_slack.recovery','SELECT');
     begin
         perform public.slack_recovery(token,'get',a);

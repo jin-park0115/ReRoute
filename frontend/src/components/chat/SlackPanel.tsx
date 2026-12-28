@@ -264,7 +264,9 @@ export function SlackPanel({ initial, busy, onAction, onConfirm, onAsked }: Prop
       {!!status?.plans?.length && <TripPlans plans={status.plans} />}
       {offline && <p role="alert" className="sub pb-2">연결이 느려요. 잠시 뒤 다시 확인할게요.</p>}
       {status?.remembered && status.active && <p className="sub mt-2">이 여행에서 연결 유지 중 · 시작일부터 최대 7일</p>}
-      {status?.checkpoint_failed && <p role="alert" className="mt-2 text-sm text-warn">읽은 위치를 저장하지 못했어요. 다음 확인 때 다시 저장할게요.</p>}
+      {status?.checkpoint_failed && <p role="alert" className="mt-2 text-sm text-warn">
+        {status.remembered ? '읽은 위치를 저장하지 못했어요.' : '감지 중이지만 연결 유지 정보가 저장됐는지 확인하지 못했어요.'} 다음 확인 때 다시 저장할게요.
+      </p>}
       {status?.error && <p role="alert" className="mt-2 text-sm text-warn">{status.error}</p>}
       {status && <>
           {(status.recovery_error || (status.remembered && !status.connected)) ?
