@@ -4748,3 +4748,280 @@ def test_slack_plans_reopen_does_not_attach_replies_or_keep_raw_text(db, monkeyp
     plans = _kept(c)
     assert len(plans) == 1 and plans[0]["objected"] == ["동행자-bbbb"] and not plans[0]["agreed"]
     assert "맛있대" not in json.dumps(rows[uid], ensure_ascii=False)
+
+@pytest.fixture
+def slack_link(db, monkeypatch):
+    """OAuth·Slack·복구 RPC 경계만 대체한다. 커서와 답글은 실제 Slack 변환기를 거친다."""
+    from cryptography.fernet import Fernet
+
+    from reroute.pipeline import slack
+
+    rows, flags = db
+    origin = api.slack_source.PRODUCTION
+    for key, value in {"REROUTE_PUBLIC": "1", "REROUTE_SLACK_LIVE": "1", "REROUTE_SLACK_ORIGIN": origin,
+                       "SLACK_CLIENT_ID": "123.456", "SLACK_CLIENT_SECRET": "fixture-secret",
+                       "SLACK_RECOVERY_KEY": Fernet.generate_key().decode(), "SLACK_RECOVERY_DB_TOKEN": "test-only",
+                       "REROUTE_SLACK_HOME_TEAM_ID": "T1"}.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(api.slack_watch, "Thread", lambda **kw: SimpleNamespace(start=lambda: None))
+    monkeypatch.setattr(api.slack_events, "enabled", lambda: False)
+    calls, stored, posts, replies = [], {}, [], []
+    identity = {"team_id": "T1", "user_id": "U1"}
+    groups = [{"is_mpim": True, "id": "G1"}]
+    original = httpx.request
+
+    def request(method, url, **kwargs):
+        if not url.endswith("/rpc/slack_recovery"):
+            result = original(method, url, **kwargs)
+            for uid, (writer, _) in list(stored.items()):
+                if rows[uid].get("finished_at") or writer != rows[uid].get("slack_plan_writer"):
+                    del stored[uid]
+            return result
+        body = kwargs["json"]
+        assert body["p_token"] == "test-only"
+        op, args = body["op"], body["args"]
+        uid = args["trip"]
+        row = rows[uid]
+        assert args["owner"] == row["user_id"] and not row.get("finished_at")
+        calls.append(op)
+        if flags.get("offline") == op:
+            raise httpx.ConnectError("private failure")
+        if op == "checkpoint":
+            assert "Authorization" not in kwargs["headers"]
+            assert hashlib.sha256(args["key"].encode()).hexdigest() == row["slack_plan_writer"]
+            assert uid in stored
+        else:
+            assert kwargs["headers"]["Authorization"] == "Bearer A"
+            assert args["writer"] == row["slack_plan_writer"]
+            if op == "get":
+                return httpx.Response(200, json={"sealed": stored.get(uid, (None, None))[1]})
+            assert op == "enroll"
+        stored[uid] = (row["slack_plan_writer"], args["sealed"])
+        return httpx.Response(200, json=True)
+
+    def oauth(method, **kwargs):
+        calls.append(method)
+        if method == "oauth.v2.access":
+            return {"team": {"id": "T1"}, "authed_user": {"id": "U1", "access_token": "fixture-slack-private",
+                                                         "scope": "mpim:history,mpim:read"}}
+        assert kwargs["headers"]["Authorization"] == "Bearer fixture-slack-private"
+        if method == "auth.test":
+            return identity
+        if method == "auth.revoke":
+            return {"revoked": True}
+        assert method == "users.conversations"
+        return {"channels": groups}
+
+    def fetch(room, token, oldest, **kwargs):
+        assert room == "G1" and token == "fixture-slack-private"
+        calls.append("history")
+        return [p for p in posts if float(p["ts"]) > float(oldest)]
+
+    monkeypatch.setattr(httpx, "request", request)
+    monkeypatch.setattr(api.slack_oauth, "_request", oauth)
+    monkeypatch.setattr(slack, "fetch", fetch)
+    monkeypatch.setattr(slack, "fetch_replies", lambda *a, **kw: replies)
+    c = start()
+    uid = c.post("/trips", json={"title": "기획 중"}).json()["instance_id"]
+    c.headers.update({"X-Trip-Id": uid, "Origin": origin})
+    url = c.post("/slack/oauth/start").json()["url"]
+    state = parse_qs(urlsplit(url).query)["state"][0]
+    assert c.post("/slack/oauth/finish", json={"state": state, "code": "test"}).is_success
+    assert c.post("/slack/groups").is_success
+    ready = c.post("/slack/watch", json={"action": "select", "value": "G1"}).json()["trip"]["slack"]
+    assert ready["can_remember"] and not ready["remembered"]
+
+    def watch():
+        return next(s for s in trip_memory._active.values() if s["instance_id"] == uid)["slack_watch"]
+
+    def poll():
+        w = watch()
+        return w._read(w.signal, w.channel, w.latest, w.started_at, w.since)
+
+    def restart():
+        trip_memory.stop_watches()
+        trip_memory._active.clear()
+
+    def begin(**kw):
+        return c.post("/slack/watch", json={"action": "start", "value": ready["ticket"],
+                                             "consent": True, "remember": True, **kw})
+
+    return SimpleNamespace(c=c, uid=uid, begin=begin, watch=watch, poll=poll, restart=restart, posts=posts,
+                           replies=replies, calls=calls, stored=stored, groups=groups, identity=identity)
+
+
+def test_slack_recovery_keeps_floor_and_pairs_old_root_with_new_reply(slack_link, db):
+    t = slack_link
+    day = (datetime.now(UTC) - timedelta(days=9)).date().isoformat()
+    assert t.begin(lookback=day).is_success
+    initial = t.watch()
+    since, started = initial.since, initial.started_at
+    stamp = f"{started.timestamp() - 120:.6f}"
+    t.posts.append({"ts": stamp, "text": "첫날 저녁 7시에 흑돼지 먹자", "user": "UA"})
+    assert t.poll()
+    assert len(db[0][t.uid]["slack_plans"]) == 1
+    assert not db[0][t.uid]["slack_plans"][0]["agreed"]
+    old_cursor = initial.cursor
+    t.restart()
+    t.posts[0].update(reply_count=1)
+    t.replies.append({"ts": f"{started.timestamp() + 2:.6f}", "thread_ts": stamp, "text": "좋아", "user": "UB"})
+    assert trip(t.c)["slack"]["remembered"]
+    assert t.watch().cursor == old_cursor and t.watch().since == since and t.watch().started_at == started
+    assert t.poll()
+    assert t.watch().count == 1
+    assert len(trip(t.c)["slack"]["plans"][0]["agreed"]) == 1
+    assert t.calls.count("auth.test") == 1 and t.calls.count("oauth.v2.access") == 1
+    t.restart()
+    restored = trip(t.c)
+    assert t.poll() and t.watch().count == 0
+    assert len(restored["slack"]["plans"]) == 1
+    assert "fixture-slack-private" not in str([restored, t.stored, db[0]])
+    assert "먹자" not in str([restored, t.stored, db[0]])
+    assert "G1" not in str(db[0][t.uid].get("slack_plans"))
+
+
+@pytest.mark.parametrize("action", ["stop", "disconnect", "finish", "reset", "chat"])
+def test_slack_recovery_cleared_on_explicit_stop(slack_link, action):
+    t = slack_link
+    assert t.begin().is_success and t.stored
+    if action == "finish":
+        response = t.c.post("/trip/finish")
+    elif action == "reset":
+        t.c.headers.pop("X-Trip-Id")
+        response = t.c.post("/reset", json={"scenario_id": "S5", "previous_trip_id": t.uid})
+        t.c.headers["X-Trip-Id"] = t.uid
+    elif action == "chat":
+        response = t.c.post("/chat", json={"text": "슬랙 감지 중지"})
+    else:
+        response = t.c.post("/slack/watch", json={"action": action})
+    assert response.is_success, response.text
+    assert not t.stored
+    t.restart()
+    assert not (trip(t.c).get("slack") or {}).get("active")
+
+
+@pytest.mark.parametrize("wrong", ["team_id", "user_id", "room"])
+def test_slack_recovery_checks_membership_before_reading(slack_link, wrong):
+    t = slack_link
+    assert t.begin().is_success
+    t.restart()
+    if wrong == "room":
+        t.groups.clear()
+    else:
+        t.identity[wrong] += "2"
+    trip(t.c)
+    assert t.poll() is None
+    status = t.c.get("/slack/watch").json()
+    assert status["error"] and not status["active"] and not status["connected"]
+    assert "history" not in t.calls
+    assert t.c.post("/slack/watch", json={"action": "disconnect"}).is_success and not t.stored
+
+
+def test_slack_recovery_only_explicit_and_configured(slack_link, monkeypatch):
+    t = slack_link
+    assert t.begin(consent=False).status_code == 412
+    monkeypatch.delenv("SLACK_RECOVERY_KEY")
+    assert t.begin().status_code == 412
+    assert t.begin(remember=False).is_success and not t.stored
+    t.restart()
+    assert not (trip(t.c).get("slack") or {}).get("active")
+
+
+def test_slack_recovery_store_outage_and_key_rotation(slack_link, db, monkeypatch):
+    from cryptography.fernet import Fernet
+
+    t = slack_link
+    db[1]["offline"] = "enroll"
+    assert t.begin().status_code == 503
+    assert not t.watch().signal and not t.stored
+    db[1]["offline"] = "checkpoint"
+    assert t.begin().is_success
+    initial = t.stored[t.uid]
+    assert t.poll() and t.watch().status()["checkpoint_failed"]
+    assert t.stored[t.uid] == initial
+    db[1]["offline"] = "get"
+    assert t.poll() and not t.watch().status()["checkpoint_failed"]
+    assert t.stored[t.uid] != initial
+    t.restart()
+    assert trip(t.c)["slack"]["recovery_error"]
+    db[1].pop("offline")
+    assert trip(t.c)["slack"]["remembered"]
+    t.restart()
+    monkeypatch.setenv("SLACK_RECOVERY_KEY", Fernet.generate_key().decode())
+    assert trip(t.c)["slack"]["recovery_error"]
+    assert "history" not in t.calls[t.calls.index("get"):]
+    assert t.c.post("/slack/watch", json={"action": "disconnect"}).is_success
+    assert not t.stored
+
+def test_slack_recovery_status_first_and_missed_messages(slack_link):
+    t = slack_link
+    assert t.begin().is_success
+    start_ts = t.watch().started_at.timestamp()
+    t.posts.extend({"ts": f"{start_ts + offset:.6f}", "text": "안녕", "user": "UA"} for offset in [-1, 1])
+    assert t.poll() and t.watch().count == 1
+    t.restart()
+    t.posts.append({"ts": f"{start_ts + 2:.6f}", "text": "내일 저녁 7시에 흑돼지 먹자", "user": "UB"})
+    assert t.c.get("/slack/watch").json()["remembered"]
+    assert t.poll() and t.watch().count == 1
+    assert t.poll() and t.watch().count == 1
+    assert t.calls.count("get") == 1
+    assert t.watch().cursor["ts"] == t.posts[-1]["ts"]
+
+
+def test_slack_recovery_denies_foreign_owner_and_trip(slack_link, db):
+    t = slack_link
+    assert t.begin().is_success
+    t.restart()
+    assert t.c.get("/trip", headers={"Authorization": "Bearer B"}).status_code == 404
+    assert "get" not in t.calls
+    other = start()
+    second = other.headers["X-Trip-Id"]
+    assert not (trip(other).get("slack") or {}).get("active")
+    db[0][second]["slack_plan_writer"] = t.stored[t.uid][0]
+    t.stored[second] = t.stored[t.uid]
+    assert trip(other)["slack"]["recovery_error"]
+    assert "history" not in t.calls
+
+
+def test_slack_recovery_expiry_stops_before_next_read(slack_link):
+    t = slack_link
+    assert t.begin().is_success
+    t.watch().recovery.expires = datetime.now(UTC) - timedelta(seconds=1)
+    assert t.poll() is None
+    assert "history" not in t.calls
+    assert not t.watch().signal and not t.watch().account.connected
+
+
+def test_slack_recovery_plan_failure_does_not_skip_messages(slack_link, db):
+    t = slack_link
+    assert t.begin().is_success
+    old = t.stored[t.uid]
+    t.posts.append({"ts": f"{t.watch().started_at.timestamp() + 1:.6f}", "user": "UA",
+                    "text": "첫날 저녁 7시에 흑돼지 먹자"})
+    db[1]["fail"] = True
+    assert t.poll() and t.watch().save_failed
+    assert t.stored[t.uid] == old
+    db[1]["fail"] = False
+    assert t.poll() and not t.watch().save_failed
+    assert t.stored[t.uid] != old and len(db[0][t.uid]["slack_plans"]) == 1
+
+def test_slack_recovery_retries_verification_before_subscribing(slack_link, monkeypatch):
+    t = slack_link
+    assert t.begin().is_success
+    t.restart()
+    monkeypatch.setattr(api.slack_events, "enabled", lambda: True)
+    original = api.slack_oauth._request
+
+    def timeout(*a, **kw):
+        raise api.slack_source.ReadError("일시 장애", 30)
+
+    monkeypatch.setattr(api.slack_oauth, "_request", timeout)
+    assert trip(t.c)["slack"]["active"]
+    assert t.poll() == 30
+    assert t.watch().verifying and not t.watch().push and "history" not in t.calls
+    monkeypatch.setattr(api.slack_oauth, "_request", original)
+    try:
+        assert t.poll() and t.watch().push and not t.watch().verifying
+        assert t.calls[-4:-1] == ["auth.test", "users.conversations", "history"]
+    finally:
+        t.restart()

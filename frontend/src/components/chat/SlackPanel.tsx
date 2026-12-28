@@ -36,7 +36,7 @@ export function NoticeFacts({ notice }: { notice: SlackNotice }) {
 interface Props {
   initial?: SlackStatus
   busy: boolean
-  onAction: (action: SlackAction, value?: string, lookback?: string, consent?: boolean) => void
+  onAction: (action: SlackAction, value?: string, lookback?: string, consent?: boolean, remember?: boolean) => void
   onConfirm: (id: string, ok: boolean) => void
   onAsked?: () => void  // 루티 채팅에 확인 질문이 새로 올라오면 채팅을 다시 읽는다
 }
@@ -98,6 +98,7 @@ function StartWatch({ status, busy, offline, onAction }: Pick<Props, 'busy' | 'o
   const [range, setRange] = useState('now')
   const [date, setDate] = useState('')
   const [consent, setConsent] = useState(false)
+  const [remember, setRemember] = useState(false)
   const [sent, setSent] = useState(false)
   const custom = range === 'date'
   const invalid = (status.live && !consent) || (custom && (!date || date < '1970-01-01' || !!status.today && date > status.today))
@@ -106,7 +107,7 @@ function StartWatch({ status, busy, offline, onAction }: Pick<Props, 'busy' | 'o
       e.preventDefault()
       if (!status.ticket || busy || offline || invalid) return
       setSent(true)
-      onAction('start', status.ticket, custom ? date : range, status.live ? consent : undefined)
+      onAction('start', status.ticket, custom ? date : range, status.live ? consent : undefined, status.can_remember && remember)
     }}>
       <p className="break-words text-sm">{status.live ? <b>고른 대화방에서 일정 이야기를 찾을게요</b>
         : <><b>#{status.channel}</b> · 체험용 대화예요. 실제 Slack은 읽지 않아요.</>}</p>
@@ -141,6 +142,13 @@ function StartWatch({ status, busy, offline, onAction }: Pick<Props, 'busy' | 'o
             onChange={e => setConsent(e.currentTarget.checked)} />
           대화방 사람들에게 알리고 동의를 받았어요
         </label>
+        {status.can_remember && <label className="mt-2 flex cursor-pointer items-start gap-2.5 text-sm">
+          <input type="checkbox" className="mt-0.5 size-5 flex-none accent-[var(--color-primary)]"
+            checked={remember} disabled={busy} onChange={e => setRemember(e.currentTarget.checked)} />
+          <span><b>이 여행에서 7일간 연결 유지 (선택)</b>
+            <span className="sub mt-1 block">서버가 재시작돼도 이 여행을 열면 이어서 읽어요. 연결 토큰과 계정·대화방 식별값, 조회 범위와 읽은 위치를 암호화해 저장해요. 대화 원문은 저장하지 않아요. 그만 보거나 여행을 종료하면 지워요.</span>
+          </span>
+        </label>}
       </>}
       <div className="mt-3 flex gap-2">
         <WaitButton busy={busy} className="btn" onClick={() => onAction('stop')}>취소</WaitButton>
@@ -196,7 +204,7 @@ export function SlackPanel({ initial, busy, onAction, onConfirm, onAsked }: Prop
         asked = fresh.asked ?? 0
         setStatus(fresh)
         setOffline(false)
-        if (fresh.active) timer = setTimeout(refresh, fresh.reading ? 2000 : fresh.live ? 15000 : 4000)
+        if (fresh.active || fresh.recovery_error) timer = setTimeout(refresh, fresh.reading ? 2000 : fresh.live ? 15000 : 4000)
       } catch {
         if (done) return
         setOffline(true)
@@ -255,10 +263,14 @@ export function SlackPanel({ initial, busy, onAction, onConfirm, onAsked }: Prop
       </div>
       {!!status?.plans?.length && <TripPlans plans={status.plans} />}
       {offline && <p role="alert" className="sub pb-2">연결이 느려요. 잠시 뒤 다시 확인할게요.</p>}
+      {status?.remembered && status.active && <p className="sub mt-2">이 여행에서 연결 유지 중 · 시작일부터 최대 7일</p>}
+      {status?.checkpoint_failed && <p role="alert" className="mt-2 text-sm text-warn">읽은 위치를 저장하지 못했어요. 다음 확인 때 다시 저장할게요.</p>}
       {status?.error && <p role="alert" className="mt-2 text-sm text-warn">{status.error}</p>}
       {status && <>
-          {status.live && <SlackAccount connected={!!status.connected} busy={busy || offline}
-            selecting={!pending && !status.active} onAction={onAction} />}
+          {(status.recovery_error || (status.remembered && !status.connected)) ?
+            <WaitButton className="btn mt-2" busy={busy} onClick={() => onAction('disconnect')}>저장된 연결 지우기</WaitButton>
+            : status.live && <SlackAccount connected={!!status.connected} busy={busy || offline}
+              selecting={!pending && !status.active} onAction={onAction} />}
           {pending ? (
             <StartWatch key={pending} status={status} busy={busy} offline={offline} onAction={onAction} />
           ) : status.live || status.active ? null : (

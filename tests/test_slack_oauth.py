@@ -258,3 +258,14 @@ def test_session_release_drops_credentials(local, monkeypatch):
     account = _connect(local, monkeypatch)
     assert local.post("/reset", json={"scenario_id": "S1"}).is_success
     assert not account.connected
+
+@pytest.mark.parametrize("method", ["auth.test", "users.conversations"])
+def test_resume_network_error_is_retryable_without_disclosing_token(monkeypatch, method):
+    def timeout(*a, **kw):
+        raise httpx.ReadTimeout("private information")
+
+    monkeypatch.setattr(httpx, "get", timeout)
+    monkeypatch.setattr(httpx, "post", timeout)
+    with pytest.raises(source.ReadError) as error:
+        oauth._request(method)
+    assert error.value.retry == 30 and "private" not in str(error.value)

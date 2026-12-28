@@ -82,6 +82,7 @@ from reroute.pipeline import (
     slack_evidence,
     slack_guide,
     slack_oauth,
+    slack_recovery,
     slack_source,
     slack_watch,
     vendor_replies,
@@ -1269,7 +1270,7 @@ def _trip(s: dict) -> dict:
             extra["has_place_taxi"] = True
     if delay := s.get("active_delay"):  # 저장해 두지 않고 지금 일정으로 계산한다: 어느 길로 바뀌어도 옛 위험이 남지 않는다
         extra["delay_impact"] = _delay_ahead(s, _delay_impact(state, delay))
-    if "slack_watch" in s or "slack_replay" in s or s.get("slack_plans"):
+    if "slack_watch" in s or "slack_replay" in s or s.get("slack_plans") or s.get("slack_recovery_error"):
         extra["slack"] = slack_cards.panel(s, _now(s))  # 채팅 질문은 /slack/watch 조회 때만 올린다(대화 순서가 섞이지 않게)
         extra["slack"]["asked"] = len(s.get("slack_asked", []))
     if os.getenv("REROUTE_RESPONSE_AGENT") == "1" and (rows := _review_rows(s, extra.get("slack"))):
@@ -1969,6 +1970,7 @@ def _clear_delay_cards(s: dict) -> None:
 
 
 class SlackIn(BaseModel, extra="forbid"):
+    remember: bool = Field(default=False, strict=True)
     consent: bool = Field(default=False, strict=True)
     action: Literal["select", "start", "stop", "status", "disconnect", "answer"]
     value: str = Field(default="", max_length=500)
@@ -2103,10 +2105,11 @@ def slack_groups(request: Request):
         return JSONResponse(account.groups(), headers={"Cache-Control": "no-store"})
 
 
-def _slack(request: Request, s: dict, action: str, value: str, lookback: str = "now", *, request_id=None) -> JSONResponse:
+def _slack(request: Request, s: dict, action: str, value: str, lookback: str = "now", *, request_id=None, remember=False) -> JSONResponse:
     _check_slack_access(request)
     try:
-        reply = slack_watch.control(s, action, value, _now(s), lookback, getattr(request.state, "open_plans", None))
+        reply = slack_watch.control(s, action, value, _now(s), lookback,
+                                    getattr(request.state, "open_plans", None), remember)
     except slack_source.ReadError as exc:
         raise HTTPException(412, str(exc)) from None
     if action == "ask" and (question := slack_evidence.display_question(value)):
@@ -2119,7 +2122,8 @@ def _slack(request: Request, s: dict, action: str, value: str, lookback: str = "
 @app.get("/slack/watch")
 def get_slack_watch(request: Request) -> dict:
     _check_slack_access(request)
-    with _session(request, None, require_open=True) as s:
+    # 배포 직후 이미 열려 있는 탭은 /trip보다 상태 조회가 먼저 올 수 있다.
+    with _session(request, None, require_open=not slack_recovery.enabled()) as s:
         shown = slack_cards.panel(s, _now(s))
         _ask_slack_changes(s)
         return {**shown, "asked": len(s.get("slack_asked", []))}  # 늘면 화면이 채팅을 다시 읽는다
@@ -2163,7 +2167,7 @@ def post_slack_watch(request: Request, body: SlackIn) -> JSONResponse:
                 raise HTTPException(404, text)
             _say(s, "assistant", text, external=True)
             return JSONResponse({"reply": text, "by": "rules", "llm_calls": 0, "action": None, "card": None, "trip": _trip(s)})
-        return _slack(request, s, body.action, body.value, body.lookback)
+        return _slack(request, s, body.action, body.value, body.lookback, remember=body.remember)
 
 
 def _booking_said(s: dict, text: str) -> dict | None:

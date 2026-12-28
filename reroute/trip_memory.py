@@ -27,7 +27,7 @@ from reroute import travel_preferences as prefs
 from reroute import trip_history as history
 from reroute.agent import tools_read
 from reroute.gates import trip_plan
-from reroute.pipeline import slack_watch
+from reroute.pipeline import slack_recovery, slack_source, slack_watch
 from reroute.tools import policy
 from reroute.types import TripState
 
@@ -279,11 +279,16 @@ class Store:
                 return row
         return row
 
-    def open_plans(self, row: TripRow):
+    def open_plans(self, row: TripRow, watch=None, start=None, since=None):
         """소유자 인증으로 감지 한 건의 쓰기 권한만 발급한다. JWT와 Store를 작업에 넘기지 않는다."""
         secret = secrets.token_hex(32)
         registered = self._row("PATCH", row.id, row.revision,
                                json={"slack_plan_writer": hashlib.sha256(secret.encode()).hexdigest()})
+        if watch is not None:
+            watch.recovery = slack_recovery.enroll(self, registered, secret, watch, start, since)
+        return registered.slack_plans, self._plan_writer(row, secret)
+
+    def _plan_writer(self, row, secret):
         url, key = self.url, self.headers["apikey"]
         owner, trip = str(self.owner), str(row.id)
 
@@ -297,7 +302,25 @@ class Store:
             except (httpx.HTTPError, ValueError):
                 return False
 
-        return registered.slack_plans, write
+        return write
+
+    def resume_slack(self, row, session):
+        """인증된 개인 여행을 열 때만 복구한다. 저장소 장애가 여행 조회까지 막지 않게 한다."""
+        if (not row.slack_plan_writer or row.finished_at or not slack_recovery.enabled()
+                or "slack_watch" in session or session.get("checked_slack") == row.slack_plan_writer):
+            return
+        try:
+            saved = slack_recovery.load(self, row)
+            if saved:
+                watch = slack_watch.Watch()
+                watch.resume(session["state"], saved, slack_recovery.Recovery(self, saved), row.slack_plans,
+                             self._plan_writer(row, saved.writer))
+                session["slack_watch"] = watch
+            session["checked_slack"] = row.slack_plan_writer
+        except (HTTPException, slack_source.ReadError):
+            session["slack_recovery_error"] = True
+        else:
+            session.pop("slack_recovery_error", None)
 
     def save_onboarding(self, row, memory, shared, revision):
         """여행의 답·계정 공통 취향·계정 완료 표시를 함께 저장한다. 하나라도 실패하면 모두 취소된다."""
@@ -425,6 +448,15 @@ def _remember(store: Store, row: TripRow, session: dict) -> None:
 def release_custom_watch(store: Store, trip_id: UUID) -> None:
     """인증된 소유자의 예약 여행에서 시연으로 돌아갈 때만 이전 감지를 종료한다."""
     session = _active.get((store.url, store.owner, trip_id))
+    if slack_recovery.enabled():
+        try:
+            row = store.load(trip_id)
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+        else:
+            if row.scenario_id == "custom" and not row.finished_at and row.slack_plan_writer:
+                store._row("PATCH", row.id, row.revision, json={"slack_plan_writer": None})
     if session and session.get("scenario_id") == "custom":
         slack_watch.release(session)
         session["slack_plans"] = slack_watch.saved_plans(session)
@@ -544,8 +576,11 @@ def journey(store: Store, request: Request, reset_id: str | None = None, initial
                 if current and row.itinerary and row.itinerary.bookings:
                     # 버전이 같아도 다른 서버가 이미 알린 메일이 있을 수 있다. 다시 알리지 않고, 저장할 때 지우지도 않는다
                     session["booking_told"] = {**dict.fromkeys(row.itinerary.bookings.told), **session.get("booking_told", {})}
+            if (request.method == "GET" and request.url.path in ("/trip", "/slack/watch")
+                    and request.headers.get("origin") in (None, slack_source.PRODUCTION)):
+                store.resume_slack(row, session)
             if request.method == "POST" and request.url.path == "/slack/watch":
-                request.state.open_plans = lambda: store.open_plans(row)
+                request.state.open_plans = lambda *args: store.open_plans(row, *args)
                 try:
                     yield session
                 finally:
@@ -587,4 +622,9 @@ def journey(store: Store, request: Request, reset_id: str | None = None, initial
             if not row.finished_at:
                 _remember(store, row, session)
     finally:
+        # 복구 도중 여행 요청 자체가 실패하면 세션 밖에서 감지를 계속하지 않는다.
+        if (watch := session.get("slack_watch")) and watch.recovery and row:
+            kept = _active.get((store.url, store.owner, row.id), {})
+            if kept.get("slack_watch") is not watch:
+                slack_watch.release(session)
         tools_read._RECORDS = previous
