@@ -101,7 +101,7 @@ def test_failed_reset_keeps_previous_trip(client, monkeypatch):
     assert client.get("/trip").json() == before and tools_read._RECORDS == records
 
 
-@pytest.mark.parametrize("origin", ["http://localhost:5173", "https://reroute-demo.vercel.app"])
+@pytest.mark.parametrize("origin", ["http://localhost:5173", "https://reroute-demo.vercel.app", "https://rerroute.duckdns.org"])
 def test_cors_allows_frontend(client, origin):
     r = client.options("/trip", headers={"Origin": origin, "Access-Control-Request-Method": "GET"})
     assert r.headers["access-control-allow-origin"] == origin

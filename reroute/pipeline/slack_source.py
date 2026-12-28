@@ -43,7 +43,8 @@ def _failure(code):
     return ReadError("Slack 연결에 실패했어요. 다시 확인할게요.", 30)
 
 
-PRODUCTION = "https://reroute-demo.vercel.app"
+# 운영 화면 주소. EC2로 옮기는 동안 두 주소를 함께 허용한다
+PRODUCTION = ("https://reroute-demo.vercel.app", "https://rerroute.duckdns.org")
 
 
 def deployed():
@@ -55,7 +56,7 @@ def live_enabled():
     if os.getenv("REROUTE_SLACK_LIVE") != "1":
         return False
     return not deployed() or (
-        os.getenv("REROUTE_SLACK_ORIGIN") == PRODUCTION
+        os.getenv("REROUTE_SLACK_ORIGIN") in PRODUCTION
         and os.getenv("SUPABASE_URL", "").startswith("https://")
         and os.getenv("SUPABASE_PUBLISHABLE_KEY", "").startswith("sb_publishable_")
         and all(os.getenv(key, "").strip() for key in ("SLACK_CLIENT_ID", "SLACK_CLIENT_SECRET"))

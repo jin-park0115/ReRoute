@@ -165,7 +165,7 @@ async def trip_revision(request: Request, call_next):
     return response
 
 
-_ORIGINS = ("http://localhost:5173", "http://127.0.0.1:5173", "https://reroute-demo.vercel.app")
+_ORIGINS = ("http://localhost:5173", "http://127.0.0.1:5173", *slack_source.PRODUCTION)
 app.add_middleware(CORSMiddleware, allow_origins=list(_ORIGINS),
                    allow_methods=["*"], allow_headers=["*"], expose_headers=["X-Trip-Revision"])
 DEMO_REPLY_SCENARIOS = ("S1", "S5", "S34")  # 렌터카 회신을 시연 기록으로 재생하는 예제

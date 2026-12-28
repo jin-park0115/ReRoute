@@ -296,11 +296,29 @@ class Watch:
             logger.info("slack_watch read=%d history=%d skipped=%d ignored=%d found=%d planned=%d other=%d",
                         added, history, tally["skipped"], tally["ignored"], tally["found"], tally["planned"], tally["other"])
 
+    def remember_decline(self, anchor):
+        """감지 잠금 안에서 거절한 합의의 시작 메시지만 즉시 저장한다."""
+        if not self.recovery:
+            return True
+        self.recovery.declined = [*self.recovery.declined, anchor][-100:]
+        try:
+            self.recovery.checkpoint()
+        except source.ReadError as error:
+            self._read_error(self.signal, error)
+            return False
+        return not self.recovery.failed
+
     def receive(self, signal, msg):
         """서명 확인 후의 작업. 이벤트는 복구 조회의 커서를 앞당기지 않는다."""
         with self.judging, self.lock:
-            if signal is not self.signal or signal.is_set() or not self.push or (self.recovery and self.recovery.expired()):
+            if signal is not self.signal or signal.is_set() or not self.push:
                 return
+            if self.recovery:
+                try:
+                    self.recovery.check_access()
+                except source.ReadError as error:
+                    self._read_error(signal, error)
+                    return
             channel = self.channel
             try:
                 self.account.token_for(channel.id)
@@ -356,8 +374,11 @@ class Watch:
             cursor = self.cursor
             trip = self.latest or state
             before = set(self.pending)
-        if self.recovery and self.recovery.expired():
-            raise source.ReadError("Slack 연결 유지가 만료됐어요. 다시 연결해 주세요.")
+            recovery = self.recovery
+        if recovery:
+            recovery.check_access()
+            if signal.is_set():
+                return None
         if self.verifying:
             channel.account.verify(channel.id)
             with self.lock:
@@ -375,15 +396,16 @@ class Watch:
             return self._take(signal, channel, state, start, events, nxt, before)
 
     def _context_ids(self):
-        """중단 직전 제안에 답글을 이을 수 있게 원문 대신 메시지 식별자만 남긴다."""
-        ids = {r["event_id"] for r in self.changes if r.get("status") in ("proposed", "clue", "inferred")}
-        for plan in self.plans:
-            if isinstance(plan, dict):
-                ids.add(plan.get("event_id"))
-                ids.add((plan.get("again") or {}).get("event_id"))
+        """변경은 최근 100건의 합의·번복까지, 기획은 최근 대화와 연결되는 묶음을 복구한다."""
+        ids = {row[k] for row in self.changes for k in ("event_id", "proposal_event_id", "settled_by") if row.get(k)}
         cutoff = datetime.now(UTC) - channel_filter.REPLY_WINDOW
-        return sorted(key for key in ids if key in self.proofs and self.proofs[key]["at"] >= cutoff
-                      and re.fullmatch(r"SLK-\d+(?:\.\d+)?(?:-e\d+(?:\.\d+)?)?", key))
+        for plan in self.plans:
+            if not isinstance(plan, dict) or plan.get("dated"):
+                continue
+            group = {plan["event_id"], (plan.get("again") or {}).get("event_id"), *plan.get("answers", ())}
+            if any(k in self.proofs and self.proofs[k]["at"] >= cutoff for k in group):
+                ids.update(group)
+        return sorted(k for k in ids if k and re.fullmatch(r"SLK-\d+(?:\.\d+)?(?:-e\d+(?:\.\d+)?)?", k))
 
     def _take(self, signal, channel, state, start, events, nxt, before):
         """읽어 온 대화를 판정해 반영한다. 판정하는 동안에는 lock을 놓아 화면의 상태 조회가 기다리지 않게 한다."""
@@ -435,19 +457,22 @@ class Watch:
             return self._poll(signal, channel, state, start, since, approval=approval, verified=verified)
         except Exception as exc:  # noqa: BLE001 - SDK 오류에는 원문이 포함될 수 있다.
             error = exc if isinstance(exc, source.ReadError) else source.ReadError("메시지를 처리하지 못했어요.")
-            with self.lock:
-                if signal is not self.signal:
-                    return None
-                self.error = str(error)
-                if error.retry is None:
-                    self._unsubscribe()
-                    if self.recovery:
-                        self.account.clear()
-                    signal.set()
-                    self.signal = None
-                else:
-                    self.retry_at = monotonic() + error.retry
-                return error.retry
+            return self._read_error(signal, error)
+
+    def _read_error(self, signal, error):
+        with self.lock:
+            if signal is not self.signal:
+                return None
+            self.error = str(error)
+            if error.retry is None:
+                self._unsubscribe()
+                if self.recovery:
+                    self.account.clear()
+                signal.set()
+                self.signal = None
+            else:
+                self.retry_at = monotonic() + error.retry
+            return error.retry
 
     def _approval_since(self, sources):
         """카드 근거의 첫 원글과 미처 읽지 못한 새 글을 모두 포함한다."""

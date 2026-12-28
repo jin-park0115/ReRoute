@@ -577,7 +577,7 @@ def journey(store: Store, request: Request, reset_id: str | None = None, initial
                     # 버전이 같아도 다른 서버가 이미 알린 메일이 있을 수 있다. 다시 알리지 않고, 저장할 때 지우지도 않는다
                     session["booking_told"] = {**dict.fromkeys(row.itinerary.bookings.told), **session.get("booking_told", {})}
             if (request.method == "GET" and request.url.path in ("/trip", "/slack/watch")
-                    and request.headers.get("origin") in (None, slack_source.PRODUCTION)):
+                    and request.headers.get("origin") in (None, *slack_source.PRODUCTION)):
                 store.resume_slack(row, session)
             if request.method == "POST" and request.url.path == "/slack/watch":
                 request.state.open_plans = lambda *args: store.open_plans(row, *args)

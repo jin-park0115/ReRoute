@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 from cryptography.fernet import Fernet, InvalidToken
+from fastapi import HTTPException
 from pydantic import AwareDatetime, BaseModel, Field
 
 from reroute.pipeline import slack_source as source
@@ -44,6 +45,7 @@ class Saved(BaseModel, extra="forbid"):
     label: str
     cursor: dict | None = None
     context: list[str] = []
+    declined: list[str] = Field(default_factory=list, max_length=100)
 
     def seal(self):
         # 커서 저장으로 동의 기간을 연장하지 않는다.
@@ -63,29 +65,46 @@ class Recovery:
         self.apikey = store.headers["apikey"]
         self.expires = saved.start + timedelta(days=7)
         self.sealed = saved.seal()
+        self.declined = list(saved.declined)
         self.failed = False
 
     def expired(self):
         return datetime.now(UTC) >= self.expires
 
-    def checkpoint(self, cursor, context):
+    def _worker(self, op, saved, **args):
+        body = _body(op, saved.owner, saved.trip, key=saved.writer, **args)
+        response = httpx.request("POST", self.url, headers={"apikey": self.apikey}, json=body,
+                                 timeout=3, follow_redirects=False)
+        if not response.is_success:
+            raise httpx.HTTPError(_FAILED)
+        if response.json() is not True:
+            raise source.ReadError(_EXPIRED)
+
+    def check_access(self):
+        """다른 프로세스가 감지를 끝냈다면 읽기 위치가 같아도 Slack에 접근하지 않는다."""
+        if self.expired():
+            raise source.ReadError(_EXPIRED)
+        try:
+            saved = Saved.model_validate_json(_cipher().decrypt(self.sealed))
+            self._worker("active", saved)
+        except (httpx.HTTPError, KeyError, ValueError, InvalidToken):
+            raise source.ReadError("Slack 연결 유지 권한을 확인하지 못했어요. 잠시 후 다시 확인할게요.",
+                                   retry=30) from None
+
+    def checkpoint(self, cursor=None, context=None):
         """기획을 저장한 뒤에만 읽기 위치를 전진시킨다. 늦게 끝난 작업은 재등록할 수 없다."""
         if self.expired():
             raise source.ReadError(_EXPIRED)
         try:
             saved = Saved.model_validate_json(_cipher().decrypt(self.sealed))
-            if saved.cursor == cursor and saved.context == context:
+            # 거절 직후에는 저장된 커서와 기획 문맥을 그대로 두고 식별자만 기록한다.
+            if context is None:
+                cursor, context = saved.cursor, saved.context
+            if saved.cursor == cursor and saved.context == context and saved.declined == self.declined:
                 return
-            saved.cursor, saved.context = cursor, context
+            saved.cursor, saved.context, saved.declined = cursor, context, self.declined
             sealed = saved.seal()
-            body = _body("checkpoint", saved.owner, saved.trip, key=saved.writer, sealed=sealed)
-            result = httpx.request("POST", self.url, headers={"apikey": self.apikey}, json=body,
-                                   timeout=3, follow_redirects=False)
-            if not result.is_success:
-                self.failed = True
-                return
-            if result.json() is not True:
-                raise source.ReadError(_EXPIRED)
+            self._worker("checkpoint", saved, sealed=sealed)
             self.sealed, self.failed = sealed, False
         except (httpx.HTTPError, KeyError, ValueError, InvalidToken):
             self.failed = True
@@ -100,7 +119,17 @@ def enroll(store, row, secret, watch, start, since):
                   start=start, since=since, label=watch.range_label)
     recovery = Recovery(store, saved)
     body = _body("enroll", store.owner, row.id, writer=row.slack_plan_writer, sealed=recovery.sealed)
-    if store._request("POST", _PATH, json=body) is not True:
+    try:
+        registered = store._request("POST", _PATH, json=body)
+    except HTTPException as error:
+        if error.status_code != 503:
+            raise
+        # 응답만 유실될 수 있다. 같은 소유자·여행·쓰기 키로 방금 보낸 암호문까지 대조한다.
+        result = store._request("POST", _PATH, json=_body("get", store.owner, row.id, writer=row.slack_plan_writer))
+        if not isinstance(result, dict) or result.get("sealed") != recovery.sealed:
+            raise
+        registered = True
+    if registered is not True:
         raise source.ReadError(_FAILED)
     return recovery
 

@@ -146,7 +146,7 @@ function StartWatch({ status, busy, offline, onAction }: Pick<Props, 'busy' | 'o
           <input type="checkbox" className="mt-0.5 size-5 flex-none accent-[var(--color-primary)]"
             checked={remember} disabled={busy} onChange={e => setRemember(e.currentTarget.checked)} />
           <span><b>이 여행에서 7일간 연결 유지 (선택)</b>
-            <span className="sub mt-1 block">서버가 재시작돼도 이 여행을 열면 이어서 읽어요. 연결 토큰과 계정·대화방 식별값, 조회 범위와 읽은 위치를 암호화해 저장해요. 대화 원문은 저장하지 않아요. 그만 보거나 여행을 종료하면 지워요.</span>
+            <span className="sub mt-1 block">서버가 재시작돼도 이 여행을 열면 이어서 읽어요. 연결 토큰과 계정·대화방 식별값, 조회 범위와 읽은 위치, 대화 연결과 거절한 제안을 구분하는 메시지 식별값을 암호화해 저장해요. 대화 원문은 저장하지 않아요. 그만 보거나 여행을 종료하면 지워요.</span>
           </span>
         </label>}
       </>}
