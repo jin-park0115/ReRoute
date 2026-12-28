@@ -3,6 +3,7 @@
 import io
 import json
 from datetime import UTC, datetime
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -123,6 +124,59 @@ def test_fetch_follows_pages_so_no_message_is_skipped():
 
     assert [m["text"] for m in slack.fetch("C1", "xoxb-test", opener=opener)] == ["a", "b", "c"]
     assert "cursor=p2" in seen[1]
+
+
+@pytest.mark.parametrize("size", [300, 301, 615])
+@pytest.mark.parametrize("thread", [False, True])
+def test_external_long_conversation_reads_every_page_once(size, thread):
+    # history는 최신순, replies는 오래된 순으로 온다.
+    rows = [{"ts": f"{i}.000001", "text": str(i)} for i in range(1, size + 1)]
+    pages = rows if thread else rows[::-1]
+    seen = []
+
+    def opener(request, timeout):
+        params = parse_qs(urlsplit(request.full_url).query)
+        assert params["limit"] == ["15"]
+        offset = int(params.get("cursor", ["0"])[0])
+        seen.append(offset)
+        data = {"ok": True, "messages": pages[offset:offset + 15]}
+        if offset + 15 < size:
+            data["response_metadata"] = {"next_cursor": str(offset + 15)}
+        return FakeResponse(json.dumps(data).encode())
+
+    if thread:
+        got = slack.fetch_replies("C1", "test", "0", "0", opener=opener, limit=15)
+    else:
+        got = slack.fetch("C1", "test", "0", opener=opener, limit=15)
+    assert got == rows
+    assert seen == list(range(0, size, 15))
+
+
+def test_external_repeated_page_token_does_not_loop():
+    seen = []
+    data = {"ok": True, "messages": [], "response_metadata": {"next_cursor": "same"}}
+    with pytest.raises(RuntimeError):
+        slack.fetch("C1", "test", opener=fake_opener(data, seen), limit=15)
+    assert len(seen) == 2
+
+
+def test_external_overlapping_pages_keep_latest_edit():
+    first = {"ts": "2.0", "text": "변경", "edited": {"ts": "3.0"}}
+    pages = iter([
+        {"ok": True, "messages": [first], "response_metadata": {"next_cursor": "p2"}},
+        {"ok": True, "messages": [{"ts": "2.0", "text": "원문"}, {"ts": "1.0", "text": "처음"}]},
+    ])
+
+    def opener(request, timeout):
+        return FakeResponse(json.dumps(next(pages)).encode())
+
+    assert slack.fetch("C1", "test", opener=opener, limit=15) == [{"ts": "1.0", "text": "처음"}, first]
+
+
+def test_missing_next_cursor_never_commits_partial_results():
+    data = {"ok": True, "messages": [{"ts": "2.0", "text": "처음"}], "has_more": True}
+    with pytest.raises(RuntimeError, match="다음 쪽"):
+        slack.fetch("C1", "test", opener=fake_opener(data, []), limit=15)
 
 
 def test_thread_replies_are_read_once_and_followed_across_runs(tmp_path):

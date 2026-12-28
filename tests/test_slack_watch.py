@@ -57,6 +57,55 @@ def test_shutdown_releases_all_watchers(monkeypatch, failure):
     assert "slack_lease" not in api._S
 
 
+@pytest.mark.parametrize("interrupt", ["retry", "stop", "revoke"])
+def test_external_history_after_twenty_pages(monkeypatch, interrupt):
+    """21쪽에서 멈춰도 읽은 위치를 잃지 않고, 해제된 연결로는 더 읽지 않는다."""
+    monkeypatch.setenv("REROUTE_PUBLIC", "1")
+    monkeypatch.delenv("REROUTE_SLACK_HOME_TEAM_ID", raising=False)
+    channel = source.Channel("G1", "test", live=True, account=SimpleNamespace(team="T1", token_for=lambda _: "test"))
+    w = watch.Watch()
+    w.channel, w.signal = channel, threading.Event()
+    start = datetime.now(UTC)
+    since = start - timedelta(days=3)
+    rows = [{"ts": f"{since.timestamp() + i:.6f}", "text": "안녕", "user": "U1"} for i in range(300, -1, -1)]
+    waits, sent = [], []
+
+    def pace(team, method, stopped, approval):
+        assert team == "T1" and not approval
+        waits.append(method)
+        if len(waits) == 21 and interrupt == "stop":
+            stopped.set()
+
+    def check_access():
+        if len(waits) == 21 and interrupt == "revoke":
+            raise source.ReadError("연결 해제")
+
+    def page(req, timeout):
+        query = parse_qs(urlsplit(req.full_url).query)
+        assert query["limit"] == ["15"] and float(query["oldest"][0]) == (since - timedelta(microseconds=1)).timestamp()
+        offset = int(query.get("cursor", ["0"])[0])
+        sent.append(offset)
+        if len(sent) == 21:
+            raise TimeoutError
+        nxt = str(offset + 15) if offset + 15 < len(rows) else ""
+        return io.BytesIO(json.dumps({"ok": True, "messages": rows[offset:offset + 15],
+                                      "response_metadata": {"next_cursor": nxt}}).encode())
+
+    w.recovery = SimpleNamespace(check_access=check_access)
+    monkeypatch.setattr(source, "_pace", pace)
+    monkeypatch.setattr(source.urllib.request, "urlopen", page)
+    state = SimpleNamespace(trip_id="test", tz="Asia/Seoul")
+    with pytest.raises(source.ReadError):
+        w._poll(w.signal, channel, state, start, since)
+    assert w.cursor is None and len(waits) == 21
+    if interrupt != "retry":
+        assert len(sent) == 20
+        return
+    events, cursor = source.read(channel, state, w.cursor, start, w.signal, since)
+    assert len(sent) == len(waits) == 42 and cursor["ts"] == f"{start.timestamp():.6f}"
+    assert [e.source_record_id for e in events] == ["G1/" + row["ts"] for row in reversed(rows)]
+
+
 @pytest.fixture
 def client(monkeypatch):
     with TestClient(api.app) as c:

@@ -86,7 +86,8 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/reset -ContentType 'ap
 
 - Slack 앱에 `https://reroute-demo.vercel.app/slack-callback.html`을 추가한다. 사용자 권한은 `mpim:read`, `mpim:history`만 사용한다. 다른 조직에 설치하려면 [외부 배포](https://docs.slack.dev/app-management/distribution/)를 활성화한다.
 - Render에 `REROUTE_PUBLIC=1`, 기존 Supabase URL 및 공개 키 설정을 유지한다. 서버에만 `REROUTE_SLACK_LIVE=1`, `REROUTE_SLACK_ORIGIN=https://reroute-demo.vercel.app`, `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`을 지정한다. 미리보기 주소나 임의 출처에서 OAuth를 시작할 수 없다.
-- 선택 설정인 `REROUTE_SLACK_HOME_TEAM_ID`에는 앱을 생성한 Slack 워크스페이스 ID만 넣는다. 생략 시 모든 운영 연결에 외부 설치 기준을 적용한다. 단일 서버 프로세스에서 [글](https://docs.slack.dev/reference/methods/conversations.history/)과 [답글](https://docs.slack.dev/reference/methods/conversations.replies/)을 메서드별로 1분에 한 번, 최대 15건씩 조회한다. 대화량이나 참여자 수에 따라 확인에 몇 분 이상 걸릴 수 있다. 승인 직전 최신 정보를 읽지 못하면 적용을 보류한다.
+- 선택 설정인 `REROUTE_SLACK_HOME_TEAM_ID`에는 앱을 생성한 Slack 워크스페이스 ID만 넣는다. 생략 시 모든 운영 연결에 외부 설치 기준을 적용한다. 단일 서버 프로세스에서 [글](https://docs.slack.dev/reference/methods/conversations.history/)과 [답글](https://docs.slack.dev/reference/methods/conversations.replies/)을 메서드별로 1분에 한 번, 최대 15건씩 조회한다. 승인 직전 최신 정보를 읽지 못하면 적용을 보류한다.
+- 외부 설치에서는 300건을 넘어도 다음 쪽이 있으면 계속 읽는다. 원글 301건은 최소 21회 요청하므로 첫 요청부터 약 20분 이상 걸린다. 조회 중 연결 유지를 해제하면 다음 요청 전에 멈춘다. 통신에 실패하거나 같은 쪽이 반복되면 읽은 위치를 갱신하지 않고 마지막으로 저장한 범위부터 다시 시도한다.
 - 예제 모드로 돌아가려면 `REROUTE_SLACK_LIVE=0`으로 바꾸고 재배포한다. Vercel과 Git, 로그에 Slack 비밀값을 넣지 않는다.
 
 ### 운영에서 새 메시지를 이벤트로 받기 (#307)

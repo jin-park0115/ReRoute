@@ -45,6 +45,7 @@ ENV_FILE = ROOT / ".env"
 API = "https://slack.com/api/conversations.history"
 REPLIES_API = "https://slack.com/api/conversations.replies"
 MAX_PAGES = 20
+EXTERNAL_PAGE_SIZE = 15
 FIRST_LOOKBACK = timedelta(hours=24)  # 커서가 없을 때 처음 읽는 범위: 채널 전체 기록을 읽지 않게
 # 사람이 쓴 대화만: 채널 주제·이름 바꾸기·고정 같은 시스템 메시지는 읽지 않는다
 CHAT_SUBTYPES = {None, "thread_broadcast", "file_share", "me_message"}
@@ -68,8 +69,10 @@ def fetch_replies(channel: str, token: str, thread_ts: str, oldest: str, opener=
 
 
 def _pages(url: str, base: dict, token: str, opener, limit=200) -> list[dict]:
-    messages, page = [], None
-    for _ in range(MAX_PAGES):  # 새 메시지가 한 번에 200개를 넘어도 건너뛰지 않게 끝까지 넘긴다
+    messages, page = {}, None
+    cursors = set()
+    stalled = 0
+    while True:
         params = {**base, "limit": str(limit), **({"cursor": page} if page else {})}
         request = urllib.request.Request(f"{url}?{urllib.parse.urlencode(params)}",
                                          headers={"Authorization": f"Bearer {token}"})
@@ -89,13 +92,25 @@ def _pages(url: str, base: dict, token: str, opener, limit=200) -> list[dict]:
             raise RuntimeError("슬랙 읽기 실패: 응답 형식이 다름")  # noqa: TRY004
         if not data.get("ok"):
             raise RuntimeError(f"슬랙 읽기 실패: {data.get('error', 'unknown')}")  # 토큰은 메시지에 넣지 않는다
-        messages += [m for m in data.get("messages", []) if isinstance(m, dict) and m.get("ts")]
+        before = len(messages)
+        for m in data.get("messages", []):
+            if not isinstance(m, dict) or not (ts := m.get("ts")):
+                continue
+            if ts not in messages or _stamp(m) > _stamp(messages[ts]):
+                messages[ts] = m
         page = (data.get("response_metadata") or {}).get("next_cursor")
         if not page:  # 다음 쪽 커서가 있으면 has_more 표시와 상관없이 끝까지 읽는다
+            if data.get("has_more"):
+                raise RuntimeError("슬랙 읽기 실패: 다음 쪽 정보 누락")
             break
-    else:
-        raise RuntimeError(f"슬랙 읽기 중단: {MAX_PAGES}쪽 넘음")  # 커서를 옮기지 않아 다음에 이어 읽는다
-    return sorted(messages, key=lambda m: float(m["ts"]))
+        # 외부 설치는 15건씩 읽으므로 전체 쪽수 대신 반복 응답과 진행 없는 조회를 막는다.
+        stalled = stalled + 1 if len(messages) == before else 0
+        if not isinstance(page, str) or page in cursors or stalled >= MAX_PAGES:
+            raise RuntimeError("슬랙 읽기 실패: 다음 쪽을 확인할 수 없음")
+        cursors.add(page)
+        if limit != EXTERNAL_PAGE_SIZE and len(cursors) >= MAX_PAGES:
+            raise RuntimeError(f"슬랙 읽기 중단: {MAX_PAGES}쪽 넘음")
+    return sorted(messages.values(), key=lambda m: float(m["ts"]))
 
 
 def _message_id(m: dict) -> str | None:

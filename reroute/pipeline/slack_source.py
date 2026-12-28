@@ -4,6 +4,7 @@ import os
 import re
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -78,6 +79,7 @@ class Channel:
     live: bool = False
     account: "Account | None" = field(default=None, repr=False, compare=False)
     talk: tuple[Event, ...] = field(default=(), repr=False, compare=False)  # 예제 채널이 들려줄 시나리오 대화(S34)
+    check_access: Callable[[], None] | None = field(default=None, repr=False, compare=False)
 
 
     @property
@@ -180,6 +182,8 @@ def read(channel: Channel, state, cursor, start: datetime, stopped, since: datet
     def open_page(req, **kwargs):
         if limited:
             _pace(team, urlsplit(req.full_url).path, stopped, approval)
+            if channel.check_access and not stopped.is_set():
+                channel.check_access()  # 대기하는 사이 다른 서버에서 연결을 해제했을 수 있다.
         if stopped.is_set():
             raise ReadError("감지를 중지했어요.")
         try:

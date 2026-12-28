@@ -334,6 +334,9 @@ class Watch:
         options = {"approval": True} if approval and source.deployed() else {}
         if verified is not None:
             options["verified"] = verified
+        # 연결 유지 기능이 있는 경우, 외부 설치의 긴 조회 중에도 매 요청 전에 권한을 확인한다.
+        if (guard := getattr(self, "recovery", None)) and channel.limited:
+            channel = replace(channel, check_access=guard.check_access)
         events, nxt = source.read(channel, trip, cursor, start, signal, since, **options)
         with self.judging:
             return self._take(signal, channel, state, start, events, nxt, before)
