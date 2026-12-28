@@ -4,6 +4,7 @@ import hashlib
 import os
 import secrets
 from datetime import UTC, datetime, timedelta
+from uuid import UUID
 
 import httpx
 from cryptography.fernet import Fernet, InvalidToken
@@ -52,6 +53,9 @@ class Saved(BaseModel, extra="forbid"):
     label: str
     cursor: dict | None = None
     context: list[str] = []
+    # 승인 시점에만 보류한다. 일정과 같은 쓰기로 저장된 번호가 맞아야 제외한다.
+    approval: UUID | None = None
+    held: list[str] = []
     declined: list[str] = Field(default_factory=list, max_length=100)
 
     def seal(self):
@@ -99,7 +103,7 @@ class Recovery:
             raise source.ReadError("Slack 연결 유지 권한을 확인하지 못했어요. 잠시 후 다시 확인할게요.",
                                    retry=30) from None
 
-    def checkpoint(self, cursor=None, context=None):
+    def checkpoint(self, cursor=None, context=None, *, approval=None, held=()):
         """기획을 저장한 뒤에만 읽기 위치를 전진시킨다. 늦게 끝난 작업은 재등록할 수 없다."""
         if self.expired():
             raise source.ReadError(_EXPIRED)
@@ -108,9 +112,11 @@ class Recovery:
             # 거절 직후에는 저장된 커서와 기획 문맥을 그대로 두고 식별자만 기록한다.
             if context is None:
                 cursor, context = saved.cursor, saved.context
-            if (self.confirmed and not self.failed and saved.cursor == cursor and saved.context == context
+            if (self.confirmed and not self.failed and saved.approval == approval
+                    and saved.cursor == cursor and saved.context == context
                     and saved.declined == self.declined):
                 return
+            saved.approval, saved.held = approval, list(held)
             saved.cursor, saved.context, saved.declined = cursor, context, self.declined
             sealed = saved.seal()
             self._worker("checkpoint", saved, sealed=sealed)
@@ -170,4 +176,8 @@ def load(store, row):
         raise source.ReadError(_FAILED)
     if saved.start + timedelta(days=7) <= datetime.now(UTC):
         return None
+    if saved.approval:
+        if not row.itinerary or row.itinerary.slack_approval != saved.approval:
+            saved.context = sorted(set(saved.context).union(saved.held))
+        saved.approval, saved.held = None, []
     return saved

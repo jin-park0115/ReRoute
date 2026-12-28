@@ -89,6 +89,7 @@ class Watch:
         self.recovery = None
         self.resume_context = frozenset()
         self.applied_context = set()
+        self.approving = None
         self.verifying = False
         self.generation = None
         self.channel = self.ticket = self.signal = None
@@ -182,6 +183,7 @@ class Watch:
             self.write_plans = self.recovery = None
             self.resume_context = frozenset()
             self.applied_context.clear()
+            self.approving = None
             self.verifying = False
             self.save_failed = False
             self.cursor = self.started_at = self.since = self.latest = None
@@ -298,7 +300,7 @@ class Watch:
             logger.info("slack_watch read=%d history=%d skipped=%d ignored=%d found=%d planned=%d other=%d",
                         added, history, tally["skipped"], tally["ignored"], tally["found"], tally["planned"], tally["other"])
 
-    def remember_approval(self, target, sources):
+    def remember_approval(self, session, target, sources):
         """승인한 변경과 같은 일정의 옛 제안을 다음 복구에서 다시 계산하지 않는다."""
         if not self.recovery:
             return True
@@ -308,16 +310,26 @@ class Watch:
         consumed = set(sources)
         if isinstance(target, str):
             consumed.update(self._change_ids(row for row in self.changes if row.get("item_id") == target))
-        context = [key for key in self._context_ids() if key not in consumed]
+        context = set(self._context_ids())
+        approval = uuid4()
         try:
-            self.recovery.checkpoint(self.cursor, context)
+            self.recovery.checkpoint(self.cursor, sorted(context - consumed), approval=approval,
+                                     held=sorted(context & consumed))
         except source.ReadError as error:
             self._read_error(self.signal, error)
             return False
         if self.recovery.failed:
             return False
-        self.applied_context.update(consumed)
+        session["slack_approval"] = approval
+        self.approving = consumed
         return True
+
+    def finish_approval(self):
+        """여행과 승인 번호를 함께 저장한 뒤에만 옛 제안을 제외한다."""
+        with self.lock:
+            if self.approving is not None:
+                self.applied_context.update(self.approving)
+                self.approving = None
 
     def remember_decline(self, anchor):
         """감지 잠금 안에서 거절한 합의의 시작 메시지만 즉시 저장한다."""
@@ -459,6 +471,8 @@ class Watch:
         with self.lock:
             if signal is not self.signal or signal.is_set():
                 return None
+            if self.approving is not None:
+                return 3  # 일정 저장 전까지 승인 대기 정보를 덮어쓰지 않는다.
             if base:
                 if base != frozen:  # 판정하는 사이 사용자가 시각을 골랐다: 그 선택 위에서 다시 판정한다
                     judged = self._judge(trip, events, start, base)

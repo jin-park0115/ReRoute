@@ -555,6 +555,8 @@ def journey(store: Store, request: Request, reset_id: str | None = None, initial
                 initialize(session, row.scenario_id if row else reset_id, memory, archive)
                 if row:
                     session["chat"] = [m.model_dump(mode="json", exclude_none=True) for m in row.chat_log]
+                    if archive and reset_id is None and archive.slack_approval:
+                        session["slack_approval"] = archive.slack_approval
                 if stale and reset_id is None and stale["state"].trip_id == session["state"].trip_id:
                     # 다른 화면이 저장해 세션을 새로 읽어도, 저장하지 못한 안내 기록은 잇는다(같은 안내를 되풀이하지 않게)
                     session["booking_told"] = {**session.get("booking_told", {}), **stale.get("booking_told", {})}
@@ -611,6 +613,8 @@ def journey(store: Store, request: Request, reset_id: str | None = None, initial
                     row = store.save(row, {"chat_log": []})
                 else:
                     row = store.save(row, after)
+                    if watch := session.get("slack_watch"):
+                        watch.finish_approval()
             elif (request.method == "GET" and request.url.path != "/slack/watch" and not row.finished_at
                   and row.itinerary and row.itinerary.airport_taxi):
                 # Slack 상태 조회에서 부수적으로 일정 버전을 올리지 않는다.
@@ -626,6 +630,9 @@ def journey(store: Store, request: Request, reset_id: str | None = None, initial
     finally:
         # 복구 도중 여행 요청 자체가 실패하면 세션 밖에서 감지를 계속하지 않는다.
         if (watch := session.get("slack_watch")) and watch.recovery and row:
+            if watch.approving is not None:
+                # 일정 저장 응답까지 유실됐다면 다음 조회에서 DB의 승인 번호로 판단한다.
+                _active.pop((store.url, store.owner, row.id), None)
             kept = _active.get((store.url, store.owner, row.id), {})
             if kept.get("slack_watch") is not watch:
                 slack_watch.release(session)
