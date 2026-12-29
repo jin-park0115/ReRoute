@@ -296,7 +296,8 @@ class Watch:
             cursor = self.cursor or {}
             seen = (cursor.get("threads", {}).get(msg["thread_ts"]) if getattr(event, "thread", None)
                     else cursor.get("ts"))
-            if seen and event.occurred_at.timestamp() <= float(seen):
+            edited = cursor.get("edits", {}).get(msg["ts"])
+            if event.occurred_at.timestamp() <= max(float(seen or 0), float(edited or 0)):
                 return
             if any(p["source"] == source_id and p["at"] >= event.occurred_at for p in self.proofs.values()):
                 return

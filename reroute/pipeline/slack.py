@@ -68,6 +68,15 @@ def fetch_replies(channel: str, token: str, thread_ts: str, oldest: str, opener=
     return [m for m in replies if m["ts"] != thread_ts and float(m["ts"]) > float(oldest)]
 
 
+def _merge_page_message(first: dict, second: dict) -> dict:
+    """본문 수정과 답글 추가는 서로 다른 시각에 일어날 수 있다."""
+    body = second if _stamp(second) > _stamp(first) else first
+    thread = max((first, second), key=lambda m: (
+        float(m.get("latest_reply") or 0), m.get("reply_count") or 0, m.get("thread_ts") == m["ts"],
+    ))
+    return {**body, **{key: thread[key] for key in ("reply_count", "latest_reply", "thread_ts") if key in thread}}
+
+
 def _pages(url: str, base: dict, token: str, opener, limit=200) -> list[dict]:
     messages, page = {}, None
     cursors = set()
@@ -96,8 +105,7 @@ def _pages(url: str, base: dict, token: str, opener, limit=200) -> list[dict]:
         for m in data.get("messages", []):
             if not isinstance(m, dict) or not (ts := m.get("ts")):
                 continue
-            if ts not in messages or _stamp(m) > _stamp(messages[ts]):
-                messages[ts] = m
+            messages[ts] = _merge_page_message(messages[ts], m) if ts in messages else m
         page = (data.get("response_metadata") or {}).get("next_cursor")
         if not page:  # 다음 쪽 커서가 있으면 has_more 표시와 상관없이 끝까지 읽는다
             if data.get("has_more"):
@@ -181,7 +189,8 @@ def save_cursor(cursor: dict, path: Path | None = None) -> None:
 
 def read_new(channel: str, token: str, state: TripState, cursor_path: Path | None = None, opener=urllib.request.urlopen,
              users: dict[str, str] | None = None, now: datetime | None = None, *, limit=200,
-             verified: set[str] | None = None, history_floor: datetime | None = None) -> tuple[list[Event], dict]:
+             verified: set[str] | None = None, history_floor: datetime | None = None,
+             context: frozenset[str] = frozenset()) -> tuple[list[Event], dict]:
     """(마지막으로 읽은 뒤의 새 메시지·스레드 답글 Event, 다 처리하면 저장할 다음 커서). 커서는 여기서 옮기지 않는다."""
     saved = read_cursor(cursor_path)
     recent = ((now or datetime.now(UTC)) - FIRST_LOOKBACK).timestamp()
@@ -202,9 +211,27 @@ def read_new(channel: str, token: str, state: TripState, cursor_path: Path | Non
     # 특정 카드의 재확인 범위가 짧아져도 다른 카드의 답글 커서는 유지한다.
     known = {t: seen for t, seen in saved.get(f"{channel}#threads", {}).items()
              if verified is not None or float(t) >= keep_since}
+    # 뒤쪽 페이지의 수정 시각으로 아직 보지 못한 앞쪽 새 글을 건너뛰지 않는다.
+    known_edits = saved.get(f"{channel}#edits", {})
+    edits = {ts: at for ts, at in known_edits.items() if verified is not None or float(ts) >= keep_since}
+
+    def unseen(row, seen):
+        stamp = _stamp(row)
+        return stamp > float(seen) and (stamp > float(known_edits.get(row["ts"], 0)) or _message_id(row) in context)
+
+    def remember_edits(rows, through):
+        """작성 시각이 따라잡을 때까지만 글별로 마지막 수정 시각을 보관한다."""
+        for row in rows:
+            ts = row["ts"]
+            if edited := (row.get("edited") or {}).get("ts"):
+                edits[ts] = max(edited, edits.get(ts, edited), key=float)
+            if ts in edits and float(edits[ts]) <= float(through):
+                del edits[ts]
+
     threads, replies = dict(known), []
     for m in messages:
-        if not (m.get("reply_count") or m.get("thread_ts") == m["ts"]) or float(m["ts"]) < since:
+        has_replies = m.get("reply_count") or m.get("latest_reply") or m.get("thread_ts") == m["ts"]
+        if not has_replies or float(m["ts"]) < since:
             continue  # 답글 없는 글, 이번 조회 범위보다 오래된 스레드
         seen = known.get(m["ts"], m["ts"])
         threads[m["ts"]] = seen
@@ -212,22 +239,26 @@ def read_new(channel: str, token: str, state: TripState, cursor_path: Path | Non
         replies_page = fetch_replies(channel, token, m["ts"], m["ts"], opener=opener, limit=limit)
         if verified is not None:
             verified.update(key for r in replies_page if r.get("user") and (key := _message_id(r)))
-        got = [r for r in replies_page if _stamp(r) > float(seen)]
+        got = [r for r in replies_page if unseen(r, seen)]
         replies += got
         if got:
-            threads[m["ts"]] = f"{max(_stamp(r) for r in got):.6f}"
+            threads[m["ts"]] = max([seen] + [r["ts"] for r in got], key=float)
+        remember_edits(replies_page, threads[m["ts"]])
     # 새 글. 단, 지난 실행에서 스레드 답글로 이미 읽은 '채널에도 보내기' 답글은 빼고
-    fresh = [m for m in messages if (float(m["ts"]) > float(oldest)
-                                     or float((m.get("edited") or {}).get("ts") or 0) > float(oldest))  # 고친 메시지
+    fresh = [m for m in messages if unseen(m, oldest)
              and not (m.get("thread_ts") not in (None, m["ts"])
                       and _stamp(m) <= float(known.get(m["thread_ts"], 0)))]
     seen_ts = {m["ts"] for m in messages}  # '채널에도 보내기'한 답글은 두 곳에 다 나온다
     merged = sorted(fresh + [r for r in replies if r["ts"] not in seen_ts], key=_stamp)  # 고친 시각 순
     events = to_events(merged, channel, state, users)
-    # 다음 기준: 읽은 글과 고친 시각 중 가장 늦은 것(고친 메시지를 매번 다시 읽지 않게)
-    stamps = [t for m in fresh for t in (m["ts"], (m.get("edited") or {}).get("ts")) if t]
+    # 원글·스레드별 작성 시각만 전진한다. 그보다 늦은 수정본은 따로 기억한다.
+    stamps = [m["ts"] for m in fresh]
     newest = max(stamps + ([saved[channel]] if saved.get(channel) else []), key=float, default=None)
-    return events, {"ts": newest, "threads": threads}
+    remember_edits(messages, newest or oldest)
+    nxt = {"ts": newest, "threads": threads}
+    if edits:
+        nxt["edits"] = edits
+    return events, nxt
 
 
 def commit_cursor(channel: str, nxt: dict | str | None, cursor_path: Path | None = None) -> None:
@@ -239,10 +270,11 @@ def commit_cursor(channel: str, nxt: dict | str | None, cursor_path: Path | None
     cursor = read_cursor(cursor_path)
     if nxt.get("ts"):
         cursor[channel] = nxt["ts"]
-    if nxt.get("threads"):
-        cursor[f"{channel}#threads"] = nxt["threads"]
-    else:
-        cursor.pop(f"{channel}#threads", None)
+    for key in ("threads", "edits"):
+        if nxt.get(key):
+            cursor[f"{channel}#{key}"] = nxt[key]
+        else:
+            cursor.pop(f"{channel}#{key}", None)
     save_cursor(cursor, cursor_path)
 
 

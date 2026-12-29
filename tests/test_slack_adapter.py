@@ -173,6 +173,103 @@ def test_external_overlapping_pages_keep_latest_edit():
     assert slack.fetch("C1", "test", opener=opener, limit=15) == [{"ts": "1.0", "text": "처음"}, first]
 
 
+@pytest.mark.parametrize("thread", [False, True])
+def test_late_edit_does_not_skip_new_message_between_pages(tmp_path, thread):
+    """마지막 쪽의 수정 시각보다 일찍 올라온 새 글도 다음 조회에 한 번 읽는다."""
+    now = datetime(2027, 5, 24, 6, 0, tzinfo=UTC)
+    path, state = tmp_path / "cursor.json", load_trip_state()
+
+    def post(i):
+        return {"ts": f"{1811134800 + i}.000001", "text": str(i), "user": "UA"}
+
+    root = dict(post(0), reply_count=301)
+    rows = [post(i) for i in range(1, 302)]
+    if thread:
+        for row in rows:
+            row["thread_ts"] = root["ts"]
+    else:
+        rows.reverse()
+    late = rows[-1]
+    late.update(text="수정", edited={"ts": post(303)["ts"]})
+
+    def opener(req, timeout):
+        url = urlsplit(req.full_url)
+        if thread and url.path.endswith(".history"):
+            return FakeResponse(json.dumps({"ok": True, "messages": [root]}).encode())
+        offset = int(parse_qs(url.query).get("cursor", ["0"])[0])
+        nxt = str(offset + 15) if offset + 15 < len(rows) else ""
+        return FakeResponse(json.dumps({"ok": True, "messages": rows[offset:offset + 15],
+                                        "response_metadata": {"next_cursor": nxt}}).encode())
+
+    def poll():
+        events, cursor = slack.read_new("G1", "test", state, path, opener, now=now, limit=15)
+        slack.commit_cursor("G1", cursor, path)
+        return [e.text for e in events]
+
+    assert poll().count("수정") == 1
+    new = post(302)
+    if thread:
+        new["thread_ts"] = root["ts"]
+    rows.insert(len(rows) if thread else 0, new)
+    assert poll() == ["302"]
+    assert poll() == []
+    late.update(text="재수정", edited={"ts": post(304)["ts"]})
+    assert poll() == ["재수정"]
+    assert poll() == []
+    after = post(305)
+    if thread:
+        after["thread_ts"] = root["ts"]
+    rows.insert(len(rows) if thread else 0, after)
+    assert poll() == ["305"]
+    assert "G1#edits" not in slack.read_cursor(path)
+
+
+def test_restore_only_requested_edit_without_replaying_other_edits(tmp_path):
+    path = tmp_path / "cursor.json"
+    now = datetime(2027, 5, 24, 6, 0, tzinfo=UTC)
+    rows = [{"ts": f"181113480{i}.000001", "text": f"수정 {i}", "user": "UA",
+             "edited": {"ts": f"181113490{i}.000001"}} for i in range(2)]
+    opener = fake_opener({"ok": True, "messages": rows}, [])
+    state = load_trip_state()
+    events, cursor = slack.read_new("G1", "test", state, path, opener, now=now)
+    slack.commit_cursor("G1", cursor, path)
+    assert cursor["ts"] == rows[-1]["ts"]
+    restored, nxt = slack.read_new("G1", "test", state, path, opener, now=now,
+                                  context=frozenset({events[0].event_id}))
+    assert restored == events[:1] and nxt == cursor
+    assert not slack.read_new("G1", "test", state, path, opener, now=now)[0]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("edited", [False, True])
+def test_duplicate_parent_keeps_reply_and_latest_text(tmp_path, reverse, edited):
+    parent = {"ts": "1811134800.000001", "text": "제안", "user": "UA"}
+    reply = {"ts": "1811134900.000001", "thread_ts": parent["ts"], "user": "UB", "text": "좋아"}
+    pages = [dict(parent), dict(parent, reply_count=1, latest_reply=reply["ts"])]
+    if edited:
+        pages[0].update(text="수정한 제안", edited={"ts": "1811134850.000001"})
+    if reverse:
+        pages.reverse()
+    calls = []
+
+    def opener(req, timeout):
+        url = urlsplit(req.full_url)
+        if url.path.endswith(".replies"):
+            calls.append(url)
+            return FakeResponse(json.dumps({"ok": True, "messages": [parent, reply]}).encode())
+        i = int("cursor" in parse_qs(url.query))
+        return FakeResponse(json.dumps({"ok": True, "messages": [pages[i]],
+                                        "response_metadata": {"next_cursor": "" if i else "p2"}}).encode())
+
+    now = datetime(2027, 5, 24, 6, 0, tzinfo=UTC)
+    path = tmp_path / "cursor.json"
+    events, cursor = slack.read_new("G1", "test", load_trip_state(), path, opener, now=now, limit=15)
+    assert len(calls) == 1
+    assert [e.text for e in events] == ["수정한 제안" if edited else "제안", "좋아"]
+    slack.commit_cursor("G1", cursor, path)
+    assert not slack.read_new("G1", "test", load_trip_state(), path, opener, now=now, limit=15)[0]
+
+
 def test_missing_next_cursor_never_commits_partial_results():
     data = {"ok": True, "messages": [{"ts": "2.0", "text": "처음"}], "has_more": True}
     with pytest.raises(RuntimeError, match="다음 쪽"):
