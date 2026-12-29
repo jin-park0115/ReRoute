@@ -3,7 +3,7 @@
 import logging
 import re
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from threading import Event, Lock, RLock, Thread
 from time import monotonic
@@ -75,12 +75,26 @@ def saved_plans(session):
 
 
 
+APPROVAL_WAIT = 2  # 화면 요청 안에서 기다릴 최대 초
+APPROVAL_TTL = 45  # 화면이 15초마다 갱신되는 동안 같은 카드에서 한 번만 사용
+
+
+@dataclass
+class _Recheck:
+    card: str
+    done: Event = field(default_factory=Event)
+    verified: set[str] = field(default_factory=set)
+    until: float = 0
+    invalid: bool = False
+
+
 class Watch:
     """여행마다 개인 연결과 감지 작업을 하나씩 관리한다."""
 
     def __init__(self):
         self.lock = RLock()
         self.reader = Lock()
+        self.recheck = None
         self.judging = Lock()  # 판정은 한 번에 하나. lock보다 먼저 잡는다
         self.reading = None  # 처음 켜고 지난 대화를 읽는 동안만 (읽은 수, 전체 수)
         self.cursor = self.started_at = self.since = self.latest = None
@@ -193,6 +207,7 @@ class Watch:
             return f" {self.error}" if self.error else ""
 
     def _unsubscribe(self):
+        self.recheck = None
         slack_events.unsubscribe(self)
         self.push = False
         self.checkpoint = self.last_push = None
@@ -354,6 +369,8 @@ class Watch:
                 except source.ReadError as error:
                     self._read_error(signal, error)
                     return
+            if self.recheck:
+                self.recheck.invalid = True
             channel = self.channel
             try:
                 self.account.token_for(channel.id)
@@ -375,6 +392,8 @@ class Watch:
             seen = (cursor.get("threads", {}).get(msg["thread_ts"]) if getattr(event, "thread", None)
                     else cursor.get("ts"))
             edited = cursor.get("edits", {}).get(msg["ts"])
+            if msg.get("edited") and getattr(event, "thread", None):
+                seen = cursor.get("scans", {}).get(msg["thread_ts"], seen)
             if event.occurred_at.timestamp() <= max(float(seen or 0), float(edited or 0)):
                 return
             if any(p["source"] == source_id and p["at"] >= event.occurred_at for p in self.proofs.values()):
@@ -484,6 +503,8 @@ class Watch:
             elif self.save_failed:
                 self._persist()
             self.checkpoint = self.reading = None
+            if events and self.recheck and self.recheck.done.is_set():
+                self.recheck = None
             self.pending.clear()
             self.resume_context = frozenset()
             self.cursor = nxt
@@ -535,10 +556,56 @@ class Watch:
             except (KeyError, ValueError, TypeError, OverflowError, OSError):
                 return self.since  # 경계를 모르면 기존 범위를 그대로 검증한다.
 
-    def refresh_before_approval(self, state, *, verified=None, sources=()):
+    def _check_pages(self, check, signal, channel, state, start, sources):
+        """여행 잠금을 놓은 뒤에도 페이지를 끝까지 읽는다. 이 작업은 일정에 쓰지 않는다."""
+        try:
+            with self.reader:
+                if signal.is_set() or check.invalid:
+                    return
+                found = set()
+                delay = self._read(signal, channel, state, start, self._approval_since(sources), verified=found)
+                with self.lock:
+                    if (delay is not None and not self.error and not self.pending and not check.invalid
+                            and signal is self.signal and not signal.is_set()):
+                        if missing := sources - found:
+                            evidence.invalidate_events(self.changes, missing)
+                        else:
+                            check.verified = sources
+                            check.until = monotonic() + APPROVAL_TTL
+        finally:
+            check.done.set()
+
+    def _limited_approval(self, state, card, sources, verified):
+        with self.lock:
+            if not self.signal or self.signal.is_set() or not self.started_at:
+                return False
+            check = self.recheck
+            if check and not check.done.is_set():
+                return False
+            if self.error:
+                return False
+            if not check or check.card != card or check.invalid or monotonic() >= check.until:
+                self.update(state)
+                self.recheck = check = _Recheck(card)
+                args = (check, self.signal, self.channel, self.latest, self.started_at, sources)
+                Thread(target=self._check_pages, args=args, name="slack-recheck", daemon=True).start()
+        if not check.done.wait(APPROVAL_WAIT):
+            return False
+        with self.lock:
+            if self.recheck is not check:
+                return False
+            self.recheck = None
+            if check.invalid or self.error or self.pending or monotonic() >= check.until:
+                return False
+            verified.update(check.verified)
+            return True
+
+    def refresh_before_approval(self, state, *, verified=None, sources=(), card=None):
         """실제 방을 다시 읽을 수 없으면 이전 합의로 실행하지 않는다."""
         if not self.channel or not self.channel.live:
             return True
+        if card and self.channel.limited:
+            return self._limited_approval(state, card, sources, verified)
         started = monotonic()
         if not self.signal or not self.started_at or not self.reader.acquire(timeout=2):
             return False

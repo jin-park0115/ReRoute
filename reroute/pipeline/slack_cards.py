@@ -157,6 +157,11 @@ def _build(session, now):
         pending[signature] = card_id
         trials[card_id] = (outcome, result, notice, vendor, sources)
         notice["card"] = {"card_id": card_id, "impact": summary}
+        if watch and (check := watch.recheck) and check.card == card_id and not check.invalid:
+            if not check.done.is_set():
+                notice["card"]["impact"] += " Slack 대화를 다시 확인하고 있어요."
+            elif check.until > slack_watch.monotonic():
+                notice["card"]["impact"] += " 대화 확인이 끝났어요. 반영하려면 다시 승인해 주세요."
         if vendor:
             notice["card"]["type"] = "vendor_request"
     session["slack_pending"] = pending
@@ -245,7 +250,10 @@ def confirm(session, card_id, ok, now):
         return "이미 처리했거나 이 여행에서 유효하지 않은 카드예요.", 404
     watch = session.get("slack_watch")
     verified = set()
-    if ok and watch and not watch.refresh_before_approval(session["state"], verified=verified, sources=signature[4]):
+    if ok and watch and not watch.refresh_before_approval(session["state"], verified=verified, sources=signature[4],
+                                                         card=card_id):
+        if (check := watch.recheck) and not check.done.is_set():
+            return "Slack 대화를 확인 중이라 일정은 그대로예요. 확인이 끝나면 같은 카드에서 다시 승인해 주세요.", 409
         return "Slack의 최신 대화를 확인할 수 없어 적용을 보류했어요. 감지 상태를 확인해 주세요.", 409
     with watch.lock if watch else nullcontext():
         _, trials = _build(session, now)  # 승인 직전에 날씨·일정·근거를 다시 검사한다

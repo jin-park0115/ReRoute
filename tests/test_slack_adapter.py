@@ -346,6 +346,71 @@ def test_next_page_is_read_even_without_has_more():
     assert [m["ts"] for m in slack.fetch("C1", "x", opener=opener)] == ["1.0", "2.0"]
 
 
+@pytest.mark.parametrize("new_in_thread", [True, False])
+def test_broadcast_latest_version_only_in_events_and_approval(tmp_path, new_in_thread):
+    """공유 답글은 채널과 스레드 중 더 늦게 수정된 판만 승인 근거가 된다."""
+    root = {"ts": "1811134800", "text": "일정", "user": "UA", "reply_count": 1}
+    old = {"ts": "1811134801", "user": "UB", "text": "9시로 바꿨어", "thread_ts": root["ts"],
+           "subtype": "thread_broadcast"}
+    new = dict(old, text="8시로 바꿨어", edited={"ts": "1811134899"})
+    history, reply = (old, new) if new_in_thread else (new, old)
+    opener = _thread_opener(root, [reply], [root, history])
+    now = datetime(2027, 5, 24, 6, 0, tzinfo=UTC)
+    state, path, verified = load_trip_state(), tmp_path / "cursor.json", set()
+    events, nxt = slack.read_new("G1", "test", state, path, opener, now=now, verified=verified)
+    assert [e.text for e in events] == ["일정", "8시로 바꿨어"]
+    assert verified == {"SLK-1811134800", "SLK-1811134801-e1811134899"}
+    slack.commit_cursor("G1", nxt, path)
+    assert slack.read_new("G1", "test", state, path, opener, now=now)[0] == []
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_earlier_page_edit_before_last_reply_recovers_once(tmp_path, shared):
+    root = {"ts": "1811134800", "text": "일정", "user": "UA", "reply_count": 16}
+    rows = [{"ts": str(1811134800 + i), "text": f"답글 {i}", "user": "UB", "thread_ts": root["ts"]}
+            for i in range(1, 17)]
+    if shared:
+        rows[0]["subtype"] = "thread_broadcast"
+    path, state = tmp_path / "cursor.json", load_trip_state()
+    now = 1811134815
+
+    def page(request, timeout):
+        url = urlsplit(request.full_url)
+        data = {"ok": True}
+        if url.path.endswith(".history"):
+            data["messages"] = [root, rows[0]] if shared else [root]
+        elif "cursor" not in parse_qs(url.query):
+            data.update(messages=rows[:15], response_metadata={"next_cursor": "p2"})
+        else:
+            # 1쪽을 읽고 난 뒤, 뒤쪽의 새 답글이 작성되기 전에 1쪽의 첫 답글이 바뀐다.
+            rows[0].update(text="수정", edited={"ts": "1811134815.5"})
+            data["messages"] = rows[15:]
+        return FakeResponse(json.dumps(data).encode())
+
+    def poll(at):
+        events, nxt = slack.read_new("G1", "test", state, path, page, now=datetime.fromtimestamp(at, UTC), limit=15)
+        slack.commit_cursor("G1", nxt, path)
+        return [event.text for event in events]
+
+    assert len(poll(now)) == 17
+    assert poll(now + 90) == ["수정"]
+    assert poll(now + 180) == []
+
+
+def test_broadcast_first_read_in_history_is_not_replayed_when_thread_appears(tmp_path):
+    root = {"ts": "1811134800", "text": "일정", "user": "UA"}
+    reply = {"ts": "1811134801", "user": "UB", "text": "9시로 바꿨어", "thread_ts": root["ts"],
+             "subtype": "thread_broadcast"}
+    opener = _thread_opener(root, [reply], [root, reply])
+    now = datetime(2027, 5, 24, 6, 0, tzinfo=UTC)
+    state, path = load_trip_state(), tmp_path / "cursor.json"
+    events, nxt = slack.read_new("G1", "test", state, path, opener, now=now)
+    assert [e.text for e in events] == ["일정", "9시로 바꿨어"]
+    slack.commit_cursor("G1", nxt, path)
+    root["reply_count"] = 1
+    assert not slack.read_new("G1", "test", state, path, opener, now=now)[0]
+
+
 def test_broadcast_reply_read_in_thread_is_not_read_again(tmp_path):
     parent = {"ts": "1811134800.000000", "user": "U-A", "text": "저녁 몇 시?", "reply_count": 1,
               "thread_ts": "1811134800.000000"}

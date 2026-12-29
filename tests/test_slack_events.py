@@ -237,6 +237,16 @@ def test_edit_after_read_does_not_hide_earlier_push(client, create):
     assert watch.count == 1
 
 
+def test_push_edit_from_earlier_thread_page_is_not_hidden(client, create):
+    _, watch = create()
+    watch.cursor = {"ts": FIRST, "threads": {FIRST: THIRD}, "scans": {FIRST: float(SECOND)}}
+    revised = {**AGREE, "text": "아니", "edited": {"ts": "1811134900.000001"}}
+    send(client, {"subtype": "message_changed", "message": revised, "previous_message": AGREE})
+    assert watch.count == 1
+    send(client, AGREE, eid="Ev2")
+    assert watch.count == 1
+
+
 def test_edit_delete_and_delayed_original(client, create, monkeypatch):
     session, watch = create()
     revised = {**PROPOSAL, "text": "저녁 8시로 미루자", "edited": {"ts": SECOND}}

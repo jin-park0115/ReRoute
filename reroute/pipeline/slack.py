@@ -207,13 +207,13 @@ def read_new(channel: str, token: str, state: TripState, cursor_path: Path | Non
         # 중단 직전의 제안에 달린 답글을 잇기 위해 첫 복구 조회에서만 원글을 함께 읽는다.
         window = since = max(keep_since, min(window, min(float(k.split("-")[1]) for k in context) - 0.000001))
     messages = fetch(channel, token, f"{window:.6f}", opener=opener, limit=limit)
-    # 승인 요청 한 건에서만 사용한다. 커서보다 오래된 원문도 이번 응답에 있어야 한다.
-    if verified is not None:
-        verified.update(key for m in messages if m.get("user") and (key := _message_id(m)))
+    history = {m["ts"]: m for m in messages}
     # 정기 조회에서 빠진 이전 스레드도 승인 시 같은 답글을 새 글로 세지 않게 커서를 둔다.
     # 특정 카드의 재확인 범위가 짧아져도 다른 카드의 답글 커서는 유지한다.
     known = {t: seen for t, seen in saved.get(f"{channel}#threads", {}).items()
              if verified is not None or float(t) >= keep_since}
+    # 여러 쪽을 읽는 도중에 작성된 답글보다 먼저 수정된 앞쪽 답글도 다음에 확인한다.
+    scans = {t: at for t, at in saved.get(f"{channel}#scans", {}).items() if t in known}
     # 뒤쪽 페이지의 수정 시각으로 아직 보지 못한 앞쪽 새 글을 건너뛰지 않는다.
     known_edits = saved.get(f"{channel}#edits", {})
     edits = {ts: at for ts, at in known_edits.items() if verified is not None or float(ts) >= keep_since}
@@ -228,7 +228,8 @@ def read_new(channel: str, token: str, state: TripState, cursor_path: Path | Non
             ts = row["ts"]
             if edited := (row.get("edited") or {}).get("ts"):
                 edits[ts] = max(edited, edits.get(ts, edited), key=float)
-            if ts in edits and float(edits[ts]) <= float(through):
+            boundary = min(float(through), scans.get(row.get("thread_ts"), float(through)))
+            if ts in edits and float(edits[ts]) <= boundary:
                 del edits[ts]
 
     threads, replies = dict(known), []
@@ -239,29 +240,41 @@ def read_new(channel: str, token: str, state: TripState, cursor_path: Path | Non
         seen = known.get(m["ts"], m["ts"])
         threads[m["ts"]] = seen
         # 고친 답글은 latest_reply가 그대로라, 최근 스레드는 답글을 매번 다시 받아 쓴·고친 시각으로 거른다
+        started = (now or datetime.now(UTC)).timestamp()
         replies_page = fetch_replies(channel, token, m["ts"], m["ts"], opener=opener, limit=limit)
+        # 채널에도 공유한 답글은 두 API 중 최신 판 하나만 판정·검증한다.
+        for i, row in enumerate(replies_page):
+            if row["ts"] in history:
+                history[row["ts"]] = replies_page[i] = _merge_page_message(history[row["ts"]], row)
         if verified is not None:
             verified.update(key for r in replies_page if r.get("user") and (key := _message_id(r)))
-        got = [r for r in replies_page if unseen(r, seen)]
-        replies += got
+        edit_floor = scans.pop(m["ts"], seen)
+        got = [r for r in replies_page if unseen(r, edit_floor if r.get("edited") else seen)]
+        # 채널에서 먼저 읽은 공유 답글은 재생하지 않는다. 앞쪽 페이지에서 빠졌던 수정만 예외다.
+        replies += [r for r in got if r["ts"] not in history or _stamp(r) <= float(seen)]
         if context:
             replies += [r for r in replies_page if _stamp(r) <= float(seen) and _message_id(r) in context]
         if got:
             threads[m["ts"]] = max([seen] + [r["ts"] for r in got], key=float)
+        if started < float(threads[m["ts"]]):
+            scans[m["ts"]] = started
         remember_edits(replies_page, threads[m["ts"]])
+    if verified is not None:
+        verified.update(key for m in history.values() if m.get("user") and (key := _message_id(m)))
     # 새 글. 단, 지난 실행에서 스레드 답글로 이미 읽은 '채널에도 보내기' 답글은 빼고
-    fresh = [m for m in messages if unseen(m, oldest)
+    fresh = [m for m in history.values() if unseen(m, oldest)
              and not (m.get("thread_ts") not in (None, m["ts"])
                       and _stamp(m) <= float(known.get(m["thread_ts"], 0)))]
-    seen_ts = {m["ts"] for m in messages}  # '채널에도 보내기'한 답글은 두 곳에 다 나온다
-    previous = [m for m in messages if _message_id(m) in context and _stamp(m) <= float(oldest)] if context else []
-    merged = sorted(previous + fresh + [r for r in replies if r["ts"] not in seen_ts], key=_stamp)  # 고친 시각 순
+    previous = [m for m in history.values() if _message_id(m) in context and _stamp(m) <= float(oldest)] if context else []
+    merged = sorted({r["ts"]: r for r in previous + fresh + replies}.values(), key=_stamp)
     events = to_events(merged, channel, state, users)
     # 원글·스레드별 작성 시각만 전진한다. 그보다 늦은 수정본은 따로 기억한다.
     stamps = [m["ts"] for m in fresh]
     newest = max(stamps + ([saved[channel]] if saved.get(channel) else []), key=float, default=None)
-    remember_edits(messages, newest or oldest)
+    remember_edits(history.values(), newest or oldest)
     nxt = {"ts": newest, "threads": threads}
+    if scans:
+        nxt["scans"] = scans
     if edits:
         nxt["edits"] = edits
     return events, nxt
@@ -276,7 +289,7 @@ def commit_cursor(channel: str, nxt: dict | str | None, cursor_path: Path | None
     cursor = read_cursor(cursor_path)
     if nxt.get("ts"):
         cursor[channel] = nxt["ts"]
-    for key in ("threads", "edits"):
+    for key in ("threads", "edits", "scans"):
         if nxt.get(key):
             cursor[f"{channel}#{key}"] = nxt[key]
         else:
