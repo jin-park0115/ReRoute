@@ -331,6 +331,10 @@ export interface SlackNotice {
 }
 
 export interface SlackStatus {
+  can_remember?: boolean
+  remembered?: boolean
+  checkpoint_failed?: boolean
+  recovery_error?: boolean
   asked?: number  // 루티 채팅에 올린 확인 질문 수
   connected?: boolean
   events_enabled?: boolean
@@ -366,8 +370,9 @@ export const finishSlack = (state: string, code: string) =>
   })
 export const getSlackGroups = () => call<SlackGroup[]>('/slack/groups', postBody({}), 30000)
 export const getSlackWatch = () => call<SlackStatus>('/slack/watch')
-export const controlSlack = (action: SlackAction, value = '', lookback?: string, consent?: boolean) =>
-  chat('/slack/watch', { action, value, consent, lookback: action === 'start' ? lookback : undefined })
+export const controlSlack = (action: SlackAction, value = '', lookback?: string, consent?: boolean, remember?: boolean) =>
+  chat('/slack/watch', { action, value, consent, lookback: action === 'start' ? lookback : undefined,
+    remember: action === 'start' && consent && remember ? true : undefined })
 
 export interface OnboardingTrip extends ServerTrip {
   traveler: Traveler; onboarded: boolean; slack?: SlackStatus

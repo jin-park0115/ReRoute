@@ -11,7 +11,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from reroute.gates import channel_filter, trip_plan
-from reroute.pipeline import slack_events, slack_guide
+from reroute.pipeline import slack_events, slack_guide, slack_recovery
 from reroute.pipeline import slack_evidence as evidence
 from reroute.pipeline import slack_source as source
 from reroute.pipeline.slack_oauth import Account
@@ -86,6 +86,11 @@ class Watch:
         self.cursor = self.started_at = self.since = self.latest = None
         self.retry_at = 0.0
         self.account = Account()
+        self.recovery = None
+        self.resume_context = frozenset()
+        self.applied_context = set()
+        self.approving = None
+        self.verifying = False
         self.generation = None
         self.channel = self.ticket = self.signal = None
         self.error = self.last_ok = None
@@ -132,6 +137,9 @@ class Watch:
                 "channel": self.channel.name if self.channel else None,
                 "channel_id": self.channel.id if self.channel else None,
                 "connected": self.account.connected,
+                "can_remember": bool(session and session.get("instance_id") and self.account.user and slack_recovery.enabled()),
+                "remembered": bool(self.recovery and self.recovery.confirmed),
+                "checkpoint_failed": bool(self.recovery and self.recovery.failed),
                 "events_enabled": self.push if active else slack_events.enabled(), "last_push": self.last_push,
                 "live": self.channel.live if self.channel else source.live_enabled(),
                 "last_ok": self.last_ok, "received": self.count,
@@ -172,7 +180,11 @@ class Watch:
                 self._persist()
                 if self.save_failed:
                     self.error = "마지막 여행 기획 변경을 저장하지 못했어요. 다시 연결해 같은 기간을 조회해 주세요."
-            self.write_plans = None
+            self.write_plans = self.recovery = None
+            self.resume_context = frozenset()
+            self.applied_context.clear()
+            self.approving = None
+            self.verifying = False
             self.save_failed = False
             self.cursor = self.started_at = self.since = self.latest = None
             self.retry_at = 0.0
@@ -187,7 +199,7 @@ class Watch:
         self.pending.clear()
         self.deleted.clear()
 
-    def start(self, ticket, state, scenario_time=None, lookback="now", open_plans=None):
+    def start(self, ticket, state, scenario_time=None, lookback="now", open_plans=None, remember=False):
         with self.lock:
             if not self.ticket or self.ticket != ticket:
                 raise source.ReadError("시작 요청이 만료됐어요. 채널을 다시 확인해 주세요.")
@@ -196,20 +208,37 @@ class Watch:
             # 날짜 검증에 실패해도 같은 확인 화면에서 다시 선택할 수 있다.
             start = datetime.now(UTC) if self.channel.live or scenario_time is None else scenario_time
             since, self.range_label = _history(lookback, start, state.tz)
+            if remember and (not open_plans or not self.channel.live or not slack_recovery.enabled()):
+                raise source.ReadError("이 여행에서는 연결 유지를 사용할 수 없어요.")
             if open_plans:
-                self.archive, self.write_plans = open_plans()
+                self.archive, self.write_plans = open_plans(self, start, since) if remember else open_plans()
                 self.archive_at = start  # 감지를 멈춘 뒤에도 과거 답글과 새 의견을 구분한다.
                 self.persisted = self.archive
-            self.generation = uuid4().hex
-            signal = self.signal = Event()
-            self.ticket = None
-            self.started_at, self.since = start, since
-            self.reading = (0, 0)
-            self.plans = []
-            self.update(state)
-            self.push = slack_events.subscribe(self)
-            args = (signal, self.channel, self.latest, start, since)
-            Thread(target=self._run, args=args, name="slack-watch", daemon=True).start()
+            self._launch(state, start, since)
+
+    def resume(self, state, saved, recovery, archive, write):
+        """최초 동의 시각과 날짜 경계를 그대로 사용하고, Slack 확인 전에는 이벤트를 받지 않는다."""
+        with self.lock:
+            self.account.restore(saved)
+            self.channel = source.Channel(saved.room, "그룹 DM", True, self.account)
+            self.recovery, self.cursor, self.range_label = recovery, saved.cursor, saved.label
+            self.archive = self.persisted = archive
+            self.write_plans, self.archive_at = write, saved.start
+            self.resume_context = frozenset(saved.context)
+            self.verifying = True
+            self._launch(state, saved.start, saved.since)
+
+    def _launch(self, state, start, since):
+        self.generation = uuid4().hex
+        signal = self.signal = Event()
+        self.ticket = None
+        self.started_at, self.since = start, since
+        self.reading = (0, 0)
+        self.plans = []
+        self.update(state)
+        self.push = not self.verifying and slack_events.subscribe(self)
+        args = (signal, self.channel, self.latest, start, since)
+        Thread(target=self._run, args=args, name="slack-watch", daemon=True).start()
 
     def update(self, state):
         """승인·메일 반영 후의 여행 사본을 사용하고 대화 이력은 감지 작업에만 둔다."""
@@ -246,7 +275,7 @@ class Watch:
             before = len(changes)
             decision = channel_filter.handle(event, batch)
             incoming[event.event_id] = evidence.evidence(event, decision, changes)
-            if event.event_id not in self.pending:
+            if event.event_id not in self.pending and event.event_id not in self.resume_context:
                 added += 1
                 history += event.occurred_at <= start
                 # 읽은 메시지가 어디서 멈췄는지 센다(원문 없이): 화면이 "찾은 일정 없음"과 그 이유를 말할 수 있게
@@ -271,11 +300,60 @@ class Watch:
             logger.info("slack_watch read=%d history=%d skipped=%d ignored=%d found=%d planned=%d other=%d",
                         added, history, tally["skipped"], tally["ignored"], tally["found"], tally["planned"], tally["other"])
 
+    def remember_approval(self, session, target, sources):
+        """승인한 변경과 같은 일정의 옛 제안을 다음 복구에서 다시 계산하지 않는다."""
+        if not self.recovery:
+            return True
+        if self.save_failed or self.pending:
+            return False
+        # 새 약속은 아직 일정 ID가 없다. 다른 새 약속까지 일괄 제거하지 않는다.
+        consumed = set(sources)
+        if isinstance(target, str):
+            consumed.update(self._change_ids(row for row in self.changes if row.get("item_id") == target))
+        context = set(self._context_ids())
+        approval = uuid4()
+        try:
+            self.recovery.checkpoint(self.cursor, sorted(context - consumed), approval=approval,
+                                     held=sorted(context & consumed))
+        except source.ReadError as error:
+            self._read_error(self.signal, error)
+            return False
+        if self.recovery.failed:
+            return False
+        session["slack_approval"] = approval
+        self.approving = consumed
+        return True
+
+    def finish_approval(self):
+        """여행과 승인 번호를 함께 저장한 뒤에만 옛 제안을 제외한다."""
+        with self.lock:
+            if self.approving is not None:
+                self.applied_context.update(self.approving)
+                self.approving = None
+
+    def remember_decline(self, anchor):
+        """감지 잠금 안에서 거절한 합의의 시작 메시지만 즉시 저장한다."""
+        if not self.recovery:
+            return True
+        self.recovery.declined = [*self.recovery.declined, anchor][-100:]
+        try:
+            self.recovery.checkpoint()
+        except source.ReadError as error:
+            self._read_error(self.signal, error)
+            return False
+        return not self.recovery.failed
+
     def receive(self, signal, msg):
         """서명 확인 후의 작업. 이벤트는 복구 조회의 커서를 앞당기지 않는다."""
         with self.judging, self.lock:
             if signal is not self.signal or signal.is_set() or not self.push:
                 return
+            if self.recovery:
+                try:
+                    self.recovery.check_access()
+                except source.ReadError as error:
+                    self._read_error(signal, error)
+                    return
             channel = self.channel
             try:
                 self.account.token_for(channel.id)
@@ -331,12 +409,43 @@ class Watch:
             cursor = self.cursor
             trip = self.latest or state
             before = set(self.pending)
+            recovery = self.recovery
+        if recovery:
+            recovery.check_access()
+            if signal.is_set():
+                return None
+        if self.verifying:
+            channel.account.verify(channel.id)
+            with self.lock:
+                if signal is not self.signal or signal.is_set():
+                    return None
+                self.verifying = False
+                self.push = slack_events.subscribe(self)
         options = {"approval": True} if approval and source.deployed() else {}
+        if self.resume_context:
+            options["context"] = self.resume_context
         if verified is not None:
             options["verified"] = verified
         events, nxt = source.read(channel, trip, cursor, start, signal, since, **options)
         with self.judging:
             return self._take(signal, channel, state, start, events, nxt, before)
+
+    @staticmethod
+    def _change_ids(rows):
+        return {row[k] for row in rows for k in ("event_id", "proposal_event_id", "settled_by") if row.get(k)}
+
+    def _context_ids(self):
+        """변경은 최근 100건의 합의·번복까지, 기획은 최근 대화와 연결되는 묶음을 복구한다."""
+        ids = self._change_ids(self.changes)
+        cutoff = datetime.now(UTC) - channel_filter.REPLY_WINDOW
+        for plan in self.plans:
+            if not isinstance(plan, dict) or plan.get("dated"):
+                continue
+            group = {plan["event_id"], (plan.get("again") or {}).get("event_id"), *plan.get("answers", ())}
+            if any(k in self.proofs and self.proofs[k]["at"] >= cutoff for k in group):
+                ids.update(group)
+        self.applied_context.intersection_update(ids)
+        return sorted(k for k in ids - self.applied_context if k and re.fullmatch(r"SLK-\d+(?:\.\d+)?(?:-e\d+(?:\.\d+)?)?", k))
 
     def _take(self, signal, channel, state, start, events, nxt, before):
         """읽어 온 대화를 판정해 반영한다. 판정하는 동안에는 lock을 놓아 화면의 상태 조회가 기다리지 않게 한다."""
@@ -362,6 +471,8 @@ class Watch:
         with self.lock:
             if signal is not self.signal or signal.is_set():
                 return None
+            if self.approving is not None:
+                return 3  # 일정 저장 전까지 승인 대기 정보를 덮어쓰지 않는다.
             if base:
                 if base != frozen:  # 판정하는 사이 사용자가 시각을 골랐다: 그 선택 위에서 다시 판정한다
                     judged = self._judge(trip, events, start, base)
@@ -370,7 +481,10 @@ class Watch:
                 self._persist()
             self.checkpoint = self.reading = None
             self.pending.clear()
+            self.resume_context = frozenset()
             self.cursor = nxt
+            if self.recovery and not self.save_failed:
+                self.recovery.checkpoint(nxt, self._context_ids())
             self.last_ok = datetime.now(UTC).isoformat()
             self.error = None
             self.retry_at = 0.0
@@ -385,17 +499,22 @@ class Watch:
             return self._poll(signal, channel, state, start, since, approval=approval, verified=verified)
         except Exception as exc:  # noqa: BLE001 - SDK 오류에는 원문이 포함될 수 있다.
             error = exc if isinstance(exc, source.ReadError) else source.ReadError("메시지를 처리하지 못했어요.")
-            with self.lock:
-                if signal is not self.signal:
-                    return None
-                self.error = str(error)
-                if error.retry is None:
-                    self._unsubscribe()
-                    signal.set()
-                    self.signal = None
-                else:
-                    self.retry_at = monotonic() + error.retry
-                return error.retry
+            return self._read_error(signal, error)
+
+    def _read_error(self, signal, error):
+        with self.lock:
+            if signal is not self.signal:
+                return None
+            self.error = str(error)
+            if error.retry is None:
+                self._unsubscribe()
+                if self.recovery:
+                    self.account.clear()
+                signal.set()
+                self.signal = None
+            else:
+                self.retry_at = monotonic() + error.retry
+            return error.retry
 
     def _approval_since(self, sources):
         """카드 근거의 첫 원글과 미처 읽지 못한 새 글을 모두 포함한다."""
@@ -433,10 +552,12 @@ class Watch:
     def _run(self, signal, channel, state, start, since=None):
         while not signal.is_set():
             with self.reader:
-                remaining = self.retry_at - monotonic()
+                remaining = 0 if self.recovery and self.recovery.expired() else self.retry_at - monotonic()
                 delay = remaining if remaining > 0 else self._read(signal, channel, state, start, since)
             if delay is None:
                 return
+            if recovery := self.recovery:
+                delay = min(delay, max(0, (recovery.expires - datetime.now(UTC)).total_seconds()))
             signal.wait(delay)
 
 
@@ -444,6 +565,12 @@ def snapshot(session, targets=None):
     if watch := session.get("slack_watch"):
         return watch.status(session, targets)
     status = Watch().status(session)
+    error = session.get("slack_recovery_error")
+    if isinstance(error, str):
+        status.update(phase="error", error=error)
+    elif error:
+        status.update(phase="error", error="Slack 연결 유지 정보를 확인하지 못했어요. 복구를 다시 시도할게요.",
+                      recovery_error=True)
     if replay := session.get("slack_replay"):
         rows = channel_filter.changes(session["state"])
         channel = source.EXAMPLES.get(replay["channel"], "시연 채널")
@@ -452,32 +579,37 @@ def snapshot(session, targets=None):
     return status
 
 
-def control(session, action, value="", scenario_time=None, lookback="now", open_plans=None):
+def control(session, action, value="", scenario_time=None, lookback="now", open_plans=None, remember=False):
     if action == "ask":
         return evidence.answer(value, snapshot(session)["notices"])
     if action == "status" and "slack_watch" not in session:
         if "slack_replay" in session:
             return "예제 기록을 보고 있어요. 실제로 읽고 있는 채널은 없어요."
         return "지금 읽고 있는 Slack 채널은 없어요."
+    unavailable = session.get("slack_recovery_error")
+    if action in ("stop", "disconnect"):
+        session.pop("slack_recovery_error", None)
+        session["close_plan_writer"] = True
     if "slack_watch" not in session:
         session["slack_watch"] = Watch()
     watch = session["slack_watch"]
-    if action in ("stop", "disconnect", "select") and watch.write_plans:
+    if action == "select" and (watch.write_plans or watch.recovery):
         session["close_plan_writer"] = True
     # 미리보기 취소는 방만 바꿀 수 있게 한다. 실제 감지를 중지할 때는 권한도 해제한다.
-    if action == "disconnect" or (action == "stop" and watch.account.connected and not watch.ticket):
+    if action == "disconnect" or (action == "stop" and (watch.account.connected or watch.recovery) and not watch.ticket):
+        unavailable = unavailable or (watch.recovery and not watch.account.connected)
         warning = watch.stop()
         session.pop("slack_pending", None)
         session["slack_plans"] = saved_plans(session)
         session.pop("slack_watch")
-        if not watch.account.disconnect():
+        if not watch.account.disconnect() or unavailable:
             return "ReRoute 연결은 해제했어요. Slack에서 앱 접근 권한도 직접 해제해 주세요." + warning
         return "Slack 연결을 해제하고 감지를 중지했어요." + warning
     if action == "select":
         return watch.prepare(value, session.get("slack_talk", ()))
     if action == "start":
         session["slack_plans"] = saved_plans(session)
-        watch.start(value, session["state"], scenario_time, lookback, open_plans)
+        watch.start(value, session["state"], scenario_time, lookback, open_plans, remember)
         return f"{watch.channel.label} 감지를 시작했어요. 조회 범위는 ‘{watch.range_label}’예요."
     if action == "stop":
         return "Slack 감지를 중지했어요." + watch.stop()

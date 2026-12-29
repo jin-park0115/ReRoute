@@ -157,7 +157,7 @@ def _pace(team, method, stopped, approval):
 
 
 def read(channel: Channel, state, cursor, start: datetime, stopped, since: datetime | None = None, *,
-         approval=False, verified: set[str] | None = None):
+         approval=False, verified: set[str] | None = None, context=frozenset()):
     """첫 성공 전까지 같은 시작점을 사용한다. 이후에는 처리한 위치부터 이어 읽는다."""
     if not channel.live:
         # 이전 대화를 선택하면 시작 5분 전 제안과 2분 전 합의를 한 번에 보여 준다.
@@ -197,8 +197,10 @@ def read(channel: Channel, state, cursor, start: datetime, stopped, since: datet
         options["verified"] = verified
     if limited:
         options["limit"] = 15
-    if since is not None:
+    if since is not None or context:
         options["history_floor"] = floor
+    if context:
+        options["context"] = context
     with TemporaryDirectory() as folder:
         path = Path(folder) / "cursor.json"
         slack.commit_cursor(channel.id, cursor or initial, path)

@@ -1,4 +1,4 @@
-"""#161. 여행별 개인 OAuth 연결. 토큰과 그룹 목록은 서버 메모리에서만 관리한다."""
+"""#161. 여행별 개인 OAuth 연결. 연결 유지를 선택한 여행만 별도의 서버 키로 복구한다."""
 
 import os
 import re
@@ -21,7 +21,7 @@ from reroute.pipeline.slack_source import (
 ORIGINS = ("https://localhost:5173", "https://127.0.0.1:5173")
 SCOPES = ("mpim:read", "mpim:history")
 BASE = "https://slack.com/api/"
-# 프로세스 수명 동안만 보관한다. 디스크·DB에는 키와 암호문 모두 저장하지 않는다.
+# 실행 중인 계정용 키. 복구용 키와 분리한다.
 _CIPHER = Fernet(Fernet.generate_key())
 
 
@@ -59,6 +59,9 @@ def _request(method, **kwargs):
             raise _failure(result.get("error") if isinstance(result, dict) else None)
         return result
     except (httpx.HTTPError, TypeError, ValueError):
+        # 복구 시 신원·참여 여부 확인은 네트워크 장애 뒤 다시 시도할 수 있다.
+        if method in ("auth.test", "users.conversations"):
+            raise ReadError("Slack 연결을 확인하지 못했어요. 잠시 후 다시 확인할게요.", 30) from None
         raise ReadError("Slack 연결에 실패했어요. 잠시 후 다시 시도해 주세요.") from None
 
 
@@ -66,7 +69,7 @@ class Account:
     """한 여행에서 발급한 일회용 state와 한 명의 사용자 토큰만 허용한다."""
 
     def __init__(self):
-        self.team = None
+        self.team = self.user = None
         self._pending = None
         self._token = None
         self._allowed = set()
@@ -115,7 +118,21 @@ class Account:
             if not isinstance(team_id, str) or not re.fullmatch(r"T[A-Z0-9]+", team_id):
                 raise ReadError("Slack 워크스페이스를 확인할 수 없어요.")
             self.team = team_id
+            uid = user.get("id")
+            self.user = uid if isinstance(uid, str) and re.fullmatch(r"[UW][A-Z0-9]+", uid) else None
         self._token = _CIPHER.encrypt(token.encode("ascii"))
+
+    def restore(self, saved):
+        self.team, self.user = saved.team, saved.user
+        self._token = _CIPHER.encrypt(saved.token.encode("ascii"))
+
+    def verify(self, room):
+        """복구한 토큰의 실제 사용자와 워크스페이스, 현재 참여 중인 방을 다시 대조한다."""
+        result = _request("auth.test", headers={"Authorization": "Bearer " + self._access_token()})
+        if (result.get("team_id"), result.get("user_id")) != (self.team, self.user):
+            raise ReadError("기존 Slack 계정과 일치하지 않아요. 다시 연결해 주세요.")
+        self.groups()
+        self.token_for(room)
 
     def _access_token(self):
         sealed = self._token
@@ -167,7 +184,7 @@ class Account:
         return self._access_token()
 
     def clear(self):
-        self._token = self._pending = self.team = None
+        self._token = self._pending = self.team = self.user = None
         self._allowed.clear()
         self._retry_at = 0.0
 

@@ -388,7 +388,7 @@ export function ChatPage({ story, heard, onHeard, jump, onJumped, headerSlot, r,
             <SlackNoticeTarget.Provider value={{ target: name => slots[name] ?? null, onStatus: setSlack }}>
               <SlackPanel key={trip.instance_id} initial={trip.slack} busy={busy} onConfirm={confirm}
                 onAsked={() => void getTrip().then(show, () => undefined)}
-                onAction={(action, value, lookback, consent) => void run(() => controlSlack(action, value, lookback, consent))} />
+                onAction={(action, value, lookback, consent, remember) => void run(() => controlSlack(action, value, lookback, consent, remember))} />
             </SlackNoticeTarget.Provider>
           </ConnectionSheet>, headerSlot)}
         </div>}

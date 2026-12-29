@@ -228,3 +228,44 @@ it('여행 기간이 없을 때 모은 기획 기록을 원문 없이 보여 준
   expect(html).not.toContain('여행 기간 밖이라 건너뜀')  // 0건이면 보이지 않는다
   expect(render({ ...running, plans: [] })).not.toContain('여행 기간이 아직 없어')
 })
+
+it('연결 유지는 개인 여행에서 선택할 수 있고 기본은 꺼져 있다', async () => {
+  const ready = { ...pending, live: true, connected: true }
+  expect(render(ready)).not.toContain('7일간 연결 유지')
+  expect(render({ ...pending, can_remember: true })).not.toContain('7일간 연결 유지')
+  const html = render({ ...ready, can_remember: true })
+  expect(html).toContain('7일간 연결 유지 (선택)')
+  const checks = html.match(/<input type="checkbox"[^>]*>/g)
+  expect(checks).toHaveLength(2)
+  expect(checks?.join('')).not.toContain('checked=""')
+  const fetcher = vi.fn(async (_path: string, _init: RequestInit) => Response.json(pending))
+  vi.stubGlobal('fetch', fetcher)
+  await controlSlack('start', 'ticket', '2026-12-12', true, true)
+  expect(JSON.parse(String(fetcher.mock.calls.at(-1)![1].body))).toEqual({
+    action: 'start', value: 'ticket', lookback: '2026-12-12', consent: true, remember: true,
+  })
+  for (const action of ['stop', 'disconnect'] as const) {
+    await controlSlack(action, '', '7d', true, true)
+    expect(JSON.parse(String(fetcher.mock.calls.at(-1)![1].body))).not.toHaveProperty('remember')
+  }
+})
+
+it('복구 오류 중에도 저장된 연결을 삭제할 수 있다', () => {
+  const html = render({ ...pending, live: true, ticket: null, phase: 'error', recovery_error: true })
+  expect(html).toContain('저장된 연결 지우기')
+  expect(html).not.toContain('Slack 계정 연결하기')
+})
+
+it('감지를 시작해도 첫 저장이 확인될 때까지 연결 유지를 약속하지 않는다', () => {
+  const html = render({ ...pending, live: true, connected: true, ticket: null, phase: 'running',
+    active: true, remembered: false, checkpoint_failed: true })
+  expect(html).toContain('연결 유지 정보가 저장됐는지 확인하지 못했어요')
+  expect(html).not.toContain('이 여행에서 연결 유지 중')
+})
+
+it('미완료 등록은 자동 복구를 기다리는 대신 다시 연결할 수 있다', () => {
+  const html = render({ ...pending, live: true, ticket: null, phase: 'error', error: 'Slack을 다시 연결해 주세요.' })
+  expect(html).toContain('Slack을 다시 연결해 주세요.')
+  expect(html).toContain('Slack 계정 연결하기')
+  expect(html).not.toContain('저장된 연결 지우기')
+})

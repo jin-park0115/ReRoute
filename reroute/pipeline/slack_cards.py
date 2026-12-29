@@ -105,6 +105,8 @@ def _build(session, now):
         target = row["item_id"] or (notice["place"], after)
         outcome = (channel, target, change, after, anchor)
         resolved = session.get("slack_resolved", {}).get(outcome)
+        if watch and watch.recovery and anchor in watch.recovery.declined:
+            resolved = "declined"
         if resolved:
             notice["resolution"] = resolved
             continue
@@ -256,6 +258,8 @@ def confirm(session, card_id, ok, now):
             slack_evidence.invalidate_events(watch.changes, missing)
             _build(session, now)
             return "Slack에서 제안 또는 합의 원문을 다시 확인할 수 없어 적용을 보류했어요.", 409
+        if ok and watch and not watch.remember_approval(session, outcome[1], sources):
+            return "Slack 복구 정보를 갱신하지 못해 적용을 보류했어요. 잠시 후 다시 확인해 주세요.", 409
         resolution = "declined"
         if ok and vendor:
             state = session["state"]
@@ -272,6 +276,8 @@ def confirm(session, card_id, ok, now):
             message = "앱에 반영했어요. " + result.message
         else:
             message = f"{notice['title']} 변경을 거절했어요. 앱 일정은 그대로예요."
+            if watch and not watch.remember_decline(outcome[-1]):
+                message += " 거절 기록을 저장하지 못해 다시 열면 같은 카드가 나올 수 있어요."
         session.setdefault("slack_resolved", {})[outcome] = resolution
         session["slack_pending"] = {k: v for k, v in session["slack_pending"].items() if v != card_id}
         return message, 200

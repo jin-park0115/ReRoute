@@ -166,7 +166,8 @@ def save_cursor(cursor: dict, path: Path | None = None) -> None:
 
 def read_new(channel: str, token: str, state: TripState, cursor_path: Path | None = None, opener=urllib.request.urlopen,
              users: dict[str, str] | None = None, now: datetime | None = None, *, limit=200,
-             verified: set[str] | None = None, history_floor: datetime | None = None) -> tuple[list[Event], dict]:
+             verified: set[str] | None = None, history_floor: datetime | None = None,
+             context: frozenset[str] = frozenset()) -> tuple[list[Event], dict]:
     """(마지막으로 읽은 뒤의 새 메시지·스레드 답글 Event, 다 처리하면 저장할 다음 커서). 커서는 여기서 옮기지 않는다."""
     saved = read_cursor(cursor_path)
     recent = ((now or datetime.now(UTC)) - FIRST_LOOKBACK).timestamp()
@@ -179,6 +180,9 @@ def read_new(channel: str, token: str, state: TripState, cursor_path: Path | Non
         keep_since = history_floor.timestamp()
         window = keep_since if verified is not None else max(keep_since, window)
         since = window
+    if context:
+        # 중단 직전의 제안에 달린 답글을 잇기 위해 첫 복구 조회에서만 원글을 함께 읽는다.
+        window = since = max(keep_since, min(window, min(float(k.split("-")[1]) for k in context) - 0.000001))
     messages = fetch(channel, token, f"{window:.6f}", opener=opener, limit=limit)
     # 승인 요청 한 건에서만 사용한다. 커서보다 오래된 원문도 이번 응답에 있어야 한다.
     if verified is not None:
@@ -199,6 +203,8 @@ def read_new(channel: str, token: str, state: TripState, cursor_path: Path | Non
             verified.update(key for r in replies_page if r.get("user") and (key := _message_id(r)))
         got = [r for r in replies_page if _stamp(r) > float(seen)]
         replies += got
+        if context:
+            replies += [r for r in replies_page if _stamp(r) <= float(seen) and _message_id(r) in context]
         if got:
             threads[m["ts"]] = f"{max(_stamp(r) for r in got):.6f}"
     # 새 글. 단, 지난 실행에서 스레드 답글로 이미 읽은 '채널에도 보내기' 답글은 빼고
@@ -207,7 +213,8 @@ def read_new(channel: str, token: str, state: TripState, cursor_path: Path | Non
              and not (m.get("thread_ts") not in (None, m["ts"])
                       and _stamp(m) <= float(known.get(m["thread_ts"], 0)))]
     seen_ts = {m["ts"] for m in messages}  # '채널에도 보내기'한 답글은 두 곳에 다 나온다
-    merged = sorted(fresh + [r for r in replies if r["ts"] not in seen_ts], key=_stamp)  # 고친 시각 순
+    previous = [m for m in messages if _message_id(m) in context and _stamp(m) <= float(oldest)] if context else []
+    merged = sorted(previous + fresh + [r for r in replies if r["ts"] not in seen_ts], key=_stamp)  # 고친 시각 순
     events = to_events(merged, channel, state, users)
     # 다음 기준: 읽은 글과 고친 시각 중 가장 늦은 것(고친 메시지를 매번 다시 읽지 않게)
     stamps = [t for m in fresh for t in (m["ts"], (m.get("edited") or {}).get("ts")) if t]
