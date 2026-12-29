@@ -5209,6 +5209,84 @@ def test_slack_recovery_unconfirmed_first_checkpoint_does_not_claim_saved(slack_
     assert trip(t.c)["slack"]["active"] and t.poll()
 
 
+@pytest.mark.parametrize("poll_before_restart,failure", [
+    (False, None), (True, None), (False, "conflict"), (False, "lost_trip"),
+])
+def test_slack_recovery_after_direct_edit(slack_link, db, poll_before_restart, failure):
+    """앱에서 합의한 시각으로 직접 옮긴 뒤에는 같은 한 시간을 더하지 않는다."""
+    t = slack_link
+    assert t.begin(lookback="24h").is_success
+    morning = (t.watch().started_at.astimezone(ZoneInfo("Asia/Seoul")) + timedelta(days=1)).replace(
+        hour=10, minute=0, second=0, microsecond=0)
+    assert t.c.post("/items", json={"name": "저녁 약속", "at": morning.replace(hour=19).isoformat()}).is_success
+    assert t.c.post("/items", json={"name": "점심 약속", "at": morning.replace(hour=12).isoformat()}).is_success
+
+    def post(*lines):
+        for line in lines:
+            i = len(t.posts)
+            t.posts.append({"ts": f"{morning.timestamp() + i:.6f}", "text": line, "user": ("UA", "UB")[i % 2]})
+
+    def cards():
+        return [n["summary"] for n in trip(t.c)["slack"]["notices"] if n.get("card")]
+
+    post("저녁 약속 한 시간 미루자", "좋아", "점심 약속 한 시간 미루자", "좋아")
+    assert t.poll()
+    assert len(cards()) == 2 and any("20:00" in s for s in cards())
+    answer = t.c.post("/chat", json={"text": "저녁 약속 20:00으로 미뤄줘"}).json()
+    assert answer["card"], answer["reply"]
+    card_id = answer["card"]["card_id"]
+    assert not card_id.startswith("SLK-")
+    if failure:
+        db[1][failure] = True
+    response = t.c.post("/chat/confirm", json={"card_id": card_id})
+    assert response.status_code == {None: 200, "conflict": 412, "lost_trip": 503}[failure]
+    if failure:
+        db[1][failure] = False
+    if poll_before_restart:
+        post("저녁 약속 30분 더 미루자")
+        assert t.poll()
+    # 실제로 저장한 시각을 기준으로 판단한다. 다른 약속의 미승인 카드는 유지한다.
+    for _ in range(2):
+        t.restart()
+        assert trip(t.c)["slack"]["remembered"] and t.poll()
+        dinner = next(item for item in t.watch().latest.items if item.name == "저녁 약속")
+        assert any("13:00" in s for s in cards())
+        if failure == "conflict":
+            assert "19:00" in dinner.at and any("20:00" in s for s in cards())
+        else:
+            assert "20:00" in dinner.at and len(cards()) == 1
+    if failure != "conflict":
+        if not poll_before_restart:
+            post("저녁 약속 30분 더 미루자")
+        post("좋아")
+        assert t.poll()
+        assert any("20:30" in s for s in cards())
+
+
+def test_slack_recovery_matches_only_the_same_appointment_and_instant():
+    """같은 날·같은 약속의 같은 시각만 제외하고 그 뒤 제안은 복구한다."""
+    watch = api.slack_watch.Watch()
+    watch.cursor = {"ts": "12.0"}
+    agreed = {"item_id": "APT-1", "after": "2027-01-15T20:00:00+09:00", "change": "changed"}
+    watch.changes = [
+        dict(agreed, event_id="SLK-10", status="proposed"),
+        dict(agreed, event_id="SLK-11", status="confirmed", proposal_event_id="SLK-10"),
+        dict(agreed, event_id="SLK-12", status="proposed", after="2027-01-15T20:30:00+09:00"),
+    ]
+    agreements = watch._recovery_cursor()["agreements"]
+    assert watch.cursor == {"ts": "12.0"}
+    assert "APT-1" not in str(agreements) and "2027-01-15" not in str(agreements)
+    item = SimpleNamespace(id="APT-1", type="appointment", status="booked")
+    state = SimpleNamespace(items=[item])
+    assert not api.slack_watch._reflected(state, agreements)
+    item.at = "2027-01-16T20:00:00+09:00"
+    assert not api.slack_watch._reflected(state, agreements)
+    item.at = "2027-01-15T11:00:00Z"
+    assert api.slack_watch._reflected(state, agreements) == {"SLK-10", "SLK-11"}
+    item.id = "APT-2"
+    assert not api.slack_watch._reflected(state, agreements)
+
+
 def _approve_slack(t, session, card_id):
     """실제 승인 API를 거쳐 일정과 승인 번호를 한 번에 저장한다."""
     current = next(s for s in trip_memory._active.values() if s["instance_id"] == t.uid)

@@ -5,6 +5,7 @@ import re
 from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from hashlib import sha256
 from threading import Event, Lock, RLock, Thread
 from time import monotonic
 from uuid import uuid4
@@ -15,12 +16,29 @@ from reroute.pipeline import slack_events, slack_guide, slack_recovery
 from reroute.pipeline import slack_evidence as evidence
 from reroute.pipeline import slack_source as source
 from reroute.pipeline.slack_oauth import Account
+from reroute.tools.timeutil import as_utc
 
 logger = logging.getLogger("uvicorn.error").getChild("slack_watch")
 # 읽은 메시지가 멈춘 곳: 여행 기간 밖이라 건너뜀 · 일정 이야기 아님 · 일정 변경을 찾음 · 그 밖(따르지 않는 지시 등)
 TALLY = {"skipped": 0, "ignored": 0, "found": 0, "planned": 0, "other": 0}
 
 _PRESETS = {"24h": (1, "최근 24시간"), "3d": (3, "최근 3일"), "7d": (7, "최근 7일")}
+
+
+def _agreement_key(item_id, at):
+    """일정과 합의 시각을 비교하되 복구 정보에 이름이나 시각을 그대로 남기지 않는다."""
+    return sha256(f"{item_id}\n{as_utc(at).isoformat()}".encode()).hexdigest()
+
+
+def _reflected(state, agreements):
+    """실제 저장된 약속과 같은 합의의 근거만 다시 읽지 않는다."""
+    matched = set()
+    if agreements:
+        for item in state.items:
+            if item.type != "appointment" or item.status == "cancelled" or not getattr(item, "at", None):
+                continue
+            matched.update(agreements.get(_agreement_key(item.id, item.at), ()))
+    return matched
 
 
 def _history(lookback, start, tz):
@@ -221,10 +239,12 @@ class Watch:
         with self.lock:
             self.account.restore(saved)
             self.channel = source.Channel(saved.room, "그룹 DM", True, self.account)
-            self.recovery, self.cursor, self.range_label = recovery, saved.cursor, saved.label
+            self.recovery, self.cursor, self.range_label = recovery, deepcopy(saved.cursor), saved.label
             self.archive = self.persisted = archive
             self.write_plans, self.archive_at = write, saved.start
-            self.resume_context = frozenset(saved.context)
+            # 앱에서 직접 바꾼 직후에는 다음 Slack 조회 없이 재시작할 수 있다.
+            agreements = self.cursor.pop("agreements", {}) if self.cursor else {}
+            self.resume_context = frozenset(saved.context) - _reflected(state, agreements)
             self.verifying = True
             self._launch(state, saved.start, saved.since)
 
@@ -245,6 +265,8 @@ class Watch:
         with self.lock:
             if self.signal:
                 self.latest = state.model_copy(deep=True)
+                if self.recovery and self.changes:
+                    self.applied_context.update(_reflected(state, self._agreements()))
 
     def _apply(self, state, events, start, checkpoint=None):
         self._commit(self._judge(state, events, start, checkpoint or (self.changes, self.proofs, self.plans)))
@@ -313,7 +335,7 @@ class Watch:
         context = set(self._context_ids())
         approval = uuid4()
         try:
-            self.recovery.checkpoint(self.cursor, sorted(context - consumed), approval=approval,
+            self.recovery.checkpoint(self._recovery_cursor(), sorted(context - consumed), approval=approval,
                                      held=sorted(context & consumed))
         except source.ReadError as error:
             self._read_error(self.signal, error)
@@ -434,6 +456,25 @@ class Watch:
     def _change_ids(rows):
         return {row[k] for row in rows for k in ("event_id", "proposal_event_id", "settled_by") if row.get(k)}
 
+    def _agreements(self):
+        """일정별 마지막 합의까지 묶고 그 뒤의 새 제안은 남긴다."""
+        groups, latest = {}, {}
+        for row in reversed(self.changes):
+            target = row.get("item_id")
+            if not target:
+                continue
+            if target not in latest and row.get("status") == "confirmed":
+                latest[target] = row.get("after") if row.get("change") == "changed" else None
+            if latest.get(target):
+                groups.setdefault(target, []).append(row)
+        return {_agreement_key(target, latest[target]): sorted(ids) for target, rows in groups.items()
+                if (ids := self._change_ids(rows) - self.applied_context)}
+
+    def _recovery_cursor(self):
+        """기존 암호화된 읽기 위치와 함께 저장한다. Slack 조회에는 전달하지 않는다."""
+        agreements = self._agreements()
+        return {**self.cursor, "agreements": agreements} if self.cursor and agreements else self.cursor
+
     def _context_ids(self):
         """변경은 최근 100건의 합의·번복까지, 기획은 최근 대화와 연결되는 묶음을 복구한다."""
         ids = self._change_ids(self.changes)
@@ -484,7 +525,7 @@ class Watch:
             self.resume_context = frozenset()
             self.cursor = nxt
             if self.recovery and not self.save_failed:
-                self.recovery.checkpoint(nxt, self._context_ids())
+                self.recovery.checkpoint(self._recovery_cursor(), self._context_ids())
             self.last_ok = datetime.now(UTC).isoformat()
             self.error = None
             self.retry_at = 0.0
