@@ -374,7 +374,8 @@ class Watch:
             cursor = self.cursor or {}
             seen = (cursor.get("threads", {}).get(msg["thread_ts"]) if getattr(event, "thread", None)
                     else cursor.get("ts"))
-            if seen and event.occurred_at.timestamp() <= float(seen):
+            edited = cursor.get("edits", {}).get(msg["ts"])
+            if event.occurred_at.timestamp() <= max(float(seen or 0), float(edited or 0)):
                 return
             if any(p["source"] == source_id and p["at"] >= event.occurred_at for p in self.proofs.values()):
                 return
@@ -426,6 +427,9 @@ class Watch:
             options["context"] = self.resume_context
         if verified is not None:
             options["verified"] = verified
+        # 연결 유지 기능이 있는 경우, 외부 설치의 긴 조회 중에도 매 요청 전에 권한을 확인한다.
+        if (guard := getattr(self, "recovery", None)) and channel.limited:
+            channel = replace(channel, check_access=guard.check_access)
         events, nxt = source.read(channel, trip, cursor, start, signal, since, **options)
         with self.judging:
             return self._take(signal, channel, state, start, events, nxt, before)

@@ -227,6 +227,16 @@ def test_concurrent_delivery_cannot_be_approved_from_an_older_read(client, creat
     assert watch.count == 1 and not watch.error
 
 
+def test_edit_after_read_does_not_hide_earlier_push(client, create):
+    _, watch = create()
+    watch.cursor = {"ts": FIRST, "edits": {FIRST: THIRD}}
+    revised = {**PROPOSAL, "edited": {"ts": THIRD}}
+    send(client, {"subtype": "message_changed", "message": revised, "previous_message": PROPOSAL})
+    assert not watch.pending and watch.count == 0
+    send(client, {"ts": SECOND, "user": "UB", "text": "점심 먹자"}, eid="Ev2")
+    assert watch.count == 1
+
+
 def test_edit_delete_and_delayed_original(client, create, monkeypatch):
     session, watch = create()
     revised = {**PROPOSAL, "text": "저녁 8시로 미루자", "edited": {"ts": SECOND}}
