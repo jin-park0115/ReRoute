@@ -571,6 +571,14 @@ _SHORT_OBJECTION = re.compile(
 )
 
 
+def close_applied_talk(event: Event, state: TripState) -> None:
+    """이미 반영한 합의도 대화의 경계다. 같은 방·스레드에서만 앞 제안으로의 답 연결을 닫는다."""
+    if prev := _open_talk(event, state):
+        prev.setdefault("closed_replies", []).append(getattr(event, "thread", None))
+        prev.setdefault("closed_by", []).append(event.event_id)
+        prev.pop("open", None)
+
+
 def _open_talk(event: Event, state: TripState) -> dict | None:
     """방금(REPLY_WINDOW 안) 나온 제안·확정 감지 한 건. 대답을 이어 읽을 대상."""
     try:

@@ -31,7 +31,7 @@ def _agreement_key(item_id, at):
 
 
 def _reflected(state, agreements):
-    """실제 저장된 약속과 같은 합의의 근거만 다시 읽지 않는다."""
+    """실제 저장된 약속과 같은 합의의 근거만 복원 시 대화 경계로 쓴다."""
     matched = set()
     if agreements:
         for item in state.items:
@@ -107,6 +107,7 @@ class Watch:
         self.recovery = None
         self.resume_context = frozenset()
         self.applied_context = set()
+        self.direct_context = set()
         self.approving = None
         self.verifying = False
         self.generation = None
@@ -201,6 +202,7 @@ class Watch:
             self.write_plans = self.recovery = None
             self.resume_context = frozenset()
             self.applied_context.clear()
+            self.direct_context.clear()
             self.approving = None
             self.verifying = False
             self.save_failed = False
@@ -244,7 +246,9 @@ class Watch:
             self.write_plans, self.archive_at = write, saved.start
             # 앱에서 직접 바꾼 직후에는 다음 Slack 조회 없이 재시작할 수 있다.
             agreements = self.cursor.pop("agreements", {}) if self.cursor else {}
-            self.resume_context = frozenset(saved.context) - _reflected(state, agreements)
+            self.direct_context = set(self.cursor.pop("direct", ())) if self.cursor else set()
+            self.direct_context.update(_reflected(state, agreements))
+            self.resume_context = frozenset(saved.context)
             self.verifying = True
             self._launch(state, saved.start, saved.since)
 
@@ -280,7 +284,7 @@ class Watch:
                 if self.recovery and applied is not None:
                     self.recovery.applied = frozenset(applied)
                 if self.recovery and self.changes:
-                    self.applied_context.update(_reflected(state, self._agreements()))
+                    self.direct_context.update(_reflected(state, self._agreements()))
 
     def _apply(self, state, events, start, checkpoint=None):
         self._commit(self._judge(state, events, start, checkpoint or (self.changes, self.proofs, self.plans)))
@@ -299,6 +303,7 @@ class Watch:
         added = history = 0
         tally = dict(TALLY)
         recovery = self.recovery
+        direct = self.direct_context.copy()
         for done, event in enumerate(events):
             if signal and signal.is_set():
                 return None
@@ -307,7 +312,8 @@ class Watch:
             if (event.event_id in incoming or event.trip_id != batch.trip_id or event.channel != self.channel.id
                     or event.source_record_id in self.deleted):
                 continue
-            if recovery and recovery.already_applied(event.event_id):
+            if event.event_id in direct or (recovery and recovery.already_applied(event.event_id)):
+                channel_filter.close_applied_talk(event, batch)
                 continue
             evidence.invalidate_edit(changes, incoming, event)
             # 조회 시작일은 source.read에서 적용했다. 여행 전 대화도 새 글과 같은 기준으로 판정한다.
@@ -406,8 +412,6 @@ class Watch:
             if not events or source_id in self.deleted:
                 return
             event = events[0]
-            if self.recovery and self.recovery.already_applied(event.event_id):
-                return
             if (event.occurred_at <= self.started_at or event.event_id in self.pending
                     or event.event_id in self.proofs or len(self.pending) >= 500):
                 return
@@ -487,16 +491,27 @@ class Watch:
             if latest.get(target):
                 groups.setdefault(target, []).append(row)
         return {_agreement_key(target, latest[target]): sorted(ids) for target, rows in groups.items()
-                if (ids := self._change_ids(rows) - self.applied_context)}
+                if (ids := self._change_ids(rows) - self.applied_context - self.direct_context)}
+
+    def _boundaries(self):
+        return {key for row in self.changes for key in row.get("closed_by", ())}
 
     def _recovery_cursor(self):
         """기존 암호화된 읽기 위치와 함께 저장한다. Slack 조회에는 전달하지 않는다."""
-        agreements = self._agreements()
-        return {**self.cursor, "agreements": agreements} if self.cursor and agreements else self.cursor
+        if not self.cursor:
+            return self.cursor
+        cursor = self.cursor.copy()
+        if agreements := self._agreements():
+            cursor["agreements"] = agreements
+        # 승인 전의 다른 제안이 남아 있으면 다음 재시작 때도 답변의 경계를 복원한다.
+        if direct := (self.direct_context & self._change_ids(self.changes)) | self._boundaries():
+            cursor["direct"] = sorted(direct)
+        return cursor
 
     def _context_ids(self):
         """변경은 최근 100건의 합의·번복까지, 기획은 최근 대화와 연결되는 묶음을 복구한다."""
-        ids = self._change_ids(self.changes)
+        ids = self._change_ids(self.changes) | self._boundaries()
+        self.direct_context.intersection_update(ids)
         cutoff = datetime.now(UTC) - channel_filter.REPLY_WINDOW
         for plan in self.plans:
             if not isinstance(plan, dict) or plan.get("dated"):

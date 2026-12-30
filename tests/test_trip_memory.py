@@ -5290,6 +5290,49 @@ def test_slack_recovery_after_direct_edit(slack_link, db, source, failure):
         assert "slack_applied" not in db[0][t.uid]["itinerary"]
 
 
+@pytest.mark.parametrize("source", ["push", "offline", "poll"])
+@pytest.mark.parametrize("lunch_agreed", [False, True])
+def test_slack_recovery_direct_edit_keeps_reply_context(slack_link, db, source, lunch_agreed):
+    """저녁을 직접 바꿔도 그 뒤의 맞장구·반대가 점심 카드를 만들거나 없애지 않는다."""
+    t = slack_link
+    assert t.begin(lookback="24h").is_success
+    day = (t.watch().started_at.astimezone(ZoneInfo("Asia/Seoul")) + timedelta(days=1)).replace(
+        hour=10, minute=0, second=0, microsecond=0)
+    for name, hour in (("점심 약속", 12), ("저녁 약속", 19)):
+        assert t.c.post("/items", json={"name": name, "at": day.replace(hour=hour).isoformat()}).is_success
+    assert t.poll()
+    lines = [("UA", "점심 약속 한 시간 미루자")]
+    if lunch_agreed:
+        lines.append(("UB", "좋아"))
+    lines += [("UA", "저녁 약속 한 시간 미루자"), ("UB", "좋아"), ("UC", "난 반대" if lunch_agreed else "나도 좋아")]
+    for i, (user, text) in enumerate(lines):
+        t.posts.append({"ts": f"{day.timestamp() + i:.6f}", "text": text, "user": user})
+    if source == "push":
+        watch = t.watch()
+        watch.push = True
+        for message in t.posts:
+            watch.receive(watch.signal, message)
+    else:
+        if source == "offline":
+            db[1]["offline"] = "checkpoint"
+        assert t.poll()
+
+    def lunch():
+        return [n["summary"] for n in trip(t.c)["slack"]["notices"] if n.get("card") and "13:00" in n["summary"]]
+
+    before = lunch()
+    assert bool(before) == lunch_agreed
+    card = t.c.post("/chat", json={"text": "저녁 약속 20:00으로 미뤄줘"}).json()["card"]
+    assert t.c.post("/chat/confirm", json={"card_id": card["card_id"]}).is_success
+    assert lunch() == before
+    db[1].pop("offline", None)
+    for _ in range(2):
+        t.restart()
+        assert trip(t.c)["slack"]["remembered"] and t.poll()
+        assert lunch() == before
+        assert not any(n.get("card") and "21:00" in n["summary"] for n in trip(t.c)["slack"]["notices"])
+
+
 def test_slack_recovery_matches_only_the_same_appointment_and_instant():
     """같은 날·같은 약속의 같은 시각만 제외하고 그 뒤 제안은 복구한다."""
     watch = api.slack_watch.Watch()
