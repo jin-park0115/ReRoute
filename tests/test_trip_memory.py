@@ -5209,10 +5209,11 @@ def test_slack_recovery_unconfirmed_first_checkpoint_does_not_claim_saved(slack_
     assert trip(t.c)["slack"]["active"] and t.poll()
 
 
-@pytest.mark.parametrize("poll_before_restart,failure", [
-    (False, None), (True, None), (False, "conflict"), (False, "lost_trip"),
+@pytest.mark.parametrize("source,failure", [
+    ("poll", None), ("poll_again", None), ("poll", "conflict"), ("poll", "lost_trip"),
+    *((path, error) for path in ("push", "offline") for error in (None, "conflict", "lost_trip")),
 ])
-def test_slack_recovery_after_direct_edit(slack_link, db, poll_before_restart, failure):
+def test_slack_recovery_after_direct_edit(slack_link, db, source, failure):
     """앱에서 합의한 시각으로 직접 옮긴 뒤에는 같은 한 시간을 더하지 않는다."""
     t = slack_link
     assert t.begin(lookback="24h").is_success
@@ -5229,9 +5230,24 @@ def test_slack_recovery_after_direct_edit(slack_link, db, poll_before_restart, f
     def cards():
         return [n["summary"] for n in trip(t.c)["slack"]["notices"] if n.get("card")]
 
-    post("저녁 약속 한 시간 미루자", "좋아", "점심 약속 한 시간 미루자", "좋아")
-    assert t.poll()
-    assert len(cards()) == 2 and any("20:00" in s for s in cards())
+    if source in ("push", "offline"):
+        assert t.poll()
+    if source == "push":
+        # 실시간 알림으로 못 받은 앞쪽 두 메시지도 재시작 후 읽어야 한다.
+        post("점심 약속 한 시간 미루자", "좋아", "저녁 약속 한 시간 미루자", "좋아")
+        watch = t.watch()
+        watch.push = True
+        for msg in t.posts[2:]:
+            watch.receive(watch.signal, msg)
+        assert len(cards()) == 1
+    else:
+        post("저녁 약속 한 시간 미루자", "좋아", "점심 약속 한 시간 미루자", "좋아")
+        if source == "offline":
+            db[1]["offline"] = "checkpoint"
+        assert t.poll()
+        assert t.watch().recovery.failed == (source == "offline")
+        assert len(cards()) == 2
+    assert any("20:00" in s for s in cards())
     answer = t.c.post("/chat", json={"text": "저녁 약속 20:00으로 미뤄줘"}).json()
     assert answer["card"], answer["reply"]
     card_id = answer["card"]["card_id"]
@@ -5242,7 +5258,15 @@ def test_slack_recovery_after_direct_edit(slack_link, db, poll_before_restart, f
     assert response.status_code == {None: 200, "conflict": 412, "lost_trip": 503}[failure]
     if failure:
         db[1][failure] = False
-    if poll_before_restart:
+    db[1].pop("offline", None)
+    receipts = db[0][t.uid]["itinerary"].get("slack_applied", [])
+    if source in ("push", "offline") and failure != "conflict":
+        # 일정과 함께 저장한 두 메시지의 비교값만 남는다. 읽은 위치를 당기지 않는다.
+        assert len(receipts) == 2 and all(len(bytes.fromhex(s)) == 32 for s in receipts)
+        assert not any(m["ts"] in str(receipts) for m in t.posts)
+    else:
+        assert not receipts
+    if source == "poll_again":
         post("저녁 약속 30분 더 미루자")
         assert t.poll()
     # 실제로 저장한 시각을 기준으로 판단한다. 다른 약속의 미승인 카드는 유지한다.
@@ -5256,11 +5280,14 @@ def test_slack_recovery_after_direct_edit(slack_link, db, poll_before_restart, f
         else:
             assert "20:00" in dinner.at and len(cards()) == 1
     if failure != "conflict":
-        if not poll_before_restart:
+        if source != "poll_again":
             post("저녁 약속 30분 더 미루자")
         post("좋아")
         assert t.poll()
         assert any("20:30" in s for s in cards())
+    if receipts:
+        assert t.c.post("/slack/watch", json={"action": "stop"}).is_success
+        assert "slack_applied" not in db[0][t.uid]["itinerary"]
 
 
 def test_slack_recovery_matches_only_the_same_appointment_and_instant():

@@ -260,11 +260,25 @@ class Watch:
         args = (signal, self.channel, self.latest, start, since)
         Thread(target=self._run, args=args, name="slack-watch", daemon=True).start()
 
-    def update(self, state):
+    def direct_receipts(self, state, previous):
+        """읽기 위치가 저장되기 전 앱에서 직접 반영한 합의만 일정과 함께 기록한다."""
+        with self.lock:
+            if (not self.recovery or self.approving is not None or not self.latest
+                    or not (self.pending or self.recovery.failed or self.save_failed)):
+                return previous
+            agreements = self._agreements()
+            matched = _reflected(state, agreements) - _reflected(self.latest, agreements)
+            receipts = [self.recovery.receipt(key) for key in sorted(matched)]
+            # 최근 변경 100건의 제안·동의·확정 근거까지 보관한다.
+            return list(dict.fromkeys(previous + receipts))[-300:]
+
+    def update(self, state, *, applied=None):
         """승인·메일 반영 후의 여행 사본을 사용하고 대화 이력은 감지 작업에만 둔다."""
         with self.lock:
             if self.signal:
                 self.latest = state.model_copy(deep=True)
+                if self.recovery and applied is not None:
+                    self.recovery.applied = frozenset(applied)
                 if self.recovery and self.changes:
                     self.applied_context.update(_reflected(state, self._agreements()))
 
@@ -284,6 +298,7 @@ class Watch:
         incoming = proofs.copy()
         added = history = 0
         tally = dict(TALLY)
+        recovery = self.recovery
         for done, event in enumerate(events):
             if signal and signal.is_set():
                 return None
@@ -291,6 +306,8 @@ class Watch:
                 self.reading = (done, len(events))
             if (event.event_id in incoming or event.trip_id != batch.trip_id or event.channel != self.channel.id
                     or event.source_record_id in self.deleted):
+                continue
+            if recovery and recovery.already_applied(event.event_id):
                 continue
             evidence.invalidate_edit(changes, incoming, event)
             # 조회 시작일은 source.read에서 적용했다. 여행 전 대화도 새 글과 같은 기준으로 판정한다.
@@ -389,6 +406,8 @@ class Watch:
             if not events or source_id in self.deleted:
                 return
             event = events[0]
+            if self.recovery and self.recovery.already_applied(event.event_id):
+                return
             if (event.occurred_at <= self.started_at or event.event_id in self.pending
                     or event.event_id in self.proofs or len(self.pending) >= 500):
                 return

@@ -313,7 +313,8 @@ class Store:
             saved = slack_recovery.load(self, row)
             if saved:
                 watch = slack_watch.Watch()
-                watch.resume(session["state"], saved, slack_recovery.Recovery(self, saved), row.slack_plans,
+                recovery = slack_recovery.Recovery(self, saved, applied=session.get("slack_applied", ()))
+                watch.resume(session["state"], saved, recovery, row.slack_plans,
                              self._plan_writer(row, saved.writer))
                 session["slack_watch"] = watch
             session["checked_slack"] = row.slack_plan_writer
@@ -440,7 +441,7 @@ def _remember(store: Store, row: TripRow, session: dict) -> None:
         slack_watch.release(previous)
     _active[key] = session
     if watch := session.get("slack_watch"):
-        watch.update(session["state"])
+        watch.update(session["state"], applied=session.get("slack_applied", ()))
     _active.move_to_end(key)
     if len(_active) > MAX_ACTIVE:
         _, evicted = _active.popitem(last=False)
@@ -557,6 +558,8 @@ def journey(store: Store, request: Request, reset_id: str | None = None, initial
                     session["chat"] = [m.model_dump(mode="json", exclude_none=True) for m in row.chat_log]
                     if archive and reset_id is None and archive.slack_approval:
                         session["slack_approval"] = archive.slack_approval
+                    if archive and reset_id is None and archive.slack_applied:
+                        session["slack_applied"] = archive.slack_applied
                 if stale and reset_id is None and stale["state"].trip_id == session["state"].trip_id:
                     # 다른 화면이 저장해 세션을 새로 읽어도, 저장하지 못한 안내 기록은 잇는다(같은 안내를 되풀이하지 않게)
                     session["booking_told"] = {**session.get("booking_told", {}), **stale.get("booking_told", {})}
@@ -591,6 +594,11 @@ def journey(store: Store, request: Request, reset_id: str | None = None, initial
                     del request.state.open_plans
             else:
                 yield session
+            if writing and (session.get("close_plan_writer") or reset_id is not None):
+                session.pop("slack_applied", None)
+            elif writing and (watch := session.get("slack_watch")):
+                # 일정과 한 번에 저장한다. 충돌한 요청의 비교값은 감지 작업에 넘기지 않는다.
+                session["slack_applied"] = watch.direct_receipts(session["state"], session.get("slack_applied", []))
             after = snapshot(session) if writing else None
             if writing and reset_id is not None and raw and (row.slack_plans or row.slack_plan_writer):
                 after.update(slack_plans=[], slack_plan_writer=None)

@@ -375,6 +375,8 @@ class Itinerary(BaseModel, extra="forbid"):
     ride: ApprovedRide | None = Field(default=None, exclude_if=lambda v: v is None)
     schedule_log: list[Change] = []
     slack_approval: UUID | None = Field(default=None, exclude_if=lambda v: v is None)
+    slack_applied: list[Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]] = Field(
+        default_factory=list, max_length=300, exclude_if=lambda v: not v)
     vendor_requests: list[RequestRecord] = []
     vendor_links: dict[str, Link] = Field(default_factory=dict, exclude_if=lambda v: not v)
     delay: Delay | None = None
@@ -432,6 +434,7 @@ class Itinerary(BaseModel, extra="forbid"):
         return cls(
             schedule_log=changes,
             slack_approval=session.get("slack_approval"),
+            slack_applied=[] if session.get("finish") or session.get("finished_at") else session.get("slack_applied", []),
             vendor_links={} if session.get("finish") or session.get("finished_at") else session.get("vendor_links", {}),
             ride=approved_ride(session),
             vendor_requests=[{"item_id": r["item_id"], "at": r["at"]} for r in getattr(state, "vendor_requests", [])],

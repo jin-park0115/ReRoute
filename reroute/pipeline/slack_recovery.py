@@ -1,6 +1,7 @@
 """동의한 여행 한 건의 Slack 연결만 복구한다. 대화와 사용자 JWT는 보관하지 않는다."""
 
 import hashlib
+import hmac
 import os
 import secrets
 from datetime import UTC, datetime, timedelta
@@ -71,14 +72,23 @@ def _body(op, owner, trip, **args):
 class Recovery:
     """작업자는 브라우저의 인증 헤더를 받지 않는다. 시작 시각부터 최대 7일."""
 
-    def __init__(self, store, saved, *, confirmed=True):
+    def __init__(self, store, saved, *, confirmed=True, applied=()):
         self.url = store.url + _PATH
         self.apikey = store.headers["apikey"]
         self.expires = saved.start + timedelta(days=7)
         self.sealed = saved.seal()
+        self._receipt_key = hmac.digest(saved.writer.encode(), b"direct-edit", "sha256")
+        self.applied = frozenset(applied)
         self.declined = list(saved.declined)
         self.confirmed = confirmed
         self.failed = False
+
+    def receipt(self, event_id):
+        """감지 한 건 안에서만 같은 메시지 버전인지 비교한다."""
+        return hmac.digest(self._receipt_key, event_id.encode(), "sha256").hex()
+
+    def already_applied(self, event_id):
+        return bool(self.applied) and self.receipt(event_id) in self.applied
 
     def expired(self):
         return datetime.now(UTC) >= self.expires
