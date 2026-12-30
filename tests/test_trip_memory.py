@@ -131,6 +131,12 @@ def db(monkeypatch, gmail_inbox):
             return httpx.Response(201, json=[rows[uid]])
         if method == "GET" and "select" in params:
             assert params["user_id"] == f"eq.{owner}" and params["scenario_id"] == "neq.kac-monitor-v1"
+            if params["select"] == "id,revision,chat_log,user_id,scenario_id,memory":
+                assert params["chat_log"] == 'cs.[{"resume":{}}]' and params["finished_at"] == "is.null"
+                return httpx.Response(200, json=[{key: r[key] for key in params["select"].split(",")}
+                                                for r in rows.values() if r["user_id"] == owner
+                                                and params.get("id") != "neq." + r["id"] and not r.get("finished_at")
+                                                and any("resume" in msg for msg in r.get("chat_log", []))])
             if params["select"] == "memory":  # 온보딩을 끝낸 최근 여행
                 assert params["memory->>onboarded"] == "eq.true" and params["order"].startswith("updated_at.desc")
                 done = [r for r in rows.values() if r["user_id"] == owner and r["memory"].get("onboarded")]
@@ -2722,6 +2728,75 @@ def test_turn_restart_does_not_reopen_closed_turn(db, end):
     assert all("resume" not in msg for msg in row["chat_log"])
     trip_memory._active.clear()
     assert not any(m.get("card") for m in trip(c)["chat"])
+
+
+@pytest.mark.parametrize("case", ["cold", "conflict", "offline", "lost_response", "new_turn"])
+def test_turn_switch_retires_only_the_original_message(db, monkeypatch, case):
+    c = start()
+    ids = [c.post("/trips", json={"title": name}).json()["instance_id"] for name in ("여행 A", "여행 B")]
+    c.headers["X-Trip-Id"] = ids[0]
+    trip(c)
+    card = c.post("/chat", json={"text": "예산 45000원으로 변경"}).json()["card"]
+    row = db[0][ids[0]]
+    original = deepcopy(row["chat_log"][-1])
+    save = trip_memory.Store.save
+    attempts = []
+
+    def race(store, before, changes):
+        if str(before.id) == ids[0] and set(changes) == {"chat_log"}:
+            attempts.append(before.revision)
+            if len(attempts) == 1:
+                if case == "lost_response":
+                    save(store, before, changes)
+                if case in ("conflict", "new_turn"):
+                    row["revision"] += 1
+                    if case == "new_turn":
+                        row["chat_log"][-1]["id"] = str(uuid4())
+                    raise trip_memory.HTTPException(412)
+                if case in ("offline", "lost_response"):
+                    raise trip_memory.HTTPException(503)
+        return save(store, before, changes)
+
+    if case == "cold":
+        trip_memory._active.clear()
+    monkeypatch.setattr(trip_memory.Store, "save", race)
+    c.headers["X-Trip-Id"] = ids[1]
+    assert not trip(c)["chat"]
+    if case == "new_turn":
+        assert len(attempts) == 1 and row["chat_log"][-1]["id"] != original["id"]
+        assert "resume" in row["chat_log"][-1]
+        return
+    assert len(attempts) == (2 if case in ("offline", "conflict") else 1)
+    trip_memory._active.clear()
+    c.headers["X-Trip-Id"] = ids[0]
+    last = trip(c)["chat"][-1]
+    assert last["historical_card"] and last["text"] == original["text"] and "card" not in last
+    assert "resume" not in row["chat_log"][-1]
+    assert c.post("/chat/confirm", json={"card_id": card["card_id"]}).status_code == 404
+
+
+@pytest.mark.parametrize("failure,status", [("fail", 503), ("conflict", 412)])
+def test_turn_switch_does_not_report_success_before_saved(db, failure, status):
+    a, b = start(), start()
+    trip(a)
+    a.post("/chat", json={"text": "예산 45000원으로 변경"})
+    db[1][failure] = True
+    assert b.get("/trip").status_code == status
+    db[1][failure] = False
+    assert not trip(b)["chat"]
+    trip_memory._active.clear()
+    assert not trip(a)["chat"][-1].get("card")
+
+
+def test_failed_trip_creation_keeps_the_current_turn(db):
+    a = start()
+    card = a.post("/chat", json={"text": "예산 45000원으로 변경"}).json()["card"]
+    db[1]["fail"] = True
+    assert a.post("/trips", json={"title": "여행 B"}).status_code == 503
+    db[1]["fail"] = False
+    assert trip(a)["chat"][-1]["card"]["card_id"] == card["card_id"]
+    trip_memory._active.clear()
+    assert trip(a)["chat"][-1]["card"]["action"] == card["action"]
 
 
 def test_turn_restart_changed_choices_invalidate_restored_card(db, monkeypatch):
