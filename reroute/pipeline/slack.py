@@ -30,9 +30,11 @@ import urllib.parse
 import urllib.request
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from time import monotonic
 from zoneinfo import ZoneInfo
 
 from reroute.gates import channel_filter
+from reroute.pipeline.slack_source import ApprovalChanged
 from reroute.tools.loader import DATA, ROOT, load_trip_state
 from reroute.tools.timeutil import parse_aware
 from reroute.types import Event, TripState
@@ -56,15 +58,15 @@ def load_examples(folder: Path = CHATS) -> list[dict]:
     return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(folder.glob("*.json"))]
 
 
-def fetch(channel: str, token: str, oldest: str | None = None, opener=urllib.request.urlopen, *, limit=200) -> list[dict]:
+def fetch(channel: str, token: str, oldest: str | None = None, opener=urllib.request.urlopen, *, limit=200, check=None) -> list[dict]:
     """슬랙 공식 API로 oldest 이후 메시지(오래된 순). 실패하면 사유와 함께 에러."""
-    return _pages(API, {"channel": channel, **({"oldest": oldest} if oldest else {})}, token, opener, limit)
+    return _pages(API, {"channel": channel, **({"oldest": oldest} if oldest else {})}, token, opener, limit, check)
 
 
 def fetch_replies(channel: str, token: str, thread_ts: str, oldest: str, opener=urllib.request.urlopen, *,
-                  limit=200) -> list[dict]:
+                  limit=200, check=None) -> list[dict]:
     """스레드 답글 중 oldest 이후 것(첫 글 제외, 오래된 순)."""
-    replies = _pages(REPLIES_API, {"channel": channel, "ts": thread_ts, "oldest": oldest}, token, opener, limit)
+    replies = _pages(REPLIES_API, {"channel": channel, "ts": thread_ts, "oldest": oldest}, token, opener, limit, check)
     return [m for m in replies if m["ts"] != thread_ts and float(m["ts"]) > float(oldest)]
 
 
@@ -77,30 +79,86 @@ def _merge_page_message(first: dict, second: dict) -> dict:
     return {**body, **{key: thread[key] for key in ("reply_count", "latest_reply", "thread_ts") if key in thread}}
 
 
-def _pages(url: str, base: dict, token: str, opener, limit=200) -> list[dict]:
+def _page(url, params, token, opener):
+    request = urllib.request.Request(f"{url}?{urllib.parse.urlencode(params)}",
+                                     headers={"Authorization": f"Bearer {token}"})
+    try:
+        with opener(request, timeout=10) as response:
+            data = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:  # 429 등. 토큰은 메시지에 넣지 않는다
+        wait = exc.headers.get("Retry-After") if exc.headers else None
+        raise RuntimeError(f"슬랙 읽기 실패: HTTP {exc.code}" + (f", {wait}초 뒤 다시" if wait else "")) from None
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise RuntimeError(f"슬랙 읽기 실패: 연결 안 됨({type(exc).__name__})") from None
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise RuntimeError("슬랙 읽기 실패: 응답이 JSON이 아님") from None
+    except ValueError:  # 토큰에 줄바꿈 등이 섞인 헤더 오류. 원래 메시지에 토큰이 들어 있어 버린다
+        raise RuntimeError("슬랙 읽기 실패: 토큰 형식이 이상함(공백·줄바꿈 확인)") from None
+    if not isinstance(data, dict):
+        raise RuntimeError("슬랙 읽기 실패: 응답 형식이 다름")  # noqa: TRY004
+    if not data.get("ok"):
+        raise RuntimeError(f"슬랙 읽기 실패: {data.get('error', 'unknown')}")  # 토큰은 메시지에 넣지 않는다
+    return data
+
+
+def _versions(data):
+    """승인 확인 한 번 동안만 메시지 버전과 답글 변화를 비교한다. 원문·토큰은 남기지 않는다."""
+    if not isinstance(data.get("messages"), list):
+        raise ApprovalChanged
+    rows = []
+    for m in data["messages"]:
+        if not isinstance(m, dict) or not m.get("ts"):
+            raise ApprovalChanged
+        rows.append((m["ts"], _message_id(m), m.get("user"), m.get("thread_ts"), m.get("reply_count"), m.get("latest_reply")))
+    more = bool((data.get("response_metadata") or {}).get("next_cursor"))
+    if not more and data.get("has_more"):
+        raise ApprovalChanged
+    return rows, more
+
+
+class _ApprovalPages:
+    """외부 설치의 분당 호출 제한으로 대기했다면 근거가 있는 쪽과 최신 쪽만 재검사한다."""
+
+    def __init__(self, sources):
+        self.sources = sources
+        self.methods = set()
+        self.threads = set()
+        self.started = monotonic()
+        self.waited = False
+        self.pages = []
+        self.last = None
+
+    def record(self, url, params, data):
+        self.waited |= url in self.methods
+        self.methods.add(url)
+        self.last = params
+        rows, more = _versions(data)
+        evidence = any(row[1] in self.sources for row in rows)
+        # history는 최신순, replies는 오래된 순이다.
+        if url == REPLIES_API and evidence:
+            self.threads.add(params["ts"])
+        newest = "cursor" not in params if url == API else not more and params["ts"] in self.threads
+        if evidence or newest:
+            self.pages.append((url, params, (rows, more)))
+
+    def verify(self, token, opener):
+        if not self.waited and monotonic() - self.started < 45:
+            return
+        # 마지막 응답은 방금 받았다. 나머지는 최신 채널 글이 맨 마지막에 오도록 확인한다.
+        for url, params, versions in reversed(self.pages):
+            if params is not self.last and _versions(_page(url, params, token, opener)) != versions:
+                raise ApprovalChanged
+
+
+def _pages(url: str, base: dict, token: str, opener, limit=200, check=None) -> list[dict]:
     messages, page = {}, None
     cursors = set()
     stalled = 0
     while True:
         params = {**base, "limit": str(limit), **({"cursor": page} if page else {})}
-        request = urllib.request.Request(f"{url}?{urllib.parse.urlencode(params)}",
-                                         headers={"Authorization": f"Bearer {token}"})
-        try:
-            with opener(request, timeout=10) as response:
-                data = json.loads(response.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:  # 429 등. 토큰은 메시지에 넣지 않는다
-            wait = exc.headers.get("Retry-After") if exc.headers else None
-            raise RuntimeError(f"슬랙 읽기 실패: HTTP {exc.code}" + (f", {wait}초 뒤 다시" if wait else "")) from None
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise RuntimeError(f"슬랙 읽기 실패: 연결 안 됨({type(exc).__name__})") from None
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            raise RuntimeError("슬랙 읽기 실패: 응답이 JSON이 아님") from None
-        except ValueError:  # 토큰에 줄바꿈 등이 섞인 헤더 오류. 원래 메시지에 토큰이 들어 있어 버린다
-            raise RuntimeError("슬랙 읽기 실패: 토큰 형식이 이상함(공백·줄바꿈 확인)") from None
-        if not isinstance(data, dict):
-            raise RuntimeError("슬랙 읽기 실패: 응답 형식이 다름")  # noqa: TRY004
-        if not data.get("ok"):
-            raise RuntimeError(f"슬랙 읽기 실패: {data.get('error', 'unknown')}")  # 토큰은 메시지에 넣지 않는다
+        data = _page(url, params, token, opener)
+        if check:
+            check.record(url, params, data)
         before = len(messages)
         for m in data.get("messages", []):
             if not isinstance(m, dict) or not (ts := m.get("ts")):
@@ -190,7 +248,7 @@ def save_cursor(cursor: dict, path: Path | None = None) -> None:
 def read_new(channel: str, token: str, state: TripState, cursor_path: Path | None = None, opener=urllib.request.urlopen,
              users: dict[str, str] | None = None, now: datetime | None = None, *, limit=200,
              verified: set[str] | None = None, history_floor: datetime | None = None,
-             context: frozenset[str] = frozenset()) -> tuple[list[Event], dict]:
+             context: frozenset[str] = frozenset(), approval_sources: frozenset[str] = frozenset()) -> tuple[list[Event], dict]:
     """(마지막으로 읽은 뒤의 새 메시지·스레드 답글 Event, 다 처리하면 저장할 다음 커서). 커서는 여기서 옮기지 않는다."""
     saved = read_cursor(cursor_path)
     recent = ((now or datetime.now(UTC)) - FIRST_LOOKBACK).timestamp()
@@ -206,7 +264,9 @@ def read_new(channel: str, token: str, state: TripState, cursor_path: Path | Non
     if context:
         # 중단 직전의 제안에 달린 답글을 잇기 위해 첫 복구 조회에서만 원글을 함께 읽는다.
         window = since = max(keep_since, min(window, min(float(k.split("-")[1]) for k in context) - 0.000001))
-    messages = fetch(channel, token, f"{window:.6f}", opener=opener, limit=limit)
+    check = _ApprovalPages(approval_sources) if approval_sources else None
+    options = {"check": check} if check else {}
+    messages = fetch(channel, token, f"{window:.6f}", opener=opener, limit=limit, **options)
     history = {m["ts"]: m for m in messages}
     # 정기 조회에서 빠진 이전 스레드도 승인 시 같은 답글을 새 글로 세지 않게 커서를 둔다.
     # 특정 카드의 재확인 범위가 짧아져도 다른 카드의 답글 커서는 유지한다.
@@ -241,7 +301,7 @@ def read_new(channel: str, token: str, state: TripState, cursor_path: Path | Non
         threads[m["ts"]] = seen
         # 고친 답글은 latest_reply가 그대로라, 최근 스레드는 답글을 매번 다시 받아 쓴·고친 시각으로 거른다
         started = (now or datetime.now(UTC)).timestamp()
-        replies_page = fetch_replies(channel, token, m["ts"], m["ts"], opener=opener, limit=limit)
+        replies_page = fetch_replies(channel, token, m["ts"], m["ts"], opener=opener, limit=limit, **options)
         # 채널에도 공유한 답글은 두 API 중 최신 판 하나만 판정·검증한다.
         for i, row in enumerate(replies_page):
             if row["ts"] in history:
@@ -259,6 +319,8 @@ def read_new(channel: str, token: str, state: TripState, cursor_path: Path | Non
         if started < float(threads[m["ts"]]):
             scans[m["ts"]] = started
         remember_edits(replies_page, threads[m["ts"]])
+    if check:
+        check.verify(token, opener)
     if verified is not None:
         verified.update(key for m in history.values() if m.get("user") and (key := _message_id(m)))
     # 새 글. 단, 지난 실행에서 스레드 답글로 이미 읽은 '채널에도 보내기' 답글은 빼고

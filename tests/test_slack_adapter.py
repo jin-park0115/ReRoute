@@ -152,6 +152,42 @@ def test_external_long_conversation_reads_every_page_once(size, thread):
     assert seen == list(range(0, size, 15))
 
 
+@pytest.mark.parametrize("thread", [False, True])
+@pytest.mark.parametrize("edited", [False, True])
+def test_external_approval_rechecks_evidence_without_replaying_each_page(tmp_path, thread, edited):
+    """4쪽 중 앞서 읽은 근거와 최신 글만 다시 읽는다. 근거 수정은 재확인 실패다."""
+    calls = []
+    root = {"ts": "1811134800", "user": "UA", "text": "약속", "reply_count": 60}
+    rows = [{"ts": str(1811134801 + i), "user": "UB", "text": "좋아"} for i in range(60)]
+    if not thread:
+        rows.reverse()
+    key = "SLK-" + rows[17]["ts"]
+
+    def opener(req, timeout):
+        url = urlsplit(req.full_url)
+        if thread and url.path.endswith(".history"):
+            return FakeResponse(json.dumps({"ok": True, "messages": [root]}).encode())
+        offset = int(parse_qs(url.query).get("cursor", ["0"])[0])
+        if edited and offset == 15 and offset in calls:
+            rows[17].update(text="아니", edited={"ts": "1811134999"})
+        calls.append(offset)
+        data = {"ok": True, "messages": rows[offset:offset + 15]}
+        if offset < 45:
+            data["response_metadata"] = {"next_cursor": str(offset + 15)}
+        return FakeResponse(json.dumps(data).encode())
+
+    def read():
+        return slack.read_new("G1", "test", load_trip_state(), tmp_path / "cursor.json", opener, limit=15,
+                              now=datetime(2027, 5, 24, 6, tzinfo=UTC), verified=set(), approval_sources=frozenset({key}))
+
+    if edited:
+        with pytest.raises(slack.ApprovalChanged):
+            read()
+    else:
+        read()
+    assert calls == [0, 15, 30, 45, 15] + ([] if thread or edited else [0])
+
+
 def test_external_repeated_page_token_does_not_loop():
     seen = []
     data = {"ok": True, "messages": [], "response_metadata": {"next_cursor": "same"}}

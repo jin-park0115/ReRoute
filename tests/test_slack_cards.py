@@ -64,7 +64,8 @@ def confirm(client, card, ok=True):
     return client.post("/chat/confirm", json={"card_id": card, "ok": ok})
 
 
-@pytest.mark.parametrize("case", ["unchanged", "edited", "deleted", "push", "stop", "expired", "failed"])
+@pytest.mark.parametrize("case", ["unchanged", "edited", "deleted", "push", "stop", "expired", "failed",
+                                  "early_edit", "early_delete", "late_reversal", "recheck_timeout"])
 def test_external_approval_continues_across_rate_limit(room, monkeypatch, case):
     """두 번째 페이지는 사용자 요청 밖에서 읽고, 확인이 끝나도 자동 승인하지 않는다."""
     client, watch = room
@@ -106,7 +107,9 @@ def test_external_approval_continues_across_rate_limit(room, monkeypatch, case):
                 raise TimeoutError
             data = {"ok": True, "messages": rows[:1]}
         else:
-            data = {"ok": True, "messages": rows[1:][::-1], "response_metadata": {"next_cursor": "second"}}
+            if case == "recheck_timeout" and len(calls) > 1:
+                raise TimeoutError
+            data = {"ok": True, "messages": rows[-15:][::-1], "response_metadata": {"next_cursor": "second"}}
         return io.BytesIO(json.dumps(data).encode())
 
     monkeypatch.setattr(slack_watch, "Thread", worker)
@@ -123,6 +126,12 @@ def test_external_approval_continues_across_rate_limit(room, monkeypatch, case):
             rows[0].update(text="저녁 8시로 미루자", edited={"ts": "1811134899"})
         elif case == "deleted":
             rows[0] = {"ts": rows[0]["ts"], "subtype": "message_deleted"}
+        elif case == "early_edit":
+            rows[1].update(text="아니 안 돼", edited={"ts": "1811134899"})
+        elif case == "early_delete":
+            rows[1] = {"ts": rows[1]["ts"], "subtype": "message_deleted"}
+        elif case == "late_reversal":
+            rows.append({"ts": "1811134899", "text": "아니 취소하자", "user": "UB"})
         elif case == "stop":
             watch.stop()
     finally:
@@ -134,7 +143,7 @@ def test_external_approval_continues_across_rate_limit(room, monkeypatch, case):
     if case == "stop":
         assert calls == ["first"]
         return
-    assert calls == ["first", "second"]
+    assert calls == (["first", "second"] if case == "failed" else ["first", "second", "first"])
     if case == "unchanged":
         ready = notice(client)["card"]
         assert ready["card_id"] == card and "다시 승인" in ready["impact"]
@@ -151,7 +160,7 @@ def test_external_approval_continues_across_rate_limit(room, monkeypatch, case):
     for thread in workers:
         thread.join(2)
     if case == "unchanged":
-        assert result.status_code == 200 and calls == ["first", "second"]
+        assert result.status_code == 200 and calls == ["first", "second", "first"]
         assert next(i for i in api._S["state"].items if i.id == "APT-1").at == LATER
     else:
         assert result.status_code in (404, 409) and api._S["state"].model_dump() == original

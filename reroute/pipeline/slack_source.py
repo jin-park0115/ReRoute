@@ -31,6 +31,13 @@ class ReadError(Exception):
         self.retry = retry
 
 
+class ApprovalChanged(ReadError):
+    """한도 대기 중 근거 또는 최신 대화가 바뀌었다."""
+
+    def __init__(self):
+        super().__init__("확인 중 Slack 대화가 바뀌었어요. 새 내용을 읽은 뒤 다시 확인해 주세요.", 3)
+
+
 def _rate_limit(value):
     seconds = int(value) if value and value.isdecimal() and len(value) < 10 else 60
     return ReadError("Slack 요청 한도에 도달했어요. 잠시 후 다시 확인할게요.", max(1, seconds))
@@ -80,6 +87,7 @@ class Channel:
     account: "Account | None" = field(default=None, repr=False, compare=False)
     talk: tuple[Event, ...] = field(default=(), repr=False, compare=False)  # 예제 채널이 들려줄 시나리오 대화(S34)
     check_access: Callable[[], None] | None = field(default=None, repr=False, compare=False)
+    approval_sources: frozenset[str] = frozenset()
 
 
     @property
@@ -201,6 +209,8 @@ def read(channel: Channel, state, cursor, start: datetime, stopped, since: datet
         options["verified"] = verified
     if limited:
         options["limit"] = 15
+        if channel.approval_sources and verified is not None:
+            options["approval_sources"] = channel.approval_sources
     if since is not None or context:
         options["history_floor"] = floor
     if context:

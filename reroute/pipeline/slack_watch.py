@@ -563,6 +563,7 @@ class Watch:
                 if signal.is_set() or check.invalid:
                     return
                 found = set()
+                channel = replace(channel, approval_sources=frozenset(sources))
                 delay = self._read(signal, channel, state, start, self._approval_since(sources), verified=found)
                 with self.lock:
                     if (delay is not None and not self.error and not self.pending and not check.invalid
