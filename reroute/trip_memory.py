@@ -135,9 +135,13 @@ class TripRow(BaseModel):
 
 
 def snapshot(session):
+    log = history.transcript(session["chat"], session["state"].items)
+    turn = session.get("turn")
+    if turn and log and log[-1]["id"] == turn.message and not session.get("finish") and not session.get("finished_at"):
+        log[-1]["resume"] = turn.model_dump(mode="json", exclude_none=True)
     return {"memory": Memory.from_session(session).model_dump(mode="json"),
             "itinerary": history.Itinerary.capture(session).model_dump(mode="json"),
-            "chat_log": history.transcript(session["chat"], session["state"].items)}
+            "chat_log": log}
 
 
 class Store:
@@ -423,6 +427,20 @@ def _close_other_cards(store: Store, selected: UUID) -> None:
     for (url, owner, trip), old in _active.items():
         if (url, owner) != (store.url, store.owner) or trip == selected:
             continue
+        if turn := old.pop("turn", None):
+            # 여행 전환 후 서버가 재시작돼도 닫은 카드를 다시 발급하지 않는다.
+            # 다른 탭이 먼저 갱신한 대화와 메모리에만 있는 메시지는 건드리지 않는다.
+            try:
+                row = store.load(trip)
+                if (row.revision == old["revision"] and row.chat_log and row.chat_log[-1].resume
+                        and str(row.chat_log[-1].id) == turn.message and not row.finished_at):
+                    log = [m.model_dump(mode="json", exclude_none=True) for m in row.chat_log]
+                    old["revision"] = store.save(row, {"chat_log": log}).revision
+            except HTTPException:
+                # 이전 여행 정리 실패로 현재 여행 전환을 막지 않는다. 이전 카드 번호는 항상 폐기한다.
+                pass
+        old.pop("restored_turn", None)
+        old.pop("preview_context", None)
         old["cards"].clear()
         old["chat_options"].clear()
         old.pop("slack_pending", None)
@@ -545,7 +563,10 @@ def journey(store: Store, request: Request, reset_id: str | None = None, initial
             if "state" not in session:
                 if row and row.scenario_id == "custom" and not row.itinerary:
                     raise HTTPException(410, "예약으로 만든 여행이 만료됐어요. 예약을 다시 선택해 주세요.")
-                if initialize is None or (reset_id is None and request.method != "GET" and not duplicate and not allow_finished):
+                followup = (row and request.url.path == "/chat" and request.method == "POST"
+                            and row.chat_log and row.chat_log[-1].resume)
+                if initialize is None or (reset_id is None and request.method != "GET" and not duplicate and not allow_finished
+                                          and not followup):
                     raise HTTPException(412, "여행을 다시 열고 최신 제안을 확인해 주세요.")
                 shared, revision = store.preferences()
                 archive = row.itinerary if row else None
@@ -555,6 +576,8 @@ def journey(store: Store, request: Request, reset_id: str | None = None, initial
                 initialize(session, row.scenario_id if row else reset_id, memory, archive)
                 if row:
                     session["chat"] = [m.model_dump(mode="json", exclude_none=True) for m in row.chat_log]
+                    if reset_id is None and row.chat_log and row.chat_log[-1].resume and not row.finished_at:
+                        session["saved_turn"] = row.chat_log[-1].resume
                     if archive and reset_id is None and archive.slack_approval:
                         session["slack_approval"] = archive.slack_approval
                 if stale and reset_id is None and stale["state"].trip_id == session["state"].trip_id:
