@@ -157,7 +157,7 @@ def _build(session, now):
         pending[signature] = card_id
         trials[card_id] = (outcome, result, notice, vendor, sources)
         notice["card"] = {"card_id": card_id, "impact": summary}
-        if watch and (check := watch.recheck) and check.card == card_id and not check.invalid:
+        if watch and (check := watch.card_check(card_id)) and not check.invalid:
             if not check.done.is_set():
                 notice["card"]["impact"] += " Slack 대화를 다시 확인하고 있어요."
             elif check.until > slack_watch.monotonic():
@@ -253,6 +253,8 @@ def confirm(session, card_id, ok, now):
     if ok and watch and not watch.refresh_before_approval(session["state"], verified=verified, sources=signature[4],
                                                          card=card_id):
         if (check := watch.recheck) and not check.done.is_set():
+            if check.card != card_id:
+                return "다른 카드의 Slack 대화를 확인 중이에요. 확인이 끝난 뒤 이 카드를 다시 눌러 주세요.", 409
             return "Slack 대화를 확인 중이라 일정은 그대로예요. 확인이 끝나면 같은 카드에서 다시 승인해 주세요.", 409
         return "Slack의 최신 대화를 확인할 수 없어 적용을 보류했어요. 감지 상태를 확인해 주세요.", 409
     with watch.lock if watch else nullcontext():

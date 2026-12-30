@@ -768,6 +768,10 @@ def _reply(event: Event, state: TripState) -> Decision | None:
         return Decision(decision="clue_only_unverified", citations=_cite(event, quote), schedule_change=shown,
                         reason=f"{rec['item']} · {label} · 일정 그대로, 사람이 확인")
 
+    # 확정 직후의 짧은 번복은 새 취소 요청으로 실행하지 않고 원래 카드의 승인을 막는다.
+    if (event.source == "slack" and rec["status"] == "confirmed"
+            and re.fullmatch(r"(?:아니[\s,]*)?(?:취소하자|취소할게|철회할게|취소해줘)[.!~\s]*", text)):
+        return clue("확정 뒤 반대 의견", text)
     own = _detect_quiet(event, state)
     if own is not None and own.status != "clue":
         # "그래 9시로 하자": 다른 사람이 같은 제안을 되풀이 → 동의로 확정. 다른 변화를 말하면 보통 감지로 넘긴다

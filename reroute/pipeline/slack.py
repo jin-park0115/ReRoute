@@ -143,11 +143,38 @@ class _ApprovalPages:
 
     def verify(self, token, opener):
         if not self.waited and monotonic() - self.started < 45:
-            return
+            return []
         # 마지막 응답은 방금 받았다. 나머지는 최신 채널 글이 맨 마지막에 오도록 확인한다.
         for url, params, versions in reversed(self.pages):
-            if params is not self.last and _versions(_page(url, params, token, opener)) != versions:
+            if params is self.last:
+                continue
+            data = _page(url, params, token, opener)
+            current = _versions(data)
+            if current == versions:
+                continue
+            if url != API or "cursor" in params:
                 raise ApprovalChanged
+            # 최신 페이지 맨 앞에 추가된 새 글은 기존 판정 경로에서 읽는다.
+            # 페이지가 밀리면 한 쪽 더 읽어 원래 보였던 동의의 수정·삭제까지 확인한다.
+            old, more = versions
+            rows, has_next = current
+            if not old or not rows or float(rows[0][0]) <= float(old[0][0]):
+                raise ApprovalChanged
+            offset = next((i for i, row in enumerate(rows) if row == old[0]), None)
+            if not offset:
+                raise ApprovalChanged
+            previous = rows[offset:]
+            if len(previous) < len(old) and has_next:
+                cursor = data["response_metadata"]["next_cursor"]
+                extra, has_next = _versions(_page(url, {**params, "cursor": cursor}, token, opener))
+                previous += extra
+            if previous[:len(old)] != old or more != (len(previous) > len(old) or has_next):
+                raise ApprovalChanged
+            added = data["messages"][:offset]
+            if any(float(m["ts"]) <= float(old[0][0]) or m.get("reply_count") or m.get("latest_reply") for m in added):
+                raise ApprovalChanged
+            return added
+        return []
 
 
 def _pages(url: str, base: dict, token: str, opener, limit=200, check=None) -> list[dict]:
@@ -320,7 +347,8 @@ def read_new(channel: str, token: str, state: TripState, cursor_path: Path | Non
             scans[m["ts"]] = started
         remember_edits(replies_page, threads[m["ts"]])
     if check:
-        check.verify(token, opener)
+        for message in check.verify(token, opener):
+            history[message["ts"]] = message
     if verified is not None:
         verified.update(key for m in history.values() if m.get("user") and (key := _message_id(m)))
     # 새 글. 단, 지난 실행에서 스레드 답글로 이미 읽은 '채널에도 보내기' 답글은 빼고

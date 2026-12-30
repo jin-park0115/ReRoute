@@ -95,6 +95,7 @@ class Watch:
         self.lock = RLock()
         self.reader = Lock()
         self.recheck = None
+        self.ready: dict[str, _Recheck] = {}
         self.judging = Lock()  # 판정은 한 번에 하나. lock보다 먼저 잡는다
         self.reading = None  # 처음 켜고 지난 대화를 읽는 동안만 (읽은 수, 전체 수)
         self.cursor = self.started_at = self.since = self.latest = None
@@ -206,7 +207,13 @@ class Watch:
             self.proofs = {}
             return f" {self.error}" if self.error else ""
 
+    def _invalidate_checks(self):
+        if self.recheck:
+            self.recheck.invalid = True
+        self.ready.clear()
+
     def _unsubscribe(self):
+        self._invalidate_checks()
         self.recheck = None
         slack_events.unsubscribe(self)
         self.push = False
@@ -369,23 +376,26 @@ class Watch:
                 except source.ReadError as error:
                     self._read_error(signal, error)
                     return
-            if self.recheck:
-                self.recheck.invalid = True
             channel = self.channel
             try:
                 self.account.token_for(channel.id)
                 source_id = f"{channel.id}/{msg['ts']}"
+                if msg.get("edited") or msg.get("deleted"):
+                    self._invalidate_checks()
                 if msg.get("deleted"):
                     self._delete(source_id)
                     return
                 events = source._adapter().to_events([msg], channel.id, self.latest)
             except (source.ReadError, ValueError, TypeError, OverflowError, OSError, AttributeError):
+                self._invalidate_checks()
                 return
             if not events or source_id in self.deleted:
                 return
             event = events[0]
-            if (event.occurred_at <= self.started_at or event.event_id in self.pending
-                    or event.event_id in self.proofs or len(self.pending) >= 500):
+            if len(self.pending) >= 500:
+                self._invalidate_checks()
+                return
+            if event.occurred_at <= self.started_at or event.event_id in self.pending or event.event_id in self.proofs:
                 return
             # 이미 조회한 버전과 뒤늦게 배달된 수정 전 원문은 반영하지 않는다.
             cursor = self.cursor or {}
@@ -398,13 +408,21 @@ class Watch:
                 return
             if any(p["source"] == source_id and p["at"] >= event.occurred_at for p in self.proofs.values()):
                 return
+            if self.pending and event.occurred_at < max(self.pending.values()):
+                self._invalidate_checks()
+                return  # 순서가 역전되면 복구 조회에서 시각순으로 다시 판정한다.
+            before = self.changes, self.proofs, self.plans
+            judged = self._judge(self.latest, events, self.started_at, before)
+            self._commit(judged)
+            self.last_push = self.last_ok = datetime.now(UTC).isoformat()
+            # 무관하다고 판정한 새 글은 커서를 앞당기지 않고, 원래 합의의 재확인을 계속한다.
+            if ((self.recheck or self.ready) and not self.checkpoint and not msg.get("edited")
+                    and judged[-1]["ignored"] == 1 and self.changes == before[0] and self.plans == before[2]):
+                return
+            self._invalidate_checks()
             if self.checkpoint is None:
-                self.checkpoint = (self.changes, self.proofs, self.plans)
-            # 순서가 역전되면 잠정 합의를 덮지 않고 복구 조회에서 시각순으로 다시 판정한다.
-            if not self.pending or event.occurred_at >= max(self.pending.values()):
-                self._apply(self.latest, events, self.started_at)
-                self.pending[event.event_id] = event.occurred_at
-                self.last_push = self.last_ok = datetime.now(UTC).isoformat()
+                self.checkpoint = before
+            self.pending[event.event_id] = event.occurred_at
 
     def _delete(self, source_id):
         if self.archive:
@@ -503,8 +521,8 @@ class Watch:
             elif self.save_failed:
                 self._persist()
             self.checkpoint = self.reading = None
-            if events and self.recheck and self.recheck.done.is_set():
-                self.recheck = None
+            if events and base and (self.changes != base[0] or self.plans != base[2]):
+                self.ready.clear()
             self.pending.clear()
             self.resume_context = frozenset()
             self.cursor = nxt
@@ -531,6 +549,7 @@ class Watch:
             if signal is not self.signal:
                 return None
             self.error = str(error)
+            self._invalidate_checks()
             if error.retry is None:
                 self._unsubscribe()
                 if self.recovery:
@@ -574,18 +593,31 @@ class Watch:
                             check.verified = sources
                             check.until = monotonic() + APPROVAL_TTL
         finally:
-            check.done.set()
+            with self.lock:
+                if self.recheck is check:
+                    self.recheck = None
+                    if check.verified and not check.invalid:
+                        self.ready[check.card] = check
+                check.done.set()
+
+    def card_check(self, card):
+        with self.lock:
+            if self.recheck and self.recheck.card == card:
+                return self.recheck
+            return self.ready.get(card)
 
     def _limited_approval(self, state, card, sources, verified):
         with self.lock:
             if not self.signal or self.signal.is_set() or not self.started_at:
                 return False
-            check = self.recheck
-            if check and not check.done.is_set():
-                return False
             if self.error:
                 return False
-            if not check or check.card != card or check.invalid or monotonic() >= check.until:
+            now = monotonic()
+            self.ready = {key: result for key, result in self.ready.items() if result.until > now}
+            check = self.ready.get(card)
+            if not check:
+                if self.recheck:
+                    return False
                 self.update(state)
                 self.recheck = check = _Recheck(card)
                 args = (check, self.signal, self.channel, self.latest, self.started_at, sources)
@@ -593,10 +625,10 @@ class Watch:
         if not check.done.wait(APPROVAL_WAIT):
             return False
         with self.lock:
-            if self.recheck is not check:
+            if self.ready.get(card) is not check:
                 return False
-            self.recheck = None
-            if check.invalid or self.error or self.pending or monotonic() >= check.until:
+            del self.ready[card]
+            if check.invalid or self.error or self.pending or monotonic() >= check.until or check.verified != sources:
                 return False
             verified.update(check.verified)
             return True
