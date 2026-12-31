@@ -423,9 +423,20 @@ def stop_watches():
         slack_watch.release(session)
 
 
+def _only_turn_closed(before: TripRow, after: TripRow, old: dict) -> bool:
+    """응답이 끊긴 저장에서 진행 정보만 지워졌는지 확인한다."""
+    return (
+        old["revision"] == before.revision and after.revision == before.revision + 1
+        and after.memory == before.memory
+        and after.chat_log == [m.model_copy(update={"resume": None}) for m in before.chat_log]
+        and after.itinerary == history.Itinerary.capture(old)
+    )
+
+
 def _expire_turn(store: Store, row: TripRow, old: dict | None) -> None:
     """응답 유실·충돌 시 같은 대화가 아직 진행 중일 때만 다시 닫는다."""
     last = row.chat_log[-1]
+    pending = None
     for attempt in range(3):
         try:
             if attempt:
@@ -434,8 +445,11 @@ def _expire_turn(store: Store, row: TripRow, old: dict | None) -> None:
                     return
                 current = row.chat_log[-1]
                 if current.id != last.id or current.resume != last.resume:
+                    if pending and old and _only_turn_closed(pending, row, old):
+                        old["revision"] = row.revision
                     return
             log = [m.model_dump(mode="json", exclude_none=True) for m in row.chat_log]
+            pending = row
             saved = store.save(row, {"chat_log": log})
             # 대화만 닫은 세션의 Slack 감지는 이어 간다. 다른 탭의 일정이 끼어들면 다시 읽는다.
             if old is not None and old["revision"] == row.revision:
@@ -446,6 +460,8 @@ def _expire_turn(store: Store, row: TripRow, old: dict | None) -> None:
                 return
             if exc.status_code not in (412, 503) or attempt == 2:
                 raise
+            if exc.status_code == 412:
+                pending = None  # 충돌로 거절된 쓰기는 우리 저장으로 인정하지 않는다.
 
 
 def _expire_other_turns(store: Store, selected: UUID) -> None:
