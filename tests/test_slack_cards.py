@@ -4,7 +4,7 @@ import io
 import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
-from threading import Event
+from threading import Event, Thread
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
@@ -64,6 +64,201 @@ def confirm(client, card, ok=True):
     return client.post("/chat/confirm", json={"card_id": card, "ok": ok})
 
 
+@pytest.mark.parametrize("case", ["unchanged", "edited", "deleted", "push", "stop", "expired", "failed",
+                                  "early_edit", "early_delete", "late_reversal", "recheck_timeout",
+                                  "smalltalk_push", "smalltalk_api", "smalltalk_both", "smalltalk_edit"])
+def test_external_approval_continues_across_rate_limit(room, monkeypatch, case):
+    """두 번째 페이지는 사용자 요청 밖에서 읽고, 확인이 끝나도 자동 승인하지 않는다."""
+    client, watch = room
+    state = api._S["state"]
+    watch.started_at = datetime.fromisoformat("2027-05-24T13:59:00+09:00")
+    watch.since = watch.started_at - timedelta(days=1)
+    account = SimpleNamespace(team="T_EXTERNAL", token_for=lambda _: "fixture")
+    watch.channel = slack_source.Channel("C123", "그룹 DM", True, account)
+    monkeypatch.setattr(slack_source, "deployed", lambda: True)
+    monkeypatch.delenv("REROUTE_SLACK_HOME_TEAM_ID", raising=False)
+    clock = [100.0]
+    for module in (slack_watch, slack_source):
+        monkeypatch.setattr(module, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(slack_source, "_slots", {})
+    monkeypatch.setattr(slack_watch, "APPROVAL_WAIT", 0.1)
+    rows = [{"ts": str(1811134800 + i), "user": "UA" if i == 0 else "UB", "text": text}
+            for i, text in enumerate(["저녁 9시로 미루자", "좋아", *(["잡담"] * 14)])]
+    watch._apply(state, slack.to_events(rows, "C123", state), watch.started_at)
+    watch.cursor = {"ts": rows[-1]["ts"], "threads": {}}
+    card = notice(client)["card"]["card_id"]
+    calls, workers = [], []
+    waiting, resume = Event(), Event()
+
+    def wait(seconds):
+        waiting.set()
+        assert resume.wait(5)
+        clock[0] += seconds
+        return watch.signal is None
+
+    def worker(**kwargs):
+        workers.append(Thread(**kwargs))
+        return workers[-1]
+
+    def page(req, timeout):
+        query = parse_qs(urlsplit(req.full_url).query)
+        calls.append(query.get("cursor", ["first"])[0])
+        if "cursor" in query:
+            if case == "failed":
+                raise TimeoutError
+            data = {"ok": True, "messages": rows[:-15][::-1]}
+        else:
+            if case == "recheck_timeout" and len(calls) > 1:
+                raise TimeoutError
+            data = {"ok": True, "messages": rows[-15:][::-1], "response_metadata": {"next_cursor": "second"}}
+        return io.BytesIO(json.dumps(data).encode())
+
+    monkeypatch.setattr(slack_watch, "Thread", worker)
+    monkeypatch.setattr(watch.signal, "wait", wait)
+    monkeypatch.setattr(slack_source.urllib.request, "urlopen", page)
+    original = state.model_dump()
+    try:
+        assert confirm(client, card).status_code == 409
+        assert waiting.wait(1)
+        assert "다시 확인하고" in notice(client)["card"]["impact"]
+        assert confirm(client, card).status_code == 409
+        assert len(workers) == 1
+        if case == "edited":
+            rows[0].update(text="저녁 8시로 미루자", edited={"ts": "1811134899"})
+        elif case == "deleted":
+            rows[0] = {"ts": rows[0]["ts"], "subtype": "message_deleted"}
+        elif case == "early_edit":
+            rows[1].update(text="아니 안 돼", edited={"ts": "1811134899"})
+        elif case == "early_delete":
+            rows[1] = {"ts": rows[1]["ts"], "subtype": "message_deleted"}
+        elif case.startswith("smalltalk"):
+            msg = {"ts": "1811134899", "text": "ㅋㅋㅋ", "user": "UC"}
+            if case != "smalltalk_api":
+                watch.push = True
+                monkeypatch.setattr(watch.account, "token_for", account.token_for)
+                watch.receive(watch.signal, msg)
+            if case != "smalltalk_push":
+                rows.append(msg)
+            if case == "smalltalk_edit":
+                rows[1].update(text="아니 안 돼", edited={"ts": "1811134900"})
+        elif case == "late_reversal":
+            rows.append({"ts": "1811134899", "text": "아니 취소하자", "user": "UB"})
+        elif case == "stop":
+            watch.stop()
+    finally:
+        resume.set()
+        for thread in workers:
+            thread.join(2)
+            assert not thread.is_alive()
+    assert api._S["state"].model_dump() == original
+    if case == "stop":
+        assert calls == ["first"]
+        return
+    success = case in ("unchanged", "smalltalk_push", "smalltalk_api", "smalltalk_both")
+    expected = ["first", "second"] + ([] if case == "failed" else ["first"])
+    if case in ("smalltalk_api", "smalltalk_both", "smalltalk_edit", "late_reversal"):
+        expected.append("second")  # 새 글 때문에 다음 쪽으로 밀린 동의까지 다시 확인
+    assert calls == expected
+    if success:
+        ready = notice(client)["card"]
+        assert ready["card_id"] == card and "다시 승인" in ready["impact"]
+    if case == "push":
+        watch.push = True
+        monkeypatch.setattr(watch.account, "token_for", account.token_for)
+        watch.receive(watch.signal, {"ts": "1811134999", "text": "아니 취소하자", "user": "UA"})
+    if case == "expired":
+        clock[0] += 120
+        rows[0] = {"ts": rows[0]["ts"], "subtype": "message_deleted"}
+    resume.clear()
+    result = confirm(client, card)
+    resume.set()
+    for thread in workers:
+        thread.join(2)
+    if success:
+        assert result.status_code == 200 and calls == expected
+        assert next(i for i in api._S["state"].items if i.id == "APT-1").at == LATER
+    else:
+        assert result.status_code in (404, 409) and api._S["state"].model_dump() == original
+
+
+@pytest.mark.parametrize("case", ["busy", "both_ready", "while_checking", "expired", "stop"])
+def test_external_approval_keeps_results_per_card(room, monkeypatch, case):
+    client, watch = room
+    watch.started_at = datetime.fromisoformat("2027-05-24T13:59:00+09:00")
+    watch.channel = slack_source.Channel("C123", "그룹 DM", True, SimpleNamespace(team="T_EXTERNAL"))
+    monkeypatch.setattr(slack_source, "deployed", lambda: True)
+    monkeypatch.delenv("REROUTE_SLACK_HOME_TEAM_ID", raising=False)
+    monkeypatch.setattr(slack_watch, "APPROVAL_WAIT", 0.05)
+    clock = [100.0]
+    monkeypatch.setattr(slack_watch, "monotonic", lambda: clock[0])
+    change(watch, "a", item_id="CAR-1")
+    change(watch, "b", item_id="HTL-1")
+    calls, workers = [], []
+    waiting, resume = Event(), Event()
+
+    def read(channel, *args, verified, **kwargs):
+        calls.append(channel.approval_sources)
+        waiting.set()
+        assert resume.wait(4)
+        verified.update(channel.approval_sources)
+        return [], {"ts": "1811134899", "threads": {}}
+
+    def worker(**kwargs):
+        workers.append(Thread(**kwargs))
+        return workers[-1]
+
+    def cards():
+        return [n["card"] for n in client.get("/slack/watch").json()["notices"]]
+
+    monkeypatch.setattr(slack_source, "read", read)
+    monkeypatch.setattr(slack_watch, "Thread", worker)
+    a, b = [v["card_id"] for v in cards()]
+
+    def begin(card):
+        waiting.clear()
+        resume.clear()
+        assert confirm(client, card).status_code == 409 and waiting.wait(1)
+
+    def finish():
+        resume.set()
+        for thread in workers:
+            thread.join(2)
+            assert not thread.is_alive()
+
+    try:
+        begin(a)
+        if case == "busy":
+            other = confirm(client, b)
+            assert other.status_code == 409 and "다른 카드" in other.json()["reply"]
+            assert len(calls) == 1
+            return
+        finish()
+        begin(b)
+        assert "다시 승인" in cards()[0]["impact"]
+        if case == "while_checking":
+            assert confirm(client, a).status_code == 200
+            assert len(calls) == 2
+            return
+        finish()
+        assert len(calls) == 2 and calls[0] != calls[1]
+        if case == "expired":
+            clock[0] += 46
+            resume.clear()
+            assert confirm(client, a).status_code == 409
+            assert len(calls) == 3
+            return
+        if case == "stop":
+            watch.stop()
+            assert confirm(client, a).status_code in (404, 409)
+            return
+        assert all("다시 승인" in x["impact"] for x in cards())
+        assert confirm(client, a).status_code == 200
+        assert confirm(client, b).status_code == 200
+        assert len(calls) == 2
+    finally:
+        finish()
+
+
 @pytest.mark.parametrize("more_pages", [False, True])
 def test_long_range_approval_rechecks_from_thread_root_or_holds(room, monkeypatch, more_pages):
     client, watch = room
@@ -106,7 +301,9 @@ def test_long_range_approval_rechecks_from_thread_root_or_holds(room, monkeypatc
     assert watch.cursor["threads"]["1811034000"] == "1811034005"
     assert watch.since == watch.started_at - timedelta(days=14)
     if more_pages:
-        assert response.status_code == 409 and "한도" in watch.error
+        assert response.status_code == 409 and "확인 중" in response.json()["reply"]
+        assert watch.recheck and not watch.recheck.done.is_set()
+        watch.stop()
         assert api._S["state"].model_dump() == before
     else:
         assert response.status_code == 200
