@@ -30,6 +30,7 @@ from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 
 from reroute import (
     alerts,
+    chat_resume,
     external,
     flight_check,
     flight_monitor,
@@ -1085,6 +1086,8 @@ def _session_body(request: Request, demo_key: str | None, reset_id: str | None =
                 _gmail_news(s, demo_key, updates, detected=applicable, plans=plans)
                 if poll and poll.skipped:
                     s.setdefault("gmail_seen", set()).update(poll.skipped)
+            if "saved_turn" in s or "restored_turn" in s:
+                chat_resume.open_turn(s, _now(s), _save_chat_card)
             yield s
         if previous_trip_id and reset_id and str(previous_trip_id) != s["instance_id"]:
             trip_memory.release_custom_watch(store, previous_trip_id)
@@ -1884,6 +1887,9 @@ def clear_chat(request: Request):
             raise HTTPException(401, "개인 여행 계정이 필요해요.")
         taxi_chat.dismiss(s)
         s.update(chat=[], cards={}, chat_options=[])
+        s.pop("turn", None)
+        s.pop("restored_turn", None)
+        s.pop("preview_context", None)
         return _trip(s)
 
 
@@ -2219,7 +2225,7 @@ def _schedule_request(text, state, now):
     if not card or card["action"]["type"] not in ("edit_item", "add_item"):
         return {**out, "reply": (result["reply"] if not card else "업체 예약은 앱에서 변경할 수 없어요.")
                 + " 다음 요청은 아직 처리하지 않았어요."}
-    note = "다음 요청은 이 변경을 확인한 뒤 검토할게요."
+    note = chat_resume.NEXT_NOTE
     card["text"] += "\n" + note
     return {**out, "card": card, "reply": card["text"], "_next": second.model_dump()}
 
@@ -2346,6 +2352,7 @@ def post_chat(request: Request, body: ChatIn, demo_key: str | None = DemoKey) ->
             s["travel_info"] = (s["chat"][-1]["id"], *ref)
         if retry := out.pop("_retry_card", None):
             s["travel_retry"] = (len(s["chat"]), retry)
+        chat_resume.close_turn(s, _now(s), out.pop("_resume_edit", None), out.pop("_picked", None))
         return JSONResponse({**out, "trip": _trip(s)}, status_code=status)
 
 
@@ -2420,7 +2427,7 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
             raise HTTPException(409, "최신 카드에서 다시 선택해 주세요.")
         if body.ok and not travel_choices.is_current(s, card):
             raise HTTPException(404, "이동 제안이 바뀌었어요. 최신 대안을 다시 확인해 주세요.")
-        status, next_card, next_options = 200, None, []
+        status, next_card, next_options, next_edit = 200, None, [], None
         if not body.ok:
             text = "취소했어요. 바뀐 것은 없어요."
         elif (action := dict(card["action"])).pop("type") == "set_option":
@@ -2493,6 +2500,7 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
                         next_card = follow["card"]
                         _save_chat_card(s, next_card, None)
                         next_options = follow.get("options", [])
+                        next_edit = follow.get("_resume_edit")
         elif card["action"]["type"] == "vendor_request":
             # 실제 발송은 없다(#69는 해커톤 이후): 시연용 모의 발송 기록만 남긴다
             s["state"].vendor_requests = [*getattr(s["state"], "vendor_requests", []), {
@@ -2507,6 +2515,7 @@ def post_chat_confirm(request: Request, body: ConfirmIn, demo_key: str | None = 
             s["cards"].pop(paired, None)
         s["chat_options"] = next_options
         _say(s, "assistant", text, **({"card": next_card} if next_card else {}))
+        chat_resume.close_turn(s, _now(s), next_edit)
         return JSONResponse({"reply": text, "trip": _trip(s)}, status_code=status)
 
 

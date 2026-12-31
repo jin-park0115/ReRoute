@@ -126,11 +126,21 @@ def db(monkeypatch, gmail_inbox):
             return httpx.Response(200, json=[rows[uid]])
         assert url.endswith("/rest/v1/trip_memory")
         if method == "POST":
+            if flags["fail"]:
+                raise httpx.ConnectError("private failure")
             uid = str(uuid4())
             rows[uid] = dict(id=uid, user_id=owner, revision=0, updated_at=stamp(), **json)
             return httpx.Response(201, json=[rows[uid]])
         if method == "GET" and "select" in params:
             assert params["user_id"] == f"eq.{owner}" and params["scenario_id"] == "neq.kac-monitor-v1"
+            if params["select"] == "id,revision,chat_log,user_id,scenario_id,memory":
+                assert params["chat_log"] == 'cs.[{"resume":{}}]' and params["finished_at"] == "is.null"
+                if flags.get("turn_read_error"):
+                    return httpx.Response(503)
+                return httpx.Response(200, json=[{key: r[key] for key in params["select"].split(",")}
+                                                for r in rows.values() if r["user_id"] == owner
+                                                and params.get("id") != "neq." + r["id"] and not r.get("finished_at")
+                                                and any("resume" in msg for msg in r.get("chat_log", []))])
             if params["select"] == "memory":  # 온보딩을 끝낸 최근 여행
                 assert params["memory->>onboarded"] == "eq.true" and params["order"].startswith("updated_at.desc")
                 done = [r for r in rows.values() if r["user_id"] == owner and r["memory"].get("onboarded")]
@@ -145,7 +155,7 @@ def db(monkeypatch, gmail_inbox):
         if not row or row["user_id"] != owner:
             return httpx.Response(200, json=[])
         if method == "PATCH":
-            if flags["fail"]:
+            if flags["fail"] or (flags.get("turn_write_error") and set(json) == {"revision", "chat_log"}):
                 raise httpx.ConnectError("private failure")
             if (race := flags.get("race")) and "itinerary" in json:  # 읽고 쓰는 사이에 다른 화면이나 다른 서버가 먼저 저장
                 race(row)
@@ -2609,7 +2619,7 @@ def test_user_trip_uses_current_local_day_after_restore(db):
     assert at.date() == today.date() + timedelta(days=1) and at.hour == 15
 
 
-def test_restored_ordinal_requests_fresh_options(db):
+def test_restored_ordinal_rechecks_same_options(db):
     c = start(scenario="S1")
     text = {"text": "렌터카 픽업 20시 30분으로 바꿔줘"}
     assert "①" in c.post("/chat", json=text).json()["reply"]
@@ -2617,10 +2627,305 @@ def test_restored_ordinal_requests_fresh_options(db):
     assert "①" in trip(c)["chat"][-1]["text"]
     pick = {"text": "첫 번째 걸로"}
     answer = c.post("/chat", json=pick).json()
-    assert "후보" in answer["reply"] and "다시" in answer["reply"]
-    assert answer["card"] is None and answer["action"] is None and not answer["llm_calls"]
-    assert c.post("/chat", json=text).is_success
-    assert c.post("/chat", json=pick).json()["card"]["action"]["type"] == "vendor_request"
+    assert not answer["llm_calls"] and answer["card"]["action"]["type"] == "vendor_request"
+    trip_memory._active.clear()
+    assert trip(c)["chat"][-1]["card"]["action"] == answer["card"]["action"]
+
+
+def test_turn_restart_half_and_sequence_each_confirmation(db):
+    c = start()
+
+    def say(text):
+        return c.post("/chat", json={"text": text}).json()
+
+    def reopen():
+        trip_memory._active.clear()
+        return trip(c)["chat"][-1]
+
+    assert "오전" in say("내일 10시 카페 추가하고 내일 5시 산책 추가해줘")["reply"]
+    reopen()
+    assert "산책" in say("오전")["reply"]
+    reopen()
+    first = say("오후")["card"]
+    assert "10:00" in first["action"]["item"]["at"]
+    assert first["card_id"] not in str(db[0]) and "_next" not in str(db[0])
+    fresh = reopen()["card"]
+    assert fresh["card_id"] != first["card_id"] and not trip(c)["schedule_log"]
+    assert c.post("/chat/confirm", json={"card_id": first["card_id"]}).status_code == 404
+    assert c.post("/chat/confirm", json={"card_id": fresh["card_id"]}).is_success
+    second = reopen()["card"]
+    assert "17:00" in second["action"]["item"]["at"] and len(trip(c)["schedule_log"]) == 1
+    assert c.post("/chat/confirm", json={"card_id": second["card_id"]}).is_success
+    assert not reopen().get("card") and len(trip(c)["schedule_log"]) == 2
+    assert c.post("/chat/confirm", json={"card_id": second["card_id"]}).status_code == 404
+
+
+def test_turn_restart_cold_reply_and_cancel(db):
+    c = start()
+    assert "오전" in c.post("/chat", json={"text": "내일 10시 카페 추가해줘"}).json()["reply"]
+    trip_memory._active.clear()
+    reply = c.post("/chat", json={"text": "오후"})
+    assert reply.is_success and "22:00" in reply.json()["card"]["action"]["item"]["at"]
+    trip_memory._active.clear()
+    card = trip(c)["chat"][-1]["card"]
+    assert c.post("/chat/confirm", json={"card_id": card["card_id"], "ok": False}).is_success
+    trip_memory._active.clear()
+    assert not trip(c)["chat"][-1].get("card") and not trip(c)["schedule_log"]
+
+
+def test_turn_restart_edit_and_storage_conflict(db):
+    c = start()
+    c.post("/chat", json={"text": "저녁 약속 30분 늦춰줘"})
+    trip_memory._active.clear()
+    msg = trip(c)["chat"][-1]
+    assert not msg.get("historical_card") and "resume" not in msg
+    card = msg["card"]
+    db[1]["conflict"] = True
+    assert c.post("/chat/confirm", json={"card_id": card["card_id"]}).status_code == 412
+    db[1]["conflict"] = False
+    trip_memory._active.clear()
+    retry = trip(c)["chat"][-1]["card"]
+    assert retry["action"] == card["action"]
+    assert c.post("/chat/confirm", json={"card_id": retry["card_id"]}).is_success
+    trip_memory._active.clear()
+    assert len(trip(c)["schedule_log"]) == 1 and not trip(c)["chat"][-1].get("card")
+
+
+@pytest.mark.parametrize("change", ["expired", "invalid", "legacy", "tampered", "updated", "copied"])
+def test_turn_restart_skips_stale_state_without_losing_history(db, change):
+    c = start()
+    c.post("/chat", json={"text": "저녁 약속 30분 늦추고 내일 오후 5시 산책 추가해줘"})
+    row = db[0][c.headers["X-Trip-Id"]]
+    last = row["chat_log"][-1]
+    assert "resume" in last
+    if change == "expired":
+        last["at"] = (datetime.now(UTC) - timedelta(minutes=31)).isoformat()
+    elif change == "invalid":
+        last["resume"] = {"version": 99}
+    elif change == "legacy":
+        last.pop("resume")
+    elif change == "tampered":
+        last["resume"]["following"]["title"] = "다른 일정"
+    elif change == "updated":
+        assert c.post("/items", json={"name": "아침", "at": "2027-05-25T08:00"}).is_success
+    else:
+        c = start("B")
+        db[0][c.headers["X-Trip-Id"]]["chat_log"] = deepcopy(row["chat_log"])
+    trip_memory._active.clear()
+    msg = trip(c)["chat"][-1]
+    assert msg["historical_card"] and msg["text"] == last["text"] and "card" not in msg and "resume" not in msg
+
+
+@pytest.mark.parametrize("end", ["finish", "delete", "switch"])
+def test_turn_restart_does_not_reopen_closed_turn(db, end):
+    c = start()
+    c.post("/chat", json={"text": "예산 45000원으로 변경"})
+    row = db[0][c.headers["X-Trip-Id"]]
+    assert "resume" in row["chat_log"][-1]
+    if end == "finish":
+        assert c.post("/trip/finish").is_success
+    elif end == "delete":
+        assert c.delete("/chat").is_success
+    else:
+        other = start()
+        assert not trip(other)["chat"]
+    assert all("resume" not in msg for msg in row["chat_log"])
+    trip_memory._active.clear()
+    assert not any(m.get("card") for m in trip(c)["chat"])
+
+
+@pytest.mark.parametrize("case", ["cold", "conflict", "offline", "lost_response", "new_turn"])
+def test_turn_switch_retires_only_the_original_message(db, monkeypatch, case):
+    c = start()
+    ids = [c.post("/trips", json={"title": name}).json()["instance_id"] for name in ("여행 A", "여행 B")]
+    c.headers["X-Trip-Id"] = ids[0]
+    trip(c)
+    card = c.post("/chat", json={"text": "예산 45000원으로 변경"}).json()["card"]
+    row = db[0][ids[0]]
+    original = deepcopy(row["chat_log"][-1])
+    save = trip_memory.Store.save
+    attempts = []
+
+    def race(store, before, changes):
+        if str(before.id) == ids[0] and set(changes) == {"chat_log"}:
+            attempts.append(before.revision)
+            if len(attempts) == 1:
+                if case == "lost_response":
+                    save(store, before, changes)
+                if case in ("conflict", "new_turn"):
+                    row["revision"] += 1
+                    if case == "new_turn":
+                        row["chat_log"][-1]["id"] = str(uuid4())
+                    raise trip_memory.HTTPException(412)
+                if case in ("offline", "lost_response"):
+                    raise trip_memory.HTTPException(503)
+        return save(store, before, changes)
+
+    if case == "cold":
+        trip_memory._active.clear()
+    monkeypatch.setattr(trip_memory.Store, "save", race)
+    c.headers["X-Trip-Id"] = ids[1]
+    assert not trip(c)["chat"]
+    if case == "new_turn":
+        assert len(attempts) == 1 and row["chat_log"][-1]["id"] != original["id"]
+        assert "resume" in row["chat_log"][-1]
+        return
+    assert len(attempts) == (2 if case in ("offline", "conflict") else 1)
+    trip_memory._active.clear()
+    c.headers["X-Trip-Id"] = ids[0]
+    last = trip(c)["chat"][-1]
+    assert last["historical_card"] and last["text"] == original["text"] and "card" not in last
+    assert "resume" not in row["chat_log"][-1]
+    assert c.post("/chat/confirm", json={"card_id": card["card_id"]}).status_code == 404
+
+
+@pytest.mark.parametrize("failure,status", [("fail", 503), ("conflict", 412)])
+def test_turn_switch_does_not_report_success_before_saved(db, failure, status):
+    a, b = start(), start()
+    trip(a)
+    a.post("/chat", json={"text": "예산 45000원으로 변경"})
+    db[1][failure] = True
+    assert b.get("/trip").status_code == status
+    db[1][failure] = False
+    assert not trip(b)["chat"]
+    trip_memory._active.clear()
+    assert not trip(a)["chat"][-1].get("card")
+
+
+@pytest.mark.parametrize("kind", ["empty", "booking", "demo"])
+@pytest.mark.parametrize("failure", ["turn_read_error", "turn_write_error", "conflict"])
+def test_created_trip_retries_turn_cleanup_without_creating_twice(db, booking_fixture, kind, failure):
+    rows, flags = db
+    c = start()
+    previous = c.headers["X-Trip-Id"]
+    card = c.post("/chat", json={"text": "예산 45000원으로 변경"}).json()["card"]
+    flags[failure] = True
+    if kind == "empty":
+        created = c.post("/trips", json={"title": "여행 B"})
+    elif kind == "booking":
+        cards = c.get("/bookings").json()["cards"]
+        created = c.post("/trip", json={"selected": {r["id"]: {} for r in cards if r["status"] == "sure"}})
+    else:
+        del c.headers["X-Trip-Id"]
+        created = c.post("/reset", json={"scenario_id": "S5"})
+    assert created.is_success, created.text
+    uid = created.json()["instance_id"]
+    assert set(rows) == {previous, uid} and "resume" in rows[previous]["chat_log"][-1]
+    flags[failure] = False
+    c.headers["X-Trip-Id"] = uid
+    assert trip(c)["instance_id"] == uid and len(rows) == 2
+    assert "resume" not in rows[previous]["chat_log"][-1]
+    c.headers["X-Trip-Id"] = previous
+    assert trip(c)["chat"][-1]["historical_card"]
+    assert c.post("/chat/confirm", json={"card_id": card["card_id"]}).status_code == 404
+
+
+def test_created_trip_retry_keeps_a_newer_turn_from_another_tab(db):
+    rows, flags = db
+    c = start()
+    row = rows[c.headers["X-Trip-Id"]]
+    c.post("/chat", json={"text": "예산 45000원으로 변경"})
+    flags["turn_write_error"] = True
+    new_trip = c.post("/trips", json={"title": "여행 B"}).json()["instance_id"]
+    flags["turn_write_error"] = False
+    row["revision"] += 1
+    newer = row["chat_log"][-1]
+    newer["id"] = newer["resume"]["message"] = str(uuid4())
+    c.headers["X-Trip-Id"] = new_trip
+    assert trip(c)["instance_id"] == new_trip
+    assert row["chat_log"][-1].get("resume") == newer["resume"]
+
+
+def test_turn_cleanup_never_adopts_another_tabs_revision(db):
+    a, b = start(), start()
+    trip(a)
+    a.post("/chat", json={"text": "예산 45000원으로 변경"})
+    row = db[0][a.headers["X-Trip-Id"]]
+    row["revision"] += 1
+    row["memory"]["options"]["max_extra_cost"] = 37000
+    row["memory"]["overrides"] = ["max_extra_cost"]
+    trip(b)
+    assert "resume" not in row["chat_log"][-1]
+    assert trip(a)["options"]["max_extra_cost"] == 37000
+
+
+def test_failed_trip_creation_keeps_the_current_turn(db):
+    a = start()
+    card = a.post("/chat", json={"text": "예산 45000원으로 변경"}).json()["card"]
+    db[1]["fail"] = True
+    assert a.post("/trips", json={"title": "여행 B"}).status_code == 503
+    assert set(db[0]) == {a.headers["X-Trip-Id"]}
+    db[1]["fail"] = False
+    assert trip(a)["chat"][-1]["card"]["card_id"] == card["card_id"]
+    trip_memory._active.clear()
+    assert trip(a)["chat"][-1]["card"]["action"] == card["action"]
+
+
+def test_turn_restart_changed_choices_invalidate_restored_card(db, monkeypatch):
+    c = start(scenario="S1")
+    assert "①" in c.post("/chat", json={"text": "렌터카 픽업 20시 30분으로 바꿔줘"}).json()["reply"]
+    trip_memory._active.clear()
+    card = trip(c)["chat"][-1]["card"]
+    monkeypatch.setattr(chat.resolve, "for_change", lambda *args, **kwargs: (None, []))
+    assert c.post("/chat/confirm", json={"card_id": card["card_id"]}).status_code == 404
+    assert not c.post("/chat", json={"text": "첫 번째 걸로"}).json()["card"]
+
+
+def test_turn_restart_preview(db):
+    c = start(scenario="S1")
+    c.post("/chat", json={"text": "약속 40분 미루면 호텔까지 갈 수 있을까?"})
+    trip_memory._active.clear()
+    response = c.post("/chat", json={"text": "그럼 10분만 미루면?"})
+    assert response.is_success and "20:55" in response.json()["reply"]
+
+
+def test_turn_restart_personal_trip_retries_without_model_or_extra_approval(db, monkeypatch):
+    c = start()
+    c.headers["X-Trip-Id"] = c.post("/trips", json={"title": "내 여행"}).json()["instance_id"]
+    request = {"text": "내일 10시 카페 추가해줘", "request_id": str(uuid4())}
+    assert "오전" in c.post("/chat", json=request).json()["reply"]
+    trip_memory._active.clear()
+    monkeypatch.setattr(chat, "interpret", lambda *a, **kw: pytest.fail("복원 중 다시 해석함"))
+    assert c.post("/chat", json=request).json()["llm_calls"] == 0
+    assert len(trip(c)["chat"]) == 2
+    answer = c.post("/chat", json={"text": "오후"}).json()
+    assert "22:00" in answer["card"]["action"]["item"]["at"]
+    trip_memory._active.clear()
+    card = trip(c)["chat"][-1]["card"]
+    assert c.post("/chat/confirm", json={"card_id": card["card_id"]}).is_success
+    trip_memory._active.clear()
+    assert [i["name"] for i in trip(c)["items"]] == ["카페"]
+
+
+def test_turn_restart_does_not_copy_sensitive_text(db):
+    c = start()
+    c.post("/chat", json={"text": "내일 10시 비밀번호 추가해줘"})
+    log = db[0][c.headers["X-Trip-Id"]]["chat_log"]
+    assert "비밀번호" not in str(log) and "resume" not in str(log)
+    trip_memory._active.clear()
+    assert not trip(c)["chat"][-1].get("card")
+
+
+def test_turn_restart_options_expire_after_reopening(db, monkeypatch):
+    c = start()
+    original = c.post("/chat", json={"text": "예산 45000원으로 변경"}).json()["card"]
+    trip_memory._active.clear()
+    card = trip(c)["chat"][-1]["card"]
+    assert original["action"] == card["action"] and original["card_id"] != card["card_id"]
+    monkeypatch.setattr(api.chat_resume, "TTL", timedelta())
+    assert c.post("/chat/confirm", json={"card_id": card["card_id"]}).status_code == 404
+    assert trip(c)["options"]["max_extra_cost"] == 50000
+
+
+def test_turn_restart_same_half_choices_and_no_next_day_reinterpretation(db, monkeypatch):
+    c = start()
+    response = c.post("/chat", json={"text": "내일 10시 카페 추가해줘"}).json()
+    trip_memory._active.clear()
+    trip(c)
+    assert next(iter(trip_memory._active.values()))["chat_options"] == response["options"]
+    now = api._now
+    monkeypatch.setattr(api, "_now", lambda s: now(s) + timedelta(days=1))
+    assert not c.post("/chat", json={"text": "오후"}).json()["card"]
 
 
 def test_old_booking_shows_reselection_without_changing_current_trip(db, booking_fixture):
@@ -4852,12 +5157,38 @@ def slack_link(db, monkeypatch):
         trip_memory.stop_watches()
         trip_memory._active.clear()
 
-    def begin(**kw):
+    def begin(remember=True, **kw):
         return c.post("/slack/watch", json={"action": "start", "value": ready["ticket"],
-                                             "consent": True, "remember": True, **kw})
+                                             "consent": True, "remember": remember, **kw})
 
     return SimpleNamespace(c=c, uid=uid, begin=begin, watch=watch, poll=poll, restart=restart, posts=posts,
                            replies=replies, calls=calls, stored=stored, groups=groups, identity=identity)
+
+
+@pytest.mark.parametrize("remember", [False, True])
+def test_turn_switch_preserves_running_slack_and_pending_agreement(slack_link, db, remember):
+    t = slack_link
+    assert t.begin(remember=remember, lookback="24h").is_success
+    watch = t.watch()
+    day = (watch.started_at.astimezone(ZoneInfo("Asia/Seoul")) + timedelta(days=1)).replace(
+        hour=10, minute=0, second=0, microsecond=0)
+    assert t.c.post("/items", json={"name": "저녁 약속", "at": day.replace(hour=19).isoformat()}).is_success
+    for i, text in enumerate(("저녁 약속 한 시간 미루자", "좋아")):
+        t.posts.append({"ts": f"{day.timestamp() + i:.6f}", "text": text, "user": ("UA", "UB")[i]})
+    assert t.poll()
+    before = trip(t.c)["slack"]
+    assert any(n.get("card") and "20:00" in n["summary"] for n in before["notices"])
+    budget = t.c.post("/chat", json={"text": "예산 45000원으로 변경"}).json()["card"]
+    t.c.headers["X-Trip-Id"] = next(uid for uid in db[0] if uid != t.uid)
+    trip(t.c)
+    t.c.headers["X-Trip-Id"] = t.uid
+    restored = trip(t.c)
+    panel = restored["slack"]
+    assert panel["active"] and panel["connected"] and panel["remembered"] == remember
+    assert t.watch() is watch and panel["channel_id"] == before["channel_id"]
+    assert any(n.get("card") and "20:00" in n["summary"] for n in panel["notices"])
+    assert restored["chat"][-1]["historical_card"]
+    assert t.c.post("/chat/confirm", json={"card_id": budget["card_id"]}).status_code == 404
 
 
 def test_slack_recovery_keeps_floor_and_pairs_old_root_with_new_reply(slack_link, db):

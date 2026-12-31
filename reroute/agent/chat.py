@@ -880,6 +880,7 @@ def _with_options(out: dict[str, Any], state: TripState, intent: Intent, now: da
         else:
             out["reply"] += more
         out["options"] = [o.as_dict() for o in found]
+        out["_resume_edit"] = (intent.item_id, new.isoformat())
 
 
 ORDINAL = r"(첫|두|세|1|2|3)\s*(?:번째|번)"
@@ -902,6 +903,7 @@ def pick_option(text: str, options: list[dict]) -> dict[str, Any] | None:
         out["reply"] = f"{options[n]['label']}: {options[n]['reason']}"
     else:
         out["card"] = dict(options[n]["card"])
+        out["_picked"] = n + 1
         action = out["card"]["action"]["type"]
         out["card"]["buttons"] = ["문의 시연" if action == "vendor_request" else "앱 일정에 반영", "취소"]
         out["reply"] = out["card"]["text"]
@@ -1078,6 +1080,8 @@ def respond(intent: Intent, state: TripState, now: datetime | None = None,
                     out["reply"] = card
                 else:
                     out["card"] = card
+                    if wanted := _wanted(state, intent):
+                        out["_resume_edit"] = (intent.item_id, wanted.isoformat())
                     if offer_options:
                         _with_options(out, state, intent, now, arrive)
             elif not r.ok:

@@ -146,6 +146,7 @@ class Message(BaseModel, extra="forbid"):
     text: str
     at: AwareDatetime
     historical_card: bool = False
+    resume: object = Field(default=None, exclude=True, repr=False)  # 잘못된 진행 정보는 대화와 분리해 버린다
     request_id: UUID | None = None
 
 
