@@ -154,7 +154,12 @@ def db(monkeypatch, gmail_inbox):
         assert params["user_id"] == f"eq.{owner}"
         if not row or row["user_id"] != owner:
             return httpx.Response(200, json=[])
+        if method == "GET" and flags.get("fail_turn_reads") == row["id"]:
+            raise httpx.ReadTimeout("turn cleanup read unavailable")
         if method == "PATCH":
+            if set(json) == {"revision", "chat_log"} and flags.get("fail_turn_writes"):
+                flags["fail_turn_writes"] -= 1
+                raise httpx.ConnectError("turn cleanup write unavailable")
             if flags["fail"] or (flags.get("turn_write_error") and set(json) == {"revision", "chat_log"}):
                 raise httpx.ConnectError("private failure")
             if (race := flags.get("race")) and "itinerary" in json:  # 읽고 쓰는 사이에 다른 화면이나 다른 서버가 먼저 저장
@@ -2839,7 +2844,8 @@ def test_created_trip_retry_keeps_a_newer_turn_from_another_tab(db):
 
 
 @pytest.mark.parametrize("case", ["conflict", "later_revision", "different_log", "different_memory", "different_item"])
-def test_turn_cleanup_does_not_accept_another_writers_save(db, monkeypatch, case):
+@pytest.mark.parametrize("defer_read", [False, True])
+def test_turn_cleanup_does_not_accept_another_writers_save(db, monkeypatch, case, defer_read):
     a, b = start(), start()
     trip(a)
     a.post("/chat", json={"text": "예산 45000원으로 변경"})
@@ -2862,14 +2868,34 @@ def test_turn_cleanup_does_not_accept_another_writers_save(db, monkeypatch, case
             row["memory"]["options"]["max_extra_cost"] = 37000
         elif case == "different_item":
             row["itinerary"]["items"][0]["name"] = "다른 화면에서 바꾼 일정"
+        if defer_read:
+            db[1]["fail_turn_reads"] = uid
         raise trip_memory.HTTPException(412 if case == "conflict" else 503)
 
     monkeypatch.setattr(trip_memory.Store, "save", race)
+    if defer_read:
+        assert b.get("/trip").status_code == 503
+        db[1].pop("fail_turn_reads")
     trip(b)
     assert row["revision"] > revision and "resume" not in row["chat_log"][-1]
-    assert old["revision"] == revision
     trip(a)
+    assert old["revision"] == revision
     assert next(s for s in trip_memory._active.values() if s["instance_id"] == uid)["revision"] == row["revision"]
+
+
+def test_turn_cleanup_failed_before_commit_keeps_original_request(db):
+    a, b = start(), start()
+    trip(a)
+    card = a.post("/chat", json={"text": "예산 45000원으로 변경"}).json()["card"]
+    row = db[0][a.headers["X-Trip-Id"]]
+    revision = row["revision"]
+    db[1]["fail_turn_writes"] = 3
+    assert b.get("/trip").status_code == 503
+    assert row["revision"] == revision and "resume" in row["chat_log"][-1]
+    assert trip(a)["chat"][-1]["card"]["card_id"] == card["card_id"]
+    trip(b)
+    assert row["revision"] == revision + 1
+    assert trip(a)["chat"][-1]["historical_card"]
 
 
 def test_turn_cleanup_never_adopts_another_tabs_revision(db):
@@ -5202,8 +5228,8 @@ def slack_link(db, monkeypatch):
 
 
 @pytest.mark.parametrize("remember", [False, True])
-@pytest.mark.parametrize("lost_response", [False, True])
-def test_turn_switch_preserves_running_slack_and_pending_agreement(slack_link, db, remember, lost_response):
+@pytest.mark.parametrize("case", ["ok", "lost_response", "last_write", "lost_reads", "direct_return", "created"])
+def test_turn_switch_preserves_running_slack_and_pending_agreement(slack_link, db, remember, case):
     t = slack_link
     assert t.begin(remember=remember, lookback="24h").is_success
     watch = t.watch()
@@ -5218,10 +5244,24 @@ def test_turn_switch_preserves_running_slack_and_pending_agreement(slack_link, d
     budget = t.c.post("/chat", json={"text": "예산 45000원으로 변경"}).json()["card"]
     row = db[0][t.uid]
     revision = row["revision"]
-    db[1]["lose_turn_response"] = lost_response
-    t.c.headers["X-Trip-Id"] = next(uid for uid in db[0] if uid != t.uid)
-    trip(t.c)
-    assert "lose_turn_response" not in db[1]
+    flags = db[1]
+    flags["lose_turn_response"] = case != "ok"
+    if case == "lost_reads":
+        flags["fail_turn_reads"] = t.uid
+    if case in ("last_write", "direct_return", "created"):
+        flags["fail_turn_writes"] = 2
+    if case == "created":
+        created = t.c.post("/trips", json={"title": "새 여행"})
+        assert created.is_success
+        t.c.headers["X-Trip-Id"] = created.json()["instance_id"]
+    else:
+        t.c.headers["X-Trip-Id"] = next(uid for uid in db[0] if uid != t.uid)
+        if case in ("last_write", "lost_reads", "direct_return"):
+            assert t.c.get("/trip").status_code == 503
+            flags.pop("fail_turn_reads", None)
+    if case != "direct_return":
+        trip(t.c)
+    assert "lose_turn_response" not in flags
     assert row["revision"] == revision + 1 and "resume" not in row["chat_log"][-1]
     t.c.headers["X-Trip-Id"] = t.uid
     restored = trip(t.c)
