@@ -422,7 +422,7 @@ def stop_watches():
         slack_watch.release(session)
 
 
-def _expire_turn(store: Store, row: TripRow) -> None:
+def _expire_turn(store: Store, row: TripRow, old: dict | None) -> None:
     """응답 유실·충돌 시 같은 대화가 아직 진행 중일 때만 다시 닫는다."""
     last = row.chat_log[-1]
     for attempt in range(3):
@@ -435,7 +435,10 @@ def _expire_turn(store: Store, row: TripRow) -> None:
                 if current.id != last.id or current.resume != last.resume:
                     return
             log = [m.model_dump(mode="json", exclude_none=True) for m in row.chat_log]
-            store.save(row, {"chat_log": log})
+            saved = store.save(row, {"chat_log": log})
+            # 대화만 닫은 세션의 Slack 감지는 이어 간다. 다른 탭의 일정이 끼어들면 다시 읽는다.
+            if old is not None and old["revision"] == row.revision:
+                old["revision"] = saved.revision
             return
         except HTTPException as exc:
             if exc.status_code == 404:
@@ -444,13 +447,8 @@ def _expire_turn(store: Store, row: TripRow) -> None:
                 raise
 
 
-def _close_other_cards(store: Store, selected: UUID, session: dict) -> None:
+def _expire_other_turns(store: Store, selected: UUID) -> None:
     """재시작 직후에도 같은 사용자의 다른 여행에 남은 진행 정보만 만료한다."""
-    if session.get("selected_trip") and not any(
-        other.get("turn") for (url, owner, trip), other in _active.items()
-        if (url, owner) == (store.url, store.owner) and trip != selected
-    ):
-        return  # 같은 여행의 화면 갱신 때마다 다른 여행을 조회하지 않는다.
     params = {"user_id": f"eq.{store.owner}", "scenario_id": "neq.kac-monitor-v1",
               "finished_at": "is.null", "chat_log": 'cs.[{"resume":{}}]',
               "select": "id,revision,chat_log,user_id,scenario_id,memory"}
@@ -460,15 +458,40 @@ def _close_other_cards(store: Store, selected: UUID, session: dict) -> None:
         if row.id == selected or not row.chat_log or not row.chat_log[-1].resume:
             continue
         old = _active.get((store.url, store.owner, row.id))
-        if old and (turn := old.get("turn")) and turn.message != str(row.chat_log[-1].id):
-            continue  # 다른 탭이 이미 다른 대화를 시작했다.
-        _expire_turn(store, row)
+        if old:
+            turn = old.get("turn")
+            message = turn.message if turn else old.get("closing_turn")
+            if message and message != str(row.chat_log[-1].id):
+                continue  # 정리를 재시도할 때 다른 탭의 새 대화는 닫지 않는다.
+        _expire_turn(store, row, old)
+
+
+def _close_other_cards(store: Store, selected: UUID, session: dict, *, created=False) -> None:
+    """새 여행이 이미 저장됐다면 정리 오류로 같은 여행을 다시 만들게 하지 않는다."""
+    if session.get("selected_trip") and not any(
+        other.get("turn") for (url, owner, trip), other in _active.items()
+        if (url, owner) == (store.url, store.owner) and trip != selected
+    ):
+        return  # 같은 여행의 화면 갱신 때마다 다른 여행을 조회하지 않는다.
+    try:
+        _expire_other_turns(store, selected)
+    except HTTPException:
+        if not created:
+            raise
+        # 생성된 여행의 ID는 반환한다. 다음 /trip에서 정리를 다시 시도한다.
+        session.pop("selected_trip", None)
+    else:
+        session["selected_trip"] = True
 
     for (url, owner, trip), old in _active.items():
         if (url, owner) != (store.url, store.owner) or trip == selected:
             continue
         old.pop("selected_trip", None)
-        old.pop("turn", None)
+        turn = old.pop("turn", None)
+        if session.get("selected_trip"):
+            old.pop("closing_turn", None)
+        elif turn:
+            old["closing_turn"] = turn.message
         old.pop("restored_turn", None)
         old.pop("preview_context", None)
         old["cards"].clear()
@@ -478,7 +501,6 @@ def _close_other_cards(store: Store, selected: UUID, session: dict) -> None:
         for message in old["chat"]:
             if message.pop("card", None):
                 message["historical_card"] = True
-    session["selected_trip"] = True
 
 
 def _remember(store: Store, row: TripRow, session: dict) -> None:
@@ -525,7 +547,7 @@ def start_custom(store: Store, session: dict, previous: str | None, reviews: lis
     Memory(options=taste).restore(session["state"])
     row = store.create_reviewed(session, previous, reviews) if reviews is not None else store.create(session)
     session.update(instance_id=str(row.id), records={})
-    _close_other_cards(store, row.id, session)
+    _close_other_cards(store, row.id, session, created=True)
     _remember(store, row, session)
 
 
@@ -678,7 +700,7 @@ def journey(store: Store, request: Request, reset_id: str | None = None, initial
                     row = store.save(row, {"itinerary": itinerary.model_dump(mode="json")})
             request.state.trip_revision = row.revision
             if request.url.path == "/trip" or reset_id is not None:
-                _close_other_cards(store, row.id, session)
+                _close_other_cards(store, row.id, session, created=reset_id is not None and raw is None)
             if not row.finished_at:
                 _remember(store, row, session)
     finally:

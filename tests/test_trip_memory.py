@@ -126,6 +126,8 @@ def db(monkeypatch, gmail_inbox):
             return httpx.Response(200, json=[rows[uid]])
         assert url.endswith("/rest/v1/trip_memory")
         if method == "POST":
+            if flags["fail"]:
+                raise httpx.ConnectError("private failure")
             uid = str(uuid4())
             rows[uid] = dict(id=uid, user_id=owner, revision=0, updated_at=stamp(), **json)
             return httpx.Response(201, json=[rows[uid]])
@@ -133,6 +135,8 @@ def db(monkeypatch, gmail_inbox):
             assert params["user_id"] == f"eq.{owner}" and params["scenario_id"] == "neq.kac-monitor-v1"
             if params["select"] == "id,revision,chat_log,user_id,scenario_id,memory":
                 assert params["chat_log"] == 'cs.[{"resume":{}}]' and params["finished_at"] == "is.null"
+                if flags.get("turn_read_error"):
+                    return httpx.Response(503)
                 return httpx.Response(200, json=[{key: r[key] for key in params["select"].split(",")}
                                                 for r in rows.values() if r["user_id"] == owner
                                                 and params.get("id") != "neq." + r["id"] and not r.get("finished_at")
@@ -151,7 +155,7 @@ def db(monkeypatch, gmail_inbox):
         if not row or row["user_id"] != owner:
             return httpx.Response(200, json=[])
         if method == "PATCH":
-            if flags["fail"]:
+            if flags["fail"] or (flags.get("turn_write_error") and set(json) == {"revision", "chat_log"}):
                 raise httpx.ConnectError("private failure")
             if (race := flags.get("race")) and "itinerary" in json:  # 읽고 쓰는 사이에 다른 화면이나 다른 서버가 먼저 저장
                 race(row)
@@ -2788,11 +2792,69 @@ def test_turn_switch_does_not_report_success_before_saved(db, failure, status):
     assert not trip(a)["chat"][-1].get("card")
 
 
+@pytest.mark.parametrize("kind", ["empty", "booking", "demo"])
+@pytest.mark.parametrize("failure", ["turn_read_error", "turn_write_error", "conflict"])
+def test_created_trip_retries_turn_cleanup_without_creating_twice(db, booking_fixture, kind, failure):
+    rows, flags = db
+    c = start()
+    previous = c.headers["X-Trip-Id"]
+    card = c.post("/chat", json={"text": "예산 45000원으로 변경"}).json()["card"]
+    flags[failure] = True
+    if kind == "empty":
+        created = c.post("/trips", json={"title": "여행 B"})
+    elif kind == "booking":
+        cards = c.get("/bookings").json()["cards"]
+        created = c.post("/trip", json={"selected": {r["id"]: {} for r in cards if r["status"] == "sure"}})
+    else:
+        del c.headers["X-Trip-Id"]
+        created = c.post("/reset", json={"scenario_id": "S5"})
+    assert created.is_success, created.text
+    uid = created.json()["instance_id"]
+    assert set(rows) == {previous, uid} and "resume" in rows[previous]["chat_log"][-1]
+    flags[failure] = False
+    c.headers["X-Trip-Id"] = uid
+    assert trip(c)["instance_id"] == uid and len(rows) == 2
+    assert "resume" not in rows[previous]["chat_log"][-1]
+    c.headers["X-Trip-Id"] = previous
+    assert trip(c)["chat"][-1]["historical_card"]
+    assert c.post("/chat/confirm", json={"card_id": card["card_id"]}).status_code == 404
+
+
+def test_created_trip_retry_keeps_a_newer_turn_from_another_tab(db):
+    rows, flags = db
+    c = start()
+    row = rows[c.headers["X-Trip-Id"]]
+    c.post("/chat", json={"text": "예산 45000원으로 변경"})
+    flags["turn_write_error"] = True
+    new_trip = c.post("/trips", json={"title": "여행 B"}).json()["instance_id"]
+    flags["turn_write_error"] = False
+    row["revision"] += 1
+    newer = row["chat_log"][-1]
+    newer["id"] = newer["resume"]["message"] = str(uuid4())
+    c.headers["X-Trip-Id"] = new_trip
+    assert trip(c)["instance_id"] == new_trip
+    assert row["chat_log"][-1].get("resume") == newer["resume"]
+
+
+def test_turn_cleanup_never_adopts_another_tabs_revision(db):
+    a, b = start(), start()
+    trip(a)
+    a.post("/chat", json={"text": "예산 45000원으로 변경"})
+    row = db[0][a.headers["X-Trip-Id"]]
+    row["revision"] += 1
+    row["memory"]["options"]["max_extra_cost"] = 37000
+    row["memory"]["overrides"] = ["max_extra_cost"]
+    trip(b)
+    assert "resume" not in row["chat_log"][-1]
+    assert trip(a)["options"]["max_extra_cost"] == 37000
+
+
 def test_failed_trip_creation_keeps_the_current_turn(db):
     a = start()
     card = a.post("/chat", json={"text": "예산 45000원으로 변경"}).json()["card"]
     db[1]["fail"] = True
     assert a.post("/trips", json={"title": "여행 B"}).status_code == 503
+    assert set(db[0]) == {a.headers["X-Trip-Id"]}
     db[1]["fail"] = False
     assert trip(a)["chat"][-1]["card"]["card_id"] == card["card_id"]
     trip_memory._active.clear()
@@ -5095,12 +5157,38 @@ def slack_link(db, monkeypatch):
         trip_memory.stop_watches()
         trip_memory._active.clear()
 
-    def begin(**kw):
+    def begin(remember=True, **kw):
         return c.post("/slack/watch", json={"action": "start", "value": ready["ticket"],
-                                             "consent": True, "remember": True, **kw})
+                                             "consent": True, "remember": remember, **kw})
 
     return SimpleNamespace(c=c, uid=uid, begin=begin, watch=watch, poll=poll, restart=restart, posts=posts,
                            replies=replies, calls=calls, stored=stored, groups=groups, identity=identity)
+
+
+@pytest.mark.parametrize("remember", [False, True])
+def test_turn_switch_preserves_running_slack_and_pending_agreement(slack_link, db, remember):
+    t = slack_link
+    assert t.begin(remember=remember, lookback="24h").is_success
+    watch = t.watch()
+    day = (watch.started_at.astimezone(ZoneInfo("Asia/Seoul")) + timedelta(days=1)).replace(
+        hour=10, minute=0, second=0, microsecond=0)
+    assert t.c.post("/items", json={"name": "저녁 약속", "at": day.replace(hour=19).isoformat()}).is_success
+    for i, text in enumerate(("저녁 약속 한 시간 미루자", "좋아")):
+        t.posts.append({"ts": f"{day.timestamp() + i:.6f}", "text": text, "user": ("UA", "UB")[i]})
+    assert t.poll()
+    before = trip(t.c)["slack"]
+    assert any(n.get("card") and "20:00" in n["summary"] for n in before["notices"])
+    budget = t.c.post("/chat", json={"text": "예산 45000원으로 변경"}).json()["card"]
+    t.c.headers["X-Trip-Id"] = next(uid for uid in db[0] if uid != t.uid)
+    trip(t.c)
+    t.c.headers["X-Trip-Id"] = t.uid
+    restored = trip(t.c)
+    panel = restored["slack"]
+    assert panel["active"] and panel["connected"] and panel["remembered"] == remember
+    assert t.watch() is watch and panel["channel_id"] == before["channel_id"]
+    assert any(n.get("card") and "20:00" in n["summary"] for n in panel["notices"])
+    assert restored["chat"][-1]["historical_card"]
+    assert t.c.post("/chat/confirm", json={"card_id": budget["card_id"]}).status_code == 404
 
 
 def test_slack_recovery_keeps_floor_and_pairs_old_root_with_new_reply(slack_link, db):
