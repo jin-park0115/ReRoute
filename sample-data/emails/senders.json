@@ -1,9 +1,0 @@
-{
-  "_note": "발신자 확인(#112): 여기 주소이면서 수신 서버의 DKIM 또는 DMARC가 통과한 메일만 sender_verified. 예제는 모두 가짜 주소. 시연 계정의 실제 발신 주소는 저장소에 올리지 말고 .env의 GMAIL_SENDERS_FILE(로컬 파일)로 더한다.",
-  "senders": {
-    "noreply@airline.example": {"label": "대한항공"},
-    "reservation@barun-rent.example": {"label": "바른렌터카", "item": "CAR-1"},
-    "stay@haesol.example": {"label": "해솔 스테이", "item": "HTL-1"},
-    "ticket@jeju-museum.example": {"label": "제주 박물관", "item": "TKT-1"}
-  }
-}
