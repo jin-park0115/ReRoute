@@ -1,6 +1,7 @@
 """#162. 사용자 토큰으로 여행을 관리한다. 감지 작업에는 여행별 기획 쓰기 권한만 준다."""
 
 import hashlib
+import json
 import os
 import secrets
 from collections import OrderedDict
@@ -423,12 +424,19 @@ def stop_watches():
         slack_watch.release(session)
 
 
-def _only_turn_closed(before: TripRow, after: TripRow, old: dict) -> bool:
+def _cleanup_stamp(row: TripRow) -> tuple[int, bytes]:
+    """진행 정보(resume)는 직렬화에서 빠진다. 대화 사본 대신 비교할 값만 남긴다."""
+    data = row.model_dump(mode="json", include={"id", "memory", "chat_log"})
+    return row.revision, hashlib.sha256(json.dumps(data, sort_keys=True).encode()).digest()
+
+
+def _only_turn_closed(stamp: tuple[int, bytes], after: TripRow, old: dict) -> bool:
     """응답이 끊긴 저장에서 진행 정보만 지워졌는지 확인한다."""
+    revision, digest = stamp
     return (
-        old["revision"] == before.revision and after.revision == before.revision + 1
-        and after.memory == before.memory
-        and after.chat_log == [m.model_copy(update={"resume": None}) for m in before.chat_log]
+        not after.finished_at and old["revision"] == revision and after.revision == revision + 1
+        and all(m.resume is None for m in after.chat_log)
+        and _cleanup_stamp(after)[1] == digest
         and after.itinerary == history.Itinerary.capture(old)
     )
 
@@ -436,6 +444,8 @@ def _only_turn_closed(before: TripRow, after: TripRow, old: dict) -> bool:
 def _expire_turn(store: Store, row: TripRow, old: dict | None) -> None:
     """응답 유실·충돌 시 같은 대화가 아직 진행 중일 때만 다시 닫는다."""
     last = row.chat_log[-1]
+    if old:
+        old.pop("pending_cleanup", None)
     pending = None
     for attempt in range(3):
         try:
@@ -445,7 +455,7 @@ def _expire_turn(store: Store, row: TripRow, old: dict | None) -> None:
                     return
                 current = row.chat_log[-1]
                 if current.id != last.id or current.resume != last.resume:
-                    if pending and old and _only_turn_closed(pending, row, old):
+                    if pending and old and _only_turn_closed(_cleanup_stamp(pending), row, old):
                         old["revision"] = row.revision
                     return
             log = [m.model_dump(mode="json", exclude_none=True) for m in row.chat_log]
@@ -459,6 +469,9 @@ def _expire_turn(store: Store, row: TripRow, old: dict | None) -> None:
             if exc.status_code == 404:
                 return
             if exc.status_code not in (412, 503) or attempt == 2:
+                # 정리가 이미 저장됐으면 다음 전환의 resume 조회에서 빠진다. 원래 여행을 읽을 때 확인한다.
+                if exc.status_code == 503 and pending and old and old["revision"] == pending.revision:
+                    old["pending_cleanup"] = _cleanup_stamp(pending)
                 raise
             if exc.status_code == 412:
                 pending = None  # 충돌로 거절된 쓰기는 우리 저장으로 인정하지 않는다.
@@ -504,20 +517,26 @@ def _close_other_cards(store: Store, selected: UUID, session: dict, *, created=F
         if (url, owner) != (store.url, store.owner) or trip == selected:
             continue
         old.pop("selected_trip", None)
-        turn = old.pop("turn", None)
-        if session.get("selected_trip"):
-            old.pop("closing_turn", None)
-        elif turn:
-            old["closing_turn"] = turn.message
-        old.pop("restored_turn", None)
-        old.pop("preview_context", None)
-        old["cards"].clear()
-        old["chat_options"].clear()
-        old.pop("slack_pending", None)
-        old.pop("pending_taxi", None)
-        for message in old["chat"]:
-            if message.pop("card", None):
-                message["historical_card"] = True
+        _retire_cards(old, deferred=not session.get("selected_trip"))
+
+
+def _retire_cards(old: dict, *, deferred=False) -> None:
+    """지난 카드 번호를 버리고 Slack 합의는 기존 감지에서 다시 표시한다."""
+    turn = old.pop("turn", None)
+    if not deferred:
+        old.pop("closing_turn", None)
+    elif turn:
+        old["closing_turn"] = turn.message
+    old.pop("saved_turn", None)
+    old.pop("restored_turn", None)
+    old.pop("preview_context", None)
+    old["cards"].clear()
+    old["chat_options"].clear()
+    old.pop("slack_pending", None)
+    old.pop("pending_taxi", None)
+    for message in old["chat"]:
+        if message.pop("card", None):
+            message["historical_card"] = True
 
 
 def _remember(store: Store, row: TripRow, session: dict) -> None:
@@ -621,6 +640,10 @@ def journey(store: Store, request: Request, reset_id: str | None = None, initial
         if reset_id is not None and reset_id != row.scenario_id:
             raise HTTPException(400, "다른 시나리오는 새 여행으로 시작해 주세요.")
         current = _active.get((store.url, store.owner, row.id))
+        if current and (stamp := current.pop("pending_cleanup", None)) and _only_turn_closed(stamp, row, current):
+            # 전환 실패 직후 원래 여행을 바로 열어도 종료된 루티 카드는 다시 승인할 수 없다.
+            current["revision"] = row.revision
+            _retire_cards(current)
         if current and current["revision"] != row.revision:
             stale, current = current, None
 
