@@ -170,6 +170,8 @@ def db(monkeypatch, gmail_inbox):
             elif set(json) != {"slack_plan_writer"}:
                 assert json["revision"] == row["revision"] + 1
             row.update(json, updated_at=stamp())
+            if set(json) == {"revision", "chat_log"} and flags.pop("lose_turn_response", False):
+                raise httpx.ReadTimeout("no response after turn cleanup")
         return httpx.Response(200, json=[row])
 
     monkeypatch.setattr(httpx, "request", request)
@@ -2836,6 +2838,40 @@ def test_created_trip_retry_keeps_a_newer_turn_from_another_tab(db):
     assert row["chat_log"][-1].get("resume") == newer["resume"]
 
 
+@pytest.mark.parametrize("case", ["conflict", "later_revision", "different_log", "different_memory", "different_item"])
+def test_turn_cleanup_does_not_accept_another_writers_save(db, monkeypatch, case):
+    a, b = start(), start()
+    trip(a)
+    a.post("/chat", json={"text": "예산 45000원으로 변경"})
+    uid = a.headers["X-Trip-Id"]
+    row = db[0][uid]
+    old = next(s for s in trip_memory._active.values() if s["instance_id"] == uid)
+    revision = old["revision"]
+    save = trip_memory.Store.save
+
+    def race(store, before, changes):
+        if str(before.id) != uid or set(changes) != {"chat_log"}:
+            return save(store, before, changes)
+        # 다른 탭도 같은 대화를 닫았다. 마지막 메시지 ID만으로는 우리 저장인지 알 수 없다.
+        save(store, before, changes)
+        if case == "later_revision":
+            row["revision"] += 1
+        elif case == "different_log":
+            row["chat_log"][-1]["text"] = "다른 화면에서 확인했어요."
+        elif case == "different_memory":
+            row["memory"]["options"]["max_extra_cost"] = 37000
+        elif case == "different_item":
+            row["itinerary"]["items"][0]["name"] = "다른 화면에서 바꾼 일정"
+        raise trip_memory.HTTPException(412 if case == "conflict" else 503)
+
+    monkeypatch.setattr(trip_memory.Store, "save", race)
+    trip(b)
+    assert row["revision"] > revision and "resume" not in row["chat_log"][-1]
+    assert old["revision"] == revision
+    trip(a)
+    assert next(s for s in trip_memory._active.values() if s["instance_id"] == uid)["revision"] == row["revision"]
+
+
 def test_turn_cleanup_never_adopts_another_tabs_revision(db):
     a, b = start(), start()
     trip(a)
@@ -5166,7 +5202,8 @@ def slack_link(db, monkeypatch):
 
 
 @pytest.mark.parametrize("remember", [False, True])
-def test_turn_switch_preserves_running_slack_and_pending_agreement(slack_link, db, remember):
+@pytest.mark.parametrize("lost_response", [False, True])
+def test_turn_switch_preserves_running_slack_and_pending_agreement(slack_link, db, remember, lost_response):
     t = slack_link
     assert t.begin(remember=remember, lookback="24h").is_success
     watch = t.watch()
@@ -5179,16 +5216,23 @@ def test_turn_switch_preserves_running_slack_and_pending_agreement(slack_link, d
     before = trip(t.c)["slack"]
     assert any(n.get("card") and "20:00" in n["summary"] for n in before["notices"])
     budget = t.c.post("/chat", json={"text": "예산 45000원으로 변경"}).json()["card"]
+    row = db[0][t.uid]
+    revision = row["revision"]
+    db[1]["lose_turn_response"] = lost_response
     t.c.headers["X-Trip-Id"] = next(uid for uid in db[0] if uid != t.uid)
     trip(t.c)
+    assert "lose_turn_response" not in db[1]
+    assert row["revision"] == revision + 1 and "resume" not in row["chat_log"][-1]
     t.c.headers["X-Trip-Id"] = t.uid
     restored = trip(t.c)
     panel = restored["slack"]
     assert panel["active"] and panel["connected"] and panel["remembered"] == remember
     assert t.watch() is watch and panel["channel_id"] == before["channel_id"]
-    assert any(n.get("card") and "20:00" in n["summary"] for n in panel["notices"])
+    fresh, = [n["card"]["card_id"] for n in panel["notices"] if n.get("card") and "20:00" in n["summary"]]
     assert restored["chat"][-1]["historical_card"]
     assert t.c.post("/chat/confirm", json={"card_id": budget["card_id"]}).status_code == 404
+    assert t.c.post("/chat/confirm", json={"card_id": fresh, "ok": True}).is_success
+    assert any("20:00" in i.get("at", "") for i in trip(t.c)["items"])
 
 
 def test_slack_recovery_keeps_floor_and_pairs_old_root_with_new_reply(slack_link, db):
